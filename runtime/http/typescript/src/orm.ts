@@ -2473,8 +2473,9 @@ export interface OrmMembers<R, X = unknown> {
    * that gives a row its times is held to (#1044): createOne's
    * options.import needs it to hold the database's importPermission.
    * Unset, a command runs as the acting user holding no permissions, the
-   * system actor among them; null unsets it. Go's ORM is
-   * WithBehaviorCaller.
+   * system actor among them; null unsets it. It changes none of the rows a
+   * read answers; Pool's pick, on an ORM that reads as no one, chooses
+   * among the members caller sees (#1260). Go's ORM is WithBehaviorCaller.
    */
   withBehaviorCaller(caller: CoreCaller | null): this;
   /** Runs fn in a transaction, with repositories bound to it, and commits; rolls back when fn throws. options sets its isolation level and makes it read only (D89). */
@@ -3241,10 +3242,10 @@ class TableRepository implements PlainRepository<Values> {
    * its grants reaches. None outside an operation, for the system actor,
    * and on a table no audience holds for a caller with no grants. A share
    * link alone sees no row of a table no link opens (#1360), one with no
-   * audience among them, and writes none.
+   * audience among them, and writes none. sees is the caller they keep to,
+   * the reads' unless given.
    */
-  private accessConditions(args: unknown[], offset: number, write: AudienceNeed): string[] {
-    const sees = this.sees;
+  private accessConditions(args: unknown[], offset: number, write: AudienceNeed, sees: typeof ALL | AccessCaller = this.sees): string[] {
     if (sees === ALL) return [];
     if (sees.kind === 'link' && (this.def.audience === undefined || neededLevel(this.def.audience, write)?.level === 'edit' || write === true)) return ['FALSE'];
     const out: string[] = [];
@@ -7188,9 +7189,12 @@ class TableRepository implements PlainRepository<Values> {
    * member a ref block names is read as its root is (#1037): the host's
    * reaches asks the root's repository, on this runner and as this
    * repository's caller, whether its reads reach the root (D156), and
-   * answers no for a root the ORM has no repository of.
+   * answers no for a root the ORM has no repository of. caller is the one
+   * the host's command names, the call's own or else the ORM's behavior
+   * caller, whom a read across a table keeps to when the repositories read
+   * as no one (rowsCaller).
    */
-  private rulesHost(): RulesHost {
+  private rulesHost(caller: CoreCaller | undefined = this.behaviorCaller): RulesHost {
     if (!this.rules || !this.orm.rules) {
       throw new Error(`orm: ${this.def.name} composes behaviors (D103), and the ORM was opened with no core for them; createOrm passes @superschematic/rules's (withRulesCore)`);
     }
@@ -7224,13 +7228,14 @@ class TableRepository implements PlainRepository<Values> {
     // What the caller reads of a type, and what it may write of one: the
     // rows a delete or a restore of its takes along (#1360).
     const filter =
-      (write: boolean) =>
+      (write: boolean, sees?: () => typeof ALL | AccessCaller) =>
       (type: string, args: unknown[], offset: number): readonly string[] => {
         const peer = Object.values(this.peers).find(p => p.def.name === type) ?? (this.def.name === type ? this : undefined);
-        return peer ? peer.accessConditions(args, offset, write) : [];
+        return peer ? peer.accessConditions(args, offset, write, sees?.()) : [];
       };
     const readFilter = filter(false);
     const writeFilter = filter(true);
+    const rowsFilter = filter(false, () => this.rowsCaller(caller));
     // What a command leaves the behaviors' queues and signals is collected in
     // the transaction it runs in, and reported once that has committed (#1095, #697).
     const wakes = this.runner.wakes;
@@ -7266,6 +7271,7 @@ class TableRepository implements PlainRepository<Values> {
         store: wrapTenant(sqliteRulesStore(sqlite.db)),
         reaches,
         readFilter,
+        rowsFilter,
         writeFilter,
         ...(lookup ? { permissionsLookup: lookup } : {}),
         ...(formulas ? { formulas } : {}),
@@ -7281,6 +7287,7 @@ class TableRepository implements PlainRepository<Values> {
       store: wrapTenant(postgresRulesStore({ query: config => queryable.query(this.runner.types === undefined ? config : { ...config, types: this.runner.types }) })),
       reaches,
       readFilter,
+      rowsFilter,
       writeFilter,
       ...(permissionsLookup ? { permissionsLookup } : {}),
       ...(formulas ? { formulas } : {}),
@@ -7292,6 +7299,35 @@ class TableRepository implements PlainRepository<Values> {
   /** The caller a behavior's command runs as, and an import is held to (#1044): the ORM's behavior caller (withBehaviorCaller), else the acting user, holding no permissions. */
   private caller(): CoreCaller {
     return this.behaviorCaller ?? { subject: this.user ?? '', permissions: [] };
+  }
+
+  /**
+   * Whom a command's read across a table keeps to (#1260, the members
+   * Pool's pick chooses among): the caller the repositories read as, and
+   * with none the one the command runs as, named or else the acting user,
+   * held as a principal of its subject, its kind, whom it acts for and its
+   * teams is. It is a guest when it says so, by its kind or by whom it acts
+   * for (#1360). Nothing says it is a member, so it is unmarked: it reads a
+   * table with public rows or share links, whose everyone is the members,
+   * as a guest does. Every row for one that has no subject, no kind and no
+   * one it acts for, as a job's is, and for asSystem's actor when no caller
+   * is named. A behavior worker's caller has the worker's name for a
+   * subject, so its reads keep to what everyone may see.
+   */
+  private rowsCaller(named: CoreCaller | undefined): typeof ALL | AccessCaller {
+    const sees = this.sees;
+    if (sees !== ALL) return sees;
+    const caller = named ?? this.caller();
+    if (!caller.subject && !caller.kind && !caller.actingFor) return ALL;
+    if (named === undefined && caller.subject === systemActorOf(this.orm).id) return ALL;
+    const principal = accessCallerOf({
+      subject: caller.subject,
+      ...(caller.kind && caller.kind !== 'guest' ? { kind: caller.kind as AccessCaller['kind'] } : {}),
+      ...(caller.actingFor ? { actingFor: { subject: caller.actingFor } } : {}),
+      ...(caller.teams ? { teams: caller.teams } : {}),
+      guest: caller.kind === 'guest' || caller.actingForKind === 'guest',
+    });
+    return { ...principal, unmarked: true };
   }
 
   /**
@@ -7703,7 +7739,7 @@ class TableRepository implements PlainRepository<Values> {
     return this.onReachedRow(key, needs, async repo => {
       const caller = options.caller ?? repo.caller();
       await repo.requireProposal(useId, operation, key, params, caller);
-      const host = repo.rulesHost();
+      const host = repo.rulesHost(options.caller);
       const action = { kind: 'operation' as const, key: repo.wireKey(key), useId, operation, params: params ?? {} };
       const command = { caller, now: Date.now(), action };
       const mentions = repo.tellsMentions(useId, operation) ? repo.unheld() : undefined;
@@ -7772,7 +7808,7 @@ class TableRepository implements PlainRepository<Values> {
     return this.onReachedRow(key, false, async repo => {
       const command = { caller: options.caller ?? repo.caller(), now: Date.now(), action: { kind: 'read' as const, key: repo.wireKey(key) } };
       try {
-        const result = (await execute(repo.rulesHost(), repo.def.name, command)).result as Readonly<Record<string, Readonly<Record<string, unknown>>>> | null | undefined;
+        const result = (await execute(repo.rulesHost(options.caller), repo.def.name, command)).result as Readonly<Record<string, Readonly<Record<string, unknown>>>> | null | undefined;
         return result?.[useId] ?? {};
       } catch (error) {
         throw repo.notFound(error, key);
@@ -7793,7 +7829,7 @@ class TableRepository implements PlainRepository<Values> {
   private async operateTable(useId: string, operation: string, params: unknown, options: RulesTableCallOptions = {}): Promise<unknown> {
     this.refuseLink(`runs ${operation}, an operation of the whole table, which it opens`);
     return this.atomically(async repo => {
-      const result = await runTableOperation(repo.rulesHost(), repo.def.name, useId, operation, params, options.caller ?? repo.caller());
+      const result = await runTableOperation(repo.rulesHost(options.caller), repo.def.name, useId, operation, params, options.caller ?? repo.caller());
       const row = this.behaviors?.uses.find(use => use.id === useId)?.operations.find(op => op.name === operation)?.answersRow;
       return row === undefined ? result : repo.keepAnsweredRow(result, row);
     });
@@ -7829,7 +7865,7 @@ class TableRepository implements PlainRepository<Values> {
       // records the actor of, as it does a hard delete's.
       const purges = repo.recordsActor() && this.rules?.declarations?.().some(known => (known.purges ?? []).includes(due.name) && repo.behaviors?.uses.some(use => use.id === due.useId && use.behavior === known.name)) === true;
       if (purges) await run(repo.runner, `${repo.orm.historyActorCTE}SELECT _history_actor FROM history_actor`, [repo.actor()]);
-      const ran = await runDeadline(repo.rulesHost(), repo.def.name, due, options.caller ?? repo.caller(), { claim: options.claim, ...repo.operationStamps() });
+      const ran = await runDeadline(repo.rulesHost(options.caller), repo.def.name, due, options.caller ?? repo.caller(), { claim: options.claim, ...repo.operationStamps() });
       if (purges) await repo.clearActor();
       return ran;
     });
@@ -7846,7 +7882,7 @@ class TableRepository implements PlainRepository<Values> {
   async runChange(change: { readonly rowKey: unknown; readonly write: string; readonly at: number | string; readonly before?: unknown; readonly after?: unknown }, options: RunChangeOptions = {}): Promise<ChangeRun> {
     return this.atomically(async repo => {
       const message = { key: repo.wireKey(change.rowKey), write: change.write, at: change.at, before: change.before, after: change.after };
-      return runChange(repo.rulesHost(), repo.def.name, message, options.caller ?? repo.caller(), { claim: options.claim, ...repo.operationStamps() });
+      return runChange(repo.rulesHost(options.caller), repo.def.name, message, options.caller ?? repo.caller(), { claim: options.claim, ...repo.operationStamps() });
     });
   }
 

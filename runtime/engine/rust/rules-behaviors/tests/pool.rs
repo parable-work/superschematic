@@ -761,7 +761,7 @@ fn pick_pushes_match_to_the_host_and_checks_it_again() {
     let last = host.tables.rows_read.last().cloned().expect("a read");
     assert_eq!(
         last,
-        ReadRequest::rows(
+        ReadRequest::rows_as_caller(
             "Account",
             Map::from_iter([("kind".to_owned(), json!("key"))]),
             Vec::new(),
@@ -792,7 +792,7 @@ fn pick_pushes_match_to_the_host_and_checks_it_again() {
     let last = host.tables.rows_read.last().cloned().expect("a read");
     assert_eq!(
         last,
-        ReadRequest::rows(
+        ReadRequest::rows_as_caller(
             "Account",
             Map::from_iter([
                 ("rank".to_owned(), Value::Null),
@@ -829,8 +829,8 @@ fn a_uuid_field_and_a_key_compare_in_either_form() {
     );
     // The host is asked for the base62 wire form.
     let last = host.tables.rows_read.last().cloned().expect("a read");
-    let ReadRequest::Rows { equal, .. } = last else {
-        panic!("a read across the table");
+    let ReadRequest::RowsAsCaller { equal, .. } = last else {
+        panic!("a read across the table as the caller");
     };
     assert_eq!(equal.get("owner"), Some(&json!(DANA)));
     assert_eq!(
@@ -926,8 +926,8 @@ fn a_member_whose_capacity_has_no_room_counts_as_out_until_it_has() {
     );
     // The read took Budget's sub-tables with each row.
     let last = host.tables.rows_read.last().cloned().expect("a read");
-    let ReadRequest::Rows { tables, .. } = last else {
-        panic!("a read across the table");
+    let ReadRequest::RowsAsCaller { tables, .. } = last else {
+        panic!("a read across the table as the caller");
     };
     assert_eq!(
         tables,
@@ -1115,8 +1115,8 @@ fn pick_matches_and_prefers_workflow_states_and_owned_fields() {
         member("a2", "open", json!(2), true)
     );
     let last = host.tables.rows_read.last().cloned().expect("a read");
-    let ReadRequest::Rows { equal, .. } = last else {
-        panic!("expected ReadRequest::Rows");
+    let ReadRequest::RowsAsCaller { equal, .. } = last else {
+        panic!("a read across the table as the caller");
     };
     assert_eq!(
         equal,
@@ -1162,108 +1162,120 @@ fn pick_matches_and_prefers_workflow_states_and_owned_fields() {
         .is_some_and(|m| m.contains("Account has no owned field Lease.missing")));
 }
 
+/// A pick chooses among the members the host says its caller sees (#1260),
+/// by the host's rule and no rule of the core's: a member the row's own
+/// `@audience` columns leave the caller out of is picked when the host
+/// answers it, as it answers one a grant reaches, and one it does not answer
+/// is not picked, adds nothing to `until` and does not count toward the
+/// limit.
 #[test]
-fn pick_filters_rows_by_d156_audience() {
+fn a_pick_chooses_among_the_members_its_caller_sees() {
     let spec = pooled(config())
         .with_field(FieldSpec::new("effectiveAudience", "Identity.UUID"))
         .with_field(FieldSpec::new("effectiveAgents", "string"));
     let mut host = Host::new(core(), [spec]);
+    for (key, rank) in [("a1", 1), ("a2", 2), ("a3", 3)] {
+        changed(host.create(
+            "Account",
+            &alice(),
+            T0,
+            key,
+            json!({
+                "name": key,
+                "vendor": "anthropic",
+                "kind": "account",
+                "owner": DANA,
+                "rank": rank,
+                // Dana's alone by the columns, and no agent's.
+                "effectiveAudience": [DANA],
+                "effectiveAgents": "none"
+            }),
+        ));
+    }
+    let sees = |host: &mut Host, keys: &[&str]| {
+        host.tables.readable = Some(
+            keys.iter()
+                .map(|key| ("Account".to_owned(), (*key).to_owned()))
+                .collect(),
+        );
+    };
+    let bob = Caller::new("bob", Vec::<String>::new());
+    let picked = |host: &mut Host, params: Value| result(pick_as(host, &bob, T0, params));
 
-    // a1: private to DANA (rank 1, agent access blocked).
-    changed(host.create(
-        "Account",
-        &alice(),
-        T0,
-        "a1",
-        json!({
-            "name": "a1",
-            "vendor": "anthropic",
-            "kind": "account",
-            "owner": DANA,
-            "rank": 1,
-            "effectiveAudience": [DANA],
-            "effectiveAgents": "none"
-        }),
-    ));
-    // a2: private to DANA (rank 2, agent readOnly allowed).
-    changed(host.create(
-        "Account",
-        &alice(),
-        T0,
-        "a2",
-        json!({
-            "name": "a2",
-            "vendor": "anthropic",
-            "kind": "account",
-            "owner": DANA,
-            "rank": 2,
-            "effectiveAudience": [DANA],
-            "effectiveAgents": "readOnly"
-        }),
-    ));
-    // a3: visible to everyone (effectiveAudience null, rank 3, agent followRole).
-    changed(host.create(
-        "Account",
-        &alice(),
-        T0,
-        "a3",
-        json!({
-            "name": "a3",
-            "vendor": "anthropic",
-            "kind": "account",
-            "owner": DANA,
-            "rank": 3,
-            "effectiveAgents": "followRole"
-        }),
-    ));
-
-    // DANA (hyphenated UUID) sees a1 (lowest rank).
-    let dana = Caller::new(DANA_HYPHENATED, Vec::<String>::new());
+    // A host that keeps rows to no caller, a job's, answers every member.
     assert_eq!(
-        result(pick_as(&mut host, &dana, T0, json!({}))),
+        picked(&mut host, json!({})),
         member("a1", "open", json!(1), true)
     );
-
-    // An agent acting for DANA skips a1 (effectiveAgents: "none") and picks a2.
-    let agent_for_dana = Caller::new("agent-run-1", Vec::<String>::new())
-        .run_of("helper")
-        .acting_for(DANA_HYPHENATED);
+    // A grant reaches a2 and a3, which the columns do not say: the host's
+    // answer decides, for a person and for an agent alike.
+    sees(&mut host, &["a2", "a3"]);
     assert_eq!(
-        result(pick_as(&mut host, &agent_for_dana, T0, json!({}))),
+        picked(&mut host, json!({})),
         member("a2", "open", json!(2), true)
     );
-
-    // Another user (bob) sees only the public member a3.
-    let bob = Caller::new("bob", Vec::<String>::new());
+    let agent = Caller::new("agent-run-1", Vec::<String>::new())
+        .run_of("helper")
+        .acting_for("bob");
     assert_eq!(
-        result(pick_as(&mut host, &bob, T0, json!({}))),
-        member("a3", "open", json!(3), true)
+        result(pick_as(&mut host, &agent, T0, json!({}))),
+        member("a2", "open", json!(2), true)
     );
+    // None of the members, and the answer says nothing of them.
+    sees(&mut host, &[]);
+    assert_eq!(picked(&mut host, json!({})), json!({"member": null}));
 
-    // A system caller (empty subject, no kind, no acting_for) sees every row.
+    // a1 comes back first, and bob, who does not see it, is told of a3's
+    // time and never of a1's.
+    for (key, until) in [("a1", 10_000), ("a2", 30_000), ("a3", 60_000)] {
+        mark_out(
+            &mut host,
+            T0,
+            key,
+            json!({"until": T0 + until, "reason": "out"}),
+        );
+    }
+    sees(&mut host, &["a3"]);
     assert_eq!(
-        result(pick_as(&mut host, &Caller::default(), T0, json!({}))),
-        member("a1", "open", json!(1), true)
-    );
-
-    // Mark a1 and a3 out: bob sees a3's until (not a1's earlier until); if a3 is
-    // excluded and a1 is invisible to bob, bob gets no until leak from a1.
-    mark_out(
-        &mut host,
-        T0,
-        "a1",
-        json!({"until": T0 + 10_000, "reason": "a1-out"}),
-    );
-    mark_out(
-        &mut host,
-        T0,
-        "a3",
-        json!({"until": T0 + 60_000, "reason": "a3-out"}),
-    );
-    assert_eq!(
-        result(pick_as(&mut host, &bob, T0, json!({}))),
+        picked(&mut host, json!({})),
         json!({"member": null, "until": T0 + 60_000})
     );
+    // Nor of a1 by naming it in match or exclude.
+    assert_eq!(
+        picked(&mut host, json!({"match": {"name": "a1"}})),
+        json!({"member": null})
+    );
+    assert_eq!(
+        picked(&mut host, json!({"exclude": ["a1"]})),
+        json!({"member": null, "until": T0 + 60_000})
+    );
+}
+
+/// The limit of a pick counts the members its caller sees: a pool past it
+/// answers a caller who sees few of them.
+#[test]
+fn a_member_the_caller_does_not_see_does_not_count_toward_the_limit() {
+    let mut host = Host::new(core(), [pooled(config())]);
+    let key = |at: usize| ("Account".to_owned(), format!("m{at:05}"));
+    for at in 0..=pool::MAX_MEMBERS {
+        host.tables.rows.insert(
+            key(at),
+            Row {
+                own: Map::from_iter([("rank".to_owned(), json!(at))]),
+                owned: Default::default(),
+                version: 1,
+            },
+        );
+    }
+    host.tables.readable = Some([key(7), key(pool::MAX_MEMBERS)].into());
+    assert_eq!(
+        pick(&mut host, T0, json!({})),
+        member("m00007", "open", json!(7), true)
+    );
+    // One more than the limit, all seen, is refused.
+    host.tables.readable = Some((0..=pool::MAX_MEMBERS).map(key).collect());
+    let (code, _) = veto_of(pick_as(&mut host, &alice(), T0, json!({})));
+    assert_eq!(code, "pool_too_large");
 }
 
 /// A restore arms the recheck of a member that is out (#1360): at its until,

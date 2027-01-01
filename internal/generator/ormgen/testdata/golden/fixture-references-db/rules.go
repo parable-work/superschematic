@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
 	rulespostgres "github.com/parable-work/superschematic/runtime/rules/go/postgres"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
 )
 
 /*
@@ -645,7 +646,9 @@ const behaviorCallerKey contextKey = "orm_behavior_caller"
 // WithBehaviorCaller returns ctx whose behaviors' commands run as caller
 // (D103): the subject and the permissions a behavior's config names, such
 // as a transition's. Unset, a command runs as the context's user holding
-// no permissions.
+// no permissions. It changes none of the rows a read answers; Pool's pick,
+// under a context that names no principal, chooses among the members caller
+// sees (#1260).
 func WithBehaviorCaller(ctx context.Context, caller rules.Caller) context.Context {
 	return context.WithValue(ctx, behaviorCallerKey, caller)
 }
@@ -668,7 +671,7 @@ func behaviorCaller(ctx context.Context) rules.Caller {
 // D151) through what OnEnqueue was given, and whose transaction holds
 // the signals a command sends until it commits (signalsIn, #1169).
 func rulesHost(tx pgx.Tx) rules.Host {
-	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx), Wake: wakeQueue, ReadFilter: rulesReadFilter, WriteFilter: rulesWriteFilter, Signals: signalsIn(tx)}
+	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx), Wake: wakeQueue, ReadFilter: rulesReadFilter, RowsFilter: rulesRowsFilter, WriteFilter: rulesWriteFilter, Signals: signalsIn(tx)}
 }
 
 // BehaviorSignal is one signal a committed transaction's behaviors sent
@@ -777,6 +780,47 @@ func reportBehaviorSignals(ctx context.Context, commit *txCommit) {
 // grants (D156, D180).
 func rulesReadFilter(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error) {
 	return AccessConditions(ctx, typeName, args, offset, false), nil
+}
+
+// rulesRowsFilter restricts a read across a table as its command's caller
+// (#1260, the members Pool's pick chooses among) to the rows that caller may
+// read, as rulesReadFilter restricts a read of ctx's (rulesRowsContext).
+func rulesRowsFilter(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error) {
+	return rulesReadFilter(rulesRowsContext(ctx, typeName), typeName, args, offset)
+}
+
+// rulesRowsContext is the context whose reads of table a command's read
+// across it keeps to (#1260): ctx, when it names a principal, and with none
+// one that acts as the caller the command runs as (behaviorCaller), held as
+// a principal of its subject, its kind, whom it acts for and its teams is.
+// It is a guest when it says so, by its kind or by whom it acts for (#1360).
+// Nothing says it is a member, so it reads a table with public rows or share
+// links, whose everyone is the members, as a guest does. A caller with no
+// subject, no kind and no one it acts for, as a job's is, is no one to keep
+// to, and neither is AsSystem's actor when WithBehaviorCaller names no one:
+// ctx's reads then answer every row. A behavior worker's caller has the
+// worker's name for a subject, so its reads keep to what everyone may see.
+func rulesRowsContext(ctx context.Context, table string) context.Context {
+	if _, ok := PrincipalOf(ctx); ok {
+		return ctx
+	}
+	caller := behaviorCaller(ctx)
+	if caller.Subject == "" && caller.Kind == "" && caller.ActingFor == "" {
+		return ctx
+	}
+	if _, named := ctx.Value(behaviorCallerKey).(rules.Caller); !named && caller.Subject == fmt.Sprint(SystemActorID) {
+		return ctx
+	}
+	principal := access.Principal{
+		Subject: caller.Subject,
+		Kind:    access.Kind(caller.Kind),
+		Teams:   caller.Teams,
+		Guest:   caller.Kind == "guest" || caller.ActingForKind == "guest",
+	}
+	if caller.ActingFor != "" {
+		principal.ActingFor = &access.ActingFor{Kind: access.Kind(caller.ActingForKind), Subject: caller.ActingFor}
+	}
+	return WithPrincipal(ctx, principal)
 }
 
 // rulesWriteFilter restricts a read of what ctx's caller may write (#1360),

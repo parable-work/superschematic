@@ -29,9 +29,11 @@
 //!
 //! An operation of the table as a whole (D104) runs on no row
 //! ([`View::on_table`]): it reads the rows of a type through
-//! [`View::read_rows`], asks the uses that implement a contract about each
-//! ([`View::ask`]), and reaches a row only through [`Cx::call_on`] and
-//! [`Cx::create_row`]; a write of its own state is a defect.
+//! [`View::read_rows`], or those its caller may read through
+//! [`View::read_rows_as_caller`], asks the uses that implement a contract
+//! about each ([`View::ask`]), and reaches a row only through
+//! [`Cx::call_on`] and [`Cx::create_row`]; a write of its own state is a
+//! defect.
 
 use std::collections::BTreeMap;
 use std::ops::Deref;
@@ -305,7 +307,7 @@ impl<'r, C> View<'r, C> {
     /// hold its values (null: no value), each with the sub-table rows
     /// `tables` names, in key order, [`crate::LINKED_PAGE`] at most, after
     /// the key `after` when given. A rule over a table's rows pages it to the
-    /// end (Pool's pick); the run's own writes are not in it.
+    /// end (Ordered's arrange); the run's own writes are not in it.
     pub fn read_rows(
         &self,
         type_name: &str,
@@ -314,6 +316,30 @@ impl<'r, C> View<'r, C> {
         after: Option<&str>,
     ) -> Hook<&'r LinkedRows> {
         self.run.read_linked(&ReadRequest::rows(
+            type_name,
+            equal.clone(),
+            tables.to_vec(),
+            after,
+        ))
+    }
+
+    /// One page of the rows [`Self::read_rows`] reads, those the command's
+    /// caller may read alone, by the table's `@audience` and row access
+    /// rules ([`ReadRequest::RowsAsCaller`], #1260). An operation of the
+    /// table that answers one of its rows reads this (Pool's pick), so it
+    /// chooses among the rows its caller sees and says nothing of the
+    /// others. The caller is the principal the host's reads keep to, and
+    /// with none the one the command runs as ([`Self::caller`]). A rule
+    /// whose outcome never depends on the caller reads
+    /// [`Self::read_rows`].
+    pub fn read_rows_as_caller(
+        &self,
+        type_name: &str,
+        equal: &Map<String, Value>,
+        tables: &[TableRef],
+        after: Option<&str>,
+    ) -> Hook<&'r LinkedRows> {
+        self.run.read_linked(&ReadRequest::rows_as_caller(
             type_name,
             equal.clone(),
             tables.to_vec(),

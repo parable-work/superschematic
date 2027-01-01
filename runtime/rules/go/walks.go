@@ -15,10 +15,11 @@ import (
 // callerConditions are the conditions that keep a read of the core's to the
 // rows the host's caller may read, or with Write may write (#1360), their
 // values appended to values; none for a read the core makes for itself, and
-// for a host with no filter. A read to write that names no caller is a
-// defect, and one of a host that filters its reads and not its writes is
-// refused, since answering it by the read filter would let a delete take
-// rows its caller may only read.
+// for a host with no filter. A read across a table as the caller goes by
+// the host's RowsFilter, when it has one (#1260). A read to write that names
+// no caller is a defect, and one of a host that filters its reads and not
+// its writes is refused, since answering it by the read filter would let a
+// delete take rows its caller may only read.
 func callerConditions(ctx context.Context, host Host, request ReadRequest, values *[]any) ([]string, error) {
 	filter := host.ReadFilter
 	switch {
@@ -30,6 +31,8 @@ func callerConditions(ctx context.Context, host Host, request ReadRequest, value
 		return nil, Internal("the host filters what its caller reads of %s and gives no WriteFilter for what it writes (#1360)", request.Type)
 	case request.Write:
 		filter = host.WriteFilter
+	case request.Kind == ReadKindRowsAsCaller && host.RowsFilter != nil:
+		filter = host.RowsFilter
 	}
 	if filter == nil {
 		return nil, nil

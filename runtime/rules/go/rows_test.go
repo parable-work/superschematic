@@ -292,6 +292,157 @@ func TestTheCoreReadsATablesRows(t *testing.T) {
 	})
 }
 
+// A read across a table as the caller (ReadKindRowsAsCaller, #1260) answers
+// the rows Host.ReadFilter keeps for the context's caller alone, kept before
+// the page is cut, each with its sub-table rows, or the rows Host.RowsFilter
+// keeps on a host that has one; a plain read on the same host answers every
+// row, and so does either on a host with no filter, a job's. Under a lock on
+// SQLite the page is checked among the caller's rows.
+func TestAReadAcrossATableAsTheCallerReadsTheRowsTheReadFilterKeeps(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		createAccounts(t, db)
+		layout := accountLayout()
+		// The caller reads the accounts of rank 2 and up: a2 and a4.
+		filter := func(_ context.Context, typeName string, args *[]any, offset int) ([]string, error) {
+			if typeName != "Account" {
+				t.Errorf("the filter of %s", typeName)
+			}
+			*args = append(*args, int64(2))
+			return []string{`"account"."rank" >= ` + db.P(offset+1)}, nil
+		}
+		// A ReadFilter that keeps no row, which a read across the table does
+		// not go by beside a RowsFilter.
+		nobody := func(context.Context, string, *[]any, int) ([]string, error) {
+			return []string{"1 = 0"}, nil
+		}
+		byRead := rules.Host{ReadFilter: filter}
+		byRows := rules.Host{ReadFilter: nobody, RowsFilter: filter}
+		execute := func(core *scripted, filters rules.Host, use func(tx *rulestest.Tx, store rules.Store) rules.Store) (*rules.Result, error) {
+			var res *rules.Result
+			host := changeHost(core, layout)
+			host.ReadFilter, host.RowsFilter = filters.ReadFilter, filters.RowsFilter
+			err := inTx(t, db, host, use, func(host rules.Host, _ *rulestest.Tx) error {
+				var err error
+				res, err = rules.Execute(context.Background(), host, "Account", pick(), nil)
+				return err
+			})
+			return res, err
+		}
+		keys := func(filters rules.Host, request string) string {
+			core := script(t, `{"read":[`+request+`]}`, changed(""))
+			if _, err := execute(core, filters, nil); err != nil {
+				t.Fatalf("%s: %v", request, err)
+			}
+			return pageKeys(t, core.answers[1])
+		}
+		a := func(accounts ...string) string {
+			out := make([]string, 0, len(accounts))
+			for _, account := range accounts {
+				out = append(out, wire(t, account))
+			}
+			return strings.Join(out, " ")
+		}
+		for _, c := range []struct{ members, seen, every string }{
+			{`"limit":500`, a(account2, account4), a(account1, account2, account3, account4)},
+			// The page is cut among the caller's rows: a full one of two
+			// holds both, and a page of one says another follows.
+			{`"limit":2`, a(account2, account4), a(account1, account2) + " ..."},
+			{`"limit":1`, a(account2) + " ...", a(account1) + " ..."},
+			{fmt.Sprintf(`"equal":{"owner":%q},"limit":500`, wire(t, ownerA)), a(account2), a(account1, account2, account3)},
+			{fmt.Sprintf(`"equal":{"vendor":"anthropic"},"tables":[{"useId":"Budget","table":"meters"}],"after":%q,"limit":500`, wire(t, account2)), a(account4), a(account4)},
+			{`"equal":{"vendor":"openai"},"limit":500`, "", a(account3)},
+		} {
+			asCaller := `{"kind":"rowsAsCaller","type":"Account",` + c.members + `}`
+			plain := `{"kind":"rows","type":"Account",` + c.members + `}`
+			for _, got := range []struct{ what, keys, want string }{
+				{"as the caller", keys(byRead, asCaller), c.seen},
+				{"a plain read on the same host", keys(byRead, plain), c.every},
+				{"as the caller on a host with a RowsFilter", keys(byRows, asCaller), c.seen},
+				{"a plain read on a host with a RowsFilter", keys(byRows, plain), c.every},
+				{"as the caller on a host with no filter", keys(rules.Host{}, asCaller), c.every},
+			} {
+				if got.keys != got.want {
+					t.Errorf("%s of %s answers %q, want %q", got.what, c.members, got.keys, got.want)
+				}
+			}
+		}
+		if got := keys(byRead, `{"kind":"rowsAsCaller","type":"Note","limit":500}`); got != "" {
+			t.Errorf("a type the layout lacks answers %q", got)
+		}
+
+		// A linked read and a row read as the caller go by the ReadFilter.
+		linked := fmt.Sprintf(`{"kind":"linked","type":"Account","field":"owner","key":%q,"limit":500,"asCaller":true}`, wire(t, ownerA))
+		if got, want := keys(byRead, linked), a(account2); got != want {
+			t.Errorf("a linked read as the caller answers %q, want %q", got, want)
+		}
+		if got := keys(byRows, linked); got != "" {
+			t.Errorf("a linked read as the caller on a host with a RowsFilter answers %q, want the ReadFilter's none", got)
+		}
+
+		if db.Dialect != rules.DialectSQLite {
+			return
+		}
+		// A row inserted between the read and the apply that the caller
+		// does not see leaves the command as it ran; one it sees runs it
+		// again.
+		read := `{"read":[{"kind":"rowsAsCaller","type":"Account","limit":500}]}`
+		for _, c := range []struct {
+			what           string
+			filters        rules.Host
+			rank, attempts int
+		}{
+			{"a ReadFilter", byRead, 1, 1},
+			{"a ReadFilter", byRead, 9, 2},
+			{"a RowsFilter", byRows, 1, 1},
+			{"a RowsFilter", byRows, 9, 2},
+		} {
+			steps := []string{`{"lock":["Account/pool"]}`, read, changed("")}
+			core := script(t, append(steps, steps...)...)
+			res, err := execute(core, c.filters, func(tx *rulestest.Tx, store rules.Store) rules.Store {
+				wrapped, _ := record(store)
+				wrapped.before = func(ctx context.Context, n int) error {
+					if n > 0 {
+						return nil
+					}
+					_, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO "account" (id, owner, vendor, rank) VALUES (%s, %s, 'anthropic', %s)`, db.P(1), db.P(2), db.P(3)), fmt.Sprintf("00000000-0000-4000-8000-0000000000f%d", c.rank), ownerA, c.rank)
+					return err
+				}
+				return wrapped
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Attempts != c.attempts {
+				t.Errorf("with %s, a row of rank %d inserted under the read: attempts = %d, want %d", c.what, c.rank, res.Attempts, c.attempts)
+			}
+			if err := inTx(t, db, changeHost(core, layout), nil, func(_ rules.Host, tx *rulestest.Tx) error {
+				_, err := tx.Exec(context.Background(), `DELETE FROM "account" WHERE id LIKE '%-0000000000f_'`)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// pageKeys are the keys of the one page a command's answers hold, in their
+// order, with an ellipsis when more rows follow.
+func pageKeys(t *testing.T, answers rules.Answers) string {
+	t.Helper()
+	if len(answers.Reads) != 1 || answers.Reads[0].Answer.Linked == nil {
+		t.Fatalf("the answers hold no page: %+v", answers)
+	}
+	page := answers.Reads[0].Answer.Linked
+	var keys []string
+	for _, row := range page.Rows {
+		keys = append(keys, row.Key)
+	}
+	if page.More {
+		keys = append(keys, "...")
+	}
+	return strings.Join(keys, " ")
+}
+
 func TestATableOperationRunsWithNoRow(t *testing.T) {
 	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
 		createAccounts(t, db)

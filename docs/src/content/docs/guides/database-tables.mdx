@@ -5739,13 +5739,55 @@ change queue. A new member is open.
   vendor, kind, rank)`). A pick reads at most 2,000 members `match` keeps
   and refuses more (409 `vetoed`, `pool_too_large`, `{ max: 2000 }`):
   narrow `match`, or pick with code of your own. No setting raises the
-  limit, since a pick weighs every member it reads. On an `@audience` table
-  the core leaves out the members the caller's audience does not reach
-  before it picks and before it reckons `until` (#588). For a caller held
-  to grants it still picks among every member, and a member the caller
-  does not see is answered as no member, `{ member: null }`, so its key is
-  never shown: narrow `match` to the members the caller sees, such as
-  `{ owner }`.
+  limit, since a pick weighs every member it reads.
+
+  A pick chooses among the members its caller sees (#1260): on a table
+  with an [`@audience`](/superschematic/guides/api-routes/#a-tables-audience)
+  or grants, those a read of the table shows that caller, by the audience,
+  its teams and its grants. `until` and the 2,000 count those members
+  alone, and a caller who sees none gets `{ member: null }` with no
+  `until`. A pick made with no caller, a job's or `orm.asSystem()`'s,
+  chooses among every member.
+
+  That caller is the one the repositories read as, whom any read of the
+  table keeps to. In an operation it is the request's principal. Elsewhere
+  TypeScript names it with `orm.as(principal)` or `orm.withUser(id)`, and
+  Go with `WithPrincipal(ctx, principal)`; Rust's repositories are opened
+  for it, `with_access(caller)`.
+
+  When the repositories name none, a pick's caller is the one its command
+  runs as: the one `withBehaviorCaller` names (`WithBehaviorCaller` in Go,
+  `with_caller` in Rust), on `orm.asSystem()` too, and with none of these
+  the user Go's `WithUserID` and Rust's `acting` name. The pick then
+  chooses among the members a principal of its subject, its kind, whom it
+  acts for and its teams sees, but for what such a caller does not say:
+
+  - It carries no grants, so a member a grant alone opens to it is left
+    out.
+  - On a table with `public` or `links`, everyone is whoever signs in and
+    is no guest, which nothing says of this caller. A member for everyone is
+    left out, and a public one is weighed. Name the caller as the principal
+    to weigh both.
+  - On any other table it sees the members for everyone, unless it says it
+    is a [guest](/superschematic/guides/sharing/#guests): its kind, or the
+    kind of whom it acts for, is `guest`, or in Rust its `guest` is set.
+    TypeScript's `behaviorCaller(ctx)` names a guest as a user, so name a
+    guest as the principal.
+
+  A caller with no subject, no kind and no one it acts for, as a job's is,
+  leaves the pick every member. This is a pick's rule alone:
+  `withBehaviorCaller` changes none of the rows a read answers. Name the
+  principal where there is one, and the pick and the reads beside it keep
+  to the same rows.
+
+  A behavior worker's
+  [event handler](/superschematic/guides/queues/#a-behavior-workers-event-handlers)
+  picks as the worker in TypeScript and Go, whose `tx` and `ctx` name the
+  worker as the behavior caller. No audience names a worker, so its pick
+  chooses among the members open to everyone, as above. To weigh every
+  member there, name no caller for the pick: `tx.withBehaviorCaller(null)`
+  in TypeScript, `WithBehaviorCaller(ctx, rules.Caller{})` in Go. The
+  repositories a Rust handler opens in its transaction name none.
 - **The recheck.** An out member's recheck falls due at its `outUntil` on
   the API's [behavior worker](/superschematic/guides/api-routes/#the-worker),
   and then every `recheckAfterMs` while it stays out. Each one writes the
@@ -5804,11 +5846,16 @@ row's with the key gone, `POST /api/account/pool/pick` and `POST
 and a repository's member method takes the parameters alone:
 
 ```ts
-const picked = await orm.withBehaviorCaller({ subject: agent, permissions: [] })
+const picked = await orm.as(principal)
   .account.pool.pick({ match: { owner }, prefer: { vendor: "anthropic", kind: "account" } });
 ```
 
-In Go it is `db.GetAccountRepository().Pool().Pick(ctx,
+`orm.as(principal)` names whose members the pick chooses among, by its
+audience, its teams and its grants
+([A pool of members](#a-pool-of-members)). `pick` asks for no permission;
+an operation that asks for one, as `markOut` does, takes its caller from
+`withBehaviorCaller` beside it. In Go it is
+`db.GetAccountRepository().Pool().Pick(ctx,
 orm.AccountPoolPickParams{...})`, which answers a
 `*orm.AccountPoolPickResult`. In Rust it is
 `orm.account_pool()?.pick(&AccountPoolPickParams { .. })`, which answers

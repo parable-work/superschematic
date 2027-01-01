@@ -36,6 +36,7 @@ var behaviorReachCases = []string{
 	"a party whose grant reaches the row runs its behaviors, and one whose grant reaches another row finds it not there",
 	"an agent run reads a read-only row's conversation, and its moves and posts are not found",
 	"pick answers a user no runner it does not see",
+	"pick chooses among the runners its caller sees",
 }
 
 // TestTheBehaviorOperationsOfAHeldDatabaseCheckTheCallersReach: the crate
@@ -100,9 +101,9 @@ func TestTheBehaviorOperationsOfAHeldDatabaseCheckTheCallersReach(t *testing.T) 
 // grant names, and an agent run with read-only access on its
 // conversation's reads; anyone else's call is the core's 404 of a row no
 // live row holds, with nothing written. The route of Pool's pick, a read of
-// a Runner table as a whole, answers no member for a runner the caller
-// does not see, the core having read every row. Its authenticator reads Bearer
-// <kind>:<subject>[:<target or acting for>]. Every case of
+// a Runner table as a whole, chooses among the runners the caller sees, by
+// audience, team and grant (#1260). Its authenticator reads Bearer
+// <kind>:<subject>[:<target, team or acting for>]. Every case of
 // behaviorReachCases must run. It skips without the database, without
 // cargo, and in -short mode.
 func TestRustBehaviorOperationsKeepToTheCallerOnPostgres(t *testing.T) {
@@ -159,9 +160,11 @@ const BOB: &str = "6a1d4b63-9b6f-4d2c-8e2f-3a7a2c8d9e02";
 const CAROL: &str = "7b2e5c74-ac70-4e3d-9f30-4b8b3d9eaf13";
 const PARTY: &str = "8c3f6d85-bd81-4f4e-a041-5c9c4eafb024";
 const AGENT: &str = "9d407e96-ce92-4a5f-b152-6dad5fb0c135";
+const TEAM: &str = "ae518fa7-dfa3-4b60-8263-7ebe60c1d246";
 
-/// Reads Bearer user:<subject>, party:<subject>:<the Task its grant names>
-/// and agent:<subject>:<whom it acts for>; no header, no caller.
+/// Reads Bearer user:<subject>, member:<subject>:<its team>,
+/// party:<subject>:<the row its grant names>:<the row's type, Task unless
+/// given> and agent:<subject>:<whom it acts for>; no header, no caller.
 struct Tokens;
 
 #[async_trait]
@@ -171,11 +174,14 @@ impl Authenticator for Tokens {
             return Ok(None);
         };
         let parts: Vec<&str> = token.split(':').collect();
-        let principal = Principal::new(parts[1], Vec::<String>::new());
+        let mut principal = Principal::new(parts[1], Vec::<String>::new());
+        if parts[0] == "member" {
+            principal.teams = Some(vec![parts[2].to_owned()]);
+        }
         Ok(Some(match parts[0] {
             "party" => principal.of_kind(PrincipalKind::Party).with_grants(vec![GrantReach {
                 id: "g1".to_owned(),
-                target_type: "Task".to_owned(),
+                target_type: parts.get(3).unwrap_or(&"Task").to_string(),
                 target_id: parts[2].to_owned(),
                 reaches: Default::default(),
             }]),
@@ -243,6 +249,21 @@ impl Database {
             .unwrap();
         let text: String = row.get(0);
         (text.parse().unwrap(), text)
+    }
+
+    /// Inserts a runner of Alice's with the rank and the audience given, and
+    /// the ids a named one names; answers its key.
+    async fn runner(&self, rank: i64, audience: &str, named: &[&str]) -> types::IdentityUUID {
+        let named: Vec<String> = named.iter().map(|id| (*id).to_owned()).collect();
+        let row = self
+            .client
+            .query_one(
+                "INSERT INTO runner (owner, rank, audience, audience_named) VALUES ($1::text::uuid, $2, $3, (SELECT array_agg(id::uuid) FROM unnest($4::text[]) id)) RETURNING id::text",
+                &[&ALICE, &rank, &audience, &named],
+            )
+            .await
+            .unwrap();
+        row.get::<_, String>(0).parse().unwrap()
     }
 
     /// The status of the task whose key's text is id, and the count of its
@@ -377,18 +398,45 @@ async fn cases(db: Arc<Database>) {
     assert_eq!(db.state(&watered_text).await, ("open".to_owned(), 1), "a refused call wrote");
 
     println!("case: pick answers a user no runner it does not see");
-    let row = db
-        .client
-        .query_one("INSERT INTO runner (owner, rank, audience) VALUES ($1::text::uuid, 1, 'private') RETURNING id::text", &[&ALICE])
-        .await
-        .unwrap();
-    let runner: types::IdentityUUID = row.get::<_, String>(0).parse().unwrap();
+    let runner = db.runner(1, "private", &[]).await;
     let pick = |token: String| {
         let base_url = base_url.clone();
         async move { serde_json::to_value(sdk(&base_url, &token).runner.pool.pick(input(json!({})), None).await.unwrap()).unwrap() }
     };
     assert_eq!(pick(format!("user:{CAROL}")).await["member"], Value::Null, "pick for a user outside the runner's audience");
     assert_eq!(pick(format!("user:{ALICE}")).await["member"]["key"], json!(wire(&runner)), "pick for the runner's owner");
+
+    println!("case: pick chooses among the runners its caller sees");
+    // Beside the private runner of rank 1: one a team is named on, then one
+    // everyone sees, then another, which a party's grant reaches (#1260).
+    let runners = [
+        runner,
+        db.runner(2, "named", &[TEAM]).await,
+        db.runner(3, "everyone", &[]).await,
+        db.runner(4, "everyone", &[]).await,
+    ];
+    let callers = [
+        (format!("user:{ALICE}"), 0),
+        (format!("member:{CAROL}:{TEAM}"), 1),
+        (format!("user:{BOB}"), 2),
+        (format!("party:{PARTY}:{}:Runner", wire(&runners[3])), 3),
+    ];
+    for (token, at) in &callers {
+        let picked = pick(token.clone()).await;
+        assert_eq!(picked["member"]["key"], json!(wire(&runners[*at])), "pick for {token}: {picked}");
+    }
+    // With every one out, each caller is told the soonest time of the
+    // runners it sees.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    let back = |at: usize| now + 60_000 * (at as i64 + 10);
+    for (at, key) in runners.iter().enumerate() {
+        let out = input(json!({"reason": "quota", "until": back(at)}));
+        sdk(&base_url, &format!("user:{ALICE}")).runner.pool.mark_out(*key, out, None).await.unwrap();
+    }
+    for (token, at) in &callers {
+        let picked = pick(token.clone()).await;
+        assert_eq!((&picked["member"], &picked["until"]), (&Value::Null, &json!(back(*at))), "pick for {token}, every runner out");
+    }
 }
 `
 
@@ -396,7 +444,8 @@ async fn cases(db: Arc<Database>) {
 // fixture-audience-behaviors-api's build_router on a local socket over a
 // SQLite file holding fixture-audience-behaviors-db's tables and runs every
 // case of behaviorReachCases through the generated Rust SDK (D116, D156,
-// D181): row-level read/write reach checks and Pool's pick answer filtering.
+// D181): row-level read/write reach checks, and Pool's pick among the
+// runners the caller sees.
 // It skips without cargo and in -short mode.
 func TestRustBehaviorOperationsKeepToTheCallerOnSQLite(t *testing.T) {
 	if testing.Short() {
@@ -538,6 +587,7 @@ const behaviorReachSQLiteRoundtripTest = `//! The behavior operations of fixture
 //! access on SQLite end to end (D116, D156, D181).
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use API_CRATE::runtime::orm::sqlite::{rusqlite, Database};
 use API_CRATE::runtime::{bearer_token, ActingFor, ApiError, Authenticator, GrantReach, Principal, PrincipalKind};
@@ -553,6 +603,7 @@ const BOB: &str = "6a1d4b63-9b6f-4d2c-8e2f-3a7a2c8d9e02";
 const CAROL: &str = "7b2e5c74-ac70-4e3d-9f30-4b8b3d9eaf13";
 const PARTY: &str = "8c3f6d85-bd81-4f4e-a041-5c9c4eafb024";
 const AGENT: &str = "9d407e96-ce92-4a5f-b152-6dad5fb0c135";
+const TEAM: &str = "ae518fa7-dfa3-4b60-8263-7ebe60c1d246";
 
 struct Tokens;
 
@@ -563,11 +614,14 @@ impl Authenticator for Tokens {
             return Ok(None);
         };
         let parts: Vec<&str> = token.split(':').collect();
-        let principal = Principal::new(parts[1], Vec::<String>::new());
+        let mut principal = Principal::new(parts[1], Vec::<String>::new());
+        if parts[0] == "member" {
+            principal.teams = Some(vec![parts[2].to_owned()]);
+        }
         Ok(Some(match parts[0] {
             "party" => principal.of_kind(PrincipalKind::Party).with_grants(vec![GrantReach {
                 id: "g1".to_owned(),
-                target_type: "Task".to_owned(),
+                target_type: parts.get(3).unwrap_or(&"Task").to_string(),
                 target_id: parts[2].to_owned(),
                 reaches: Default::default(),
             }]),
@@ -625,20 +679,20 @@ impl TestDb {
         (id, text)
     }
 
-    fn runner(&self) -> (types::IdentityUUID, String) {
+    fn runner(&self, rank: i64, audience: &str, named: &[&str]) -> types::IdentityUUID {
         let (id, text) = self.next_uuid();
-        let id_text = text.clone();
+        let named = serde_json::to_string(named).unwrap();
         self.db
             .write(|conn| {
                 conn.execute(
-                    "INSERT INTO runner (id, owner, rank, audience) VALUES (?1, ?2, 1, 'private')",
-                    [id_text.as_str(), ALICE],
+                    "INSERT INTO runner (id, owner, rank, audience, audience_named) VALUES (?1, ?2, CAST(?3 AS INTEGER), ?4, ?5)",
+                    [text.as_str(), ALICE, rank.to_string().as_str(), audience, named.as_str()],
                 )
                 .unwrap();
                 Ok::<_, API_CRATE::runtime::orm::Error>(())
             })
             .unwrap();
-        (id, text)
+        id
     }
 
     fn state(&self, id: &str) -> (String, i64) {
@@ -755,12 +809,44 @@ async fn behavior_operations_keep_to_the_callers_reach_on_sqlite() {
     assert_eq!(db.state(&watered_text), ("open".to_owned(), 1), "a refused call wrote");
 
     println!("case: pick answers a user no runner it does not see");
-    let (runner, _) = db.runner();
+    let runner = db.runner(1, "private", &[]);
     let pick = |token: String| {
         let base_url = base_url.clone();
         async move { serde_json::to_value(sdk(&base_url, &token).runner.pool.pick(input(json!({})), None).await.unwrap()).unwrap() }
     };
     assert_eq!(pick(format!("user:{CAROL}")).await["member"], Value::Null, "pick for a user outside the runner's audience");
     assert_eq!(pick(format!("user:{ALICE}")).await["member"]["key"], json!(wire(&runner)), "pick for the runner's owner");
+
+    println!("case: pick chooses among the runners its caller sees");
+    // Beside the private runner of rank 1: one a team is named on, then one
+    // everyone sees, then another, which a party's grant reaches (#1260).
+    let runners = [
+        runner,
+        db.runner(2, "named", &[TEAM]),
+        db.runner(3, "everyone", &[]),
+        db.runner(4, "everyone", &[]),
+    ];
+    let callers = [
+        (format!("user:{ALICE}"), 0),
+        (format!("member:{CAROL}:{TEAM}"), 1),
+        (format!("user:{BOB}"), 2),
+        (format!("party:{PARTY}:{}:Runner", wire(&runners[3])), 3),
+    ];
+    for (token, at) in &callers {
+        let picked = pick(token.clone()).await;
+        assert_eq!(picked["member"]["key"], json!(wire(&runners[*at])), "pick for {token}: {picked}");
+    }
+    // With every one out, each caller is told the soonest time of the
+    // runners it sees.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    let back = |at: usize| now + 60_000 * (at as i64 + 10);
+    for (at, key) in runners.iter().enumerate() {
+        let out = input(json!({"reason": "quota", "until": back(at)}));
+        sdk(&base_url, &format!("user:{ALICE}")).runner.pool.mark_out(*key, out, None).await.unwrap();
+    }
+    for (token, at) in &callers {
+        let picked = pick(token.clone()).await;
+        assert_eq!((&picked["member"], &picked["until"]), (&Value::Null, &json!(back(*at))), "pick for {token}, every runner out");
+    }
 }
 `

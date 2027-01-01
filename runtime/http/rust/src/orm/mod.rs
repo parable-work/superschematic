@@ -86,7 +86,7 @@ pub use audience_resolve::resolve_audience;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use audience_resolve::{AudienceResolving, AUDIENCE_RESOLVE_BATCH};
 pub use fieldcrypt::FieldKeyring;
-pub use plan::{access_read_filter, access_write_filter, fill};
+pub use plan::{access_read_filter, access_rows_filter, access_write_filter, fill};
 // A value in its wire form, as a member of [`Values`] holds one, for a
 // types crate's `orm` module to name without a serde_json of its own.
 pub use serde_json::Value;
@@ -2389,6 +2389,9 @@ pub struct Caller {
     pub acting_for: Option<String>,
     /// The kind of the subject it acts for; `None` for a user.
     pub acting_for_kind: Option<String>,
+    /// The teams the caller belongs to, by their ids (#735), which whoever
+    /// names the caller gives: [`Caller::of`] gives none.
+    pub teams: Vec<String>,
     /// The Agent whose run the caller is (D158, D200).
     pub agent: Option<String>,
     /// How its authenticator verified it for the call (D200).
@@ -2432,6 +2435,7 @@ impl Caller {
                 .as_ref()
                 .and_then(|a| a.kind)
                 .and_then(named),
+            teams: Vec::new(),
             agent: principal.agent().map(str::to_owned),
             assurance: principal.assurance.clone(),
             channel: None,
@@ -2921,7 +2925,8 @@ pub struct Session<'a> {
     /// Whom the reads and writes keep to (D156): the caller of the
     /// operation the repositories serve, the anonymous one for a route
     /// with no principal. `None` reads every row, as a job and the system
-    /// do.
+    /// do; a behavior's read across a table as its command's caller (Pool's
+    /// pick, #1260) then keeps to `caller`, or else `user`.
     pub access: Option<AccessCaller>,
     /// The active tenant for `@tenantScoped` tables (#923).
     pub tenant: Option<crate::tenancy::TenantContext>,
@@ -3203,6 +3208,53 @@ impl Session<'_> {
             ..Caller::default()
         })
     }
+
+    /// Whom a command's read across `table` keeps to (#1260, the members
+    /// Pool's pick chooses among): the caller the repositories were opened
+    /// for, and with none the one the command runs as, its behavior caller
+    /// or else the acting user, held as a principal of its subject, its
+    /// kind, whom it acts for and its teams is. It is a guest when it says
+    /// so, by itself, by its kind or by whom it acts for (#1360). Nothing
+    /// says it is a member, so it reads a table with public rows or share
+    /// links, whose everyone is the members, as a guest does. `None`, every
+    /// row, for a caller with no subject, no kind and no one it acts for, as
+    /// a job's is, and for the system actor when no caller is named. A
+    /// caller that names a behavior worker has the worker's name for a
+    /// subject, so its reads keep to what everyone may see.
+    fn ranges(&self, definition: &Definition, table: &Table) -> Option<AccessCaller> {
+        if self.access.is_some() {
+            return self.access.clone();
+        }
+        let caller = self.caller();
+        if caller.subject.is_empty() && caller.kind.is_none() && caller.acting_for.is_none() {
+            return None;
+        }
+        if self.caller.is_none() && caller.subject == definition.system_actor_id() {
+            return None;
+        }
+        let guest = |kind: &Option<String>| kind.as_deref() == Some("guest");
+        let kind = caller
+            .kind
+            .clone()
+            .and_then(|kind| serde_json::from_value(Value::String(kind)).ok())
+            .unwrap_or_default();
+        Some(AccessCaller {
+            guest: caller.guest
+                || guest(&caller.kind)
+                || guest(&caller.acting_for_kind)
+                || table.audience.as_ref().is_some_and(|a| a.members),
+            // A share link alone is admitted by its own id.
+            links: (kind == PrincipalKind::Link).then(|| vec![caller.subject.clone()]),
+            kind,
+            acting_for: caller.acting_for.map(|subject| ActingFor {
+                kind: None,
+                subject,
+            }),
+            grants: None,
+            teams: (!caller.teams.is_empty()).then_some(caller.teams),
+            subject: Some(caller.subject),
+        })
+    }
 }
 
 /// The acting user as an audit column of a row holds it (`updatedBy`): the
@@ -3347,6 +3399,198 @@ mod tests {
         }"#;
         let json = json.replace("@dialect", dialect).replace('@', mark);
         Definition::parse(&json).expect("the definition")
+    }
+
+    /// A read across a table as its command's caller (#1260) keeps to the
+    /// caller the session carries, and with none to the one the command runs
+    /// as, by the conditions a principal of that identity reads by; every
+    /// row for a job's caller and for the system actor no caller is named
+    /// over. An ordinary read keeps to the session's caller alone.
+    #[test]
+    fn a_read_across_a_table_keeps_to_the_session_and_with_none_to_its_behavior_caller() {
+        let user = "11111111-1111-4111-8111-111111111111";
+        let owner = "22222222-2222-4222-8222-222222222222";
+        let team = "33333333-3333-4333-8333-333333333333";
+        let table = |name: &str, members: bool| -> Table {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "table": "doc", "key": "id",
+                "columns": [{"name": "id", "column": "id", "field": "id", "qualified": "doc.id", "key": true, "required": true}],
+                "statements": {},
+                "audience": {"effective": "doc.effective_audience", "agents": "doc.effective_agents", "members": members},
+            }))
+            .expect("the table")
+        };
+        let mut closed = definition("postgres", "$");
+        closed.tables.push(table("Doc", false));
+        let mut open = definition("postgres", "$");
+        open.tables.push(table("Doc", true));
+        let mut beside = definition("postgres", "$");
+        beside.tables = vec![table("Doc", false), table("Open", true)];
+        let named = |subject: &str, kind: Option<&str>| Caller {
+            subject: subject.to_owned(),
+            kind: kind.map(str::to_owned),
+            ..Caller::default()
+        };
+        let person = |id: &str| Principal::new(id, Vec::<String>::new());
+        let as_principal = |definition: &Definition, principal: &Principal| {
+            let session = Session {
+                access: Some(AccessCaller::of(Some(principal))),
+                ..Session::default()
+            };
+            access_read_filter(definition, &session, "Doc", 2).expect("the read filter")
+        };
+        let ranged = |definition: &Definition, session: &Session<'_>| {
+            access_rows_filter(definition, session, "Doc", 2).expect("the rows filter")
+        };
+        let every = (Vec::new(), Vec::new());
+
+        let mut in_team = person(user);
+        in_team.teams = Some(vec![team.to_owned()]);
+        for (caller, principal) in [
+            (named(user, None), person(user)),
+            (named(user, Some("user")), person(user)),
+            (
+                Caller {
+                    teams: vec![team.to_owned()],
+                    ..named(user, None)
+                },
+                in_team,
+            ),
+            (
+                Caller {
+                    acting_for: Some(owner.to_owned()),
+                    ..named(user, Some("agent"))
+                },
+                person(user)
+                    .of_kind(PrincipalKind::Agent)
+                    .acting_for(ActingFor::user(owner)),
+            ),
+            (
+                named(user, Some("party")),
+                person(user).of_kind(PrincipalKind::Party),
+            ),
+            // The system actor's id, named.
+            (
+                named(closed.system_actor_id(), None),
+                person(closed.system_actor_id()),
+            ),
+        ] {
+            let what = format!("{caller:?}");
+            let session = Session {
+                caller: Some(caller),
+                user: Some(closed.system_actor_id().to_owned()),
+                ..Session::default()
+            };
+            let (conditions, values) = ranged(&closed, &session);
+            assert_eq!(
+                (conditions.clone(), values),
+                as_principal(&closed, &principal),
+                "{what}"
+            );
+            assert!(!conditions.is_empty(), "{what}");
+            // No read but the one across the table goes by it.
+            assert_eq!(
+                access_read_filter(&closed, &session, "Doc", 2).expect("the read filter"),
+                every,
+                "{what}"
+            );
+            // The session's own caller comes first.
+            let session = Session {
+                access: Some(AccessCaller::of(Some(&person(owner)))),
+                ..session
+            };
+            assert_eq!(
+                ranged(&closed, &session),
+                as_principal(&closed, &person(owner)),
+                "{what}"
+            );
+        }
+
+        // A user alone is whom the command runs as, and the system actor,
+        // no one and a caller that names no one are not.
+        let acting = |user: Option<&str>, caller: Option<Caller>| Session {
+            user: user.map(str::to_owned),
+            caller,
+            ..Session::default()
+        };
+        assert_eq!(
+            ranged(&closed, &acting(Some(user), None)),
+            as_principal(&closed, &person(user))
+        );
+        let job = Caller {
+            permissions: vec!["jobs.run".to_owned()],
+            teams: vec![team.to_owned()],
+            ..Caller::default()
+        };
+        for session in [
+            acting(None, None),
+            acting(Some(closed.system_actor_id()), None),
+            acting(None, Some(job)),
+        ] {
+            assert_eq!(ranged(&closed, &session), every);
+        }
+
+        // Nothing says a behavior caller is a member, so where everyone is
+        // the members it reads as a guest does.
+        let mut guest = person(user);
+        guest.guest = true;
+        let session = acting(None, Some(named(user, None)));
+        assert_eq!(ranged(&open, &session), as_principal(&open, &guest));
+        assert_ne!(ranged(&open, &session), as_principal(&open, &person(user)));
+        // A table beside it is everyone's, in a database that marks its
+        // guests too, whom a caller says it is one of.
+        beside.people = Some(
+            serde_json::from_value(
+                serde_json::json!({"type": "Person", "guest": "guest", "credential": "Credential"}),
+            )
+            .expect("the people"),
+        );
+        assert_ne!(
+            as_principal(&beside, &guest),
+            as_principal(&beside, &person(user))
+        );
+        for session in [
+            session,
+            acting(Some(user), None),
+            acting(None, Some(named(user, Some("user")))),
+        ] {
+            assert_eq!(
+                ranged(&beside, &session),
+                as_principal(&beside, &person(user))
+            );
+        }
+        assert_eq!(
+            ranged(
+                &beside,
+                &acting(None, Some(named("desk-api/RunnerPool", None)))
+            ),
+            as_principal(&beside, &person("desk-api/RunnerPool"))
+        );
+        for caller in [
+            named(user, Some("guest")),
+            Caller {
+                guest: true,
+                ..named(user, None)
+            },
+        ] {
+            assert_eq!(
+                ranged(&beside, &acting(None, Some(caller))),
+                as_principal(&beside, &guest)
+            );
+        }
+        let mut run = person(user)
+            .of_kind(PrincipalKind::Agent)
+            .acting_for(ActingFor::user(owner));
+        run.guest = true;
+        let caller = Caller {
+            acting_for: Some(owner.to_owned()),
+            acting_for_kind: Some("guest".to_owned()),
+            ..named(user, Some("agent"))
+        };
+        assert_eq!(
+            ranged(&beside, &acting(None, Some(caller))),
+            as_principal(&beside, &run)
+        );
     }
 
     fn levels_audience(levels: &[&str]) -> Audience {

@@ -1126,8 +1126,14 @@ impl Behavior for Sweeper {
                 let mut rows = Vec::new();
                 let mut pages = 0;
                 let mut after: Option<String> = None;
+                let as_caller = params.get("asCaller") == Some(&json!(true));
                 loop {
-                    let page = cx.read_rows(type_name, &equal, &tables, after.as_deref())?;
+                    let after_key = after.as_deref();
+                    let page = if as_caller {
+                        cx.read_rows_as_caller(type_name, &equal, &tables, after_key)?
+                    } else {
+                        cx.read_rows(type_name, &equal, &tables, after_key)?
+                    };
                     pages += 1;
                     for row in &page.rows {
                         let none = json!({});
@@ -1747,6 +1753,8 @@ struct Memory {
     sub_rows: BTreeMap<(String, String, String, String), Vec<SubRow>>,
     shared: BTreeMap<(String, String, String, String), SharedRow>,
     specs: BTreeMap<String, TypeSpec>,
+    // The keys of the rows a read across a table as the caller leaves out.
+    hidden: Vec<String>,
     log: Vec<String>,
 }
 
@@ -1910,9 +1918,18 @@ impl Source for Memory {
                 tables,
                 after,
                 limit,
+            }
+            | ReadRequest::RowsAsCaller {
+                type_name,
+                equal,
+                tables,
+                after,
+                limit,
             } => {
+                let as_caller = matches!(request, ReadRequest::RowsAsCaller { .. });
+                let asked = if as_caller { "rows as caller" } else { "rows" };
                 self.log.push(format!(
-                    "rows {type_name} {} {} after {}",
+                    "{asked} {type_name} {} {} after {}",
                     Value::Object(equal.clone()),
                     serde_json::to_value(tables).unwrap_or_default(),
                     after.as_deref().unwrap_or("-")
@@ -1933,6 +1950,7 @@ impl Source for Memory {
                     .filter(|((name, row_key), row)| {
                         name == type_name
                             && holds(row)
+                            && !(as_caller && self.hidden.contains(row_key))
                             && after.as_ref().is_none_or(|after| row_key > after)
                     })
                     .map(|((_, row_key), row)| {
@@ -4842,6 +4860,64 @@ fn a_table_operation_runs_on_no_row_and_answers_its_result() {
     ));
     assert_eq!(titled.result["rows"], json!([{"key": "o4", "answers": []}]));
     assert_eq!(memory.log, [r#"rows Order {"title":null} [] after -"#]);
+}
+
+/// A read across the table as the command's caller (#1260) is a request of
+/// its own kind, which the host answers with the rows its caller may read,
+/// page by page; the core applies no rule of its own to them. A host that
+/// does not know the kind refuses the command.
+#[test]
+fn a_read_across_a_table_as_the_caller_answers_the_rows_the_host_keeps() {
+    let core = core();
+    let (spec, mut memory) = swept(Vec::new());
+    for at in 0..LINKED_PAGE {
+        memory = memory.with("Order", &format!("p{at:04}"), order_at(0, 1));
+    }
+    memory.hidden = vec!["o2".into(), "p0000".into()];
+    let tally = |params: Value| command(alice(), table_op("Sweeper", "tally", params));
+    let changes = changed(core.drive(&spec, &tally(json!({"asCaller": true})), &mut memory));
+    let keys: Vec<&str> = changes.result["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["key"].as_str())
+        .collect();
+    assert_eq!(keys.len(), LINKED_PAGE + 1);
+    assert_eq!(keys[..3], ["o1", "o3", "p0001"]);
+    // The first page is full without the rows the host left out.
+    assert_eq!(
+        memory.log,
+        [
+            "rows as caller Order {} [] after -",
+            &format!("rows as caller Order {{}} [] after p{:04}", LINKED_PAGE - 2)
+        ]
+    );
+    // The plain read of the same rows leaves none out.
+    let changes = changed(core.drive(&spec, &tally(json!({})), &mut memory));
+    assert_eq!(
+        changes.result["rows"].as_array().map(Vec::len),
+        Some(LINKED_PAGE + 3)
+    );
+
+    // A host written before the kind answers none of it.
+    struct Before(Memory);
+    impl Source for Before {
+        fn answer(&mut self, request: &ReadRequest) -> Result<Answer, Refusal> {
+            match request {
+                ReadRequest::RowsAsCaller { .. } => {
+                    Err(Refusal::internal("this host answers no read of this kind"))
+                }
+                known => self.0.answer(known),
+            }
+        }
+    }
+    let (spec, memory) = swept(Vec::new());
+    let refusal = refused(core.drive(
+        &spec,
+        &tally(json!({"asCaller": true})),
+        &mut Before(memory),
+    ));
+    assert_eq!(refusal.code, Code::Internal);
 }
 
 /// Every use's guard is asked about an operation of the table, in list

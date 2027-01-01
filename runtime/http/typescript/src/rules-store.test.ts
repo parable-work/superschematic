@@ -335,7 +335,8 @@ const memberLayout: RulesLayout = {
  * A core of an operation of Member's table as a whole (D104), as the core
  * runs Pool's pick and Lease's expireHolder: it takes the lock params.lock
  * names first when it names one, then pages Member's live rows whose vendor
- * is params.vendor two at a time, and with every page read either answers
+ * is params.vendor two at a time (with params.asCaller those its caller may
+ * read, #1260), and with every page read either answers
  * how many it read and writes nothing (params.read), or writes each row's
  * state as params.state, each held to the version it read, and answers how
  * many it wrote. Any other command it refuses as internal.
@@ -344,12 +345,12 @@ const sweeper: RulesCore = {
   run(_spec: CoreTypeSpec, command: CoreCommand, answers: CoreAnswers = {}): CoreStep {
     const action = command.action;
     if (action.kind !== 'tableOperation') return { done: { refused: { code: 'internal', status: 500, class: 'Error', message: `sweeper runs no ${action.kind}` } } };
-    const params = (action.params ?? {}) as { vendor: string; state?: string; read?: boolean; lock?: string };
+    const params = (action.params ?? {}) as { vendor: string; state?: string; read?: boolean; lock?: string; asCaller?: boolean };
     if (params.lock !== undefined && (answers.locks ?? []).length === 0) return { lock: [params.lock] };
     const rows: CoreLinkedRows['rows'][number][] = [];
     let after: string | undefined;
     for (;;) {
-      const request: CoreReadRequest = { kind: 'rows', type: 'Member', equal: { vendor: params.vendor }, ...(after !== undefined ? { after } : {}), limit: 2 };
+      const request: CoreReadRequest = { kind: params.asCaller ? 'rowsAsCaller' : 'rows', type: 'Member', equal: { vendor: params.vendor }, ...(after !== undefined ? { after } : {}), limit: 2 };
       const answered = (answers.reads ?? []).find(known => JSON.stringify(known.request) === JSON.stringify(request));
       if (answered === undefined) return { read: [request] };
       if (!('linked' in answered.answer)) throw new Error('sweeper: a rows read answered with no linked rows');
@@ -967,6 +968,71 @@ for (const dialect of dialects) {
       expect(await rowsOf(undefined, 'm5', 2)).toEqual({ rows: [], more: false });
       const exact = await rowsOf({ vendor: 'a' }, undefined, 2);
       expect([keys(exact), exact.more]).toEqual([['m1', 'm2'], false]);
+    });
+
+    test("a read across a table as the caller answers the rows the host's readFilter keeps, or its rowsFilter when it has one, kept before the page is cut, and every row on a host with neither; a plain read on the same host holds no filter (#1260)", async () => {
+      await memberTables();
+      // The caller reads the members of rank 2 and up: m1 and m3.
+      const types: string[] = [];
+      const readFilter = (type: string, args: unknown[], offset: number) => {
+        types.push(type);
+        args.push(2);
+        return [`"member"."rank" >= ${p(offset + 1)}`];
+      };
+      const nobody = () => ['1 = 0'];
+      const byRows: Partial<RulesHost> = { readFilter: nobody, rowsFilter: readFilter };
+      const read = (asCaller: boolean, host: Partial<RulesHost>, equal?: Record<string, unknown>, after?: string, limit = 500) =>
+        db.transaction(async store => {
+          const page = await readRows({ ...onMembers(store), ...host }, 'Member', equal, [{ useId: 'Tally', table: 'notes' }], after, limit, asCaller);
+          return [...keys(page), ...(page.more ? ['...'] : [])];
+        });
+      for (const [equal, after, limit, seen, every] of [
+        [undefined, undefined, 500, ['m1', 'm3'], ['m1', 'm2', 'm3', 'm5']],
+        // A full page of two holds both the caller sees; a page of one says
+        // that another it sees follows.
+        [undefined, undefined, 2, ['m1', 'm3'], ['m1', 'm2', '...']],
+        [undefined, undefined, 1, ['m1', '...'], ['m1', '...']],
+        [{ vendor: 'a' }, undefined, 500, ['m1'], ['m1', 'm2']],
+        [{ vendor: 'a' }, 'm1', 500, [], ['m2']],
+        [{ owner: DANA.wire }, undefined, 500, ['m1'], ['m1', 'm2']],
+      ] as const) {
+        expect(await read(true, { readFilter }, equal, after, limit)).toEqual([...seen]);
+        expect(await read(false, { readFilter }, equal, after, limit)).toEqual([...every]);
+        expect(await read(true, byRows, equal, after, limit)).toEqual([...seen]);
+        expect(await read(false, byRows, equal, after, limit)).toEqual([...every]);
+        expect(await read(true, {}, equal, after, limit)).toEqual([...every]);
+      }
+      expect(new Set(types)).toEqual(new Set(['Member']));
+
+      // The core asks it of the adapter as a kind of its own, and under a
+      // lock on SQLite the page is checked among the caller's rows: a row
+      // inserted after the read that the caller does not see leaves the
+      // command as it ran, and one it sees runs it again.
+      const sweep = (store: RulesStore, host: Partial<RulesHost>, lock?: string) =>
+        execute({ ...onMembers(store), ...host }, 'Member', { caller: alice, now: clock, action: { kind: 'tableOperation', useId: 'Tally', operation: 'sweep', params: { vendor: 'b', read: true, asCaller: true, lock } } });
+      for (const host of [{ readFilter }, byRows]) expect((await db.transaction(store => sweep(store, host))).result).toEqual({ read: 1 });
+      if (db.dialect !== 'sqlite') return;
+      for (const [host, rank, read, attempts] of [
+        [{ readFilter }, 1, 1, 1],
+        [{ readFilter }, 9, 2, 2],
+        [byRows, 1, 1, 1],
+        [byRows, 9, 2, 2],
+      ] as const) {
+        let applies = 0;
+        const inserting = (store: RulesStore): RulesStore => ({
+          ...store,
+          async apply(statements) {
+            if (applies++ === 0) await db.concurrently(`INSERT INTO member (id, vendor, rank) VALUES (${p(1)}, ${p(2)}, ${p(3)})`, [`n${rank}`, 'b', rank]);
+            return store.apply(statements);
+          },
+        });
+        try {
+          const applied = await db.transaction(store => sweep(inserting(store), host, 'Member/sweep'));
+          expect([applied.result, applied.attempts]).toEqual([{ read }, attempts]);
+        } finally {
+          await db.exec(`DELETE FROM member WHERE id = ${p(1)}`, [`n${rank}`]);
+        }
+      }
     });
 
     test("a read across a table takes each named sub-table's rows of every row of the page, each table's in key order and converted, an empty list for a row that has none", async () => {

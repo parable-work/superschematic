@@ -34,6 +34,8 @@
 //!   names (`{"kind": "rows", "type", "equal"?, "tables"?: [{"useId",
 //!   "table"}], "after"?, "limit"}`, answered as a linked read is, each row
 //!   with `"tables": {<use>: {<table>: [{"key", "values"}]}}`, D104), or
+//!   such a page of the rows the command's caller may read alone (`{"kind":
+//!   "rowsAsCaller"}` with the same members, #1260), or
 //!   the one live row next before or after a value in the order of a use's
 //!   owned field (`{"kind": "neighbor", "type", "useId", "field", "equal"?,
 //!   "value", "side": "before" | "after", "except"?: [key]}`, answered as a
@@ -674,7 +676,7 @@ mod tests {
         let input = json!({"spec": account(), "command": command});
         let (out, ok) = run_json(Op::Run, input.to_string().as_bytes());
         assert!(ok, "{out}");
-        let rows = json!({"kind": "rows", "type": "Account", "limit": 500});
+        let rows = json!({"kind": "rowsAsCaller", "type": "Account", "limit": 500});
         assert_eq!(
             serde_json::from_str::<Value>(&out).unwrap(),
             json!({ "read": [rows] })

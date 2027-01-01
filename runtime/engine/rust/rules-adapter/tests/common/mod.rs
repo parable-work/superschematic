@@ -1332,8 +1332,9 @@ impl Behavior for Crowd {
 /// rows whose Lease's holder is a principal: its read-only operation `find`
 /// answers the page of `{type, use, field, value, after}`. Its read-only
 /// operation of the table as a whole, `rows` (D104), answers the page of a
-/// read across a table, `{type, equal, tables, after}`, as Pool's pick
-/// reads its members. Its read-only operation of the table as a whole,
+/// read across a table, `{type, equal, tables, after}`, and with `asCaller`
+/// that of the rows its caller may read (#1260), as Pool's pick reads its
+/// members. Its read-only operation of the table as a whole,
 /// `neighbor` (#1316), answers the row next to a value in the order of a
 /// use's owned field, `{type, use, field, equal, value, side, except}`, as
 /// Ordered's moves read it. Its read-only operation of the table as a whole,
@@ -1385,12 +1386,12 @@ impl Behavior for Finder {
                 .get("tables")
                 .and_then(|tables| serde_json::from_value(tables.clone()).ok())
                 .unwrap_or_default();
-            let page = cx.read_rows(
-                param("type").unwrap_or_default(),
-                &equal,
-                &tables,
-                param("after"),
-            )?;
+            let type_name = param("type").unwrap_or_default();
+            let page = if params.get("asCaller") == Some(&json!(true)) {
+                cx.read_rows_as_caller(type_name, &equal, &tables, param("after"))?
+            } else {
+                cx.read_rows(type_name, &equal, &tables, param("after"))?
+            };
             return Ok(serde_json::to_value(page).unwrap_or_default());
         }
         // The row next to a value in an owned field's order (#1316), as

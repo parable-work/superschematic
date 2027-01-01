@@ -792,13 +792,25 @@ impl Store {
                 tables,
                 after,
                 limit,
-            } => Some(Answer::Linked(self.table_rows(
+            }
+            | ReadRequest::RowsAsCaller {
                 type_name,
                 equal,
                 tables,
-                after.as_deref(),
-                *limit,
-            ))),
+                after,
+                limit,
+            } => {
+                let as_caller = matches!(request, ReadRequest::RowsAsCaller { .. });
+                let whose = Whose::of(as_caller, false);
+                Some(Answer::Linked(self.table_rows_keeping(
+                    type_name,
+                    equal,
+                    tables,
+                    after.as_deref(),
+                    *limit,
+                    |key, row| keeps(whose, type_name, key, row),
+                )))
+            }
             ReadRequest::Neighbor {
                 type_name,
                 use_id,
@@ -927,6 +939,20 @@ impl Store {
         after: Option<&str>,
         limit: usize,
     ) -> LinkedRows {
+        self.table_rows_keeping(type_name, equal, tables, after, limit, |_, _| true)
+    }
+
+    // table_rows_keeping is table_rows over the rows `keeps` admits, which
+    // it asks before it counts a page.
+    fn table_rows_keeping(
+        &self,
+        type_name: &str,
+        equal: &Map<String, Value>,
+        tables: &[TableRef],
+        after: Option<&str>,
+        limit: usize,
+        keeps: impl Fn(&str, &StoredRow) -> bool,
+    ) -> LinkedRows {
         // A UUID field's values compare in either written form, as an
         // adapter binds both against its uuid column.
         let uuid_fields: BTreeSet<&str> = self
@@ -956,6 +982,7 @@ impl Store {
                         _ => same_value(held, value),
                     }
                 }) && after.is_none_or(|after| row_key.as_str() > after)
+                    && keeps(row_key, row)
             })
             .take(limit + 1)
             .map(|(row_key, row)| {

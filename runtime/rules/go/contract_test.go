@@ -236,6 +236,8 @@ func TestContractJSON(t *testing.T) {
 			`{"kind":"rows","type":"Account","limit":500}`,
 			`{"kind":"rows","type":"Account","equal":{"owner":"6xYb","rank":null},"tables":[{"useId":"Budget","table":"meters"},{"useId":"Budget","table":"holds"}],"after":"a2","limit":500}`,
 			`{"kind":"rows","type":"Account","equal":{"vendor":"anthropic"},"limit":0}`,
+			// As the caller (#1260), a kind of its own with the same members.
+			`{"kind":"rowsAsCaller","type":"Account","equal":{"owner":"6xYb"},"tables":[{"useId":"Budget","table":"meters"}],"after":"a2","limit":500}`,
 		} {
 			var rows rules.ReadRequest
 			if err := json.Unmarshal([]byte(text), &rows); err != nil {

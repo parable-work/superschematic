@@ -1208,7 +1208,11 @@ mod tests {
                         } else {
                             Vec::new()
                         };
-                        let page = cx.read_rows("Item", &equal, &tables, None)?;
+                        let page = if params["asCaller"].as_bool() == Some(true) {
+                            cx.read_rows_as_caller("Item", &equal, &tables, None)?
+                        } else {
+                            cx.read_rows("Item", &equal, &tables, None)?
+                        };
                         Ok(json!({
                             "keys": page.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
                             "notes": page.rows.iter().map(|r| {
@@ -1445,6 +1449,47 @@ mod tests {
             .expect("rows succeeds after a delete of a row of the page");
         assert_eq!(res.attempts, 2);
         assert_eq!(res.result["keys"], json!(["i1", "i2"]));
+
+        // A page read as the caller (#1260) is checked among the caller's
+        // rows: one inserted that it does not see leaves the command as it
+        // ran, one it sees runs it again, and so does a row of the page
+        // that left its sight.
+        let hot = Host::new(&core, &layout).with_read_filter(|_, offset| {
+            Ok((
+                vec![format!(r#""item"."lr_tag" = ?{}"#, offset + 1)],
+                vec![json!("hot")],
+            ))
+        });
+        let mut keys = Vec::new();
+        for write in [
+            r#"INSERT INTO "item" (id, owner_id, lr_tag, _version) VALUES ('i5', 'u1', 'cold', 1)"#,
+            r#"INSERT INTO "item" (id, owner_id, lr_tag, _version) VALUES ('i6', 'u1', 'hot', 1)"#,
+            r#"UPDATE "item" SET lr_tag = 'cold', _version = _version + 1 WHERE id = 'i6'"#,
+        ] {
+            let moving = Moving::new(&conn, write, Vec::new(), 1);
+            let action = Action::TableOperation {
+                use_id: "LockedReads".into(),
+                operation: "rows".into(),
+                params: json!({"asCaller": true}),
+            };
+            let res = finish(run::execute(
+                &hot,
+                &moving,
+                "Item",
+                Command::new(alice(), 1000, action),
+                &ExecuteOptions::default(),
+            ))
+            .expect("rows as the caller succeeds");
+            keys.push((res.attempts, res.result["keys"].clone()));
+        }
+        assert_eq!(
+            keys,
+            [
+                (1, json!(["i1"])),
+                (2, json!(["i1", "i6"])),
+                (2, json!(["i1"]))
+            ]
+        );
 
         // 6. A table the layout holds read-only (D152) has no version
         // column: nothing in a row says it moved, so a page of its rows

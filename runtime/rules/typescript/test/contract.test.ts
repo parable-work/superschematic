@@ -482,7 +482,7 @@ test("an operation of the table as a whole runs on no row: it reads the table's 
   };
   const now = 1772323200000;
   const pick: Command = { caller: alice, now, request: 'r9', action: { kind: 'tableOperation', useId: 'Pool', operation: 'pick', params: { match: { vendor: 'anthropic' } } } };
-  const rows: ReadRequest = { kind: 'rows', type: 'Account', equal: { vendor: 'anthropic' }, limit: 500 };
+  const rows: ReadRequest = { kind: 'rowsAsCaller', type: 'Account', equal: { vendor: 'anthropic' }, limit: 500 };
   expect(core.run(account, pick)).toEqual({ read: [rows] });
   const member = (key: string, rank: number, pool: Readonly<Record<string, unknown>>): KeyedRow => ({ key, row: { own: { name: key, vendor: 'anthropic', rank }, owned: { Pool: pool }, version: 1 } });
   // a2 ranks first but is out until later; a1 is open; a3 is near.

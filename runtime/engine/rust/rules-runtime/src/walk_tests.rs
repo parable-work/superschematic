@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     Along, AlongOf, AlongRow, Behavior, Change, ConfigError, ConfigTarget, Cursor, Cx, Declaration,
-    Hook, KeyedRow, Row, SubRow, TableDecl, Walk,
+    Hook, KeyedRow, LinkedRows, Row, SubRow, TableDecl, Walk,
 };
 use superschematic_rules_handler::values::base62;
 use superschematic_rules_handler::{serve, Context, StoreAnswer, StoreRead};
@@ -130,6 +130,11 @@ impl Behavior for Nest {
             .first()
             .map(|row| Cursor::new(row.depth.unwrap_or_default(), &row.key));
         let rest = walk(after, 100, Walk::default())?;
+        let titles = |page: &LinkedRows| {
+            let title = |row: &KeyedRow| row.row.own.get("title").cloned();
+            page.rows.iter().map(title).collect::<Vec<_>>()
+        };
+        let none = Map::new();
         Ok(json!({
             "above": keys(&cx.read_above("Page", "parentId", key, 6, false)?.rows),
             "readableAbove": keys(&cx.read_above("Page", "parentId", key, 6, true)?.rows),
@@ -139,6 +144,8 @@ impl Behavior for Nest {
             "writable": keys(&walk(None, 100, Walk::writable())?.rows),
             "deleted": keys(&walk(None, 100, Walk::deleted())?.rows),
             "mine": cx.row_of_to_write("Page", key)?.is_some(),
+            "table": titles(cx.read_rows("Page", &none, &[], None)?),
+            "tableAsCaller": titles(cx.read_rows_as_caller("Page", &none, &[], None)?),
         }))
     }
 
@@ -602,6 +609,17 @@ fn the_walks_answer_live_or_deleted_rows_and_end_on_a_cycle() {
         assert_eq!(leaf["readableAbove"], json!([["p1", 2]]));
         assert_eq!(leaf["mine"], json!(true));
         assert_eq!(pages.see(&bob(), 3)["mine"], json!(false));
+        // A read across the table as its caller leaves p2 out, and a plain
+        // one answers every row to an operation of bob's as of alice's
+        // (#1260).
+        let every = json!(["p1", "p2", "p3", "p4", "p9"]);
+        assert_eq!(top["table"], every);
+        assert_eq!(top["tableAsCaller"], json!(["p1", "p3", "p4", "p9"]));
+        let alices = pages.see(&alice(), 1);
+        assert_eq!(
+            (&alices["table"], &alices["tableAsCaller"]),
+            (&every, &every)
+        );
         let refused = pages
             .ask(
                 &bob(),

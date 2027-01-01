@@ -182,8 +182,8 @@ brief:
    from the layout's column of the use's field, the value bound as a
    command's value of that column binds; a use or a field the layout lacks
    is `internal`, and on SQLite one made under a lock is fenced in the unit
-   like a `linked` read. A `rows` read (a table's rows, D104: Pool's pick)
-   is answered alike from the table, each own field its `equal` names held
+   like a `linked` read. A `rows` read (a table's rows, D104: Ordered's
+   arrange) is answered alike from the table, each own field its `equal` names held
    to its value (`= ?`, bound as a command's value of the column binds, a
    UUID in either form as its column's, or `IS NULL` for a null), live rows
    alone, after a key when given, in key order, `LIMIT limit + 1`; then,
@@ -197,7 +197,11 @@ brief:
    answer it. A field that is no own field of the table, and a use or a
    sub-table the layout lacks, are `internal`, and on SQLite one made under
    a lock is fenced in the unit on the page and on any beside-writing
-   sub-tables requested. A `neighbor` read (#1316: Ordered's moveBefore
+   sub-tables requested. A `rowsAsCaller` read (#1260: Pool's pick) is a
+   `rows` read whose statement, and whose fence, also hold the rows
+   filter's conditions (`Host::with_rows_filter`, or the read filter's
+   without one), so the page is cut among the caller's rows. A
+   `neighbor` read (#1316: Ordered's moveBefore
    and moveAfter) is answered as a linked read of one row or none: the
    live row whose use's string field holds the nearest value before or
    after a value, by the column's bytes (`COLLATE "C"` on Postgres,
@@ -233,9 +237,9 @@ brief:
 caller, &ExecuteOptions)` runs an operation a behavior's declaration gives
 the scope `schema` (D104: Pool's `pick`, Lease's `expireHolder`) as the
 core's `tableOperation` action, which names no row, and returns its result;
-null params are `{}`. The core reads the table's rows through `rows` reads
-and the `linked` and `holding` ones, and writes each row it reaches through
-a call on that row, each with that row's guards, version and hooks: the
+null params are `{}`. The core reads the table's rows through `rows` and
+`rowsAsCaller` reads and the `linked` and `holding` ones, and writes each
+row it reaches through a call on that row, each with that row's guards, version and hooks: the
 change set holds those rows, each fenced on its version as any row write
 is, so one whose run writes no row applies an empty unit, and a read-only
 one writes nothing in the caller's transaction. It takes no lock of its
@@ -342,11 +346,18 @@ and Go's `NewTenantStore` do the same.
 
 `Host::with_read_filter(f)` keeps a read the core makes as the command's
 caller (`ReadRequest::Row` or `Linked` with `as_caller`: a Comments ref
-block's row, Rollups' view, #1037, #1087) to the rows the caller may
-read: `f(type, offset)` answers the conditions to add to the read's
-`WHERE`, their placeholders numbered from `offset + 1`, and their values.
+block's row, Rollups' view, #1037, #1087) to the rows the caller may read:
+`f(type, offset)` answers the
+conditions to add to the read's `WHERE`, their placeholders numbered from `offset + 1`, and their values.
 A generated server hands it the ORM's `access_read_filter`. Without one,
-such a read is answered as any other. `Host::with_write_filter(f)` does the
+such a read is answered as any other. `Host::with_rows_filter(f)` does the
+same for a read across a table as the command's caller (`RowsAsCaller`:
+Pool's pick, #1260), which a host without one keeps by its read filter. The
+generated repositories hand it the ORM's `access_rows_filter`, which keeps
+to the caller they were opened for, and with none to the one the command
+runs as, by its subject, its kind, whom it acts for and its teams. A host
+with neither filter answers every row.
+`Host::with_write_filter(f)` does the
 same for a read of the rows the caller may write (`write` beside
 `as_caller`, #1360); a host with a read filter and no write filter refuses
 such a read as `internal`, rather than answer rows the caller may not write.

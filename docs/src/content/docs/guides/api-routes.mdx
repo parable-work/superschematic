@@ -3110,14 +3110,14 @@ It repoints and deletes the rows of every table that references the row
 merged away, and refuses (`out_of_reach`, which a route answers 403) when
 one of them is a row its caller may not write
 ([A merge and who may write the rows](/superschematic/guides/database-tables/#a-merge-and-who-may-write-the-rows)).
-And the behaviors' core reads every row, so a behavior's answer that names
-a row is held to the caller where the repositories, and a Rust server's
-behavior routes, hand it back. Aliased's `resolve` answers `{ row: null }`
-for a name a row the caller does not see holds, and the `name_taken` that
-refuses a name another row holds names nothing of that row
+Aliased's `resolve` and Pool's `pick`, operations of a table as a whole
+that answer one of its rows, keep that answer to the caller. `resolve`
+answers `{ row: null }` for a name a row the caller does not see holds, and
+the `name_taken` that refuses a name another row holds names nothing of
+that row
 ([A row's names](/superschematic/guides/database-tables/#a-rows-names)).
-Pool's `pick` answers `{ member: null }` when the member it picks is one
-the caller does not see
+`pick` chooses among the members the caller sees, and answers
+`{ member: null }` to one who sees none
 ([A pool of members](/superschematic/guides/database-tables/#a-pool-of-members)).
 Each holds in TypeScript, Go and Rust.
 

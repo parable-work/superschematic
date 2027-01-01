@@ -56,6 +56,9 @@ A row read as the caller (the request's asCaller: a row the command's
 caller names, a Comments ref block's) is answered when the host's caller
 may read the row (RulesHost.readFilter), or with write may write it
 (RulesHost.writeFilter, #1360), and as a key no row holds when it may not.
+A read across a table as the caller (rowsAsCaller, #1260: the members
+Pool's pick chooses among) holds RulesHost.rowsFilter in its statement,
+before its limit, or readFilter on a host that has no rowsFilter.
 
 A row read of a version graph's member (the layout's members, #1037) is
 answered by entity key (readMember): a row with no fields when a ref that
@@ -805,6 +808,14 @@ export interface RulesHost {
    * `offset + 1`) and returns SQL boolean expressions to AND into `WHERE`.
    */
   readonly readFilter?: (type: string, args: unknown[], offset: number) => readonly string[];
+  /**
+   * As readFilter, for a read across a table as the command's caller
+   * (`rowsAsCaller`, #1260): the rows Pool's pick chooses among. The
+   * generated repositories' keeps them to the principal they read as, as
+   * their readFilter does, and with none to the caller the command runs as.
+   * Unset, such a read is kept by readFilter.
+   */
+  readonly rowsFilter?: (type: string, args: unknown[], offset: number) => readonly string[];
   /**
    * As readFilter, for a read of what the caller may write
    * (`ReadRequest.write` beside `asCaller`, #1360): the rows a delete or a
@@ -1901,6 +1912,27 @@ function equalConditions(table: RulesTable, equal: Readonly<Record<string, unkno
 }
 
 /**
+ * The conditions a read across a table keeps its rows by, their binds
+ * appended to values: equal's, a soft-deletable table's live rows, the key
+ * after after when given, and for a read as the caller (rowsAsCaller, #1260)
+ * the host's rowsFilter's, or its readFilter's when it has none. Undefined
+ * when no row can hold a value equal names.
+ */
+function rowsConditions(host: RulesHost, table: RulesTable, equal: Readonly<Record<string, unknown>> | undefined, after: string | undefined, asCaller: boolean, values: unknown[]): string[] | undefined {
+  const dialect = host.store.dialect;
+  const conditions = equalConditions(table, equal, dialect, values);
+  if (conditions === undefined) return undefined;
+  if (table.live) conditions.push(`${quote(table.live.column)} IS NULL`);
+  if (after !== undefined) {
+    values.push(keyValue(table, after));
+    conditions.push(`${quote(table.key.column)} > ${placeholder(dialect, values.length)}`);
+  }
+  const filter = asCaller ? (host.rowsFilter ?? host.readFilter) : undefined;
+  for (const condition of filter?.(table.type, values, values.length) ?? []) conditions.push(`(${condition})`);
+  return conditions;
+}
+
+/**
  * Reads a page of the live rows of a type, as the core reads them
  * (ReadRequest::Rows, the read across a table, D104): each own field equal
  * names held to its value, bound as a command's own value of the field
@@ -1917,6 +1949,11 @@ function equalConditions(table: RulesTable, equal: Readonly<Record<string, unkno
  * is no UUID, which no column of it can hold; a field that is no own column
  * of the type, or a use or sub-table the layout does not give it, refuses
  * the command as internal.
+ *
+ * With asCaller (ReadRequest::RowsAsCaller, #1260) the page is of the rows
+ * the command's caller may read: the host's rowsFilter keeps them before the
+ * limit, or its readFilter when it has none, and a host with neither reads
+ * every row.
  */
 export async function readRows(
   host: RulesHost,
@@ -1924,9 +1961,10 @@ export async function readRows(
   equal: Readonly<Record<string, unknown>> | undefined,
   tables: readonly CoreTableRef[] | undefined,
   after: string | undefined,
-  limit: number
+  limit: number,
+  asCaller = false
 ): Promise<CoreLinkedRows> {
-  return (await readRowsWithRaw(host, type, equal, tables, after, limit)).page;
+  return (await readRowsWithRaw(host, type, equal, tables, after, limit, asCaller)).page;
 }
 
 /** Raw cells of one sub-table row as the store read them, kept for fenced checks on SQLite and D1 (D103). */
@@ -1951,7 +1989,8 @@ async function readRowsWithRaw(
   equal: Readonly<Record<string, unknown>> | undefined,
   tables: readonly CoreTableRef[] | undefined,
   after: string | undefined,
-  limit: number
+  limit: number,
+  asCaller: boolean
 ): Promise<{ readonly page: CoreLinkedRows; readonly rawSubRows: ReadonlyMap<string, readonly RawSubRow[]> }> {
   const emptyRaw = new Map<string, readonly RawSubRow[]>();
   const table = host.layout.types[type];
@@ -1960,13 +1999,8 @@ async function readRowsWithRaw(
   const dialect = host.store.dialect;
   const subs = (tables ?? []).map(ref => ({ ref, sub: subTableOf(table, ref.useId, ref.table) }));
   const values: unknown[] = [];
-  const conditions = equalConditions(table, equal, dialect, values);
+  const conditions = rowsConditions(host, table, equal, after, asCaller, values);
   if (conditions === undefined) return { page: { rows: [], more: false }, rawSubRows: emptyRaw };
-  if (table.live) conditions.push(`${quote(table.live.column)} IS NULL`);
-  if (after !== undefined) {
-    values.push(keyValue(table, after));
-    conditions.push(`${quote(table.key.column)} > ${placeholder(dialect, values.length)}`);
-  }
   const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
   const text = `SELECT ${quote(table.key.column)} AS k, ${rowList(table)} FROM ${quote(table.table)}${where} ORDER BY ${quote(table.key.column)} LIMIT ${limit + 1}`;
   const found = await host.store.query(text, values);
@@ -2485,8 +2519,9 @@ async function answerOf(host: RulesHost, request: CoreReadRequest, ownType?: str
       return { answer: { linked: await readLinked(host, request.type, request.field, request.key, request.after, request.limit, request.asCaller === true) } };
     case 'holding':
       return { answer: { linked: await readHolding(host, request.type, request.useId, request.field, request.value, request.after, request.limit) } };
-    case 'rows': {
-      const { page, rawSubRows } = await readRowsWithRaw(host, request.type, request.equal, request.tables, request.after, request.limit);
+    case 'rows':
+    case 'rowsAsCaller': {
+      const { page, rawSubRows } = await readRowsWithRaw(host, request.type, request.equal, request.tables, request.after, request.limit, request.kind === 'rowsAsCaller');
       return { answer: { linked: page }, capture: rawSubRows.size > 0 ? { kind: 'page', tables: rawSubRows } : undefined };
     }
     case 'neighbor':
@@ -2891,30 +2926,12 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
         baseConditions.push(`${quote(table.key.column)} > ${placeholder(dialect, baseValues.length)}`);
       }
       fences.push(...pageFences(dialect, table, baseConditions, baseValues, answer.linked));
-    } else if (request.kind === 'rows' && 'linked' in answer) {
+    } else if ((request.kind === 'rows' || request.kind === 'rowsAsCaller') && 'linked' in answer) {
+      // The page is checked among the rows it was read among, the caller's
+      // for a read as the caller.
       const baseValues: unknown[] = [];
-      const baseConditions: string[] = [];
-      let impossible = false;
-      for (const [field, value] of Object.entries(request.equal ?? {})) {
-        const column = table.own.find(c => c.field === field);
-        if (column === undefined) throw internal(`${request.type} has no own field ${field} in the behaviors' layout`);
-        if (value === null || value === undefined) {
-          baseConditions.push(`${quote(column.column)} IS NULL`);
-          continue;
-        }
-        if (UUID_TYPES.has(column.type) && (typeof value !== 'string' || uuidValue(value) === undefined)) {
-          impossible = true;
-          break;
-        }
-        baseValues.push(toColumn(value, column, table, dialect));
-        baseConditions.push(`${quote(column.column)} = ${placeholder(dialect, baseValues.length)}`);
-      }
-      if (impossible) continue;
-      if (table.live) baseConditions.push(`${quote(table.live.column)} IS NULL`);
-      if (request.after !== undefined) {
-        baseValues.push(keyValue(table, request.after));
-        baseConditions.push(`${quote(table.key.column)} > ${placeholder(dialect, baseValues.length)}`);
-      }
+      const baseConditions = rowsConditions(host, table, request.equal, request.after, request.kind === 'rowsAsCaller', baseValues);
+      if (baseConditions === undefined) continue;
       fences.push(...pageFences(dialect, table, baseConditions, baseValues, answer.linked));
       const capture = captures?.get(entry);
       for (const ref of request.tables ?? []) {

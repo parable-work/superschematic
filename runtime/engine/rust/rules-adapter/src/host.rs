@@ -24,8 +24,9 @@ pub enum TenantScope {
 /// Callback returning extra SQL `WHERE` conditions and bound values (with
 /// placeholders numbered from `offset + 1`) restricting a caller-scoped read
 /// (`ReadRequest::Linked { as_caller: true }`, `ReadRequest::Row { as_caller:
-/// true }`, a walk's) of `type_name` to rows the caller may read, or for a
-/// write filter may write (by `@audience` and row access rules).
+/// true }`, a walk's, and for a rows filter `ReadRequest::RowsAsCaller`) of
+/// `type_name` to rows the caller may read, or for a write filter may write
+/// (by `@audience` and row access rules).
 pub type ReadFilter<'a> =
     Box<dyn Fn(&str, usize) -> Result<(Vec<String>, Vec<Value>), String> + Send + Sync + 'a>;
 
@@ -44,6 +45,7 @@ pub struct Host<'a> {
     signals: Option<Signals<'a>>,
     tenant: Option<TenantScope>,
     read_filter: Option<ReadFilter<'a>>,
+    rows_filter: Option<ReadFilter<'a>>,
     write_filter: Option<ReadFilter<'a>>,
     formulas: Option<(&'a dyn FormulaRunner, Caller)>,
 }
@@ -63,6 +65,7 @@ impl<'a> Host<'a> {
             signals: None,
             tenant: None,
             read_filter: None,
+            rows_filter: None,
             write_filter: None,
             formulas: SETTLING
                 .get()
@@ -167,6 +170,20 @@ impl<'a> Host<'a> {
         self
     }
 
+    /// Attaches the filter of a read across a table as the command's caller
+    /// (`ReadRequest::RowsAsCaller`, #1260): the rows Pool's pick chooses
+    /// among. The generated repositories' keeps them to the caller they were
+    /// opened for, as their read filter does, and with none to the caller
+    /// the command runs as. A host without one keeps such a read by its read
+    /// filter.
+    pub fn with_rows_filter(
+        mut self,
+        filter: impl Fn(&str, usize) -> Result<(Vec<String>, Vec<Value>), String> + Send + Sync + 'a,
+    ) -> Self {
+        self.rows_filter = Some(Box::new(filter));
+        self
+    }
+
     /// Attaches a per-caller write filter beside the read filter (#1360): it
     /// keeps a read of the rows the caller may write (a walk's or a row's
     /// `write: true`) to those the read table's `@audience`, at the level a
@@ -213,6 +230,24 @@ impl<'a> Host<'a> {
                 "a read of the rows of {type_name} its caller may write reached a host with a read filter and no write filter (#1360)"
             )),
             None => Ok((Vec::new(), Vec::new())),
+        }
+    }
+
+    /// The conditions that keep a read across a table as the command's
+    /// caller to the rows it may read (#1260): the rows filter's, or the
+    /// read filter's of a host without one.
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "sqlite", test)),
+        allow(dead_code)
+    )]
+    pub(crate) fn rows_filter(
+        &self,
+        type_name: &str,
+        offset: usize,
+    ) -> Result<(Vec<String>, Vec<Value>), String> {
+        match &self.rows_filter {
+            Some(filter) => filter(type_name, offset),
+            None => self.caller_filter(type_name, offset, false),
         }
     }
 

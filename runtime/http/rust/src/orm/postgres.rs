@@ -368,7 +368,9 @@ impl<'a, C: GenericClient + Sync> Repositories<'a, C> {
 
     /// The repositories running each behavior's command as `caller`, whose
     /// permissions the core's guards read (D103); the acting user, holding
-    /// none, unless set.
+    /// none, unless set. It changes none of the rows a read answers; Pool's
+    /// pick, of repositories opened for no one, chooses among the members
+    /// `caller` sees (#1260).
     #[must_use]
     pub fn with_caller(mut self, caller: Caller) -> Self {
         self.session.caller = Some(caller);

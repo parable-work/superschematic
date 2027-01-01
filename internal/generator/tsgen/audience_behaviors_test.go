@@ -42,11 +42,15 @@ var audienceBehaviorsCases = []string{
 	"a named row's behaviors answer the principals it names, and are not found for anyone else, on bun:sqlite",
 	"a create that names no audience takes the table's defaults, on bun:sqlite",
 	"pick answers no runner its caller does not see, on bun:sqlite",
+	"a pick keeps to whom its reads keep to, and a behavior caller alone keeps the pick to the runners it sees, on bun:sqlite",
+	"pick chooses among the runners its caller sees, on bun:sqlite",
 	"a ref block names a row its caller reads, and none it is kept from, on bun:sqlite",
 	"a private row's behaviors answer its owner, and are not found for anyone else, on Postgres",
 	"a named row's behaviors answer the principals it names, and are not found for anyone else, on Postgres",
 	"a create that names no audience takes the table's defaults, on Postgres",
 	"pick answers no runner its caller does not see, on Postgres",
+	"a pick keeps to whom its reads keep to, and a behavior caller alone keeps the pick to the runners it sees, on Postgres",
+	"pick chooses among the runners its caller sees, on Postgres",
 	"a ref block names a row its caller reads, and none it is kept from, on Postgres",
 }
 
@@ -70,48 +74,58 @@ var audienceBehaviorsCases = []string{
 // pick answers no member for a runner the caller does not see. The
 // Postgres cases skip without the database.
 func TestAudienceBehaviorsEndToEnd(t *testing.T) {
+	runBehaviorsEndToEnd(t, audienceBehaviorsFixture, "audience_behaviors", map[string]string{"audience_behaviors.check.ts": audienceBehaviorsCheck}, audienceBehaviorsCases)
+}
+
+// runBehaviorsEndToEnd generates fixture's TypeScript package with both
+// dialects' repositories, type-checks it with the files extra names beside
+// it, and runs testdata/orm/<name>.test.ts in it with bun, which runs the
+// cases want names and no others: one whose name ends in ", on Postgres"
+// skips without the database, and the others always run.
+func runBehaviorsEndToEnd(t *testing.T, fixture, name string, extra map[string]string, want []string) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping the generated repositories' end-to-end check in -short mode")
 	}
 	reg := registry.New(naming.Default())
-	schema, err := loader.LoadService(filepath.Join(fixturesDir, audienceBehaviorsFixture), loader.WithRegistry(reg))
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, fixture), loader.WithRegistry(reg))
 	if err != nil {
-		t.Fatalf("load %s: %v", audienceBehaviorsFixture, err)
+		t.Fatalf("load %s: %v", fixture, err)
 	}
-	model, err := sqlmigrate.BuildModel(schema, sqlgen.Options{SchemaName: audienceBehaviorsFixture}, sqlmigrate.SQLite)
+	model, err := sqlmigrate.BuildModel(schema, sqlgen.Options{SchemaName: fixture}, sqlmigrate.SQLite)
 	if err != nil {
-		t.Fatalf("plan %s on SQLite: %v", audienceBehaviorsFixture, err)
+		t.Fatalf("plan %s on SQLite: %v", fixture, err)
 	}
 	sqliteSQL, err := sqlmigrate.CreateSQL(model)
 	if err != nil {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		"create.sql":        createSQLOf(t, schema, audienceBehaviorsFixture),
+		"create.sql":        createSQLOf(t, schema, fixture),
 		"create.sqlite.sql": sqliteSQL,
 	}
-	for _, name := range []string{"harness.ts", "audience_behaviors.test.ts"} {
-		source, err := ormTests.ReadFile("testdata/orm/" + name)
+	for _, file := range []string{"harness.ts", name + ".test.ts"} {
+		source, err := ormTests.ReadFile("testdata/orm/" + file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		files[name] = string(source)
+		files[file] = string(source)
 	}
 	typesRoot, bunPath := buildTSPackages(t, []tsPackageCase{{
-		name:     audienceBehaviorsFixture,
+		name:     fixture,
 		schema:   schema,
 		registry: reg,
 		sqlite:   true,
-		extra:    map[string]string{"audience_behaviors.check.ts": audienceBehaviorsCheck},
+		extra:    extra,
 	}})
-	dir := filepath.Join(typesRoot, audienceBehaviorsFixture)
-	for name, text := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+	dir := filepath.Join(typesRoot, fixture)
+	for file, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	report := filepath.Join(dir, "audience_behaviors.junit.xml")
-	run := exec.Command(bunPath, "test", "./audience_behaviors.test.ts", "--timeout=120000", "--reporter=junit", "--reporter-outfile="+report)
+	report := filepath.Join(dir, name+".junit.xml")
+	run := exec.Command(bunPath, "test", "./"+name+".test.ts", "--timeout=120000", "--reporter=junit", "--reporter-outfile="+report)
 	run.Dir = dir
 	out, err := run.CombinedOutput()
 	if err != nil {
@@ -129,7 +143,7 @@ func TestAudienceBehaviorsEndToEnd(t *testing.T) {
 	if !postgres {
 		delete(cases, "(unnamed)")
 	}
-	for _, name := range audienceBehaviorsCases {
+	for _, name := range want {
 		tc, ok := cases[name]
 		onPostgres := strings.HasSuffix(name, ", on Postgres")
 		switch {
@@ -141,8 +155,8 @@ func TestAudienceBehaviorsEndToEnd(t *testing.T) {
 			t.Errorf("%q was skipped:\n%s", name, junit)
 		}
 	}
-	if len(cases) != len(audienceBehaviorsCases) {
-		t.Errorf("bun ran %d cases, and audienceBehaviorsCases names %d:\n%s", len(cases), len(audienceBehaviorsCases), junit)
+	if len(cases) != len(want) {
+		t.Errorf("bun ran %d cases, and the test names %d:\n%s", len(cases), len(want), junit)
 	}
 	if !postgres {
 		t.Logf("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL is not set: the cases ran on bun:sqlite alone")

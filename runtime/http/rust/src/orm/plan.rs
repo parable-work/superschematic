@@ -925,6 +925,28 @@ pub fn access_read_filter(
     access_filter(definition, session, type_name, offset, false)
 }
 
+/// [`access_read_filter`] of a read across a table as its command's caller
+/// (#1260, the members Pool's pick chooses among): the rows the session's
+/// caller may read, and for a session that carries none, those the caller
+/// its behaviors run as may, a [`Session::caller`] or else the acting user.
+/// Empty when that is no one: a job's and the system actor's read answers
+/// every row, unless the session names a caller.
+pub fn access_rows_filter(
+    definition: &Definition,
+    session: &Session<'_>,
+    type_name: &str,
+    offset: usize,
+) -> Result<(Vec<String>, Vec<Value>), Error> {
+    let Some(table) = definition.tables.iter().find(|t| t.name == type_name) else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let reads = Session {
+        access: session.ranges(definition, table),
+        ..session.clone()
+    };
+    access_filter(definition, &reads, type_name, offset, false)
+}
+
 /// [`access_read_filter`] of the rows the session's caller may write (#1360):
 /// at the edit level of a table with levels, as an update of a row is held.
 pub fn access_write_filter(

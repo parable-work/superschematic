@@ -123,6 +123,9 @@ commands with.
   `IS NULL` for a null, a UUID field's value that is no UUID matching no
   row, each row with its rows of each sub-table `tables` names, read by one
   query per sub-table per page, an empty list for a row that has none. It
+  answers a `rowsAsCaller` read (#1260, Pool's pick) as that read with
+  `Host.RowsFilter`'s conditions in its `WHERE`, before the `LIMIT`, or
+  `Host.ReadFilter`'s when it has none. It
   answers a `neighbor` read (#1316) as a linked read of one row or none:
   the live row whose use's string field holds the nearest value before or
   after a value, by the column's bytes, among the rows `equal` keeps and no
@@ -130,7 +133,8 @@ commands with.
   string column is `internal`. On
   SQLite (fenced locks) the unit checks each read made under a lock before
   it writes (#893): a row still at the version read or still absent, a
-  page of a `linked`, `holding` or `rows` read still the rows it was, each
+  page of a `linked`, `holding`, `rows` or `rowsAsCaller` read still the
+  rows it was, each
   at its version, with none inserted before its end, a `neighbor` read
   still the row it found at its version, or none (#1360), a `count` read
   still the number counted, and a `subRows` read
@@ -359,7 +363,12 @@ security and on SQLite.
 Rollups' view, #1037, #1087) to the rows the context's caller may read:
 it answers the conditions to add to the read's `WHERE` and appends their
 values. The generated ORM sets it from the table's access conditions; nil
-adds none.
+adds none. `Host.RowsFilter` does the same for a read across a table as
+the command's caller (`rowsAsCaller`: the members Pool's pick chooses
+among, #1260); nil keeps it by `ReadFilter`. The generated ORM's keeps to
+the context's principal, and with none to the caller the command runs as,
+by its subject, its kind, whom it acts for and its teams. A host with
+neither answers every row.
 
 A store wraps one transaction and is not shared across goroutines.
 Postgres's version column moves in `@optimistic`'s `BEFORE UPDATE` trigger,
@@ -476,8 +485,10 @@ SQLite and on Postgres; `rows_test.go` holds the read across a table
 (`TestTheCoreReadsATablesRows`: equality on a string, a UUID in either
 form and a null, a UUID field's value that is no UUID, paging, a
 soft-deleted row left out, sub-table rows with a row that has none, and
-the refusal under a lock on SQLite) and a command without a row
-(`TestATableOperationRunsWithNoRow`: a read-only one writing nothing and a
+the refusal under a lock on SQLite), the same read as the caller
+(`TestAReadAcrossATableAsTheCallerReadsTheRowsTheReadFilterKeeps`, by
+`Host.RowsFilter` too) and a
+command without a row (`TestATableOperationRunsWithNoRow`: a read-only one writing nothing and a
 writing one's rows fenced), on SQLite and on Postgres; `neighbor_test.go`
 holds the neighbor read (#1316, `TestTheCoreReadsARowsNeighborInAFieldsOrder`:
 the nearest row on each side by the column's bytes, a tie by key, `equal`

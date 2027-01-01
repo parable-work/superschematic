@@ -926,8 +926,44 @@ pub fn table_operations_and_the_background(open: Open<'_>, binaries: &Binaries) 
         does(&mut at.runtime, &stranger, pick.clone())["member"]["key"],
         json!(theirs)
     );
-    let first = does(&mut at.runtime, &owner, pick);
+    let first = does(&mut at.runtime, &owner, pick.clone());
     assert_ne!(first["member"]["key"], json!(theirs), "{first}");
+
+    // A worker named to a team outranks both: who is in the team picks it,
+    // who is not does not, and the host's own run picks among every one
+    // (#1260).
+    let team = uuid(0x7ea);
+    let mut shared = worker(&owner, "shared", 0);
+    shared["data"]["audience"] = json!("named");
+    shared["data"]["audienceNamed"] = json!([team]);
+    let shared = text(&does(&mut at.runtime, &owner, shared)["id"]);
+    let member = Caller::new(of(&stranger), Vec::<String>::new()).in_teams([team]);
+    for (by, key) in [
+        (&stranger, &theirs),
+        (&member, &shared),
+        (&system_caller(), &shared),
+    ] {
+        let picked = does(&mut at.runtime, by, pick.clone());
+        assert_eq!(picked["member"]["key"], json!(key), "{by:?}: {picked}");
+    }
+    // With both out, the soonest time is the one of the workers the caller
+    // sees: the shared one's, which is the sooner, for the member alone.
+    let now = clock.get();
+    let out = |id: &str, until: i64| {
+        operation(
+            "Worker",
+            id,
+            "Pool",
+            "markOut",
+            json!({"until": until, "reason": "quota"}),
+        )
+    };
+    does(&mut at.runtime, &owner, out(&shared, now + 60_000));
+    does(&mut at.runtime, &stranger, out(&theirs, now + 120_000));
+    for (by, until) in [(&stranger, now + 120_000), (&member, now + 60_000)] {
+        let picked = does(&mut at.runtime, by, pick.clone());
+        assert_eq!(picked, json!({"member": null, "until": until}), "{by:?}");
+    }
 
     // Steps everyone reads, one of which is private: an arrange of the
     // table that names it is the arrange of a row that is not there.

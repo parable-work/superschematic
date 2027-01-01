@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"testing"
 
+	rules "github.com/parable-work/superschematic/runtime/rules/go"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/share"
 	"github.com/parable-work/superschematic/runtime/schema/go/sharing"
@@ -122,5 +123,53 @@ func TestSharing(t *testing.T) {
 	sees("a member's agent", run(member), 2)
 	sees("a guest's agent", run(guest), 2)
 	sees("who claims the members' id", access.Principal{Subject: share.MembersPrincipal, Kind: access.KindUser}, 1)
+
+	// A read across a table as a command's caller (#1260) keeps to the
+	// context's principal, and with none to the caller the behaviors run as.
+	// Nothing says that caller is a member, so it reads the pages, whose
+	// everyone is the members, as a guest does, and the boards, which are
+	// never public and no link opens, as anyone who is no guest.
+	ranged := func(ctx context.Context, table string) string {
+		t.Helper()
+		args := []any{"before"}
+		conditions, err := rulesRowsFilter(ctx, table, &args, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(conditions, args[1:])
+	}
+	reads := func(ctx context.Context, table string) string {
+		args := []any{"before"}
+		return fmt.Sprint(AccessConditions(ctx, table, &args, 1, false), args[1:])
+	}
+	named := func(ctx context.Context, subject string) context.Context {
+		return WithBehaviorCaller(ctx, rules.Caller{Subject: subject})
+	}
+	asMember, asGuest := as(user(member)), as(access.Principal{Subject: member, Guest: true})
+	for _, table := range []string{"Page", "Board"} {
+		if reads(asGuest, table) == reads(asMember, table) {
+			t.Fatalf("a guest reads a %s as a member does", table)
+		}
+	}
+	for _, c := range []struct {
+		who              string
+		ctx, page, board context.Context
+	}{
+		{"a behavior caller alone", named(ctx, member), asGuest, asMember},
+		{"a behavior caller on the system actor's context", named(AsSystem(ctx), member), asGuest, asMember},
+		{"a behavior caller that is a guest", WithBehaviorCaller(ctx, rules.Caller{Subject: member, Kind: "guest"}), asGuest, asGuest},
+		{"a behavior caller that claims the members' id", named(ctx, share.MembersPrincipal), as(access.Principal{}), as(access.Principal{})},
+		{"a principal", asMember, asMember, asMember},
+		{"a principal and a behavior caller", named(asMember, owner), asMember, asMember},
+		{"a guest and a behavior caller", named(asGuest, owner), asGuest, asGuest},
+		{"the system actor", AsSystem(ctx), ctx, ctx},
+		{"no one", ctx, ctx, ctx},
+	} {
+		for table, want := range map[string]context.Context{"Page": c.page, "Board": c.board} {
+			if got, want := ranged(c.ctx, table), reads(want, table); got != want {
+				t.Errorf("a read across a %s as %s keeps %s, want %s", table, c.who, got, want)
+			}
+		}
+	}
 }
 `

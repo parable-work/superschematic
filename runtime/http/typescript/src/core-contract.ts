@@ -534,6 +534,7 @@ export type ReadRequest =
   | { readonly kind: 'linked'; readonly type: string; readonly field: string; readonly key: string; readonly after?: string; readonly limit: number; readonly asCaller?: boolean }
   | { readonly kind: 'holding'; readonly type: string; readonly useId: string; readonly field: string; readonly value: unknown; readonly after?: string; readonly limit: number }
   | { readonly kind: 'rows'; readonly type: string; readonly equal?: Readonly<Record<string, unknown>>; readonly tables?: readonly TableRef[]; readonly after?: string; readonly limit: number }
+  | { readonly kind: 'rowsAsCaller'; readonly type: string; readonly equal?: Readonly<Record<string, unknown>>; readonly tables?: readonly TableRef[]; readonly after?: string; readonly limit: number }
   | { readonly kind: 'neighbor'; readonly type: string; readonly useId: string; readonly field: string; readonly equal?: Readonly<Record<string, unknown>>; readonly value: unknown; readonly side: Side; readonly except?: readonly string[] }
   | { readonly kind: 'above'; readonly type: string; readonly field: string; readonly key: string; readonly depth: number; readonly asCaller?: boolean }
   | { readonly kind: 'below'; readonly type: string; readonly field: string; readonly key: string; readonly depth: number; readonly after?: Cursor; readonly limit: number; readonly asCaller?: boolean; readonly write?: boolean; readonly deleted?: boolean }
