@@ -317,170 +317,22 @@ func (r *DocumentLabelRepository) batchLabelByIDs(ctx context.Context, ids []typ
 
 // GetOne retrieves a single DocumentLabel by ID
 func (r *DocumentLabelRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *DocumentLabelGetOptions) (*types.DocumentLabel, error) {
-	// Determine if we're using partial field selection
+	var fields DocumentLabelFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Document || !opts.Fields.DocumentNested.IsZero() {
-			fieldStrings = append(fieldStrings, "document_id")
-		}
-		if opts.Fields.Label || !opts.Fields.LabelNested.IsZero() {
-			fieldStrings = append(fieldStrings, "label_id")
-		}
-		// Validate fields
+	query := `SELECT "id", "document_id", "label_id" FROM document_label WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = documentLabelFieldStrings(fields)
 		if err := validateFields(fieldStrings, DocumentLabelAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "document_label")
 		query = fmt.Sprintf(`SELECT %s FROM document_label WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "document_id", "label_id" FROM document_label WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.DocumentLabel{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelDocument *types.IdentityUUID
-	var tempRelLabel *types.IdentityUUID
-	var selectedRelDocument bool
-	var selectedRelLabel bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "document_id":
-				scanDest[i] = &tempRelDocument
-				selectedRelDocument = true
-			case "label_id":
-				scanDest[i] = &tempRelLabel
-				selectedRelLabel = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for DocumentLabel.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelDocument = true
-		selectedRelLabel = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelDocument,
-
-			&tempRelLabel,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelDocument && tempRelDocument != nil {
-		relRequested := opts != nil && (opts.Fields.Document || !opts.Fields.DocumentNested.IsZero())
-		if relRequested {
-			childFields := (DocumentFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.DocumentNested.IsZero() {
-				childFields = opts.Fields.DocumentNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchDocumentByIDs(ctx, []types.IdentityUUID{*tempRelDocument}, &DocumentFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.DocumentIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch document: %w", err)
-			}
-			if rel, ok := relMap[*tempRelDocument]; ok {
-				result.Document = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Document.Id = documentLabelUUIDPtr(*tempRelDocument)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Document.Id = documentLabelUUIDPtr(*tempRelDocument)
-		}
-	}
-	if selectedRelLabel && tempRelLabel != nil {
-		relRequested := opts != nil && (opts.Fields.Label || !opts.Fields.LabelNested.IsZero())
-		if relRequested {
-			childFields := (LabelFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.LabelNested.IsZero() {
-				childFields = opts.Fields.LabelNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch label: %w", err)
-			}
-			if rel, ok := relMap[*tempRelLabel]; ok {
-				result.Label = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Label.Id = documentLabelUUIDPtr(*tempRelLabel)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Label.Id = documentLabelUUIDPtr(*tempRelLabel)
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple DocumentLabel records by their IDs: a query
@@ -543,35 +395,9 @@ func (r *DocumentLabelRepository) getManyByIDs(ctx context.Context, uniqueIDs []
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.DocumentLabel, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.DocumentLabel{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelDocument *types.IdentityUUID
-		var tempRelLabel *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&tempRelDocument,
-
-			&tempRelLabel,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		// Set relationship IDs from scanned FK values
-		if tempRelDocument != nil {
-			entity.Document.Id = documentLabelUUIDPtr(*tempRelDocument)
-		}
-		if tempRelLabel != nil {
-			entity.Label.Id = documentLabelUUIDPtr(*tempRelLabel)
 		}
 
 		entityID, ok := documentLabelUUIDValue(entity.Id)
@@ -589,33 +415,18 @@ func (r *DocumentLabelRepository) getManyByIDs(ctx context.Context, uniqueIDs []
 
 // FindOne retrieves the first DocumentLabel matching the filter
 func (r *DocumentLabelRepository) FindOne(ctx context.Context, filter *DocumentLabelFilter, opts *DocumentLabelFindOptions) (*types.DocumentLabel, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &DocumentLabelFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "document_id", "label_id"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Document || !opts.Fields.DocumentNested.IsZero() {
-			fieldStrings = append(fieldStrings, "document_id")
-		}
-		if opts.Fields.Label || !opts.Fields.LabelNested.IsZero() {
-			fieldStrings = append(fieldStrings, "label_id")
-		}
-		// Validate fields
+		fieldStrings = documentLabelFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, DocumentLabelAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "document_label")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "document_id", "label_id"`
-		if opts == nil {
-			opts = &DocumentLabelFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -630,149 +441,20 @@ func (r *DocumentLabelRepository) FindOne(ctx context.Context, filter *DocumentL
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM document_label%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.DocumentLabel{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelDocument *types.IdentityUUID
-	var tempRelLabel *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelDocument bool
-		var selectedRelLabel bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "document_id":
-				scanDest[i] = &tempRelDocument
-				selectedRelDocument = true
-			case "label_id":
-				scanDest[i] = &tempRelLabel
-				selectedRelLabel = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for DocumentLabel.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelDocument && tempRelDocument != nil {
-				result.Document.Id = documentLabelUUIDPtr(*tempRelDocument)
-			}
-			if selectedRelLabel && tempRelLabel != nil {
-				result.Label.Id = documentLabelUUIDPtr(*tempRelLabel)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelDocument,
-
-			&tempRelLabel,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *DocumentLabelRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields DocumentLabelFields) (*types.DocumentLabel, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelDocument != nil {
-		relRequested := opts != nil && (opts.Fields.Document || !opts.Fields.DocumentNested.IsZero())
-		if relRequested {
-			childFields := (DocumentFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.DocumentNested.IsZero() {
-				childFields = opts.Fields.DocumentNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchDocumentByIDs(ctx, []types.IdentityUUID{*tempRelDocument}, &DocumentFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.DocumentIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch document: %w", err)
-			}
-			if rel, ok := relMap[*tempRelDocument]; ok {
-				result.Document = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Document.Id = documentLabelUUIDPtr(*tempRelDocument)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Document.Id = documentLabelUUIDPtr(*tempRelDocument)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-	if tempRelLabel != nil {
-		relRequested := opts != nil && (opts.Fields.Label || !opts.Fields.LabelNested.IsZero())
-		if relRequested {
-			childFields := (LabelFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.LabelNested.IsZero() {
-				childFields = opts.Fields.LabelNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch label: %w", err)
-			}
-			if rel, ok := relMap[*tempRelLabel]; ok {
-				result.Label = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Label.Id = documentLabelUUIDPtr(*tempRelLabel)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Label.Id = documentLabelUUIDPtr(*tempRelLabel)
-		}
-	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple DocumentLabel records matching the filter, and how
@@ -911,11 +593,29 @@ func documentLabelFieldStrings(fields DocumentLabelFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *DocumentLabelRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields DocumentLabelFields) ([]*types.DocumentLabel, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "document_id":
+				projection[i] = 1
+			case "label_id":
+				projection[i] = 2
+			default:
+				return nil, fmt.Errorf("unexpected field %q for DocumentLabel.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -928,57 +628,12 @@ func (r *DocumentLabelRepository) findRows(ctx context.Context, method, query st
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.DocumentLabel{}
 	for rows.Next() {
-		result := &types.DocumentLabel{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelDocument *types.IdentityUUID
-		var tempRelLabel *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelDocument bool
-		var selectedRelLabel bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "document_id":
-				scanDest[i] = &tempRelDocument
-				selectedRelDocument = true
-			case "label_id":
-				scanDest[i] = &tempRelLabel
-				selectedRelLabel = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for DocumentLabel.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelDocument && tempRelDocument != nil {
-			result.Document.Id = documentLabelUUIDPtr(*tempRelDocument)
-		}
-		if selectedRelLabel && tempRelLabel != nil {
-			result.Label.Id = documentLabelUUIDPtr(*tempRelLabel)
-		}
-
 		results = append(results, result)
 	}
 
@@ -1255,48 +910,73 @@ func (r *DocumentLabelRepository) pageKeyExists(ctx context.Context, key any) er
 	return nil
 }
 
-// CreateOne inserts a new DocumentLabel record
-func (r *DocumentLabelRepository) CreateOne(ctx context.Context, input *types.DocumentLabel) (*types.DocumentLabel, error) {
-	// Set audit fields
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *DocumentLabelRepository) insertColumns(input *types.DocumentLabel) (*types.DocumentLabel, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := documentLabelUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
 	// Relationship: document (FK: document_id)
 	{
+		cell := batchInsertCell{column: `document_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := documentLabelUUIDValue(input.Document.Id); ok && relID != zeroId {
-			fields = append(fields, `document_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
 	// Relationship: label (FK: label_id)
 	{
+		cell := batchInsertCell{column: `label_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := documentLabelUUIDValue(input.Label.Id); ok && relID != zeroId {
-			fields = append(fields, `label_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *DocumentLabelRepository) updateSets(ctx context.Context, update *DocumentLabelUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	// Handle relationship foreign key: document
+	if update.DocumentID != nil {
+		out.set(`document_id = $%d`, `document_label.document_id`, `$%d`, update.DocumentID.ToUUID())
+	}
+	// Handle relationship foreign key: label
+	if update.LabelID != nil {
+		out.set(`label_id = $%d`, `document_label.label_id`, `$%d`, update.LabelID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new DocumentLabel record
+func (r *DocumentLabelRepository) CreateOne(ctx context.Context, input *types.DocumentLabel) (*types.DocumentLabel, error) {
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "document_id", "label_id"`
@@ -1315,34 +995,9 @@ func (r *DocumentLabelRepository) CreateOne(ctx context.Context, input *types.Do
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.DocumentLabel{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelDocument *types.IdentityUUID
-	var tempRelLabel *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelDocument,
-
-		&tempRelLabel,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelDocument != nil {
-		result.Document.Id = documentLabelUUIDPtr(*tempRelDocument)
-	}
-	if tempRelLabel != nil {
-		result.Label.Id = documentLabelUUIDPtr(*tempRelLabel)
 	}
 
 	return result, nil
@@ -1384,10 +1039,11 @@ func (r *DocumentLabelRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of DocumentLabel in DocumentLabelSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *DocumentLabelRepository) scanReturned(row pgx.Row, extra ...any) (*types.DocumentLabel, error) {
+// scanReturned reads a row in DocumentLabelSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *DocumentLabelRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.DocumentLabel, error) {
 	result := &types.DocumentLabel{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1404,9 +1060,14 @@ func (r *DocumentLabelRepository) scanReturned(row pgx.Row, extra ...any) (*type
 
 		&tempRelLabel,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1442,7 +1103,7 @@ func (r *DocumentLabelRepository) QueryRows(ctx context.Context, query string, a
 	defer rows.Close()
 	results := []*types.DocumentLabel{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan DocumentLabel row: %w", err)
 		}
@@ -1513,78 +1174,24 @@ func documentLabelUpdateSetsField(update *DocumentLabelUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *DocumentLabelRepository) upsertRow(ctx context.Context, input *types.DocumentLabel, on DocumentLabelUniqueKey, update *DocumentLabelUpdate, onlyIfChanged bool) (*UpsertResult[*types.DocumentLabel], error) {
 	key := documentLabelUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := documentLabelUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-
-	// Handle relationship foreign key columns
-	// Relationship: document (FK: document_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := documentLabelUUIDValue(input.Document.Id); ok && relID != zeroId {
-			fields = append(fields, `document_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-	// Relationship: label (FK: label_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := documentLabelUUIDValue(input.Label.Id); ok && relID != zeroId {
-			fields = append(fields, `label_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	// Handle relationship foreign key: document
-	if update.DocumentID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("document_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `document_label.document_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.DocumentID.ToUUID())
-	}
-	// Handle relationship foreign key: label
-	if update.LabelID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("label_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `document_label.label_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.LabelID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -1604,7 +1211,7 @@ func (r *DocumentLabelRepository) upsertRow(ctx context.Context, input *types.Do
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.DocumentLabel]
 	switch {
 	case err == nil:
@@ -1624,7 +1231,7 @@ func (r *DocumentLabelRepository) upsertRow(ctx context.Context, input *types.Do
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no DocumentLabel row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1682,8 +1289,6 @@ func (r *DocumentLabelRepository) UpsertMany(ctx context.Context, inputs []*type
 func (r *DocumentLabelRepository) upsertBatches(ctx context.Context, inputs []*types.DocumentLabel, on DocumentLabelUniqueKey, update DocumentLabelFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.DocumentLabel], error) {
 	key := documentLabelUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -1702,42 +1307,13 @@ func (r *DocumentLabelRepository) upsertBatches(ctx context.Context, inputs []*t
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := documentLabelUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: document (FK: document_id)
-			{
-				cell := batchInsertCell{column: `document_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := documentLabelUUIDValue(input.Document.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			// Relationship: label (FK: label_id)
-			{
-				cell := batchInsertCell{column: `label_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := documentLabelUUIDValue(input.Label.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -1841,7 +1417,7 @@ func (r *DocumentLabelRepository) upsertReturned(ctx context.Context, query stri
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1875,7 +1451,7 @@ func (r *DocumentLabelRepository) rowsOfKeys(ctx context.Context, on DocumentLab
 	defer rows.Close()
 	found := map[string]*types.DocumentLabel{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1918,7 +1494,7 @@ func (r *DocumentLabelRepository) heldOfKey(ctx context.Context, on DocumentLabe
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the DocumentLabel row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1935,47 +1511,13 @@ func (r *DocumentLabelRepository) CreateMany(ctx context.Context, inputs []*type
 	if len(inputs) == 0 {
 		return []*types.DocumentLabel{}, nil
 	}
-
-	// Set audit fields
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := documentLabelUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: document (FK: document_id)
-		{
-			cell := batchInsertCell{column: `document_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := documentLabelUUIDValue(input.Document.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		// Relationship: label (FK: label_id)
-		{
-			cell := batchInsertCell{column: `label_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := documentLabelUUIDValue(input.Label.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -2024,7 +1566,7 @@ func (r *DocumentLabelRepository) createBatch(ctx context.Context, batch [][]bat
 	defer rows.Close()
 	results := make([]*types.DocumentLabel, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2041,30 +1583,16 @@ func (r *DocumentLabelRepository) UpdateOne(ctx context.Context, id types.Identi
 	if update == nil {
 		update = &DocumentLabelUpdate{}
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	// Handle relationship foreign key: document
-	if update.DocumentID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("document_id = $%d", paramNum))
-		values = append(values, update.DocumentID.ToUUID())
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Handle relationship foreign key: label
-	if update.LabelID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("label_id = $%d", paramNum))
-		values = append(values, update.LabelID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2086,37 +1614,12 @@ func (r *DocumentLabelRepository) UpdateOne(ctx context.Context, id types.Identi
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.DocumentLabel{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelDocument *types.IdentityUUID
-	var tempRelLabel *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelDocument,
-
-		&tempRelLabel,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelDocument != nil {
-		result.Document.Id = documentLabelUUIDPtr(*tempRelDocument)
-	}
-	if tempRelLabel != nil {
-		result.Label.Id = documentLabelUUIDPtr(*tempRelLabel)
 	}
 
 	return result, nil
@@ -2125,26 +1628,12 @@ func (r *DocumentLabelRepository) UpdateOne(ctx context.Context, id types.Identi
 // UpdateMany updates multiple DocumentLabel records matching the filter
 func (r *DocumentLabelRepository) UpdateMany(ctx context.Context, filter *DocumentLabelFilter, update *DocumentLabelUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	// Handle relationship foreign key: document
-	if update.DocumentID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("document_id = $%d", paramNum))
-		values = append(values, update.DocumentID.ToUUID())
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	// Handle relationship foreign key: label
-	if update.LabelID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("label_id = $%d", paramNum))
-		values = append(values, update.LabelID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

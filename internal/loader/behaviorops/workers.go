@@ -97,6 +97,7 @@ func ExpandWorkers(api, db *ir.Schema, reg *registry.Registry) ([]string, error)
 		return nil, nil
 	}
 	var scalars []string
+	planner := NewPlanner(db, reg)
 	for _, worker := range api.Workers {
 		if worker == nil || worker.BehaviorWorker == nil {
 			continue
@@ -121,7 +122,7 @@ func ExpandWorkers(api, db *ir.Schema, reg *registry.Registry) ([]string, error)
 			worker.Events = nil
 			continue
 		}
-		plan, err := planEvents(worker, db, td, reg)
+		plan, err := planner.planEvents(worker, td)
 		if err != nil {
 			return nil, err
 		}
@@ -156,7 +157,8 @@ func ExpandWorkers(api, db *ir.Schema, reg *registry.Registry) ([]string, error)
 // planEvents works out the types of worker's events, the events of td's
 // uses (worker.Events): for each, its payload's type and the enums it
 // names, then the event's type.
-func planEvents(worker *ir.Worker, db *ir.Schema, td *ir.TypeDef, reg *registry.Registry) (*Plan, error) {
+func (planner *Planner) planEvents(worker *ir.Worker, td *ir.TypeDef) (*Plan, error) {
+	db, reg := planner.db, planner.reg
 	key := keyField(td)
 	if key == nil {
 		return nil, fmt.Errorf("behaviorops: @behaviorWorker %s: %s has no @key field", worker.Name, td.Name)
@@ -180,7 +182,7 @@ func planEvents(worker *ir.Worker, db *ir.Schema, td *ir.TypeDef, reg *registry.
 		n, done := narrowed[event.Use]
 		if !done {
 			var err error
-			n, err = behaviortypes.Narrow(declaration, ref.Config, behaviortypes.Target{Schema: db.Name, Base: base, Document: db, Instance: td})
+			n, err = behaviortypes.Narrow(declaration, ref.Config, behaviortypes.Target{Schema: db.Name, Base: base, Document: db, Instance: td, SpecFields: planner.models.SpecFields})
 			if err != nil {
 				return nil, fmt.Errorf("behaviorops: @behaviorWorker %s: %s's %s, %s: %w", worker.Name, td.Name, event.Member, behaviortypes.An(ref.Name), err)
 			}

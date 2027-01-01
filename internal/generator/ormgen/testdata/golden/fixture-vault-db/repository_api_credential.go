@@ -130,134 +130,22 @@ func apiCredentialUUIDPtr(value types.IdentityUUID) *types.IdentityUUID {
 
 // GetOne retrieves a single ApiCredential by ID
 func (r *ApiCredentialRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *ApiCredentialGetOptions) (*types.ApiCredential, error) {
-	// Determine if we're using partial field selection
+	var fields ApiCredentialFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Service {
-			fieldStrings = append(fieldStrings, "service")
-		}
-		if opts.Fields.Secret {
-			fieldStrings = append(fieldStrings, "secret")
-		}
-		if opts.Fields.RotatedAt {
-			fieldStrings = append(fieldStrings, "rotated_at")
-		}
-		// An encrypted field's envelope is bound to the row's key, which
-		// opening it reads (D85).
-		if (opts.Fields.Secret) && !containsString(fieldStrings, "id") {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		// Validate fields
+	query := `SELECT "id", "service", "secret", "rotated_at" FROM api_credential WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = apiCredentialFieldStrings(fields)
 		if err := validateFields(fieldStrings, ApiCredentialAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "api_credential")
 		query = fmt.Sprintf(`SELECT %s FROM api_credential WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "service", "secret", "rotated_at" FROM api_credential WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.ApiCredential{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempRotatedAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRotatedAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "service":
-				scanDest[i] = &result.Service
-			case "secret":
-				scanDest[i] = &result.Secret
-			case "rotated_at":
-				scanDest[i] = &tempRotatedAt
-				selectedRotatedAt = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for ApiCredential.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedRotatedAt && tempRotatedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RotatedAt = tempRotatedAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Service,
-
-			&result.Secret,
-
-			&tempRotatedAt,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempRotatedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RotatedAt = tempRotatedAt
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
-		return nil, err
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple ApiCredential records by their IDs: a query
@@ -320,38 +208,9 @@ func (r *ApiCredentialRepository) getManyByIDs(ctx context.Context, uniqueIDs []
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.ApiCredential, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.ApiCredential{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempRotatedAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Service,
-
-			&entity.Secret,
-
-			&tempRotatedAt,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if tempRotatedAt != nil {
-			entity.RotatedAt = tempRotatedAt
-		}
-
-		// Set relationship IDs from scanned FK values
-		if err := r.open(entity); err != nil {
-			return nil, err
 		}
 
 		entityID, ok := apiCredentialUUIDValue(entity.Id)
@@ -369,41 +228,18 @@ func (r *ApiCredentialRepository) getManyByIDs(ctx context.Context, uniqueIDs []
 
 // FindOne retrieves the first ApiCredential matching the filter
 func (r *ApiCredentialRepository) FindOne(ctx context.Context, filter *ApiCredentialFilter, opts *ApiCredentialFindOptions) (*types.ApiCredential, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &ApiCredentialFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "service", "secret", "rotated_at"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Service {
-			fieldStrings = append(fieldStrings, "service")
-		}
-		if opts.Fields.Secret {
-			fieldStrings = append(fieldStrings, "secret")
-		}
-		if opts.Fields.RotatedAt {
-			fieldStrings = append(fieldStrings, "rotated_at")
-		}
-		// An encrypted field's envelope is bound to the row's key, which
-		// opening it reads (D85).
-		if (opts.Fields.Secret) && !containsString(fieldStrings, "id") {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		// Validate fields
+		fieldStrings = apiCredentialFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, ApiCredentialAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "api_credential")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "service", "secret", "rotated_at"`
-		if opts == nil {
-			opts = &ApiCredentialFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -418,100 +254,20 @@ func (r *ApiCredentialRepository) FindOne(ctx context.Context, filter *ApiCreden
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM api_credential%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.ApiCredential{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempRotatedAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRotatedAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "service":
-				scanDest[i] = &result.Service
-			case "secret":
-				scanDest[i] = &result.Secret
-			case "rotated_at":
-				scanDest[i] = &tempRotatedAt
-				selectedRotatedAt = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for ApiCredential.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedRotatedAt && tempRotatedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RotatedAt = tempRotatedAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Service,
-
-			&result.Secret,
-
-			&tempRotatedAt,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempRotatedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RotatedAt = tempRotatedAt
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *ApiCredentialRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields ApiCredentialFields) (*types.ApiCredential, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
 		return nil, err
 	}
-
-	return result, nil
+	if len(results) == 0 {
+		return nil, ErrNotFound
+	}
+	return results[0], nil
 }
 
 // FindMany retrieves multiple ApiCredential records matching the filter, and how
@@ -658,11 +414,31 @@ func apiCredentialFieldStrings(fields ApiCredentialFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *ApiCredentialRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields ApiCredentialFields) ([]*types.ApiCredential, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "service":
+				projection[i] = 1
+			case "secret":
+				projection[i] = 2
+			case "rotated_at":
+				projection[i] = 3
+			default:
+				return nil, fmt.Errorf("unexpected field %q for ApiCredential.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -675,58 +451,12 @@ func (r *ApiCredentialRepository) findRows(ctx context.Context, method, query st
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.ApiCredential{}
 	for rows.Next() {
-		result := &types.ApiCredential{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempRotatedAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRotatedAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "service":
-				scanDest[i] = &result.Service
-			case "secret":
-				scanDest[i] = &result.Secret
-			case "rotated_at":
-				scanDest[i] = &tempRotatedAt
-				selectedRotatedAt = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for ApiCredential.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedRotatedAt && tempRotatedAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.RotatedAt = tempRotatedAt
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-		if err := r.open(result); err != nil {
-			return nil, err
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-
 		results = append(results, result)
 	}
 
@@ -923,55 +653,88 @@ func (r *ApiCredentialRepository) pageKeyExists(ctx context.Context, key any) er
 	return nil
 }
 
-// CreateOne inserts a new ApiCredential record
-func (r *ApiCredentialRepository) CreateOne(ctx context.Context, input *types.ApiCredential) (*types.ApiCredential, error) {
-	// Set audit fields
-
-	// The key, generated when unset, and each encrypted field sealed under
-	// it (D85).
-	sealedInput, sealErr := r.seal(input)
-	if sealErr != nil {
-		return nil, fmt.Errorf("create ApiCredential: %w", sealErr)
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *ApiCredentialRepository) insertColumns(input *types.ApiCredential, operation string, index int) (*types.ApiCredential, []batchInsertCell, error) {
+	input, err := r.seal(input)
+	if err != nil {
+		if index >= 0 {
+			return nil, nil, fmt.Errorf("%s ApiCredential %d: %w", operation, index, err)
+		}
+		return nil, nil, fmt.Errorf("%s ApiCredential: %w", operation, err)
 	}
-	input = sealedInput
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := apiCredentialUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: service
-	fields = append(fields, `service`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Service)
-	// Required field: secret
-	fields = append(fields, `secret`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Secret)
-	// Optional field: rotatedAt - only add if set
 	{
+		cell := batchInsertCell{column: `service`}
+		cell.value = input.Service
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `secret`}
+		cell.value = input.Secret
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `rotated_at`}
 		if input.RotatedAt != nil {
-			fields = append(fields, `rotated_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.RotatedAt))
+			cell.value = time.Time(*input.RotatedAt)
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *ApiCredentialRepository) updateSets(ctx context.Context, update *ApiCredentialUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Service != nil {
+		out.set(`service = $%d`, `api_credential.service`, `$%d`, *update.Service)
+	}
+	if update.Secret != nil {
+		out.set(`secret = $%d`, `api_credential.secret`, `$%d`, *update.Secret)
+	}
+	if update.RotatedAt != nil && update.RotatedAtSetNull {
+		return nil, fmt.Errorf("rotated_at cannot be updated with both value and null assignment")
+	}
+	if update.RotatedAtSetNull {
+		out.setNull(`rotated_at = NULL`, `api_credential.rotated_at`, `NULL`)
+	} else if update.RotatedAt != nil {
+		out.set(`rotated_at = $%d`, `api_credential.rotated_at`, `$%d`, time.Time(*update.RotatedAt))
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new ApiCredential record
+func (r *ApiCredentialRepository) CreateOne(ctx context.Context, input *types.ApiCredential) (*types.ApiCredential, error) {
+	_, cells, insertErr := r.insertColumns(input, "create", -1)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "service", "secret", "rotated_at"`
@@ -990,40 +753,9 @@ func (r *ApiCredentialRepository) CreateOne(ctx context.Context, input *types.Ap
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.ApiCredential{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempRotatedAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Service,
-
-		&result.Secret,
-
-		&tempRotatedAt,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if tempRotatedAt != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.RotatedAt = tempRotatedAt
-	}
-
-	// Set relationship IDs from scanned FK values
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
-		return nil, err
 	}
 
 	return result, nil
@@ -1065,10 +797,11 @@ func (r *ApiCredentialRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of ApiCredential in ApiCredentialSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *ApiCredentialRepository) scanReturned(row pgx.Row, extra ...any) (*types.ApiCredential, error) {
+// scanReturned reads a row in ApiCredentialSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *ApiCredentialRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.ApiCredential, error) {
 	result := &types.ApiCredential{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1087,9 +820,14 @@ func (r *ApiCredentialRepository) scanReturned(row pgx.Row, extra ...any) (*type
 
 		&tempRotatedAt,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1129,7 +867,7 @@ func (r *ApiCredentialRepository) QueryRows(ctx context.Context, query string, a
 	defer rows.Close()
 	results := []*types.ApiCredential{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan ApiCredential row: %w", err)
 		}
@@ -1203,17 +941,12 @@ func apiCredentialUpdateSetsField(update *ApiCredentialUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *ApiCredentialRepository) upsertRow(ctx context.Context, input *types.ApiCredential, on ApiCredentialUniqueKey, update *ApiCredentialUpdate, onlyIfChanged bool) (*UpsertResult[*types.ApiCredential], error) {
 	key := apiCredentialUniqueKeys[on]
-	// Set audit fields
-
-	// The key, generated when unset, and each encrypted field sealed under
-	// it (D85). An encrypted field the update sets is sealed under the key
-	// of the row it updates, which only the statement names, so resealed
-	// sets it after it (D89); one it sets to null goes in the statement.
-	sealedInput, sealErr := r.seal(input)
-	if sealErr != nil {
-		return nil, fmt.Errorf("upsert ApiCredential: %w", sealErr)
+	input, cells, insertErr := r.insertColumns(input, "upsert", -1)
+	if insertErr != nil {
+		return nil, insertErr
 	}
-	input = sealedInput
+	fields, placeholders, values := bindInsert(cells)
+	// Values set on conflict must be resealed under the existing row's key.
 	sealing := update
 	{
 		plain := *update
@@ -1221,87 +954,18 @@ func (r *ApiCredentialRepository) upsertRow(ctx context.Context, input *types.Ap
 		update = &plain
 	}
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := apiCredentialUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: service
-	fields = append(fields, `service`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Service)
-	// Required field: secret
-	fields = append(fields, `secret`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Secret)
-	// Optional field: rotatedAt - only add if set
-	{
-		if input.RotatedAt != nil {
-			fields = append(fields, `rotated_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.RotatedAt))
-		}
-	}
-
-	// Handle relationship foreign key columns
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Service != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`service = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `api_credential.service`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Service)
-	}
-	if update.Secret != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`secret = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `api_credential.secret`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Secret)
-	}
-	if update.RotatedAt != nil && update.RotatedAtSetNull {
-		return nil, fmt.Errorf("rotated_at cannot be updated with both value and null assignment")
-	}
-	if update.RotatedAtSetNull {
-		setClauses = append(setClauses, `rotated_at = NULL`)
-		compareCurrent = append(compareCurrent, `api_credential.rotated_at`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.RotatedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`rotated_at = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `api_credential.rotated_at`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, time.Time(*update.RotatedAt))
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -1321,7 +985,7 @@ func (r *ApiCredentialRepository) upsertRow(ctx context.Context, input *types.Ap
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.ApiCredential]
 	switch {
 	case err == nil:
@@ -1341,7 +1005,7 @@ func (r *ApiCredentialRepository) upsertRow(ctx context.Context, input *types.Ap
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no ApiCredential row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1399,8 +1063,6 @@ func (r *ApiCredentialRepository) UpsertMany(ctx context.Context, inputs []*type
 func (r *ApiCredentialRepository) upsertBatches(ctx context.Context, inputs []*types.ApiCredential, on ApiCredentialUniqueKey, update ApiCredentialFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.ApiCredential], error) {
 	key := apiCredentialUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -1418,55 +1080,15 @@ func (r *ApiCredentialRepository) upsertBatches(ctx context.Context, inputs []*t
 	results := make([]UpsertResult[*types.ApiCredential], 0, len(inputs))
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
-		// Each row's key, generated when unset, and its encrypted fields
-		// sealed under it (D85).
 		prepared := make([]*types.ApiCredential, len(chunk))
+		rows := make([][]batchInsertCell, len(chunk))
 		for i, input := range chunk {
-			sealed, err := r.seal(input)
+			sealed, row, err := r.insertColumns(input, "upsert", start+i)
 			if err != nil {
-				return nil, fmt.Errorf("upsert ApiCredential %d: %w", start+i, err)
+				return nil, err
 			}
 			prepared[i] = sealed
-		}
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := apiCredentialUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			// Required field: service
-			{
-				cell := batchInsertCell{column: `service`, set: true}
-				cell.value = input.Service
-				row = append(row, cell)
-			}
-			// Required field: secret
-			{
-				cell := batchInsertCell{column: `secret`, set: true}
-				cell.value = input.Secret
-				row = append(row, cell)
-			}
-			// Optional field: rotatedAt
-			{
-				cell := batchInsertCell{column: `rotated_at`}
-				if input.RotatedAt != nil {
-					cell.value = time.Time(*input.RotatedAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -1573,7 +1195,7 @@ func (r *ApiCredentialRepository) upsertReturned(ctx context.Context, query stri
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1607,7 +1229,7 @@ func (r *ApiCredentialRepository) rowsOfKeys(ctx context.Context, on ApiCredenti
 	defer rows.Close()
 	found := map[string]*types.ApiCredential{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1650,7 +1272,7 @@ func (r *ApiCredentialRepository) heldOfKey(ctx context.Context, on ApiCredentia
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the ApiCredential row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1802,7 +1424,7 @@ func (r *ApiCredentialRepository) resealMany(ctx context.Context, matched []*Ups
 		}
 		byID := make(map[types.IdentityUUID]*types.ApiCredential, len(sub))
 		for rows.Next() {
-			row, scanErr := r.scanReturned(rows)
+			row, scanErr := r.scanReturned(rows, nil)
 			if scanErr != nil {
 				rows.Close()
 				return fmt.Errorf("failed to scan resealed ApiCredential row: %w", scanErr)
@@ -1832,62 +1454,13 @@ func (r *ApiCredentialRepository) CreateMany(ctx context.Context, inputs []*type
 	if len(inputs) == 0 {
 		return []*types.ApiCredential{}, nil
 	}
-
-	// Set audit fields
-
-	// Each row's key, generated when unset, and its encrypted fields sealed
-	// under it (D85).
-	sealedInputs := make([]*types.ApiCredential, len(inputs))
+	batch := make([][]batchInsertCell, len(inputs))
 	for i, input := range inputs {
-		sealed, err := r.seal(input)
+		_, row, err := r.insertColumns(input, "create", i)
 		if err != nil {
-			return nil, fmt.Errorf("create ApiCredential %d: %w", i, err)
+			return nil, err
 		}
-		sealedInputs[i] = sealed
-	}
-	inputs = sealedInputs
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := apiCredentialUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		// Required field: service
-		{
-			cell := batchInsertCell{column: `service`, set: true}
-			cell.value = input.Service
-			row = append(row, cell)
-		}
-		// Required field: secret
-		{
-			cell := batchInsertCell{column: `secret`, set: true}
-			cell.value = input.Secret
-			row = append(row, cell)
-		}
-		// Optional field: rotatedAt
-		{
-			cell := batchInsertCell{column: `rotated_at`}
-			if input.RotatedAt != nil {
-				cell.value = time.Time(*input.RotatedAt)
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -1936,7 +1509,7 @@ func (r *ApiCredentialRepository) createBatch(ctx context.Context, batch [][]bat
 	defer rows.Close()
 	results := make([]*types.ApiCredential, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1959,38 +1532,16 @@ func (r *ApiCredentialRepository) UpdateOne(ctx context.Context, id types.Identi
 		return nil, fmt.Errorf("update ApiCredential: %w", sealErr)
 	}
 	update = sealedUpdate
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Service != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`service = $%d`, paramNum))
-		values = append(values, *update.Service)
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.Secret != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`secret = $%d`, paramNum))
-		values = append(values, *update.Secret)
-	}
-	if update.RotatedAt != nil && update.RotatedAtSetNull {
-		return nil, fmt.Errorf("rotated_at cannot be updated with both value and null assignment")
-	}
-	if update.RotatedAtSetNull {
-		setClauses = append(setClauses, `rotated_at = NULL`)
-	} else if update.RotatedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`rotated_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.RotatedAt))
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2012,43 +1563,12 @@ func (r *ApiCredentialRepository) UpdateOne(ctx context.Context, id types.Identi
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.ApiCredential{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempRotatedAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Service,
-
-		&result.Secret,
-
-		&tempRotatedAt,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if tempRotatedAt != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.RotatedAt = tempRotatedAt
-	}
-
-	// Set relationship IDs from scanned FK values
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
-		return nil, err
 	}
 
 	return result, nil
@@ -2062,34 +1582,12 @@ func (r *ApiCredentialRepository) UpdateMany(ctx context.Context, filter *ApiCre
 		return 0, fmt.Errorf("update ApiCredential: %w", &EncryptedWriteError{Table: "ApiCredential", Field: field, Write: "UpdateMany"})
 	}
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Service != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`service = $%d`, paramNum))
-		values = append(values, *update.Service)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Secret != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`secret = $%d`, paramNum))
-		values = append(values, *update.Secret)
-	}
-	if update.RotatedAt != nil && update.RotatedAtSetNull {
-		return 0, fmt.Errorf("rotated_at cannot be updated with both value and null assignment")
-	}
-	if update.RotatedAtSetNull {
-		setClauses = append(setClauses, `rotated_at = NULL`)
-	} else if update.RotatedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`rotated_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.RotatedAt))
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

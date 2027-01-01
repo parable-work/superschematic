@@ -205,7 +205,7 @@ var apiCredentialSQLite = &sqliteTable{
 		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
 		{name: "service", quoted: `"service"`, member: "service"},
 		{name: "secret", quoted: `"secret"`, member: "secret", encrypted: true},
-		{name: "rotated_at", quoted: `"rotated_at"`, member: "rotatedAt", timestamp: true},
+		{name: "rotated_at", quoted: `"rotated_at"`, member: "rotatedAt", timestamp: true, nullZero: true},
 	},
 	st: sqliteStatements{
 		columns:             `"id", "service", "secret", "rotated_at"`,
@@ -293,7 +293,7 @@ func apiCredentialSQLiteMembers(fields ApiCredentialFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *ApiCredentialSQLiteRepository) decode(ctx context.Context, records []sqliteRecord, fields ApiCredentialFields, selected bool) ([]*types.ApiCredential, error) {
+func (r *ApiCredentialSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields ApiCredentialFields, selected bool) ([]*types.ApiCredential, error) {
 	var keep map[string]bool
 	if selected {
 		keep = apiCredentialSQLiteMembers(fields)
@@ -331,7 +331,7 @@ func (r *ApiCredentialSQLiteRepository) sealUpdate(id any, update *ApiCredential
 
 // record is input's members, with its key, generated when unset, and each
 // encrypted member's envelope, sealed under it (D85).
-func (r *ApiCredentialSQLiteRepository) record(input *types.ApiCredential) (sqliteRecord, error) {
+func (r *ApiCredentialSQLiteRepository) record(input *types.ApiCredential) (*sqliteRow, error) {
 	sealed, err := r.seal(input)
 	if err != nil {
 		return nil, err
@@ -387,7 +387,7 @@ func (r *ApiCredentialSQLiteRepository) GetOne(ctx context.Context, id types.Ide
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +415,7 @@ func (r *ApiCredentialSQLiteRepository) GetManyByIDs(ctx context.Context, ids []
 		}
 		keys = append(keys, key)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -465,7 +465,7 @@ func (r *ApiCredentialSQLiteRepository) FindOne(ctx context.Context, filter *Api
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -578,7 +578,7 @@ func (r *ApiCredentialSQLiteRepository) FindPage(ctx context.Context, filter *Ap
 	var args []any
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
-	var records []sqliteRecord
+	var records []*sqliteRow
 	var err error
 	if len(terms) == 1 {
 		records, err = apiCredentialSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
@@ -682,7 +682,7 @@ func (r *ApiCredentialSQLiteRepository) CreateOne(ctx context.Context, input *ty
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{written}, ApiCredentialFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{written}, ApiCredentialFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -698,7 +698,7 @@ func (r *ApiCredentialSQLiteRepository) CreateMany(ctx context.Context, inputs [
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]sqliteRecord, len(inputs))
+	records := make([]*sqliteRow, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
@@ -816,7 +816,7 @@ func (r *ApiCredentialSQLiteRepository) updateOne(ctx context.Context, id types.
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, ApiCredentialFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{record}, ApiCredentialFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -932,7 +932,7 @@ func (r *ApiCredentialSQLiteRepository) UpsertOneResult(ctx context.Context, inp
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []sqliteRecord{upserted.record}, ApiCredentialFields{}, false)
+		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, ApiCredentialFields{}, false)
 		if err != nil {
 			return err
 		}
@@ -989,7 +989,7 @@ func (r *ApiCredentialSQLiteRepository) UpsertMany(ctx context.Context, inputs [
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]sqliteRecord, len(inputs))
+		records := make([]*sqliteRow, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
@@ -1006,7 +1006,7 @@ func (r *ApiCredentialSQLiteRepository) UpsertMany(ctx context.Context, inputs [
 		if err != nil {
 			return err
 		}
-		written := make([]sqliteRecord, len(upserted))
+		written := make([]*sqliteRow, len(upserted))
 		for i, u := range upserted {
 			written[i] = u.record
 		}

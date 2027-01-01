@@ -158,7 +158,7 @@ func TestArrayOfArraysJSONUnionDecoder(t *testing.T) {
 		"decoded := make([][]types.RevisionRef, len(encoded))",
 		"var wrapper types.RevisionRefWrapper",
 		`fmt.Errorf("decode item [%d][%d]: %w", index, inner, err)`,
-		"jsonValueBatches, err := marshalArrayOfArraysFieldValue(input.Batches)",
+		"jsonValue, err := marshalArrayOfArraysFieldValue(input.Batches)",
 		"Batches *[][]types.RevisionRef",
 	} {
 		if !strings.Contains(string(source), want) {

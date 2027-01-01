@@ -539,149 +539,22 @@ func ticketUUIDPtr(value types.IdentityUUID) *types.IdentityUUID {
 
 // GetOne retrieves a single Ticket by ID
 func (r *TicketRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *TicketGetOptions) (*types.Ticket, error) {
-	// Determine if we're using partial field selection
+	var fields TicketFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.VisitAt {
-			fieldStrings = append(fieldStrings, "visit_at")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "title", "visit_at", "status", "status_entered_at", "_version" FROM ticket WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = ticketFieldStrings(fields)
 		if err := validateFields(fieldStrings, TicketAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "ticket")
 		query = fmt.Sprintf(`SELECT %s FROM ticket WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "title", "visit_at", "status", "status_entered_at", "_version" FROM ticket WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Ticket{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempVisitAt *types.TemporalDateTime
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedVisitAt bool
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "visit_at":
-				scanDest[i] = &tempVisitAt
-				selectedVisitAt = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Ticket.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedVisitAt && tempVisitAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.VisitAt = tempVisitAt
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&tempVisitAt,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempVisitAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.VisitAt = tempVisitAt
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Ticket records by their IDs: a query
@@ -744,44 +617,10 @@ func (r *TicketRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.I
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Ticket, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Ticket{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempVisitAt *types.TemporalDateTime
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Title,
-
-			&tempVisitAt,
-
-			&entity.Status,
-
-			&tempStatusEnteredAt,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-
-		if tempVisitAt != nil {
-			entity.VisitAt = tempVisitAt
-		}
-		if tempStatusEnteredAt != nil {
-			entity.StatusEnteredAt = tempStatusEnteredAt
-		}
-
-		// Set relationship IDs from scanned FK values
 
 		entityID, ok := ticketUUIDValue(entity.Id)
 		if !ok {
@@ -798,42 +637,18 @@ func (r *TicketRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.I
 
 // FindOne retrieves the first Ticket matching the filter
 func (r *TicketRepository) FindOne(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) (*types.Ticket, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &TicketFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "title", "visit_at", "status", "status_entered_at", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.VisitAt {
-			fieldStrings = append(fieldStrings, "visit_at")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = ticketFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, TicketAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "ticket")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "title", "visit_at", "status", "status_entered_at", "_version"`
-		if opts == nil {
-			opts = &TicketFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -848,114 +663,20 @@ func (r *TicketRepository) FindOne(ctx context.Context, filter *TicketFilter, op
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM ticket%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Ticket{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempVisitAt *types.TemporalDateTime
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedVisitAt bool
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "visit_at":
-				scanDest[i] = &tempVisitAt
-				selectedVisitAt = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Ticket.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedVisitAt && tempVisitAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.VisitAt = tempVisitAt
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&tempVisitAt,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempVisitAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.VisitAt = tempVisitAt
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *TicketRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields TicketFields) (*types.Ticket, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	if len(results) == 0 {
+		return nil, ErrNotFound
+	}
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Ticket records matching the filter, and how
@@ -1103,11 +824,35 @@ func ticketFieldStrings(fields TicketFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *TicketRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields TicketFields) ([]*types.Ticket, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "title":
+				projection[i] = 1
+			case "visit_at":
+				projection[i] = 2
+			case "status":
+				projection[i] = 3
+			case "status_entered_at":
+				projection[i] = 4
+			case "_version":
+				projection[i] = 5
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Ticket.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1120,66 +865,12 @@ func (r *TicketRepository) findRows(ctx context.Context, method, query string, a
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Ticket{}
 	for rows.Next() {
-		result := &types.Ticket{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempVisitAt *types.TemporalDateTime
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedVisitAt bool
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "visit_at":
-				scanDest[i] = &tempVisitAt
-				selectedVisitAt = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Ticket.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedVisitAt && tempVisitAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.VisitAt = tempVisitAt
-		}
-		if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.StatusEnteredAt = tempStatusEnteredAt
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-
 		results = append(results, result)
 	}
 
@@ -1376,6 +1067,79 @@ func (r *TicketRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *TicketRepository) insertColumns(input *types.Ticket) (*types.Ticket, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
+	{
+		cell := batchInsertCell{column: `id`}
+		var zeroPrimaryKey types.IdentityUUID
+		if primaryKey, ok := ticketUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
+			cell.value, cell.set = primaryKey.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `title`}
+		cell.value = input.Title
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `visit_at`}
+		if input.VisitAt != nil {
+			cell.value = time.Time(*input.VisitAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status`}
+		cell.value = input.Status
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status_entered_at`}
+		if input.StatusEnteredAt != nil {
+			cell.value = time.Time(*input.StatusEnteredAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+
+	// Relationship foreign key columns, matching CreateOne
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *TicketRepository) updateSets(ctx context.Context, update *TicketUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Title != nil {
+		out.set(`title = $%d`, `ticket.title`, `$%d`, *update.Title)
+	}
+	if update.VisitAt != nil && update.VisitAtSetNull {
+		return nil, fmt.Errorf("visit_at cannot be updated with both value and null assignment")
+	}
+	if update.VisitAtSetNull {
+		out.setNull(`visit_at = NULL`, `ticket.visit_at`, `NULL`)
+	} else if update.VisitAt != nil {
+		out.set(`visit_at = $%d`, `ticket.visit_at`, `$%d`, time.Time(*update.VisitAt))
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
 // CreateOne inserts a new Ticket row through the behaviors' core (D103), in a
 // transaction: each behavior's create initializes the fields it owns, and the
 // row is read back. A refusal of the core's is returned as the *rules.Refusal
@@ -1419,10 +1183,11 @@ func (r *TicketRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Ticket in TicketSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *TicketRepository) scanReturned(row pgx.Row, extra ...any) (*types.Ticket, error) {
+// scanReturned reads a row in TicketSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *TicketRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Ticket, error) {
 	result := &types.Ticket{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1446,9 +1211,14 @@ func (r *TicketRepository) scanReturned(row pgx.Row, extra ...any) (*types.Ticke
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1487,7 +1257,7 @@ func (r *TicketRepository) QueryRows(ctx context.Context, query string, args ...
 	defer rows.Close()
 	results := []*types.Ticket{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Ticket row: %w", err)
 		}
@@ -1504,91 +1274,24 @@ func (r *TicketRepository) QueryRows(ctx context.Context, query string, args ...
 // only if changed, and the second statement of an encrypted field.
 func (r *TicketRepository) upsertRow(ctx context.Context, input *types.Ticket, on TicketUniqueKey, update *TicketUpdate, onlyIfChanged bool) (*UpsertResult[*types.Ticket], error) {
 	key := ticketUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := ticketUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: title
-	fields = append(fields, `title`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Title)
-	// Optional field: visitAt - only add if set
-	{
-		if input.VisitAt != nil {
-			fields = append(fields, `visit_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.VisitAt))
-		}
-	}
-	// Required field: status
-	fields = append(fields, `status`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Status)
-	// Optional field: statusEnteredAt - only add if set
-	{
-		if input.StatusEnteredAt != nil {
-			fields = append(fields, `status_entered_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.StatusEnteredAt))
-		}
-	}
-
-	// Handle relationship foreign key columns
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ticket.title`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Title)
-	}
-	if update.VisitAt != nil && update.VisitAtSetNull {
-		return nil, fmt.Errorf("visit_at cannot be updated with both value and null assignment")
-	}
-	if update.VisitAtSetNull {
-		setClauses = append(setClauses, `visit_at = NULL`)
-		compareCurrent = append(compareCurrent, `ticket.visit_at`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.VisitAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`visit_at = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ticket.visit_at`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, time.Time(*update.VisitAt))
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -1608,7 +1311,7 @@ func (r *TicketRepository) upsertRow(ctx context.Context, input *types.Ticket, o
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Ticket]
 	switch {
 	case err == nil:
@@ -1628,7 +1331,7 @@ func (r *TicketRepository) upsertRow(ctx context.Context, input *types.Ticket, o
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Ticket row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1648,8 +1351,6 @@ func (r *TicketRepository) upsertRow(ctx context.Context, input *types.Ticket, o
 func (r *TicketRepository) upsertBatches(ctx context.Context, inputs []*types.Ticket, on TicketUniqueKey, update TicketFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Ticket], error) {
 	key := ticketUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -1668,54 +1369,13 @@ func (r *TicketRepository) upsertBatches(ctx context.Context, inputs []*types.Ti
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := ticketUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: title
-			{
-				cell := batchInsertCell{column: `title`, set: true}
-				cell.value = input.Title
-				row = append(row, cell)
-			}
-			// Optional field: visitAt
-			{
-				cell := batchInsertCell{column: `visit_at`}
-				if input.VisitAt != nil {
-					cell.value = time.Time(*input.VisitAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: status
-			{
-				cell := batchInsertCell{column: `status`, set: true}
-				cell.value = input.Status
-				row = append(row, cell)
-			}
-			// Optional field: statusEnteredAt
-			{
-				cell := batchInsertCell{column: `status_entered_at`}
-				if input.StatusEnteredAt != nil {
-					cell.value = time.Time(*input.StatusEnteredAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -1819,7 +1479,7 @@ func (r *TicketRepository) upsertReturned(ctx context.Context, query string, val
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1853,7 +1513,7 @@ func (r *TicketRepository) rowsOfKeys(ctx context.Context, on TicketUniqueKey, k
 	defer rows.Close()
 	found := map[string]*types.Ticket{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1896,7 +1556,7 @@ func (r *TicketRepository) heldOfKey(ctx context.Context, on TicketUniqueKey, ke
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Ticket row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1967,29 +1627,12 @@ func (r *TicketRepository) behaviorUpdateOne(ctx context.Context, id types.Ident
 // UpdateMany updates multiple Ticket records matching the filter
 func (r *TicketRepository) UpdateMany(ctx context.Context, filter *TicketFilter, update *TicketUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		values = append(values, *update.Title)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.VisitAt != nil && update.VisitAtSetNull {
-		return 0, fmt.Errorf("visit_at cannot be updated with both value and null assignment")
-	}
-	if update.VisitAtSetNull {
-		setClauses = append(setClauses, `visit_at = NULL`)
-	} else if update.VisitAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`visit_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.VisitAt))
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

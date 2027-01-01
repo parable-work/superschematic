@@ -979,422 +979,22 @@ func jobUUIDPtr(value types.IdentityUUID) *types.IdentityUUID {
 
 // GetOne retrieves a single Job by ID
 func (r *JobRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *JobGetOptions) (*types.Job, error) {
-	// Determine if we're using partial field selection
+	var fields JobFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Revision {
-			fieldStrings = append(fieldStrings, "revision")
-		}
-		if opts.Fields.LeaseHolder {
-			fieldStrings = append(fieldStrings, "lease_holder")
-		}
-		if opts.Fields.LeaseToken {
-			fieldStrings = append(fieldStrings, "lease_token")
-		}
-		if opts.Fields.LeaseAcquiredAt {
-			fieldStrings = append(fieldStrings, "lease_acquired_at")
-		}
-		if opts.Fields.LeaseRenewedAt {
-			fieldStrings = append(fieldStrings, "lease_renewed_at")
-		}
-		if opts.Fields.LeaseExpiresAt {
-			fieldStrings = append(fieldStrings, "lease_expires_at")
-		}
-		if opts.Fields.LeaseTtlMs {
-			fieldStrings = append(fieldStrings, "lease_ttl_ms")
-		}
-		if opts.Fields.LeaseExpiries {
-			fieldStrings = append(fieldStrings, "lease_expiries")
-		}
-		if opts.Fields.LeaseEnded {
-			fieldStrings = append(fieldStrings, "lease_ended")
-		}
-		if opts.Fields.RetriesTotal {
-			fieldStrings = append(fieldStrings, "retries_total")
-		}
-		if opts.Fields.RetriesClassAttempts {
-			fieldStrings = append(fieldStrings, "retries_class_attempts")
-		}
-		if opts.Fields.RetriesBestScore {
-			fieldStrings = append(fieldStrings, "retries_best_score")
-		}
-		if opts.Fields.RetriesExhausted {
-			fieldStrings = append(fieldStrings, "retries_exhausted")
-		}
-		if opts.Fields.RetriesStuck {
-			fieldStrings = append(fieldStrings, "retries_stuck")
-		}
-		if opts.Fields.RetriesRetryAt {
-			fieldStrings = append(fieldStrings, "retries_retry_at")
-		}
-		if opts.Fields.RetriesFailingSince {
-			fieldStrings = append(fieldStrings, "retries_failing_since")
-		}
-		if opts.Fields.RetriesKeyedBy {
-			fieldStrings = append(fieldStrings, "retries_keyed_by")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_ttl_ms", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version" FROM job WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = jobFieldStrings(fields)
 		if err := validateFields(fieldStrings, JobAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "job")
 		query = fmt.Sprintf(`SELECT %s FROM job WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_ttl_ms", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version" FROM job WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Job{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempLeaseHolder sql.NullString
-	var tempLeaseToken *types.GenericInt64
-	var tempLeaseAcquiredAt *types.TemporalDateTime
-	var tempLeaseRenewedAt *types.TemporalDateTime
-	var tempLeaseExpiresAt *types.TemporalDateTime
-	var tempLeaseTtlMs *types.GenericInt64
-	var tempLeaseExpiries *types.GenericInt64
-	var tempLeaseEnded []byte
-	var tempRetriesTotal *types.GenericInt64
-	var tempRetriesClassAttempts []byte
-	var tempRetriesBestScore *float64
-	var tempRetriesExhausted *bool
-	var tempRetriesStuck *bool
-	var tempRetriesRetryAt *types.TemporalDateTime
-	var tempRetriesFailingSince *types.TemporalDateTime
-	var tempRetriesKeyedBy sql.NullString
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedLeaseHolder bool
-		var selectedLeaseToken bool
-		var selectedLeaseAcquiredAt bool
-		var selectedLeaseRenewedAt bool
-		var selectedLeaseExpiresAt bool
-		var selectedLeaseTtlMs bool
-		var selectedLeaseExpiries bool
-		var selectedRetriesTotal bool
-		var selectedRetriesBestScore bool
-		var selectedRetriesExhausted bool
-		var selectedRetriesStuck bool
-		var selectedRetriesRetryAt bool
-		var selectedRetriesFailingSince bool
-		var selectedRetriesKeyedBy bool
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "revision":
-				scanDest[i] = &result.Revision
-			case "lease_holder":
-				scanDest[i] = &tempLeaseHolder
-				selectedLeaseHolder = true
-			case "lease_token":
-				scanDest[i] = &tempLeaseToken
-				selectedLeaseToken = true
-			case "lease_acquired_at":
-				scanDest[i] = &tempLeaseAcquiredAt
-				selectedLeaseAcquiredAt = true
-			case "lease_renewed_at":
-				scanDest[i] = &tempLeaseRenewedAt
-				selectedLeaseRenewedAt = true
-			case "lease_expires_at":
-				scanDest[i] = &tempLeaseExpiresAt
-				selectedLeaseExpiresAt = true
-			case "lease_ttl_ms":
-				scanDest[i] = &tempLeaseTtlMs
-				selectedLeaseTtlMs = true
-			case "lease_expiries":
-				scanDest[i] = &tempLeaseExpiries
-				selectedLeaseExpiries = true
-			case "lease_ended":
-				scanDest[i] = &tempLeaseEnded
-			case "retries_total":
-				scanDest[i] = &tempRetriesTotal
-				selectedRetriesTotal = true
-			case "retries_class_attempts":
-				scanDest[i] = &tempRetriesClassAttempts
-			case "retries_best_score":
-				scanDest[i] = &tempRetriesBestScore
-				selectedRetriesBestScore = true
-			case "retries_exhausted":
-				scanDest[i] = &tempRetriesExhausted
-				selectedRetriesExhausted = true
-			case "retries_stuck":
-				scanDest[i] = &tempRetriesStuck
-				selectedRetriesStuck = true
-			case "retries_retry_at":
-				scanDest[i] = &tempRetriesRetryAt
-				selectedRetriesRetryAt = true
-			case "retries_failing_since":
-				scanDest[i] = &tempRetriesFailingSince
-				selectedRetriesFailingSince = true
-			case "retries_keyed_by":
-				scanDest[i] = &tempRetriesKeyedBy
-				selectedRetriesKeyedBy = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Job.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedLeaseHolder && tempLeaseHolder.Valid {
-				result.LeaseHolder = tempLeaseHolder.String
-			}
-			if selectedLeaseToken && tempLeaseToken != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseToken = tempLeaseToken
-			}
-			if selectedLeaseAcquiredAt && tempLeaseAcquiredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseAcquiredAt = tempLeaseAcquiredAt
-			}
-			if selectedLeaseRenewedAt && tempLeaseRenewedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseRenewedAt = tempLeaseRenewedAt
-			}
-			if selectedLeaseExpiresAt && tempLeaseExpiresAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseExpiresAt = tempLeaseExpiresAt
-			}
-			if selectedLeaseTtlMs && tempLeaseTtlMs != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseTtlMs = tempLeaseTtlMs
-			}
-			if selectedLeaseExpiries && tempLeaseExpiries != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseExpiries = tempLeaseExpiries
-			}
-			if len(tempLeaseEnded) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempLeaseEnded, &result.LeaseEnded); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field leaseEnded: %w", err)
-				}
-			}
-			if selectedRetriesTotal && tempRetriesTotal != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesTotal = tempRetriesTotal
-			}
-			if len(tempRetriesClassAttempts) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempRetriesClassAttempts, &result.RetriesClassAttempts); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field retriesClassAttempts: %w", err)
-				}
-			}
-			if selectedRetriesBestScore && tempRetriesBestScore != nil {
-				// Value type (primitive): dereference pointer temp to value
-				result.RetriesBestScore = *tempRetriesBestScore
-			}
-			if selectedRetriesExhausted && tempRetriesExhausted != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesExhausted = tempRetriesExhausted
-			}
-			if selectedRetriesStuck && tempRetriesStuck != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesStuck = tempRetriesStuck
-			}
-			if selectedRetriesRetryAt && tempRetriesRetryAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesRetryAt = tempRetriesRetryAt
-			}
-			if selectedRetriesFailingSince && tempRetriesFailingSince != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesFailingSince = tempRetriesFailingSince
-			}
-			if selectedRetriesKeyedBy && tempRetriesKeyedBy.Valid {
-				result.RetriesKeyedBy = tempRetriesKeyedBy.String
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&result.Revision,
-
-			&tempLeaseHolder,
-
-			&tempLeaseToken,
-
-			&tempLeaseAcquiredAt,
-
-			&tempLeaseRenewedAt,
-
-			&tempLeaseExpiresAt,
-
-			&tempLeaseTtlMs,
-
-			&tempLeaseExpiries,
-
-			&tempLeaseEnded,
-
-			&tempRetriesTotal,
-
-			&tempRetriesClassAttempts,
-
-			&tempRetriesBestScore,
-
-			&tempRetriesExhausted,
-
-			&tempRetriesStuck,
-
-			&tempRetriesRetryAt,
-
-			&tempRetriesFailingSince,
-
-			&tempRetriesKeyedBy,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempLeaseHolder.Valid {
-				result.LeaseHolder = tempLeaseHolder.String
-			}
-			if tempLeaseToken != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseToken = tempLeaseToken
-			}
-			if tempLeaseAcquiredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseAcquiredAt = tempLeaseAcquiredAt
-			}
-			if tempLeaseRenewedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseRenewedAt = tempLeaseRenewedAt
-			}
-			if tempLeaseExpiresAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseExpiresAt = tempLeaseExpiresAt
-			}
-			if tempLeaseTtlMs != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseTtlMs = tempLeaseTtlMs
-			}
-			if tempLeaseExpiries != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseExpiries = tempLeaseExpiries
-			}
-			if len(tempLeaseEnded) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempLeaseEnded, &result.LeaseEnded); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field leaseEnded: %w", err)
-				}
-			}
-			if tempRetriesTotal != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesTotal = tempRetriesTotal
-			}
-			if len(tempRetriesClassAttempts) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempRetriesClassAttempts, &result.RetriesClassAttempts); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field retriesClassAttempts: %w", err)
-				}
-			}
-			if tempRetriesBestScore != nil {
-				// Value type (primitive): dereference pointer temp to value
-				result.RetriesBestScore = *tempRetriesBestScore
-			}
-			if tempRetriesExhausted != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesExhausted = tempRetriesExhausted
-			}
-			if tempRetriesStuck != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesStuck = tempRetriesStuck
-			}
-			if tempRetriesRetryAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesRetryAt = tempRetriesRetryAt
-			}
-			if tempRetriesFailingSince != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesFailingSince = tempRetriesFailingSince
-			}
-			if tempRetriesKeyedBy.Valid {
-				result.RetriesKeyedBy = tempRetriesKeyedBy.String
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Job records by their IDs: a query
@@ -1457,140 +1057,10 @@ func (r *JobRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Iden
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Job, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Job{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempLeaseHolder sql.NullString
-		var tempLeaseToken *types.GenericInt64
-		var tempLeaseAcquiredAt *types.TemporalDateTime
-		var tempLeaseRenewedAt *types.TemporalDateTime
-		var tempLeaseExpiresAt *types.TemporalDateTime
-		var tempLeaseTtlMs *types.GenericInt64
-		var tempLeaseExpiries *types.GenericInt64
-		var tempLeaseEnded []byte
-		var tempRetriesTotal *types.GenericInt64
-		var tempRetriesClassAttempts []byte
-		var tempRetriesBestScore *float64
-		var tempRetriesExhausted *bool
-		var tempRetriesStuck *bool
-		var tempRetriesRetryAt *types.TemporalDateTime
-		var tempRetriesFailingSince *types.TemporalDateTime
-		var tempRetriesKeyedBy sql.NullString
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Title,
-
-			&entity.Revision,
-
-			&tempLeaseHolder,
-
-			&tempLeaseToken,
-
-			&tempLeaseAcquiredAt,
-
-			&tempLeaseRenewedAt,
-
-			&tempLeaseExpiresAt,
-
-			&tempLeaseTtlMs,
-
-			&tempLeaseExpiries,
-
-			&tempLeaseEnded,
-
-			&tempRetriesTotal,
-
-			&tempRetriesClassAttempts,
-
-			&tempRetriesBestScore,
-
-			&tempRetriesExhausted,
-
-			&tempRetriesStuck,
-
-			&tempRetriesRetryAt,
-
-			&tempRetriesFailingSince,
-
-			&tempRetriesKeyedBy,
-
-			&entity.Status,
-
-			&tempStatusEnteredAt,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-
-		if tempLeaseHolder.Valid {
-			entity.LeaseHolder = tempLeaseHolder.String
-		}
-		if tempLeaseToken != nil {
-			entity.LeaseToken = tempLeaseToken
-		}
-		if tempLeaseAcquiredAt != nil {
-			entity.LeaseAcquiredAt = tempLeaseAcquiredAt
-		}
-		if tempLeaseRenewedAt != nil {
-			entity.LeaseRenewedAt = tempLeaseRenewedAt
-		}
-		if tempLeaseExpiresAt != nil {
-			entity.LeaseExpiresAt = tempLeaseExpiresAt
-		}
-		if tempLeaseTtlMs != nil {
-			entity.LeaseTtlMs = tempLeaseTtlMs
-		}
-		if tempLeaseExpiries != nil {
-			entity.LeaseExpiries = tempLeaseExpiries
-		}
-		if len(tempLeaseEnded) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempLeaseEnded, &entity.LeaseEnded); err != nil {
-				return nil, fmt.Errorf("failed to decode JSON field leaseEnded: %w", err)
-			}
-		}
-		if tempRetriesTotal != nil {
-			entity.RetriesTotal = tempRetriesTotal
-		}
-		if len(tempRetriesClassAttempts) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempRetriesClassAttempts, &entity.RetriesClassAttempts); err != nil {
-				return nil, fmt.Errorf("failed to decode JSON field retriesClassAttempts: %w", err)
-			}
-		}
-		if tempRetriesBestScore != nil {
-			entity.RetriesBestScore = *tempRetriesBestScore
-		}
-		if tempRetriesExhausted != nil {
-			entity.RetriesExhausted = tempRetriesExhausted
-		}
-		if tempRetriesStuck != nil {
-			entity.RetriesStuck = tempRetriesStuck
-		}
-		if tempRetriesRetryAt != nil {
-			entity.RetriesRetryAt = tempRetriesRetryAt
-		}
-		if tempRetriesFailingSince != nil {
-			entity.RetriesFailingSince = tempRetriesFailingSince
-		}
-		if tempRetriesKeyedBy.Valid {
-			entity.RetriesKeyedBy = tempRetriesKeyedBy.String
-		}
-		if tempStatusEnteredAt != nil {
-			entity.StatusEnteredAt = tempStatusEnteredAt
-		}
-
-		// Set relationship IDs from scanned FK values
 
 		entityID, ok := jobUUIDValue(entity.Id)
 		if !ok {
@@ -1607,90 +1077,18 @@ func (r *JobRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Iden
 
 // FindOne retrieves the first Job matching the filter
 func (r *JobRepository) FindOne(ctx context.Context, filter *JobFilter, opts *JobFindOptions) (*types.Job, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &JobFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_ttl_ms", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Revision {
-			fieldStrings = append(fieldStrings, "revision")
-		}
-		if opts.Fields.LeaseHolder {
-			fieldStrings = append(fieldStrings, "lease_holder")
-		}
-		if opts.Fields.LeaseToken {
-			fieldStrings = append(fieldStrings, "lease_token")
-		}
-		if opts.Fields.LeaseAcquiredAt {
-			fieldStrings = append(fieldStrings, "lease_acquired_at")
-		}
-		if opts.Fields.LeaseRenewedAt {
-			fieldStrings = append(fieldStrings, "lease_renewed_at")
-		}
-		if opts.Fields.LeaseExpiresAt {
-			fieldStrings = append(fieldStrings, "lease_expires_at")
-		}
-		if opts.Fields.LeaseTtlMs {
-			fieldStrings = append(fieldStrings, "lease_ttl_ms")
-		}
-		if opts.Fields.LeaseExpiries {
-			fieldStrings = append(fieldStrings, "lease_expiries")
-		}
-		if opts.Fields.LeaseEnded {
-			fieldStrings = append(fieldStrings, "lease_ended")
-		}
-		if opts.Fields.RetriesTotal {
-			fieldStrings = append(fieldStrings, "retries_total")
-		}
-		if opts.Fields.RetriesClassAttempts {
-			fieldStrings = append(fieldStrings, "retries_class_attempts")
-		}
-		if opts.Fields.RetriesBestScore {
-			fieldStrings = append(fieldStrings, "retries_best_score")
-		}
-		if opts.Fields.RetriesExhausted {
-			fieldStrings = append(fieldStrings, "retries_exhausted")
-		}
-		if opts.Fields.RetriesStuck {
-			fieldStrings = append(fieldStrings, "retries_stuck")
-		}
-		if opts.Fields.RetriesRetryAt {
-			fieldStrings = append(fieldStrings, "retries_retry_at")
-		}
-		if opts.Fields.RetriesFailingSince {
-			fieldStrings = append(fieldStrings, "retries_failing_since")
-		}
-		if opts.Fields.RetriesKeyedBy {
-			fieldStrings = append(fieldStrings, "retries_keyed_by")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = jobFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, JobAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "job")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "title", "revision", "lease_holder", "lease_token", "lease_acquired_at", "lease_renewed_at", "lease_expires_at", "lease_ttl_ms", "lease_expiries", "lease_ended", "retries_total", "retries_class_attempts", "retries_best_score", "retries_exhausted", "retries_stuck", "retries_retry_at", "retries_failing_since", "retries_keyed_by", "status", "status_entered_at", "_version"`
-		if opts == nil {
-			opts = &JobFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -1705,339 +1103,20 @@ func (r *JobRepository) FindOne(ctx context.Context, filter *JobFilter, opts *Jo
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM job%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Job{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempLeaseHolder sql.NullString
-	var tempLeaseToken *types.GenericInt64
-	var tempLeaseAcquiredAt *types.TemporalDateTime
-	var tempLeaseRenewedAt *types.TemporalDateTime
-	var tempLeaseExpiresAt *types.TemporalDateTime
-	var tempLeaseTtlMs *types.GenericInt64
-	var tempLeaseExpiries *types.GenericInt64
-	var tempLeaseEnded []byte
-	var tempRetriesTotal *types.GenericInt64
-	var tempRetriesClassAttempts []byte
-	var tempRetriesBestScore *float64
-	var tempRetriesExhausted *bool
-	var tempRetriesStuck *bool
-	var tempRetriesRetryAt *types.TemporalDateTime
-	var tempRetriesFailingSince *types.TemporalDateTime
-	var tempRetriesKeyedBy sql.NullString
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedLeaseHolder bool
-		var selectedLeaseToken bool
-		var selectedLeaseAcquiredAt bool
-		var selectedLeaseRenewedAt bool
-		var selectedLeaseExpiresAt bool
-		var selectedLeaseTtlMs bool
-		var selectedLeaseExpiries bool
-		var selectedRetriesTotal bool
-		var selectedRetriesBestScore bool
-		var selectedRetriesExhausted bool
-		var selectedRetriesStuck bool
-		var selectedRetriesRetryAt bool
-		var selectedRetriesFailingSince bool
-		var selectedRetriesKeyedBy bool
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "revision":
-				scanDest[i] = &result.Revision
-			case "lease_holder":
-				scanDest[i] = &tempLeaseHolder
-				selectedLeaseHolder = true
-			case "lease_token":
-				scanDest[i] = &tempLeaseToken
-				selectedLeaseToken = true
-			case "lease_acquired_at":
-				scanDest[i] = &tempLeaseAcquiredAt
-				selectedLeaseAcquiredAt = true
-			case "lease_renewed_at":
-				scanDest[i] = &tempLeaseRenewedAt
-				selectedLeaseRenewedAt = true
-			case "lease_expires_at":
-				scanDest[i] = &tempLeaseExpiresAt
-				selectedLeaseExpiresAt = true
-			case "lease_ttl_ms":
-				scanDest[i] = &tempLeaseTtlMs
-				selectedLeaseTtlMs = true
-			case "lease_expiries":
-				scanDest[i] = &tempLeaseExpiries
-				selectedLeaseExpiries = true
-			case "lease_ended":
-				scanDest[i] = &tempLeaseEnded
-			case "retries_total":
-				scanDest[i] = &tempRetriesTotal
-				selectedRetriesTotal = true
-			case "retries_class_attempts":
-				scanDest[i] = &tempRetriesClassAttempts
-			case "retries_best_score":
-				scanDest[i] = &tempRetriesBestScore
-				selectedRetriesBestScore = true
-			case "retries_exhausted":
-				scanDest[i] = &tempRetriesExhausted
-				selectedRetriesExhausted = true
-			case "retries_stuck":
-				scanDest[i] = &tempRetriesStuck
-				selectedRetriesStuck = true
-			case "retries_retry_at":
-				scanDest[i] = &tempRetriesRetryAt
-				selectedRetriesRetryAt = true
-			case "retries_failing_since":
-				scanDest[i] = &tempRetriesFailingSince
-				selectedRetriesFailingSince = true
-			case "retries_keyed_by":
-				scanDest[i] = &tempRetriesKeyedBy
-				selectedRetriesKeyedBy = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Job.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedLeaseHolder && tempLeaseHolder.Valid {
-				result.LeaseHolder = tempLeaseHolder.String
-			}
-			if selectedLeaseToken && tempLeaseToken != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseToken = tempLeaseToken
-			}
-			if selectedLeaseAcquiredAt && tempLeaseAcquiredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseAcquiredAt = tempLeaseAcquiredAt
-			}
-			if selectedLeaseRenewedAt && tempLeaseRenewedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseRenewedAt = tempLeaseRenewedAt
-			}
-			if selectedLeaseExpiresAt && tempLeaseExpiresAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseExpiresAt = tempLeaseExpiresAt
-			}
-			if selectedLeaseTtlMs && tempLeaseTtlMs != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseTtlMs = tempLeaseTtlMs
-			}
-			if selectedLeaseExpiries && tempLeaseExpiries != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseExpiries = tempLeaseExpiries
-			}
-			if len(tempLeaseEnded) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempLeaseEnded, &result.LeaseEnded); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field leaseEnded: %w", err)
-				}
-			}
-			if selectedRetriesTotal && tempRetriesTotal != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesTotal = tempRetriesTotal
-			}
-			if len(tempRetriesClassAttempts) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempRetriesClassAttempts, &result.RetriesClassAttempts); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field retriesClassAttempts: %w", err)
-				}
-			}
-			if selectedRetriesBestScore && tempRetriesBestScore != nil {
-				// Value type (primitive): dereference pointer temp to value
-				result.RetriesBestScore = *tempRetriesBestScore
-			}
-			if selectedRetriesExhausted && tempRetriesExhausted != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesExhausted = tempRetriesExhausted
-			}
-			if selectedRetriesStuck && tempRetriesStuck != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesStuck = tempRetriesStuck
-			}
-			if selectedRetriesRetryAt && tempRetriesRetryAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesRetryAt = tempRetriesRetryAt
-			}
-			if selectedRetriesFailingSince && tempRetriesFailingSince != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesFailingSince = tempRetriesFailingSince
-			}
-			if selectedRetriesKeyedBy && tempRetriesKeyedBy.Valid {
-				result.RetriesKeyedBy = tempRetriesKeyedBy.String
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&result.Revision,
-
-			&tempLeaseHolder,
-
-			&tempLeaseToken,
-
-			&tempLeaseAcquiredAt,
-
-			&tempLeaseRenewedAt,
-
-			&tempLeaseExpiresAt,
-
-			&tempLeaseTtlMs,
-
-			&tempLeaseExpiries,
-
-			&tempLeaseEnded,
-
-			&tempRetriesTotal,
-
-			&tempRetriesClassAttempts,
-
-			&tempRetriesBestScore,
-
-			&tempRetriesExhausted,
-
-			&tempRetriesStuck,
-
-			&tempRetriesRetryAt,
-
-			&tempRetriesFailingSince,
-
-			&tempRetriesKeyedBy,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempLeaseHolder.Valid {
-				result.LeaseHolder = tempLeaseHolder.String
-			}
-			if tempLeaseToken != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseToken = tempLeaseToken
-			}
-			if tempLeaseAcquiredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseAcquiredAt = tempLeaseAcquiredAt
-			}
-			if tempLeaseRenewedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseRenewedAt = tempLeaseRenewedAt
-			}
-			if tempLeaseExpiresAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseExpiresAt = tempLeaseExpiresAt
-			}
-			if tempLeaseTtlMs != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseTtlMs = tempLeaseTtlMs
-			}
-			if tempLeaseExpiries != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LeaseExpiries = tempLeaseExpiries
-			}
-			if len(tempLeaseEnded) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempLeaseEnded, &result.LeaseEnded); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field leaseEnded: %w", err)
-				}
-			}
-			if tempRetriesTotal != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesTotal = tempRetriesTotal
-			}
-			if len(tempRetriesClassAttempts) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempRetriesClassAttempts, &result.RetriesClassAttempts); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field retriesClassAttempts: %w", err)
-				}
-			}
-			if tempRetriesBestScore != nil {
-				// Value type (primitive): dereference pointer temp to value
-				result.RetriesBestScore = *tempRetriesBestScore
-			}
-			if tempRetriesExhausted != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesExhausted = tempRetriesExhausted
-			}
-			if tempRetriesStuck != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesStuck = tempRetriesStuck
-			}
-			if tempRetriesRetryAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesRetryAt = tempRetriesRetryAt
-			}
-			if tempRetriesFailingSince != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RetriesFailingSince = tempRetriesFailingSince
-			}
-			if tempRetriesKeyedBy.Valid {
-				result.RetriesKeyedBy = tempRetriesKeyedBy.String
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *JobRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields JobFields) (*types.Job, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	if len(results) == 0 {
+		return nil, ErrNotFound
+	}
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Job records matching the filter, and how
@@ -2233,11 +1312,67 @@ func jobFieldStrings(fields JobFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *JobRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields JobFields) ([]*types.Job, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "title":
+				projection[i] = 1
+			case "revision":
+				projection[i] = 2
+			case "lease_holder":
+				projection[i] = 3
+			case "lease_token":
+				projection[i] = 4
+			case "lease_acquired_at":
+				projection[i] = 5
+			case "lease_renewed_at":
+				projection[i] = 6
+			case "lease_expires_at":
+				projection[i] = 7
+			case "lease_ttl_ms":
+				projection[i] = 8
+			case "lease_expiries":
+				projection[i] = 9
+			case "lease_ended":
+				projection[i] = 10
+			case "retries_total":
+				projection[i] = 11
+			case "retries_class_attempts":
+				projection[i] = 12
+			case "retries_best_score":
+				projection[i] = 13
+			case "retries_exhausted":
+				projection[i] = 14
+			case "retries_stuck":
+				projection[i] = 15
+			case "retries_retry_at":
+				projection[i] = 16
+			case "retries_failing_since":
+				projection[i] = 17
+			case "retries_keyed_by":
+				projection[i] = 18
+			case "status":
+				projection[i] = 19
+			case "status_entered_at":
+				projection[i] = 20
+			case "_version":
+				projection[i] = 21
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Job.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -2250,199 +1385,12 @@ func (r *JobRepository) findRows(ctx context.Context, method, query string, args
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Job{}
 	for rows.Next() {
-		result := &types.Job{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempLeaseHolder sql.NullString
-		var tempLeaseToken *types.GenericInt64
-		var tempLeaseAcquiredAt *types.TemporalDateTime
-		var tempLeaseRenewedAt *types.TemporalDateTime
-		var tempLeaseExpiresAt *types.TemporalDateTime
-		var tempLeaseTtlMs *types.GenericInt64
-		var tempLeaseExpiries *types.GenericInt64
-		var tempLeaseEnded []byte
-		var tempRetriesTotal *types.GenericInt64
-		var tempRetriesClassAttempts []byte
-		var tempRetriesBestScore *float64
-		var tempRetriesExhausted *bool
-		var tempRetriesStuck *bool
-		var tempRetriesRetryAt *types.TemporalDateTime
-		var tempRetriesFailingSince *types.TemporalDateTime
-		var tempRetriesKeyedBy sql.NullString
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedLeaseHolder bool
-		var selectedLeaseToken bool
-		var selectedLeaseAcquiredAt bool
-		var selectedLeaseRenewedAt bool
-		var selectedLeaseExpiresAt bool
-		var selectedLeaseTtlMs bool
-		var selectedLeaseExpiries bool
-		var selectedRetriesTotal bool
-		var selectedRetriesBestScore bool
-		var selectedRetriesExhausted bool
-		var selectedRetriesStuck bool
-		var selectedRetriesRetryAt bool
-		var selectedRetriesFailingSince bool
-		var selectedRetriesKeyedBy bool
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "revision":
-				scanDest[i] = &result.Revision
-			case "lease_holder":
-				scanDest[i] = &tempLeaseHolder
-				selectedLeaseHolder = true
-			case "lease_token":
-				scanDest[i] = &tempLeaseToken
-				selectedLeaseToken = true
-			case "lease_acquired_at":
-				scanDest[i] = &tempLeaseAcquiredAt
-				selectedLeaseAcquiredAt = true
-			case "lease_renewed_at":
-				scanDest[i] = &tempLeaseRenewedAt
-				selectedLeaseRenewedAt = true
-			case "lease_expires_at":
-				scanDest[i] = &tempLeaseExpiresAt
-				selectedLeaseExpiresAt = true
-			case "lease_ttl_ms":
-				scanDest[i] = &tempLeaseTtlMs
-				selectedLeaseTtlMs = true
-			case "lease_expiries":
-				scanDest[i] = &tempLeaseExpiries
-				selectedLeaseExpiries = true
-			case "lease_ended":
-				scanDest[i] = &tempLeaseEnded
-			case "retries_total":
-				scanDest[i] = &tempRetriesTotal
-				selectedRetriesTotal = true
-			case "retries_class_attempts":
-				scanDest[i] = &tempRetriesClassAttempts
-			case "retries_best_score":
-				scanDest[i] = &tempRetriesBestScore
-				selectedRetriesBestScore = true
-			case "retries_exhausted":
-				scanDest[i] = &tempRetriesExhausted
-				selectedRetriesExhausted = true
-			case "retries_stuck":
-				scanDest[i] = &tempRetriesStuck
-				selectedRetriesStuck = true
-			case "retries_retry_at":
-				scanDest[i] = &tempRetriesRetryAt
-				selectedRetriesRetryAt = true
-			case "retries_failing_since":
-				scanDest[i] = &tempRetriesFailingSince
-				selectedRetriesFailingSince = true
-			case "retries_keyed_by":
-				scanDest[i] = &tempRetriesKeyedBy
-				selectedRetriesKeyedBy = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Job.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedLeaseHolder && tempLeaseHolder.Valid {
-			result.LeaseHolder = tempLeaseHolder.String
-		}
-		if selectedLeaseToken && tempLeaseToken != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.LeaseToken = tempLeaseToken
-		}
-		if selectedLeaseAcquiredAt && tempLeaseAcquiredAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.LeaseAcquiredAt = tempLeaseAcquiredAt
-		}
-		if selectedLeaseRenewedAt && tempLeaseRenewedAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.LeaseRenewedAt = tempLeaseRenewedAt
-		}
-		if selectedLeaseExpiresAt && tempLeaseExpiresAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.LeaseExpiresAt = tempLeaseExpiresAt
-		}
-		if selectedLeaseTtlMs && tempLeaseTtlMs != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.LeaseTtlMs = tempLeaseTtlMs
-		}
-		if selectedLeaseExpiries && tempLeaseExpiries != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.LeaseExpiries = tempLeaseExpiries
-		}
-		if len(tempLeaseEnded) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempLeaseEnded, &result.LeaseEnded); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field leaseEnded: %w", err)
-			}
-		}
-		if selectedRetriesTotal && tempRetriesTotal != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.RetriesTotal = tempRetriesTotal
-		}
-		if len(tempRetriesClassAttempts) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempRetriesClassAttempts, &result.RetriesClassAttempts); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field retriesClassAttempts: %w", err)
-			}
-		}
-		if selectedRetriesBestScore && tempRetriesBestScore != nil {
-			// Value type (primitive): dereference pointer temp to value
-			result.RetriesBestScore = *tempRetriesBestScore
-		}
-		if selectedRetriesExhausted && tempRetriesExhausted != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.RetriesExhausted = tempRetriesExhausted
-		}
-		if selectedRetriesStuck && tempRetriesStuck != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.RetriesStuck = tempRetriesStuck
-		}
-		if selectedRetriesRetryAt && tempRetriesRetryAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.RetriesRetryAt = tempRetriesRetryAt
-		}
-		if selectedRetriesFailingSince && tempRetriesFailingSince != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.RetriesFailingSince = tempRetriesFailingSince
-		}
-		if selectedRetriesKeyedBy && tempRetriesKeyedBy.Valid {
-			result.RetriesKeyedBy = tempRetriesKeyedBy.String
-		}
-		if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.StatusEnteredAt = tempStatusEnteredAt
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-
 		results = append(results, result)
 	}
 
@@ -2639,6 +1587,208 @@ func (r *JobRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *JobRepository) insertColumns(input *types.Job) (*types.Job, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
+	{
+		cell := batchInsertCell{column: `id`}
+		var zeroPrimaryKey types.IdentityUUID
+		if primaryKey, ok := jobUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
+			cell.value, cell.set = primaryKey.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `title`}
+		cell.value = input.Title
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `revision`}
+		cell.value = input.Revision
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `lease_holder`}
+		if !reflect.ValueOf(input.LeaseHolder).IsZero() {
+			cell.value = input.LeaseHolder
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `lease_token`}
+		if input.LeaseToken != nil {
+			cell.value = *input.LeaseToken
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `lease_acquired_at`}
+		if input.LeaseAcquiredAt != nil {
+			cell.value = time.Time(*input.LeaseAcquiredAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `lease_renewed_at`}
+		if input.LeaseRenewedAt != nil {
+			cell.value = time.Time(*input.LeaseRenewedAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `lease_expires_at`}
+		if input.LeaseExpiresAt != nil {
+			cell.value = time.Time(*input.LeaseExpiresAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `lease_ttl_ms`}
+		if input.LeaseTtlMs != nil {
+			cell.value = *input.LeaseTtlMs
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `lease_expiries`}
+		if input.LeaseExpiries != nil {
+			cell.value = *input.LeaseExpiries
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `lease_ended`}
+		if input.LeaseEnded != nil {
+			jsonValue, err := marshalJSONFieldValue(input.LeaseEnded)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to marshal JSON field leaseEnded: %w", err)
+			}
+			cell.value = jsonValue
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `retries_total`}
+		if input.RetriesTotal != nil {
+			cell.value = *input.RetriesTotal
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `retries_class_attempts`}
+		if input.RetriesClassAttempts != nil {
+			jsonValue, err := marshalJSONFieldValue(input.RetriesClassAttempts)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to marshal JSON field retriesClassAttempts: %w", err)
+			}
+			cell.value = jsonValue
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `retries_best_score`}
+		if !reflect.ValueOf(input.RetriesBestScore).IsZero() {
+			cell.value = input.RetriesBestScore
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `retries_exhausted`}
+		if input.RetriesExhausted != nil {
+			cell.value = *input.RetriesExhausted
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `retries_stuck`}
+		if input.RetriesStuck != nil {
+			cell.value = *input.RetriesStuck
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `retries_retry_at`}
+		if input.RetriesRetryAt != nil {
+			cell.value = time.Time(*input.RetriesRetryAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `retries_failing_since`}
+		if input.RetriesFailingSince != nil {
+			cell.value = time.Time(*input.RetriesFailingSince)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `retries_keyed_by`}
+		if !reflect.ValueOf(input.RetriesKeyedBy).IsZero() {
+			cell.value = input.RetriesKeyedBy
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status`}
+		cell.value = input.Status
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status_entered_at`}
+		if input.StatusEnteredAt != nil {
+			cell.value = time.Time(*input.StatusEnteredAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+
+	// Relationship foreign key columns, matching CreateOne
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *JobRepository) updateSets(ctx context.Context, update *JobUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Title != nil {
+		out.set(`title = $%d`, `job.title`, `$%d`, *update.Title)
+	}
+	if update.Revision != nil {
+		out.set(`revision = $%d`, `job.revision`, `$%d`, *update.Revision)
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
 // CreateOne inserts a new Job row through the behaviors' core (D103), in a
 // transaction: each behavior's create initializes the fields it owns, and the
 // row is read back. A refusal of the core's is returned as the *rules.Refusal
@@ -2682,10 +1832,11 @@ func (r *JobRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Job in JobSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *JobRepository) scanReturned(row pgx.Row, extra ...any) (*types.Job, error) {
+// scanReturned reads a row in JobSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *JobRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Job, error) {
 	result := &types.Job{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -2756,9 +1907,14 @@ func (r *JobRepository) scanReturned(row pgx.Row, extra ...any) (*types.Job, err
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -2857,7 +2013,7 @@ func (r *JobRepository) QueryRows(ctx context.Context, query string, args ...any
 	defer rows.Close()
 	results := []*types.Job{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Job row: %w", err)
 		}
@@ -2874,238 +2030,24 @@ func (r *JobRepository) QueryRows(ctx context.Context, query string, args ...any
 // only if changed, and the second statement of an encrypted field.
 func (r *JobRepository) upsertRow(ctx context.Context, input *types.Job, on JobUniqueKey, update *JobUpdate, onlyIfChanged bool) (*UpsertResult[*types.Job], error) {
 	key := jobUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := jobUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: title
-	fields = append(fields, `title`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Title)
-	// Required field: revision
-	fields = append(fields, `revision`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Revision)
-	// Optional field: leaseHolder - only add if set
-	{
-		if !reflect.ValueOf(input.LeaseHolder).IsZero() {
-			fields = append(fields, `lease_holder`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.LeaseHolder)
-		}
-	}
-	// Optional field: leaseToken - only add if set
-	{
-		if input.LeaseToken != nil {
-			fields = append(fields, `lease_token`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.LeaseToken)
-		}
-	}
-	// Optional field: leaseAcquiredAt - only add if set
-	{
-		if input.LeaseAcquiredAt != nil {
-			fields = append(fields, `lease_acquired_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.LeaseAcquiredAt))
-		}
-	}
-	// Optional field: leaseRenewedAt - only add if set
-	{
-		if input.LeaseRenewedAt != nil {
-			fields = append(fields, `lease_renewed_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.LeaseRenewedAt))
-		}
-	}
-	// Optional field: leaseExpiresAt - only add if set
-	{
-		if input.LeaseExpiresAt != nil {
-			fields = append(fields, `lease_expires_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.LeaseExpiresAt))
-		}
-	}
-	// Optional field: leaseTtlMs - only add if set
-	{
-		if input.LeaseTtlMs != nil {
-			fields = append(fields, `lease_ttl_ms`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.LeaseTtlMs)
-		}
-	}
-	// Optional field: leaseExpiries - only add if set
-	{
-		if input.LeaseExpiries != nil {
-			fields = append(fields, `lease_expiries`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.LeaseExpiries)
-		}
-	}
-	// Optional field: leaseEnded - only add if set
-	{
-		if input.LeaseEnded != nil {
-			fields = append(fields, `lease_ended`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			jsonValueLeaseEnded, err := marshalJSONFieldValue(input.LeaseEnded)
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field leaseEnded: %w", err)
-			}
-			values = append(values, jsonValueLeaseEnded)
-		}
-	}
-	// Optional field: retriesTotal - only add if set
-	{
-		if input.RetriesTotal != nil {
-			fields = append(fields, `retries_total`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.RetriesTotal)
-		}
-	}
-	// Optional field: retriesClassAttempts - only add if set
-	{
-		if input.RetriesClassAttempts != nil {
-			fields = append(fields, `retries_class_attempts`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			jsonValueRetriesClassAttempts, err := marshalJSONFieldValue(input.RetriesClassAttempts)
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field retriesClassAttempts: %w", err)
-			}
-			values = append(values, jsonValueRetriesClassAttempts)
-		}
-	}
-	// Optional field: retriesBestScore - only add if set
-	{
-		if !reflect.ValueOf(input.RetriesBestScore).IsZero() {
-			fields = append(fields, `retries_best_score`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.RetriesBestScore)
-		}
-	}
-	// Optional field: retriesExhausted - only add if set
-	{
-		if input.RetriesExhausted != nil {
-			fields = append(fields, `retries_exhausted`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.RetriesExhausted)
-		}
-	}
-	// Optional field: retriesStuck - only add if set
-	{
-		if input.RetriesStuck != nil {
-			fields = append(fields, `retries_stuck`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.RetriesStuck)
-		}
-	}
-	// Optional field: retriesRetryAt - only add if set
-	{
-		if input.RetriesRetryAt != nil {
-			fields = append(fields, `retries_retry_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.RetriesRetryAt))
-		}
-	}
-	// Optional field: retriesFailingSince - only add if set
-	{
-		if input.RetriesFailingSince != nil {
-			fields = append(fields, `retries_failing_since`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.RetriesFailingSince))
-		}
-	}
-	// Optional field: retriesKeyedBy - only add if set
-	{
-		if !reflect.ValueOf(input.RetriesKeyedBy).IsZero() {
-			fields = append(fields, `retries_keyed_by`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.RetriesKeyedBy)
-		}
-	}
-	// Required field: status
-	fields = append(fields, `status`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Status)
-	// Optional field: statusEnteredAt - only add if set
-	{
-		if input.StatusEnteredAt != nil {
-			fields = append(fields, `status_entered_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.StatusEnteredAt))
-		}
-	}
-
-	// Handle relationship foreign key columns
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `job.title`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Title)
-	}
-	if update.Revision != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`revision = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `job.revision`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Revision)
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -3125,7 +2067,7 @@ func (r *JobRepository) upsertRow(ctx context.Context, input *types.Job, on JobU
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Job]
 	switch {
 	case err == nil:
@@ -3145,7 +2087,7 @@ func (r *JobRepository) upsertRow(ctx context.Context, input *types.Job, on JobU
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Job row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -3165,8 +2107,6 @@ func (r *JobRepository) upsertRow(ctx context.Context, input *types.Job, on JobU
 func (r *JobRepository) upsertBatches(ctx context.Context, inputs []*types.Job, on JobUniqueKey, update JobFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Job], error) {
 	key := jobUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -3185,209 +2125,13 @@ func (r *JobRepository) upsertBatches(ctx context.Context, inputs []*types.Job, 
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := jobUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: title
-			{
-				cell := batchInsertCell{column: `title`, set: true}
-				cell.value = input.Title
-				row = append(row, cell)
-			}
-			// Required field: revision
-			{
-				cell := batchInsertCell{column: `revision`, set: true}
-				cell.value = input.Revision
-				row = append(row, cell)
-			}
-			// Optional field: leaseHolder
-			{
-				cell := batchInsertCell{column: `lease_holder`}
-				if !reflect.ValueOf(input.LeaseHolder).IsZero() {
-					cell.value = input.LeaseHolder
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: leaseToken
-			{
-				cell := batchInsertCell{column: `lease_token`}
-				if input.LeaseToken != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.LeaseToken
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: leaseAcquiredAt
-			{
-				cell := batchInsertCell{column: `lease_acquired_at`}
-				if input.LeaseAcquiredAt != nil {
-					cell.value = time.Time(*input.LeaseAcquiredAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: leaseRenewedAt
-			{
-				cell := batchInsertCell{column: `lease_renewed_at`}
-				if input.LeaseRenewedAt != nil {
-					cell.value = time.Time(*input.LeaseRenewedAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: leaseExpiresAt
-			{
-				cell := batchInsertCell{column: `lease_expires_at`}
-				if input.LeaseExpiresAt != nil {
-					cell.value = time.Time(*input.LeaseExpiresAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: leaseTtlMs
-			{
-				cell := batchInsertCell{column: `lease_ttl_ms`}
-				if input.LeaseTtlMs != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.LeaseTtlMs
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: leaseExpiries
-			{
-				cell := batchInsertCell{column: `lease_expiries`}
-				if input.LeaseExpiries != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.LeaseExpiries
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: leaseEnded
-			{
-				cell := batchInsertCell{column: `lease_ended`}
-				if input.LeaseEnded != nil {
-					jsonValue, err := marshalJSONFieldValue(input.LeaseEnded)
-					if err != nil {
-						return nil, fmt.Errorf("failed to marshal JSON field leaseEnded: %w", err)
-					}
-					cell.value = jsonValue
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: retriesTotal
-			{
-				cell := batchInsertCell{column: `retries_total`}
-				if input.RetriesTotal != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.RetriesTotal
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: retriesClassAttempts
-			{
-				cell := batchInsertCell{column: `retries_class_attempts`}
-				if input.RetriesClassAttempts != nil {
-					jsonValue, err := marshalJSONFieldValue(input.RetriesClassAttempts)
-					if err != nil {
-						return nil, fmt.Errorf("failed to marshal JSON field retriesClassAttempts: %w", err)
-					}
-					cell.value = jsonValue
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: retriesBestScore
-			{
-				cell := batchInsertCell{column: `retries_best_score`}
-				if !reflect.ValueOf(input.RetriesBestScore).IsZero() {
-					cell.value = input.RetriesBestScore
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: retriesExhausted
-			{
-				cell := batchInsertCell{column: `retries_exhausted`}
-				if input.RetriesExhausted != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.RetriesExhausted
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: retriesStuck
-			{
-				cell := batchInsertCell{column: `retries_stuck`}
-				if input.RetriesStuck != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.RetriesStuck
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: retriesRetryAt
-			{
-				cell := batchInsertCell{column: `retries_retry_at`}
-				if input.RetriesRetryAt != nil {
-					cell.value = time.Time(*input.RetriesRetryAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: retriesFailingSince
-			{
-				cell := batchInsertCell{column: `retries_failing_since`}
-				if input.RetriesFailingSince != nil {
-					cell.value = time.Time(*input.RetriesFailingSince)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: retriesKeyedBy
-			{
-				cell := batchInsertCell{column: `retries_keyed_by`}
-				if !reflect.ValueOf(input.RetriesKeyedBy).IsZero() {
-					cell.value = input.RetriesKeyedBy
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: status
-			{
-				cell := batchInsertCell{column: `status`, set: true}
-				cell.value = input.Status
-				row = append(row, cell)
-			}
-			// Optional field: statusEnteredAt
-			{
-				cell := batchInsertCell{column: `status_entered_at`}
-				if input.StatusEnteredAt != nil {
-					cell.value = time.Time(*input.StatusEnteredAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -3491,7 +2235,7 @@ func (r *JobRepository) upsertReturned(ctx context.Context, query string, values
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3525,7 +2269,7 @@ func (r *JobRepository) rowsOfKeys(ctx context.Context, on JobUniqueKey, keys []
 	defer rows.Close()
 	found := map[string]*types.Job{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3568,7 +2312,7 @@ func (r *JobRepository) heldOfKey(ctx context.Context, on JobUniqueKey, keyValue
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Job row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -3640,24 +2384,12 @@ func (r *JobRepository) behaviorUpdateOne(ctx context.Context, id types.Identity
 // UpdateMany updates multiple Job records matching the filter
 func (r *JobRepository) UpdateMany(ctx context.Context, filter *JobFilter, update *JobUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		values = append(values, *update.Title)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Revision != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`revision = $%d`, paramNum))
-		values = append(values, *update.Revision)
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

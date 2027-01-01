@@ -106,7 +106,8 @@ type reactionsTerminal struct {
 // sets and moves set one another off in a circle. A config the
 // configSchema refuses is reported by checkTypeBehaviors and left alone
 // here.
-func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, reg *registry.Registry, r *Result) {
+func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.BehaviorRef, reg *registry.Registry, r *Result) {
+	schema := checks.schema
 	var config struct {
 		Status *string         `json:"status"`
 		Rules  []reactionsRule `json:"rules"`
@@ -128,7 +129,7 @@ func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 		if rule.When.Changes == nil {
 			continue
 		}
-		if why := reactionsChangesField(schema, td, rule.When.Changes.Field); why != "" {
+		if why := checks.reactionsChangesField(td, rule.When.Changes.Field); why != "" {
 			fail("rule %d: when.changes names %s%s", i+1, rule.When.Changes.Field, why)
 			return
 		}
@@ -256,7 +257,7 @@ func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 					heard = schema.Types[terminal.Schema]
 				}
 			}
-			if why := reactionsSet(schema, reg, target, heard, rule.Then.Set); why != "" {
+			if why := checks.reactionsSet(reg, target, heard, rule.Then.Set); why != "" {
 				fail("rule %d: %s", n, why)
 				return
 			}
@@ -270,7 +271,7 @@ func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 			continue
 		}
 		onOwnStatus := onStatus != nil && statusUse != nil && onStatus.UseID() == statusUse.UseID()
-		selves = append(selves, reactionsSelfOf(n, rule, onOwnStatus, reactionsChangesOwn(schema, td, rule.When.Changes)))
+		selves = append(selves, reactionsSelfOf(n, rule, onOwnStatus, checks.reactionsChangesOwn(td, rule.When.Changes)))
 		if rule.Then.Set != nil || flow == nil {
 			continue
 		}
@@ -347,7 +348,8 @@ type reactionsOwn struct {
 
 // reactionsOwnFields are td's own fields as a rule names them, in column
 // order: what a then sets and a { field } reads.
-func reactionsOwnFields(schema *ir.Schema, td *ir.TypeDef) []reactionsOwn {
+func (checks *behaviorChecks) reactionsOwnFields(td *ir.TypeDef) []reactionsOwn {
+	schema := checks.schema
 	relations := map[string]*ir.FieldDef{}
 	for _, fd := range td.Fields {
 		if fd != nil && !fd.Owned() && !fd.TypeRef.IsArray && sqlutil.IsTableRelation(schema, fd) {
@@ -355,7 +357,7 @@ func reactionsOwnFields(schema *ir.Schema, td *ir.TypeDef) []reactionsOwn {
 		}
 	}
 	var out []reactionsOwn
-	for _, c := range behaviorlayout.OwnFields(schema, td) {
+	for _, c := range checks.models.OwnFields(td) {
 		own := reactionsOwn{name: c.Field, column: c, field: sqlutil.FieldNamed(td, c.Field)}
 		if fd, ok := relations[c.Field]; ok {
 			own.name, own.field, own.relation = fd.Name, fd, fd.TypeRef.Name
@@ -384,7 +386,7 @@ func reactionsNamedState(td *ir.TypeDef, name string) string {
 // the reason after "names <name>" or "reads field <name>", with does what
 // holds a rule off a behavior's field (#818): a field a behavior owns; the
 // key; an audit field; or no field of the table.
-func reactionsNotOwn(schema *ir.Schema, reg *registry.Registry, td *ir.TypeDef, own []reactionsOwn, name, does string) string {
+func (checks *behaviorChecks) reactionsNotOwn(reg *registry.Registry, td *ir.TypeDef, own []reactionsOwn, name, does string) string {
 	uses := map[string]registry.Behavior{}
 	for _, use := range td.TableBehaviors() {
 		if behavior, ok := reg.Behavior(use.Name); ok {
@@ -394,7 +396,7 @@ func reactionsNotOwn(schema *ir.Schema, reg *registry.Registry, td *ir.TypeDef, 
 	if use, anchored := td.FieldBehavior(name); anchored {
 		return fmt.Sprintf(", which is behavior %s's field: %s", use.Name, does)
 	}
-	class, owner, _, fd := tableFieldsOf(schema, td, uses).classify(name, false)
+	class, owner, _, fd := checks.tableFieldsOf(td, uses).classify(name, false)
 	switch {
 	case class == fieldOwned:
 		return fmt.Sprintf(", which is behavior %s's field: %s", owner, does)
@@ -425,8 +427,9 @@ func reactionsNotOwn(schema *ir.Schema, reg *registry.Registry, td *ir.TypeDef, 
 // at, and which holds a value wherever the field is required; and a { next }
 // sets an optional to-one relation, by and within fields of the table it
 // points at (reactionsNextOf).
-func reactionsSet(schema *ir.Schema, reg *registry.Registry, target, heard *ir.TypeDef, set map[string]json.RawMessage) string {
-	own := reactionsOwnFields(schema, target)
+func (checks *behaviorChecks) reactionsSet(reg *registry.Registry, target, heard *ir.TypeDef, set map[string]json.RawMessage) string {
+	schema := checks.schema
+	own := checks.reactionsOwnFields(target)
 	find := func(fields []reactionsOwn, name string) *reactionsOwn {
 		for i := range fields {
 			if fields[i].name == name {
@@ -438,7 +441,7 @@ func reactionsSet(schema *ir.Schema, reg *registry.Registry, target, heard *ir.T
 	for _, name := range slices.Sorted(maps.Keys(set)) {
 		field := find(own, name)
 		if field == nil {
-			return fmt.Sprintf("then.set names %s%s", name, reactionsNotOwn(schema, reg, target, own, name, "only its operations change it"))
+			return fmt.Sprintf("then.set names %s%s", name, checks.reactionsNotOwn(reg, target, own, name, "only its operations change it"))
 		}
 		// A relation a Workflow binds as its named state is the
 		// Workflow's (#817), though it is an own column.
@@ -467,17 +470,17 @@ func reactionsSet(schema *ir.Schema, reg *registry.Registry, target, heard *ir.T
 				return fmt.Sprintf("then.set.%s is null, and %s is required: null clears an optional field", name, name)
 			}
 		case isObject && read.Next != nil:
-			if why := reactionsNextOf(schema, target, field, name, read.Next); why != "" {
+			if why := checks.reactionsNextOf(target, field, name, read.Next); why != "" {
 				return why
 			}
 		case isObject && read.Field != nil:
 			if heard == nil {
 				continue
 			}
-			theirs := reactionsOwnFields(schema, heard)
+			theirs := checks.reactionsOwnFields(heard)
 			from := find(theirs, *read.Field)
 			if from == nil {
-				return fmt.Sprintf("then.set.%s reads field %s%s", name, *read.Field, reactionsNotOwn(schema, reg, heard, theirs, *read.Field, "a set reads an own field of the instance the rule heard"))
+				return fmt.Sprintf("then.set.%s reads field %s%s", name, *read.Field, checks.reactionsNotOwn(reg, heard, theirs, *read.Field, "a set reads an own field of the instance the rule heard"))
 			}
 			if why := unread(&from.column, from.field); why != "" {
 				return fmt.Sprintf("then.set.%s reads field %s, which is %s", name, *read.Field, why)
@@ -532,7 +535,8 @@ func reactionsKeyFits(schema *ir.Schema, heard *ir.TypeDef, to *reactionsOwn) st
 // next gives null when none follows, and by and within name own fields of
 // the table it points at that the core reads, by one it orders: a number,
 // a string, a date or a date-time.
-func reactionsNextOf(schema *ir.Schema, target *ir.TypeDef, field *reactionsOwn, name string, next *reactionsNext) string {
+func (checks *behaviorChecks) reactionsNextOf(target *ir.TypeDef, field *reactionsOwn, name string, next *reactionsNext) string {
+	schema := checks.schema
 	if field.relation == "" {
 		return fmt.Sprintf("then.set.%s is { next }, and %s is not a to-one relation of %s: next follows the instance a relation points to", name, name, target.Name)
 	}
@@ -543,7 +547,7 @@ func reactionsNextOf(schema *ir.Schema, target *ir.TypeDef, field *reactionsOwn,
 	if related == nil {
 		return ""
 	}
-	theirs := reactionsOwnFields(schema, related)
+	theirs := checks.reactionsOwnFields(related)
 	find := func(want string) *reactionsOwn {
 		for i := range theirs {
 			if theirs[i].name == want {
@@ -774,11 +778,11 @@ type reactionsSelf struct {
 // reactionsChangesOwn is the own field of td a changes rule hears, as a
 // rule names it, or "" for a rule of another form and for a field a
 // behavior owns.
-func reactionsChangesOwn(schema *ir.Schema, td *ir.TypeDef, changes *reactionsChanges) string {
+func (checks *behaviorChecks) reactionsChangesOwn(td *ir.TypeDef, changes *reactionsChanges) string {
 	if changes == nil {
 		return ""
 	}
-	for _, own := range reactionsOwnFields(schema, td) {
+	for _, own := range checks.reactionsOwnFields(td) {
 		if own.name == changes.Field {
 			return own.name
 		}
@@ -1072,7 +1076,8 @@ func workflowUses(td *ir.TypeDef) []string {
 // reason after "when.changes names <name>", or "" when it names a field of
 // the table a write's image carries: an own field, a to-one relation by
 // its name, or a field anchor, whose value field it hears.
-func reactionsChangesField(schema *ir.Schema, td *ir.TypeDef, name string) string {
+func (checks *behaviorChecks) reactionsChangesField(td *ir.TypeDef, name string) string {
+	schema := checks.schema
 	if strings.Contains(name, ".") {
 		return ": a table's rule names a field of the table by its name, and a member path below one, or a field a behavior computes, waits for a later step (D103)"
 	}
@@ -1086,7 +1091,7 @@ func reactionsChangesField(schema *ir.Schema, td *ir.TypeDef, name string) strin
 	}
 	var names []string
 	var named *behaviorlayout.Column
-	own := behaviorlayout.OwnFields(schema, td)
+	own := checks.models.OwnFields(td)
 	for i, c := range own {
 		field := c.Field
 		if relation, ok := relations[c.Field]; ok {
@@ -1101,7 +1106,7 @@ func reactionsChangesField(schema *ir.Schema, td *ir.TypeDef, name string) strin
 		names = append(names, use.Field)
 	}
 	if named != nil {
-		if !slices.Contains(behaviorlayout.ImageColumns(schema, td), named.Column) {
+		if !slices.Contains(checks.models.ImageColumns(td), named.Column) {
 			return fmt.Sprintf(", a %s field, which a write's image leaves out: a rule hears the fields a write carries (D103)", named.Type)
 		}
 		return ""

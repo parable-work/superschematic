@@ -352,9 +352,9 @@ var orderSQLite = &sqliteTable{
 	columns: []sqliteColumn{
 		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
 		{name: "title", quoted: `"title"`, member: "title"},
-		{name: "placed_at", quoted: `"placed_at"`, member: "placedAt", timestamp: true},
+		{name: "placed_at", quoted: `"placed_at"`, member: "placedAt", timestamp: true, nullZero: true},
 		{name: "status", quoted: `"status"`, member: "status"},
-		{name: "status_entered_at", quoted: `"status_entered_at"`, member: "statusEnteredAt", timestamp: true},
+		{name: "status_entered_at", quoted: `"status_entered_at"`, member: "statusEnteredAt", timestamp: true, nullZero: true},
 		{name: "_version", quoted: `"_version"`, member: "_version", auto: true},
 	},
 	st: sqliteStatements{
@@ -443,7 +443,7 @@ func orderSQLiteMembers(fields OrderFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *OrderSQLiteRepository) decode(ctx context.Context, records []sqliteRecord, fields OrderFields, selected bool) ([]*types.Order, error) {
+func (r *OrderSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields OrderFields, selected bool) ([]*types.Order, error) {
 	var keep map[string]bool
 	if selected {
 		keep = orderSQLiteMembers(fields)
@@ -469,7 +469,7 @@ func (r *OrderSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUI
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -497,7 +497,7 @@ func (r *OrderSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.Id
 		}
 		keys = append(keys, key)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -547,7 +547,7 @@ func (r *OrderSQLiteRepository) FindOne(ctx context.Context, filter *OrderFilter
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -660,7 +660,7 @@ func (r *OrderSQLiteRepository) FindPage(ctx context.Context, filter *OrderFilte
 	var args []any
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
-	var records []sqliteRecord
+	var records []*sqliteRow
 	var err error
 	if len(terms) == 1 {
 		records, err = orderSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
@@ -999,10 +999,10 @@ func (r *OrderSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *sql
 	}
 	in := &OrderSQLiteRepository{db: r.db, tx: tx}
 	if heldRec != nil {
-		if orderSQLite.softDelete && !sqliteIsNull(heldRec["deletedAt"]) {
+		if orderSQLite.softDelete && !sqliteIsNull(heldRec.members["deletedAt"]) {
 			return none, fmt.Errorf("the Order row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 		}
-		heldRows, err := in.decode(ctx, []sqliteRecord{heldRec}, OrderFields{}, false)
+		heldRows, err := in.decode(ctx, []*sqliteRow{heldRec}, OrderFields{}, false)
 		if err != nil {
 			return none, err
 		}
@@ -1048,7 +1048,7 @@ func (r *OrderSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *sql
 	if err != nil {
 		return none, err
 	}
-	inserted, err := in.decode(ctx, []sqliteRecord{written}, OrderFields{}, false)
+	inserted, err := in.decode(ctx, []*sqliteRow{written}, OrderFields{}, false)
 	if err != nil {
 		return none, err
 	}

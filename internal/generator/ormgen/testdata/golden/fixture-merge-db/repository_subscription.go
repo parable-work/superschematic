@@ -227,152 +227,23 @@ func (r *SubscriptionRepository) batchLabelByIDs(ctx context.Context, ids []type
 
 // GetOne retrieves a single Subscription by ID
 func (r *SubscriptionRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *SubscriptionGetOptions) (*types.Subscription, error) {
-	// Determine if we're using partial field selection
+	var fields SubscriptionFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Subscriber {
-			fieldStrings = append(fieldStrings, "subscriber")
-		}
-		if opts.Fields.Label || !opts.Fields.LabelNested.IsZero() {
-			fieldStrings = append(fieldStrings, "label_id")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "deleted_at")
-		}
-		if opts.Fields.DeletedBy {
-			fieldStrings = append(fieldStrings, "deleted_by")
-		}
-		// Validate fields
+	query := `SELECT "id", "subscriber", "label_id", "deleted_at", "deleted_by" FROM subscription WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = subscriptionFieldStrings(fields)
 		if err := validateFields(fieldStrings, SubscriptionAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "subscription")
 		query = fmt.Sprintf(`SELECT %s FROM subscription WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "subscriber", "label_id", "deleted_at", "deleted_by" FROM subscription WHERE id = $1`
 	}
 	query += " AND deleted_at IS NULL"
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Subscription{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelLabel *types.IdentityUUID
-	var selectedRelLabel bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "subscriber":
-				scanDest[i] = &result.Subscriber
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "deleted_by":
-				scanDest[i] = &result.DeletedBy
-			case "label_id":
-				scanDest[i] = &tempRelLabel
-				selectedRelLabel = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Subscription.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelLabel = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Subscriber,
-
-			&tempRelLabel,
-
-			&result.DeletedAt,
-
-			&result.DeletedBy,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelLabel && tempRelLabel != nil {
-		relRequested := opts != nil && (opts.Fields.Label || !opts.Fields.LabelNested.IsZero())
-		if relRequested {
-			childFields := (LabelFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.LabelNested.IsZero() {
-				childFields = opts.Fields.LabelNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch label: %w", err)
-			}
-			if rel, ok := relMap[*tempRelLabel]; ok {
-				result.Label = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Label.Id = subscriptionUUIDPtr(*tempRelLabel)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Label.Id = subscriptionUUIDPtr(*tempRelLabel)
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Subscription records by their IDs: a query
@@ -436,35 +307,9 @@ func (r *SubscriptionRepository) getManyByIDs(ctx context.Context, uniqueIDs []t
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Subscription, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Subscription{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelLabel *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Subscriber,
-
-			&tempRelLabel,
-
-			&entity.DeletedAt,
-
-			&entity.DeletedBy,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		// Set relationship IDs from scanned FK values
-		if tempRelLabel != nil {
-			entity.Label.Id = subscriptionUUIDPtr(*tempRelLabel)
 		}
 
 		entityID, ok := subscriptionUUIDValue(entity.Id)
@@ -482,39 +327,18 @@ func (r *SubscriptionRepository) getManyByIDs(ctx context.Context, uniqueIDs []t
 
 // FindOne retrieves the first Subscription matching the filter
 func (r *SubscriptionRepository) FindOne(ctx context.Context, filter *SubscriptionFilter, opts *SubscriptionFindOptions) (*types.Subscription, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &SubscriptionFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "subscriber", "label_id", "deleted_at", "deleted_by"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Subscriber {
-			fieldStrings = append(fieldStrings, "subscriber")
-		}
-		if opts.Fields.Label || !opts.Fields.LabelNested.IsZero() {
-			fieldStrings = append(fieldStrings, "label_id")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "deleted_at")
-		}
-		if opts.Fields.DeletedBy {
-			fieldStrings = append(fieldStrings, "deleted_by")
-		}
-		// Validate fields
+		fieldStrings = subscriptionFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, SubscriptionAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "subscription")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "subscriber", "label_id", "deleted_at", "deleted_by"`
-		if opts == nil {
-			opts = &SubscriptionFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -541,122 +365,20 @@ func (r *SubscriptionRepository) FindOne(ctx context.Context, filter *Subscripti
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM subscription%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Subscription{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelLabel *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelLabel bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "subscriber":
-				scanDest[i] = &result.Subscriber
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "deleted_by":
-				scanDest[i] = &result.DeletedBy
-			case "label_id":
-				scanDest[i] = &tempRelLabel
-				selectedRelLabel = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Subscription.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelLabel && tempRelLabel != nil {
-				result.Label.Id = subscriptionUUIDPtr(*tempRelLabel)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Subscriber,
-
-			&tempRelLabel,
-
-			&result.DeletedAt,
-
-			&result.DeletedBy,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *SubscriptionRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields SubscriptionFields) (*types.Subscription, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelLabel != nil {
-		relRequested := opts != nil && (opts.Fields.Label || !opts.Fields.LabelNested.IsZero())
-		if relRequested {
-			childFields := (LabelFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.LabelNested.IsZero() {
-				childFields = opts.Fields.LabelNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch label: %w", err)
-			}
-			if rel, ok := relMap[*tempRelLabel]; ok {
-				result.Label = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Label.Id = subscriptionUUIDPtr(*tempRelLabel)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Label.Id = subscriptionUUIDPtr(*tempRelLabel)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Subscription records matching the filter, and how
@@ -819,11 +541,33 @@ func subscriptionFieldStrings(fields SubscriptionFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *SubscriptionRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields SubscriptionFields) ([]*types.Subscription, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "subscriber":
+				projection[i] = 1
+			case "label_id":
+				projection[i] = 2
+			case "deleted_at":
+				projection[i] = 3
+			case "deleted_by":
+				projection[i] = 4
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Subscription.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -836,55 +580,12 @@ func (r *SubscriptionRepository) findRows(ctx context.Context, method, query str
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Subscription{}
 	for rows.Next() {
-		result := &types.Subscription{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelLabel *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelLabel bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "subscriber":
-				scanDest[i] = &result.Subscriber
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "deleted_by":
-				scanDest[i] = &result.DeletedBy
-			case "label_id":
-				scanDest[i] = &tempRelLabel
-				selectedRelLabel = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Subscription.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelLabel && tempRelLabel != nil {
-			result.Label.Id = subscriptionUUIDPtr(*tempRelLabel)
-		}
-
 		results = append(results, result)
 	}
 
@@ -1139,61 +840,88 @@ func (r *SubscriptionRepository) pageKeyExists(ctx context.Context, key any, del
 	return nil
 }
 
-// CreateOne inserts a new Subscription record
-func (r *SubscriptionRepository) CreateOne(ctx context.Context, input *types.Subscription) (*types.Subscription, error) {
-	// Set audit fields
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *SubscriptionRepository) insertColumns(input *types.Subscription) (*types.Subscription, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := subscriptionUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: subscriber
-	fields = append(fields, `subscriber`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Subscriber)
-	// Optional field: deletedAt - only add if set
 	{
+		cell := batchInsertCell{column: `subscriber`}
+		cell.value = input.Subscriber
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `deleted_at`}
 		if input.DeletedAt != nil {
-			fields = append(fields, `deleted_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.DeletedAt))
+			cell.value = time.Time(*input.DeletedAt)
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: deletedBy - only add if set
 	{
+		cell := batchInsertCell{column: `deleted_by`}
 		if input.DeletedBy != nil {
-			fields = append(fields, `deleted_by`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.DeletedBy.ToUUID())
+			cell.value = input.DeletedBy.ToUUID()
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
 	// Relationship: label (FK: label_id)
 	{
+		cell := batchInsertCell{column: `label_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := subscriptionUUIDValue(input.Label.Id); ok && relID != zeroId {
-			fields = append(fields, `label_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *SubscriptionRepository) updateSets(ctx context.Context, update *SubscriptionUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Subscriber != nil {
+		out.set(`subscriber = $%d`, `subscription.subscriber`, `$%d`, *update.Subscriber)
+	}
+	// Handle relationship foreign key: label
+	if update.LabelID != nil {
+		out.set(`label_id = $%d`, `subscription.label_id`, `$%d`, update.LabelID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	if mode == restoreUpdate {
+		out.clauses = append(out.clauses, `deleted_at = NULL`, `deleted_by = NULL`)
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new Subscription record
+func (r *SubscriptionRepository) CreateOne(ctx context.Context, input *types.Subscription) (*types.Subscription, error) {
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "subscriber", "label_id", "deleted_at", "deleted_by"`
@@ -1212,34 +940,9 @@ func (r *SubscriptionRepository) CreateOne(ctx context.Context, input *types.Sub
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Subscription{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelLabel *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Subscriber,
-
-		&tempRelLabel,
-
-		&result.DeletedAt,
-
-		&result.DeletedBy,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelLabel != nil {
-		result.Label.Id = subscriptionUUIDPtr(*tempRelLabel)
 	}
 
 	return result, nil
@@ -1281,10 +984,11 @@ func (r *SubscriptionRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Subscription in SubscriptionSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *SubscriptionRepository) scanReturned(row pgx.Row, extra ...any) (*types.Subscription, error) {
+// scanReturned reads a row in SubscriptionSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *SubscriptionRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Subscription, error) {
 	result := &types.Subscription{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1304,9 +1008,14 @@ func (r *SubscriptionRepository) scanReturned(row pgx.Row, extra ...any) (*types
 
 		&result.DeletedBy,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1339,7 +1048,7 @@ func (r *SubscriptionRepository) QueryRows(ctx context.Context, query string, ar
 	defer rows.Close()
 	results := []*types.Subscription{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Subscription row: %w", err)
 		}
@@ -1411,90 +1120,24 @@ func subscriptionUpdateSetsField(update *SubscriptionUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *SubscriptionRepository) upsertRow(ctx context.Context, input *types.Subscription, on SubscriptionUniqueKey, update *SubscriptionUpdate, onlyIfChanged bool) (*UpsertResult[*types.Subscription], error) {
 	key := subscriptionUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := subscriptionUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: subscriber
-	fields = append(fields, `subscriber`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Subscriber)
-	// Optional field: deletedAt - only add if set
-	{
-		if input.DeletedAt != nil {
-			fields = append(fields, `deleted_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.DeletedAt))
-		}
-	}
-	// Optional field: deletedBy - only add if set
-	{
-		if input.DeletedBy != nil {
-			fields = append(fields, `deleted_by`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.DeletedBy.ToUUID())
-		}
-	}
-
-	// Handle relationship foreign key columns
-	// Relationship: label (FK: label_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := subscriptionUUIDValue(input.Label.Id); ok && relID != zeroId {
-			fields = append(fields, `label_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Subscriber != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`subscriber = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `subscription.subscriber`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Subscriber)
-	}
-	// Handle relationship foreign key: label
-	if update.LabelID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("label_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `subscription.label_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.LabelID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -1514,7 +1157,7 @@ func (r *SubscriptionRepository) upsertRow(ctx context.Context, input *types.Sub
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Subscription]
 	switch {
 	case err == nil:
@@ -1534,7 +1177,7 @@ func (r *SubscriptionRepository) upsertRow(ctx context.Context, input *types.Sub
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Subscription row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1599,8 +1242,6 @@ func (r *SubscriptionRepository) UpsertMany(ctx context.Context, inputs []*types
 func (r *SubscriptionRepository) upsertBatches(ctx context.Context, inputs []*types.Subscription, on SubscriptionUniqueKey, update SubscriptionFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Subscription], error) {
 	key := subscriptionUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -1619,57 +1260,13 @@ func (r *SubscriptionRepository) upsertBatches(ctx context.Context, inputs []*ty
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := subscriptionUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: subscriber
-			{
-				cell := batchInsertCell{column: `subscriber`, set: true}
-				cell.value = input.Subscriber
-				row = append(row, cell)
-			}
-			// Optional field: deletedAt
-			{
-				cell := batchInsertCell{column: `deleted_at`}
-				if input.DeletedAt != nil {
-					cell.value = time.Time(*input.DeletedAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: deletedBy
-			{
-				cell := batchInsertCell{column: `deleted_by`}
-				if input.DeletedBy != nil {
-					cell.value = input.DeletedBy.ToUUID()
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: label (FK: label_id)
-			{
-				cell := batchInsertCell{column: `label_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := subscriptionUUIDValue(input.Label.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -1773,7 +1370,7 @@ func (r *SubscriptionRepository) upsertReturned(ctx context.Context, query strin
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1807,7 +1404,7 @@ func (r *SubscriptionRepository) rowsOfKeys(ctx context.Context, on Subscription
 	defer rows.Close()
 	found := map[string]*types.Subscription{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1850,7 +1447,7 @@ func (r *SubscriptionRepository) heldOfKey(ctx context.Context, on SubscriptionU
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the Subscription row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1867,62 +1464,13 @@ func (r *SubscriptionRepository) CreateMany(ctx context.Context, inputs []*types
 	if len(inputs) == 0 {
 		return []*types.Subscription{}, nil
 	}
-
-	// Set audit fields
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := subscriptionUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Required field: subscriber
-		{
-			cell := batchInsertCell{column: `subscriber`, set: true}
-			cell.value = input.Subscriber
-			row = append(row, cell)
-		}
-		// Optional field: deletedAt
-		{
-			cell := batchInsertCell{column: `deleted_at`}
-			if input.DeletedAt != nil {
-				cell.value = time.Time(*input.DeletedAt)
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Optional field: deletedBy
-		{
-			cell := batchInsertCell{column: `deleted_by`}
-			if input.DeletedBy != nil {
-				cell.value = input.DeletedBy.ToUUID()
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: label (FK: label_id)
-		{
-			cell := batchInsertCell{column: `label_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := subscriptionUUIDValue(input.Label.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -1971,7 +1519,7 @@ func (r *SubscriptionRepository) createBatch(ctx context.Context, batch [][]batc
 	defer rows.Close()
 	results := make([]*types.Subscription, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2007,32 +1555,19 @@ func (r *SubscriptionRepository) updateOne(ctx context.Context, id types.Identit
 	if restore && !HasUserID(ctx) {
 		return nil, ErrNoUserInContext
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Subscriber != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`subscriber = $%d`, paramNum))
-		values = append(values, *update.Subscriber)
-	}
-	// Handle relationship foreign key: label
-	if update.LabelID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("label_id = $%d", paramNum))
-		values = append(values, update.LabelID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
+	mode := singleUpdate
 	if restore {
-		setClauses = append(setClauses, `deleted_at = NULL`, `deleted_by = NULL`)
+		mode = restoreUpdate
 	}
-
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
+	}
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2059,37 +1594,12 @@ func (r *SubscriptionRepository) updateOne(ctx context.Context, id types.Identit
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Subscription{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelLabel *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Subscriber,
-
-		&tempRelLabel,
-
-		&result.DeletedAt,
-
-		&result.DeletedBy,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelLabel != nil {
-		result.Label.Id = subscriptionUUIDPtr(*tempRelLabel)
 	}
 
 	return result, nil
@@ -2098,25 +1608,12 @@ func (r *SubscriptionRepository) updateOne(ctx context.Context, id types.Identit
 // UpdateMany updates multiple Subscription records matching the filter
 func (r *SubscriptionRepository) UpdateMany(ctx context.Context, filter *SubscriptionFilter, update *SubscriptionUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Subscriber != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`subscriber = $%d`, paramNum))
-		values = append(values, *update.Subscriber)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	// Handle relationship foreign key: label
-	if update.LabelID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("label_id = $%d", paramNum))
-		values = append(values, update.LabelID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

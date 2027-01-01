@@ -141,147 +141,23 @@ func shelfUUIDPtr(value types.IdentityUUID) *types.IdentityUUID {
 
 // GetOne retrieves a single Shelf by ID
 func (r *ShelfRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *ShelfGetOptions) (*types.Shelf, error) {
-	// Determine if we're using partial field selection
+	var fields ShelfFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Label {
-			fieldStrings = append(fieldStrings, "label")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		if opts.Fields.UpdatedAt {
-			fieldStrings = append(fieldStrings, "updated_at")
-		}
-		if opts.Fields.UpdatedBy {
-			fieldStrings = append(fieldStrings, "updated_by")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "deleted_at")
-		}
-		if opts.Fields.DeletedBy {
-			fieldStrings = append(fieldStrings, "deleted_by")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "label", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by", "_version" FROM shelf WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = shelfFieldStrings(fields)
 		if err := validateFields(fieldStrings, ShelfAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "shelf")
 		query = fmt.Sprintf(`SELECT %s FROM shelf WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "label", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by", "_version" FROM shelf WHERE id = $1`
 	}
 	query += " AND deleted_at IS NULL"
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Shelf{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "label":
-				scanDest[i] = &result.Label
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "deleted_by":
-				scanDest[i] = &result.DeletedBy
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Shelf.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Label,
-
-			&result.CreatedAt,
-
-			&result.CreatedBy,
-
-			&result.UpdatedAt,
-
-			&result.UpdatedBy,
-
-			&result.DeletedAt,
-
-			&result.DeletedBy,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Shelf records by their IDs: a query
@@ -345,40 +221,10 @@ func (r *ShelfRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Id
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Shelf, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Shelf{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Label,
-
-			&entity.CreatedAt,
-
-			&entity.CreatedBy,
-
-			&entity.UpdatedAt,
-
-			&entity.UpdatedBy,
-
-			&entity.DeletedAt,
-
-			&entity.DeletedBy,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-
-		// Set relationship IDs from scanned FK values
 
 		entityID, ok := shelfUUIDValue(entity.Id)
 		if !ok {
@@ -395,51 +241,18 @@ func (r *ShelfRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Id
 
 // FindOne retrieves the first Shelf matching the filter
 func (r *ShelfRepository) FindOne(ctx context.Context, filter *ShelfFilter, opts *ShelfFindOptions) (*types.Shelf, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &ShelfFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "label", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Label {
-			fieldStrings = append(fieldStrings, "label")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		if opts.Fields.UpdatedAt {
-			fieldStrings = append(fieldStrings, "updated_at")
-		}
-		if opts.Fields.UpdatedBy {
-			fieldStrings = append(fieldStrings, "updated_by")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "deleted_at")
-		}
-		if opts.Fields.DeletedBy {
-			fieldStrings = append(fieldStrings, "deleted_by")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = shelfFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, ShelfAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "shelf")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "label", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by", "_version"`
-		if opts == nil {
-			opts = &ShelfFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -466,102 +279,20 @@ func (r *ShelfRepository) FindOne(ctx context.Context, filter *ShelfFilter, opts
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM shelf%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Shelf{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "label":
-				scanDest[i] = &result.Label
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "deleted_by":
-				scanDest[i] = &result.DeletedBy
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Shelf.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Label,
-
-			&result.CreatedAt,
-
-			&result.CreatedBy,
-
-			&result.UpdatedAt,
-
-			&result.UpdatedBy,
-
-			&result.DeletedAt,
-
-			&result.DeletedBy,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *ShelfRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields ShelfFields) (*types.Shelf, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	if len(results) == 0 {
+		return nil, ErrNotFound
+	}
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Shelf records matching the filter, and how
@@ -736,11 +467,41 @@ func shelfFieldStrings(fields ShelfFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *ShelfRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields ShelfFields) ([]*types.Shelf, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "label":
+				projection[i] = 1
+			case "created_at":
+				projection[i] = 2
+			case "created_by":
+				projection[i] = 3
+			case "updated_at":
+				projection[i] = 4
+			case "updated_by":
+				projection[i] = 5
+			case "deleted_at":
+				projection[i] = 6
+			case "deleted_by":
+				projection[i] = 7
+			case "_version":
+				projection[i] = 8
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Shelf.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -753,56 +514,12 @@ func (r *ShelfRepository) findRows(ctx context.Context, method, query string, ar
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Shelf{}
 	for rows.Next() {
-		result := &types.Shelf{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "label":
-				scanDest[i] = &result.Label
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "deleted_by":
-				scanDest[i] = &result.DeletedBy
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Shelf.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-
 		results = append(results, result)
 	}
 
@@ -1017,66 +734,115 @@ func (r *ShelfRepository) pageKeyExists(ctx context.Context, key any, deleted bo
 	return nil
 }
 
-// CreateOne inserts a new Shelf record
-func (r *ShelfRepository) CreateOne(ctx context.Context, input *types.Shelf) (*types.Shelf, error) {
-	// Set audit fields
+// Validate all inputs before stamping audit fields or sending the first batch.
+func (r *ShelfRepository) prepareInserts(ctx context.Context, inputs []*types.Shelf, operation string, batch bool) error {
 	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+		return ErrNoUserInContext
 	}
-	input.CreatedBy = GetUserID(ctx)
-	input.UpdatedBy = GetUserID(ctx)
+	for _, input := range inputs {
+		input.CreatedBy = GetUserID(ctx)
+	}
+	for _, input := range inputs {
+		input.UpdatedBy = GetUserID(ctx)
+	}
+	return nil
+}
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *ShelfRepository) insertColumns(input *types.Shelf) (*types.Shelf, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := shelfUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: label
-	fields = append(fields, `label`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Label)
-	// Required field: createdBy
-	fields = append(fields, `created_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.CreatedBy.ToUUID())
-	// Required field: updatedBy
-	fields = append(fields, `updated_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.UpdatedBy.ToUUID())
-	// Optional field: deletedAt - only add if set
 	{
+		cell := batchInsertCell{column: `label`}
+		cell.value = input.Label
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `created_by`}
+		cell.value = input.CreatedBy.ToUUID()
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `updated_by`}
+		cell.value = input.UpdatedBy.ToUUID()
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `deleted_at`}
 		if input.DeletedAt != nil {
-			fields = append(fields, `deleted_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.DeletedAt))
+			cell.value = time.Time(*input.DeletedAt)
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: deletedBy - only add if set
 	{
+		cell := batchInsertCell{column: `deleted_by`}
 		if input.DeletedBy != nil {
-			fields = append(fields, `deleted_by`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.DeletedBy.ToUUID())
+			cell.value = input.DeletedBy.ToUUID()
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *ShelfRepository) updateSets(ctx context.Context, update *ShelfUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Label != nil {
+		out.set(`label = $%d`, `shelf.label`, `$%d`, *update.Label)
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	// Restoring without a patch keeps the original stamps.
+	if mode != restoreUpdate || out.assigned > 0 {
+		out.clauses = append(out.clauses, "updated_at = statement_timestamp()")
+		if update.UpdatedBy != nil {
+			out.values = append(out.values, *update.UpdatedBy)
+			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+		} else if HasUserID(ctx) {
+			out.values = append(out.values, GetUserID(ctx))
+			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+		}
+	}
+	if mode == restoreUpdate {
+		out.clauses = append(out.clauses, `deleted_at = NULL`, `deleted_by = NULL`)
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new Shelf record
+func (r *ShelfRepository) CreateOne(ctx context.Context, input *types.Shelf) (*types.Shelf, error) {
+	if err := r.prepareInserts(ctx, []*types.Shelf{input}, "create", false); err != nil {
+		return nil, err
+	}
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "label", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by", "_version"`
@@ -1095,39 +861,10 @@ func (r *ShelfRepository) CreateOne(ctx context.Context, input *types.Shelf) (*t
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Shelf{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Label,
-
-		&result.CreatedAt,
-
-		&result.CreatedBy,
-
-		&result.UpdatedAt,
-
-		&result.UpdatedBy,
-
-		&result.DeletedAt,
-
-		&result.DeletedBy,
-
-		&result.Version,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
 
 	return result, nil
 }
@@ -1165,10 +902,11 @@ func (r *ShelfRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Shelf in ShelfSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *ShelfRepository) scanReturned(row pgx.Row, extra ...any) (*types.Shelf, error) {
+// scanReturned reads a row in ShelfSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *ShelfRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Shelf, error) {
 	result := &types.Shelf{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1195,9 +933,14 @@ func (r *ShelfRepository) scanReturned(row pgx.Row, extra ...any) (*types.Shelf,
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1227,7 +970,7 @@ func (r *ShelfRepository) QueryRows(ctx context.Context, query string, args ...a
 	defer rows.Close()
 	results := []*types.Shelf{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Shelf row: %w", err)
 		}
@@ -1299,97 +1042,27 @@ func shelfUpdateSetsField(update *ShelfUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *ShelfRepository) upsertRow(ctx context.Context, input *types.Shelf, on ShelfUniqueKey, update *ShelfUpdate, onlyIfChanged bool) (*UpsertResult[*types.Shelf], error) {
 	key := shelfUniqueKeys[on]
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, []*types.Shelf{input}, "upsert", false); err != nil {
+		return nil, err
 	}
-	input.CreatedBy = GetUserID(ctx)
-	input.UpdatedBy = GetUserID(ctx)
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := shelfUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: label
-	fields = append(fields, `label`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Label)
-	// Required field: createdBy
-	fields = append(fields, `created_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.CreatedBy.ToUUID())
-	// Required field: updatedBy
-	fields = append(fields, `updated_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.UpdatedBy.ToUUID())
-	// Optional field: deletedAt - only add if set
-	{
-		if input.DeletedAt != nil {
-			fields = append(fields, `deleted_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.DeletedAt))
-		}
-	}
-	// Optional field: deletedBy - only add if set
-	{
-		if input.DeletedBy != nil {
-			fields = append(fields, `deleted_by`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.DeletedBy.ToUUID())
-		}
-	}
-
-	// Handle relationship foreign key columns
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Label != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`label = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `shelf.label`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Label)
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-		setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-		// Set updated_by
-		if update.UpdatedBy != nil {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-			values = append(values, *update.UpdatedBy)
-		} else if HasUserID(ctx) {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-			values = append(values, GetUserID(ctx))
-		}
-
 	}
 
 	query := fmt.Sprintf(
@@ -1409,7 +1082,7 @@ func (r *ShelfRepository) upsertRow(ctx context.Context, input *types.Shelf, on 
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Shelf]
 	switch {
 	case err == nil:
@@ -1429,7 +1102,7 @@ func (r *ShelfRepository) upsertRow(ctx context.Context, input *types.Shelf, on 
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Shelf row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1508,16 +1181,8 @@ func (r *ShelfRepository) UpsertMany(ctx context.Context, inputs []*types.Shelf,
 // of each encrypted field.
 func (r *ShelfRepository) upsertBatches(ctx context.Context, inputs []*types.Shelf, on ShelfUniqueKey, update ShelfFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Shelf], error) {
 	key := shelfUniqueKeys[on]
-
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
-	}
-	for _, input := range inputs {
-		input.UpdatedBy = GetUserID(ctx)
+	if err := r.prepareInserts(ctx, inputs, "upsert", true); err != nil {
+		return nil, err
 	}
 
 	// Each field update names takes the value the input would have
@@ -1533,60 +1198,13 @@ func (r *ShelfRepository) upsertBatches(ctx context.Context, inputs []*types.She
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := shelfUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: label
-			{
-				cell := batchInsertCell{column: `label`, set: true}
-				cell.value = input.Label
-				row = append(row, cell)
-			}
-			// Required field: createdBy
-			{
-				cell := batchInsertCell{column: `created_by`, set: true}
-				cell.value = input.CreatedBy.ToUUID()
-				row = append(row, cell)
-			}
-			// Required field: updatedBy
-			{
-				cell := batchInsertCell{column: `updated_by`, set: true}
-				cell.value = input.UpdatedBy.ToUUID()
-				row = append(row, cell)
-			}
-			// Optional field: deletedAt
-			{
-				cell := batchInsertCell{column: `deleted_at`}
-				if input.DeletedAt != nil {
-					cell.value = time.Time(*input.DeletedAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: deletedBy
-			{
-				cell := batchInsertCell{column: `deleted_by`}
-				if input.DeletedBy != nil {
-					cell.value = input.DeletedBy.ToUUID()
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -1695,7 +1313,7 @@ func (r *ShelfRepository) upsertReturned(ctx context.Context, query string, valu
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1729,7 +1347,7 @@ func (r *ShelfRepository) rowsOfKeys(ctx context.Context, on ShelfUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Shelf{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1772,7 +1390,7 @@ func (r *ShelfRepository) heldOfKey(ctx context.Context, on ShelfUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the Shelf row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1789,74 +1407,16 @@ func (r *ShelfRepository) CreateMany(ctx context.Context, inputs []*types.Shelf)
 	if len(inputs) == 0 {
 		return []*types.Shelf{}, nil
 	}
-
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, inputs, "create", true); err != nil {
+		return nil, err
 	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
-	}
-	for _, input := range inputs {
-		input.UpdatedBy = GetUserID(ctx)
-	}
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := shelfUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Required field: label
-		{
-			cell := batchInsertCell{column: `label`, set: true}
-			cell.value = input.Label
-			row = append(row, cell)
-		}
-		// Required field: createdBy
-		{
-			cell := batchInsertCell{column: `created_by`, set: true}
-			cell.value = input.CreatedBy.ToUUID()
-			row = append(row, cell)
-		}
-		// Required field: updatedBy
-		{
-			cell := batchInsertCell{column: `updated_by`, set: true}
-			cell.value = input.UpdatedBy.ToUUID()
-			row = append(row, cell)
-		}
-		// Optional field: deletedAt
-		{
-			cell := batchInsertCell{column: `deleted_at`}
-			if input.DeletedAt != nil {
-				cell.value = time.Time(*input.DeletedAt)
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Optional field: deletedBy
-		{
-			cell := batchInsertCell{column: `deleted_by`}
-			if input.DeletedBy != nil {
-				cell.value = input.DeletedBy.ToUUID()
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -1905,7 +1465,7 @@ func (r *ShelfRepository) createBatch(ctx context.Context, batch [][]batchInsert
 	defer rows.Close()
 	results := make([]*types.Shelf, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1981,41 +1541,19 @@ func (r *ShelfRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	if restore && !HasUserID(ctx) {
 		return nil, ErrNoUserInContext
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Label != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`label = $%d`, paramNum))
-		values = append(values, *update.Label)
-	}
-	// A restore that sets nothing leaves the row as its delete found it, so
-	// only one with a patch stamps who updated it, and when.
-	stamps := !restore || len(setClauses) > 0
-
-	// Set updated_at
-	if stamps {
-		setClauses = append(setClauses, "updated_at = statement_timestamp()")
-	}
-
-	// Set updated_by
-	if stamps && update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if stamps && HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, GetUserID(ctx))
-	}
+	mode := singleUpdate
 	if restore {
-		setClauses = append(setClauses, `deleted_at = NULL`, `deleted_by = NULL`)
+		mode = restoreUpdate
 	}
-
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
+	}
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2047,33 +1585,8 @@ func (r *ShelfRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Shelf{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Label,
-
-		&result.CreatedAt,
-
-		&result.CreatedBy,
-
-		&result.UpdatedAt,
-
-		&result.UpdatedBy,
-
-		&result.DeletedAt,
-
-		&result.DeletedBy,
-
-		&result.Version,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			if expectedVersion != nil {
 				return nil, r.versionMiss(ctx, id, restore)
@@ -2083,39 +1596,18 @@ func (r *ShelfRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
 
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-
 	return result, nil
 }
 
 // UpdateMany updates multiple Shelf records matching the filter
 func (r *ShelfRepository) UpdateMany(ctx context.Context, filter *ShelfFilter, update *ShelfUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Label != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`label = $%d`, paramNum))
-		values = append(values, *update.Label)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-
-	// Set updated_at
-	setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-	// Set updated_by
-	if update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, GetUserID(ctx))
-	}
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

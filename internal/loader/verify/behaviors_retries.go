@@ -42,7 +42,7 @@ type retriesClass struct {
 // first, in the core's order (classes in the canonical config's). A config
 // the configSchema refuses is reported by checkTypeBehaviors and left alone
 // here.
-func checkRetriesConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+func (checks *behaviorChecks) checkRetriesConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
 	var config struct {
 		Classes        map[string]json.RawMessage `json:"classes"`
 		LimitsField    *string                    `json:"limitsField"`
@@ -61,7 +61,7 @@ func checkRetriesConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, u
 	fail := func(format string, args ...any) {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
-	fields := tableFieldsOf(schema, td, uses)
+	fields := checks.tableFieldsOf(td, uses)
 	if config.LimitsField != nil {
 		rule := fieldRule{at: "limitsField", member: "limitsField", names: "the table's own field", holds: "one object of caps",
 			types: func(t string) bool { return slices.Contains(limitsTypes, t) }, wrong: "is not an object field"}

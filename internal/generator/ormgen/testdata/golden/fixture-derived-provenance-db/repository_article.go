@@ -639,165 +639,22 @@ func articleUUIDPtr(value types.IdentityUUID) *types.IdentityUUID {
 
 // GetOne retrieves a single Article by ID
 func (r *ArticleRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *ArticleGetOptions) (*types.Article, error) {
-	// Determine if we're using partial field selection
+	var fields ArticleFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Body {
-			fieldStrings = append(fieldStrings, "body")
-		}
-		if opts.Fields.Summary {
-			fieldStrings = append(fieldStrings, "summary")
-		}
-		if opts.Fields.DerivedHasStale {
-			fieldStrings = append(fieldStrings, "derived_has_stale")
-		}
-		if opts.Fields.DerivedHasFailed {
-			fieldStrings = append(fieldStrings, "derived_has_failed")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "title", "body", "summary", "derived_has_stale", "derived_has_failed", "_version" FROM article WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = articleFieldStrings(fields)
 		if err := validateFields(fieldStrings, ArticleAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "article")
 		query = fmt.Sprintf(`SELECT %s FROM article WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "title", "body", "summary", "derived_has_stale", "derived_has_failed", "_version" FROM article WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Article{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempSummary sql.NullString
-	var tempDerivedHasStale *bool
-	var tempDerivedHasFailed *bool
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedSummary bool
-		var selectedDerivedHasStale bool
-		var selectedDerivedHasFailed bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "body":
-				scanDest[i] = &result.Body
-			case "summary":
-				scanDest[i] = &tempSummary
-				selectedSummary = true
-			case "derived_has_stale":
-				scanDest[i] = &tempDerivedHasStale
-				selectedDerivedHasStale = true
-			case "derived_has_failed":
-				scanDest[i] = &tempDerivedHasFailed
-				selectedDerivedHasFailed = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Article.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedSummary && tempSummary.Valid {
-				result.Summary = tempSummary.String
-			}
-			if selectedDerivedHasStale && tempDerivedHasStale != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.DerivedHasStale = tempDerivedHasStale
-			}
-			if selectedDerivedHasFailed && tempDerivedHasFailed != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.DerivedHasFailed = tempDerivedHasFailed
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&result.Body,
-
-			&tempSummary,
-
-			&tempDerivedHasStale,
-
-			&tempDerivedHasFailed,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempSummary.Valid {
-				result.Summary = tempSummary.String
-			}
-			if tempDerivedHasStale != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.DerivedHasStale = tempDerivedHasStale
-			}
-			if tempDerivedHasFailed != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.DerivedHasFailed = tempDerivedHasFailed
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Article records by their IDs: a query
@@ -860,50 +717,10 @@ func (r *ArticleRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Article, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Article{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempSummary sql.NullString
-		var tempDerivedHasStale *bool
-		var tempDerivedHasFailed *bool
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Title,
-
-			&entity.Body,
-
-			&tempSummary,
-
-			&tempDerivedHasStale,
-
-			&tempDerivedHasFailed,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-
-		if tempSummary.Valid {
-			entity.Summary = tempSummary.String
-		}
-		if tempDerivedHasStale != nil {
-			entity.DerivedHasStale = tempDerivedHasStale
-		}
-		if tempDerivedHasFailed != nil {
-			entity.DerivedHasFailed = tempDerivedHasFailed
-		}
-
-		// Set relationship IDs from scanned FK values
 
 		entityID, ok := articleUUIDValue(entity.Id)
 		if !ok {
@@ -920,45 +737,18 @@ func (r *ArticleRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 
 // FindOne retrieves the first Article matching the filter
 func (r *ArticleRepository) FindOne(ctx context.Context, filter *ArticleFilter, opts *ArticleFindOptions) (*types.Article, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &ArticleFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "title", "body", "summary", "derived_has_stale", "derived_has_failed", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Body {
-			fieldStrings = append(fieldStrings, "body")
-		}
-		if opts.Fields.Summary {
-			fieldStrings = append(fieldStrings, "summary")
-		}
-		if opts.Fields.DerivedHasStale {
-			fieldStrings = append(fieldStrings, "derived_has_stale")
-		}
-		if opts.Fields.DerivedHasFailed {
-			fieldStrings = append(fieldStrings, "derived_has_failed")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = articleFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, ArticleAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "article")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "title", "body", "summary", "derived_has_stale", "derived_has_failed", "_version"`
-		if opts == nil {
-			opts = &ArticleFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -973,127 +763,20 @@ func (r *ArticleRepository) FindOne(ctx context.Context, filter *ArticleFilter, 
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM article%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Article{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempSummary sql.NullString
-	var tempDerivedHasStale *bool
-	var tempDerivedHasFailed *bool
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedSummary bool
-		var selectedDerivedHasStale bool
-		var selectedDerivedHasFailed bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "body":
-				scanDest[i] = &result.Body
-			case "summary":
-				scanDest[i] = &tempSummary
-				selectedSummary = true
-			case "derived_has_stale":
-				scanDest[i] = &tempDerivedHasStale
-				selectedDerivedHasStale = true
-			case "derived_has_failed":
-				scanDest[i] = &tempDerivedHasFailed
-				selectedDerivedHasFailed = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Article.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedSummary && tempSummary.Valid {
-				result.Summary = tempSummary.String
-			}
-			if selectedDerivedHasStale && tempDerivedHasStale != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.DerivedHasStale = tempDerivedHasStale
-			}
-			if selectedDerivedHasFailed && tempDerivedHasFailed != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.DerivedHasFailed = tempDerivedHasFailed
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&result.Body,
-
-			&tempSummary,
-
-			&tempDerivedHasStale,
-
-			&tempDerivedHasFailed,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempSummary.Valid {
-				result.Summary = tempSummary.String
-			}
-			if tempDerivedHasStale != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.DerivedHasStale = tempDerivedHasStale
-			}
-			if tempDerivedHasFailed != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.DerivedHasFailed = tempDerivedHasFailed
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *ArticleRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields ArticleFields) (*types.Article, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	if len(results) == 0 {
+		return nil, ErrNotFound
+	}
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Article records matching the filter, and how
@@ -1244,11 +927,37 @@ func articleFieldStrings(fields ArticleFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *ArticleRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields ArticleFields) ([]*types.Article, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "title":
+				projection[i] = 1
+			case "body":
+				projection[i] = 2
+			case "summary":
+				projection[i] = 3
+			case "derived_has_stale":
+				projection[i] = 4
+			case "derived_has_failed":
+				projection[i] = 5
+			case "_version":
+				projection[i] = 6
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Article.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1261,74 +970,12 @@ func (r *ArticleRepository) findRows(ctx context.Context, method, query string, 
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Article{}
 	for rows.Next() {
-		result := &types.Article{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempSummary sql.NullString
-		var tempDerivedHasStale *bool
-		var tempDerivedHasFailed *bool
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedSummary bool
-		var selectedDerivedHasStale bool
-		var selectedDerivedHasFailed bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "body":
-				scanDest[i] = &result.Body
-			case "summary":
-				scanDest[i] = &tempSummary
-				selectedSummary = true
-			case "derived_has_stale":
-				scanDest[i] = &tempDerivedHasStale
-				selectedDerivedHasStale = true
-			case "derived_has_failed":
-				scanDest[i] = &tempDerivedHasFailed
-				selectedDerivedHasFailed = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Article.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedSummary && tempSummary.Valid {
-			result.Summary = tempSummary.String
-		}
-		if selectedDerivedHasStale && tempDerivedHasStale != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.DerivedHasStale = tempDerivedHasStale
-		}
-		if selectedDerivedHasFailed && tempDerivedHasFailed != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.DerivedHasFailed = tempDerivedHasFailed
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-
 		results = append(results, result)
 	}
 
@@ -1525,6 +1172,90 @@ func (r *ArticleRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *ArticleRepository) insertColumns(input *types.Article) (*types.Article, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
+	{
+		cell := batchInsertCell{column: `id`}
+		var zeroPrimaryKey types.IdentityUUID
+		if primaryKey, ok := articleUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
+			cell.value, cell.set = primaryKey.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `title`}
+		cell.value = input.Title
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `body`}
+		cell.value = input.Body
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `summary`}
+		if !reflect.ValueOf(input.Summary).IsZero() {
+			cell.value = input.Summary
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `derived_has_stale`}
+		if input.DerivedHasStale != nil {
+			cell.value = *input.DerivedHasStale
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `derived_has_failed`}
+		if input.DerivedHasFailed != nil {
+			cell.value = *input.DerivedHasFailed
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+
+	// Relationship foreign key columns, matching CreateOne
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *ArticleRepository) updateSets(ctx context.Context, update *ArticleUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Title != nil {
+		out.set(`title = $%d`, `article.title`, `$%d`, *update.Title)
+	}
+	if update.Body != nil {
+		out.set(`body = $%d`, `article.body`, `$%d`, *update.Body)
+	}
+	if update.Summary != nil && update.SummarySetNull {
+		return nil, fmt.Errorf("summary cannot be updated with both value and null assignment")
+	}
+	if update.SummarySetNull {
+		out.setNull(`summary = NULL`, `article.summary`, `NULL`)
+	} else if update.Summary != nil {
+		out.set(`summary = $%d`, `article.summary`, `$%d`, *update.Summary)
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
 // CreateOne inserts a new Article row through the behaviors' core (D103), in
 // a transaction: each behavior's create initializes the fields it owns, and
 // the row is read back. A refusal of the core's is returned as the
@@ -1568,10 +1299,11 @@ func (r *ArticleRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Article in ArticleSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *ArticleRepository) scanReturned(row pgx.Row, extra ...any) (*types.Article, error) {
+// scanReturned reads a row in ArticleSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *ArticleRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Article, error) {
 	result := &types.Article{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1598,9 +1330,14 @@ func (r *ArticleRepository) scanReturned(row pgx.Row, extra ...any) (*types.Arti
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1642,7 +1379,7 @@ func (r *ArticleRepository) QueryRows(ctx context.Context, query string, args ..
 	defer rows.Close()
 	results := []*types.Article{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Article row: %w", err)
 		}
@@ -1659,109 +1396,24 @@ func (r *ArticleRepository) QueryRows(ctx context.Context, query string, args ..
 // only if changed, and the second statement of an encrypted field.
 func (r *ArticleRepository) upsertRow(ctx context.Context, input *types.Article, on ArticleUniqueKey, update *ArticleUpdate, onlyIfChanged bool) (*UpsertResult[*types.Article], error) {
 	key := articleUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := articleUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: title
-	fields = append(fields, `title`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Title)
-	// Required field: body
-	fields = append(fields, `body`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Body)
-	// Optional field: summary - only add if set
-	{
-		if !reflect.ValueOf(input.Summary).IsZero() {
-			fields = append(fields, `summary`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Summary)
-		}
-	}
-	// Optional field: derivedHasStale - only add if set
-	{
-		if input.DerivedHasStale != nil {
-			fields = append(fields, `derived_has_stale`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.DerivedHasStale)
-		}
-	}
-	// Optional field: derivedHasFailed - only add if set
-	{
-		if input.DerivedHasFailed != nil {
-			fields = append(fields, `derived_has_failed`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.DerivedHasFailed)
-		}
-	}
-
-	// Handle relationship foreign key columns
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `article.title`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Title)
-	}
-	if update.Body != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`body = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `article.body`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Body)
-	}
-	if update.Summary != nil && update.SummarySetNull {
-		return nil, fmt.Errorf("summary cannot be updated with both value and null assignment")
-	}
-	if update.SummarySetNull {
-		setClauses = append(setClauses, `summary = NULL`)
-		compareCurrent = append(compareCurrent, `article.summary`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Summary != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`summary = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `article.summary`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Summary)
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -1781,7 +1433,7 @@ func (r *ArticleRepository) upsertRow(ctx context.Context, input *types.Article,
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Article]
 	switch {
 	case err == nil:
@@ -1801,7 +1453,7 @@ func (r *ArticleRepository) upsertRow(ctx context.Context, input *types.Article,
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Article row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1820,8 +1472,6 @@ func (r *ArticleRepository) upsertRow(ctx context.Context, input *types.Article,
 // of each encrypted field.
 func (r *ArticleRepository) upsertBatches(ctx context.Context, inputs []*types.Article, on ArticleUniqueKey, update ArticleFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Article], error) {
 	key := articleUniqueKeys[on]
-
-	// Set audit fields
 
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
@@ -1846,65 +1496,13 @@ func (r *ArticleRepository) upsertBatches(ctx context.Context, inputs []*types.A
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := articleUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: title
-			{
-				cell := batchInsertCell{column: `title`, set: true}
-				cell.value = input.Title
-				row = append(row, cell)
-			}
-			// Required field: body
-			{
-				cell := batchInsertCell{column: `body`, set: true}
-				cell.value = input.Body
-				row = append(row, cell)
-			}
-			// Optional field: summary
-			{
-				cell := batchInsertCell{column: `summary`}
-				if !reflect.ValueOf(input.Summary).IsZero() {
-					cell.value = input.Summary
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: derivedHasStale
-			{
-				cell := batchInsertCell{column: `derived_has_stale`}
-				if input.DerivedHasStale != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.DerivedHasStale
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: derivedHasFailed
-			{
-				cell := batchInsertCell{column: `derived_has_failed`}
-				if input.DerivedHasFailed != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.DerivedHasFailed
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -2008,7 +1606,7 @@ func (r *ArticleRepository) upsertReturned(ctx context.Context, query string, va
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2042,7 +1640,7 @@ func (r *ArticleRepository) rowsOfKeys(ctx context.Context, on ArticleUniqueKey,
 	defer rows.Close()
 	found := map[string]*types.Article{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2085,7 +1683,7 @@ func (r *ArticleRepository) heldOfKey(ctx context.Context, on ArticleUniqueKey, 
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Article row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2156,34 +1754,12 @@ func (r *ArticleRepository) behaviorUpdateOne(ctx context.Context, id types.Iden
 // UpdateMany updates multiple Article records matching the filter
 func (r *ArticleRepository) UpdateMany(ctx context.Context, filter *ArticleFilter, update *ArticleUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		values = append(values, *update.Title)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Body != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`body = $%d`, paramNum))
-		values = append(values, *update.Body)
-	}
-	if update.Summary != nil && update.SummarySetNull {
-		return 0, fmt.Errorf("summary cannot be updated with both value and null assignment")
-	}
-	if update.SummarySetNull {
-		setClauses = append(setClauses, `summary = NULL`)
-	} else if update.Summary != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`summary = $%d`, paramNum))
-		values = append(values, *update.Summary)
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

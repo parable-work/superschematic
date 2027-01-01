@@ -390,9 +390,9 @@ var shipmentSQLite = &sqliteTable{
 		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
 		{name: "reference", quoted: `"reference"`, member: "reference"},
 		{name: "status", quoted: `"status"`, member: "status"},
-		{name: "status_entered_at", quoted: `"status_entered_at"`, member: "statusEnteredAt", timestamp: true},
+		{name: "status_entered_at", quoted: `"status_entered_at"`, member: "statusEnteredAt", timestamp: true, nullZero: true},
 		{name: "payment_status", quoted: `"payment_status"`, member: "paymentStatus"},
-		{name: "payment_status_entered_at", quoted: `"payment_status_entered_at"`, member: "paymentStatusEnteredAt", timestamp: true},
+		{name: "payment_status_entered_at", quoted: `"payment_status_entered_at"`, member: "paymentStatusEnteredAt", timestamp: true, nullZero: true},
 		{name: "_version", quoted: `"_version"`, member: "_version", auto: true},
 	},
 	st: sqliteStatements{
@@ -485,7 +485,7 @@ func shipmentSQLiteMembers(fields ShipmentFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *ShipmentSQLiteRepository) decode(ctx context.Context, records []sqliteRecord, fields ShipmentFields, selected bool) ([]*types.Shipment, error) {
+func (r *ShipmentSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields ShipmentFields, selected bool) ([]*types.Shipment, error) {
 	var keep map[string]bool
 	if selected {
 		keep = shipmentSQLiteMembers(fields)
@@ -511,7 +511,7 @@ func (r *ShipmentSQLiteRepository) GetOne(ctx context.Context, id types.Identity
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -539,7 +539,7 @@ func (r *ShipmentSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types
 		}
 		keys = append(keys, key)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -589,7 +589,7 @@ func (r *ShipmentSQLiteRepository) FindOne(ctx context.Context, filter *Shipment
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -702,7 +702,7 @@ func (r *ShipmentSQLiteRepository) FindPage(ctx context.Context, filter *Shipmen
 	var args []any
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
-	var records []sqliteRecord
+	var records []*sqliteRow
 	var err error
 	if len(terms) == 1 {
 		records, err = shipmentSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
@@ -1047,10 +1047,10 @@ func (r *ShipmentSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *
 	}
 	in := &ShipmentSQLiteRepository{db: r.db, tx: tx}
 	if heldRec != nil {
-		if shipmentSQLite.softDelete && !sqliteIsNull(heldRec["deletedAt"]) {
+		if shipmentSQLite.softDelete && !sqliteIsNull(heldRec.members["deletedAt"]) {
 			return none, fmt.Errorf("the Shipment row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 		}
-		heldRows, err := in.decode(ctx, []sqliteRecord{heldRec}, ShipmentFields{}, false)
+		heldRows, err := in.decode(ctx, []*sqliteRow{heldRec}, ShipmentFields{}, false)
 		if err != nil {
 			return none, err
 		}
@@ -1096,7 +1096,7 @@ func (r *ShipmentSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *
 	if err != nil {
 		return none, err
 	}
-	inserted, err := in.decode(ctx, []sqliteRecord{written}, ShipmentFields{}, false)
+	inserted, err := in.decode(ctx, []*sqliteRow{written}, ShipmentFields{}, false)
 	if err != nil {
 		return none, err
 	}

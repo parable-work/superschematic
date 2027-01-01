@@ -19,7 +19,8 @@ type waitlistConfig struct {
 
 // A queue promises one real unit. Check the related Stock table as well as
 // the Holds and Workflow configuration on the claim before generating code.
-func waitlistProblem(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior) string {
+func (checks *behaviorChecks) waitlistProblem(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior) string {
+	schema := checks.schema
 	var cfg waitlistConfig
 	var holds struct {
 		Holds                                 map[string]holdSpec
@@ -60,7 +61,7 @@ func waitlistProblem(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses
 	if why := cfg.workflowProblem(td, holds.Status); why != "" {
 		return why
 	}
-	fields := tableFieldsOf(schema, td, uses)
+	fields := checks.tableFieldsOf(td, uses)
 	for _, field := range []string{cfg.Claimant, link + "Id"} {
 		class, _, column, fd := fields.classify(field, false)
 		if class != fieldOwn || column.List || !slices.Contains(subjectTypes, column.Type) ||

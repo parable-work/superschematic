@@ -1239,6 +1239,7 @@ func (f *AgentFilter) sqliteConditions(args *[]any) []string {
 // holds each, and sqlutil's statements.
 var agentSQLite = &sqliteTable{
 	typeName:   "Agent",
+	plan:       sqliteScalarPlan[types.Agent](),
 	quoted:     `agent`,
 	key:        0,
 	softDelete: false,
@@ -1247,29 +1248,29 @@ var agentSQLite = &sqliteTable{
 	columns: []sqliteColumn{
 		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
 		{name: "name", quoted: `"name"`, member: "name"},
-		{name: "purpose", quoted: `"purpose"`, member: "purpose"},
-		{name: "instructions", quoted: `"instructions"`, member: "instructions"},
-		{name: "task", quoted: `"task"`, member: "task"},
+		{name: "purpose", quoted: `"purpose"`, member: "purpose", nullZero: true},
+		{name: "instructions", quoted: `"instructions"`, member: "instructions", nullZero: true},
+		{name: "task", quoted: `"task"`, member: "task", nullZero: true},
 		{name: "role", quoted: `"role"`, member: "role"},
-		{name: "tools", quoted: `"tools"`, member: "tools", json: true},
-		{name: "credentials", quoted: `"credentials"`, member: "credentials", json: true},
-		{name: "model", quoted: `"model"`, member: "model"},
-		{name: "effort", quoted: `"effort"`, member: "effort"},
-		{name: "pacing", quoted: `"pacing"`, member: "pacing"},
-		{name: "model_slot", quoted: `"model_slot"`, member: "modelSlot"},
-		{name: "sandbox_slot", quoted: `"sandbox_slot"`, member: "sandboxSlot"},
-		{name: "execution_mode", quoted: `"execution_mode"`, member: "executionMode"},
-		{name: "idle_shutdown_seconds", quoted: `"idle_shutdown_seconds"`, member: "idleShutdownSeconds"},
-		{name: "max_lifetime_seconds", quoted: `"max_lifetime_seconds"`, member: "maxLifetimeSeconds"},
-		{name: "single_instance", quoted: `"single_instance"`, member: "singleInstance", boolean: true},
-		{name: "image", quoted: `"image"`, member: "image"},
-		{name: "command", quoted: `"command"`, member: "command", json: true},
-		{name: "limits", quoted: `"limits"`, member: "limits", json: true},
-		{name: "can_delegate_to", quoted: `"can_delegate_to"`, member: "canDelegateTo", json: true},
+		{name: "tools", quoted: `"tools"`, member: "tools", json: true, nullZero: true},
+		{name: "credentials", quoted: `"credentials"`, member: "credentials", json: true, nullZero: true},
+		{name: "model", quoted: `"model"`, member: "model", nullZero: true},
+		{name: "effort", quoted: `"effort"`, member: "effort", nullZero: true},
+		{name: "pacing", quoted: `"pacing"`, member: "pacing", nullZero: true},
+		{name: "model_slot", quoted: `"model_slot"`, member: "modelSlot", nullZero: true},
+		{name: "sandbox_slot", quoted: `"sandbox_slot"`, member: "sandboxSlot", nullZero: true},
+		{name: "execution_mode", quoted: `"execution_mode"`, member: "executionMode", nullZero: true},
+		{name: "idle_shutdown_seconds", quoted: `"idle_shutdown_seconds"`, member: "idleShutdownSeconds", nullZero: true},
+		{name: "max_lifetime_seconds", quoted: `"max_lifetime_seconds"`, member: "maxLifetimeSeconds", nullZero: true},
+		{name: "single_instance", quoted: `"single_instance"`, member: "singleInstance", boolean: true, nullZero: true},
+		{name: "image", quoted: `"image"`, member: "image", nullZero: true},
+		{name: "command", quoted: `"command"`, member: "command", json: true, nullZero: true},
+		{name: "limits", quoted: `"limits"`, member: "limits", json: true, nullZero: true},
+		{name: "can_delegate_to", quoted: `"can_delegate_to"`, member: "canDelegateTo", json: true, nullZero: true},
 		{name: "max_subagent_depth", quoted: `"max_subagent_depth"`, member: "maxSubagentDepth"},
 		{name: "max_subagents_per_run", quoted: `"max_subagents_per_run"`, member: "maxSubagentsPerRun"},
-		{name: "ifc_mode", quoted: `"ifc_mode"`, member: "ifcMode"},
-		{name: "ifc_max_clearance", quoted: `"ifc_max_clearance"`, member: "ifcMaxClearance", json: true},
+		{name: "ifc_mode", quoted: `"ifc_mode"`, member: "ifcMode", nullZero: true},
+		{name: "ifc_max_clearance", quoted: `"ifc_max_clearance"`, member: "ifcMaxClearance", json: true, nullZero: true},
 		{name: "allow_untrusted_internet_with_confidential_reads", quoted: `"allow_untrusted_internet_with_confidential_reads"`, member: "allowUntrustedInternetWithConfidentialReads", boolean: true},
 		{name: "inbound", quoted: `"inbound"`, member: "inbound", boolean: true},
 		{name: "created_at", quoted: `"created_at"`, member: "createdAt", timestamp: true, auto: true, zeroUnset: true},
@@ -1431,7 +1432,7 @@ func agentSQLiteMembers(fields AgentFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *AgentSQLiteRepository) decode(ctx context.Context, records []sqliteRecord, fields AgentFields, selected bool) ([]*types.Agent, error) {
+func (r *AgentSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields AgentFields, selected bool) ([]*types.Agent, error) {
 	var keep map[string]bool
 	if selected {
 		keep = agentSQLiteMembers(fields)
@@ -1460,7 +1461,7 @@ func (r *AgentSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUI
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -1488,7 +1489,7 @@ func (r *AgentSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.Id
 		}
 		keys = append(keys, key)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	// The access conditions bind their own parameters after the keys
 	// (D156): as many as the caller's audience and grants take.
 	var held []any
@@ -1613,7 +1614,7 @@ func (r *AgentSQLiteRepository) FindOne(ctx context.Context, filter *AgentFilter
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -1726,7 +1727,7 @@ func (r *AgentSQLiteRepository) FindPage(ctx context.Context, filter *AgentFilte
 	var args []any
 	conditions := r.accessConditions(ctx, filter, &args, false)
 	pageKeyTenant := ""
-	var records []sqliteRecord
+	var records []*sqliteRow
 	var err error
 	if len(terms) == 1 {
 		records, err = agentSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
@@ -1930,7 +1931,7 @@ func (r *AgentSQLiteRepository) CreateOne(ctx context.Context, input *types.Agen
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
-	record, err := sqliteMembersOf(input)
+	record, err := agentSQLite.inputOf(input)
 	if err != nil {
 		return nil, fmt.Errorf("create Agent: %w", err)
 	}
@@ -1940,7 +1941,7 @@ func (r *AgentSQLiteRepository) CreateOne(ctx context.Context, input *types.Agen
 		if err != nil {
 			return err
 		}
-		if rows, err = r.decode(ctx, []sqliteRecord{written}, AgentFields{}, false); err != nil {
+		if rows, err = r.decode(ctx, []*sqliteRow{written}, AgentFields{}, false); err != nil {
 			return err
 		}
 		return r.requireCreated(ctx, q, rows)
@@ -1968,12 +1969,12 @@ func (r *AgentSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]sqliteRecord, len(inputs))
+	records := make([]*sqliteRow, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
 		}
-		record, err := sqliteMembersOf(input)
+		record, err := agentSQLite.inputOf(input)
 		if err != nil {
 			return nil, fmt.Errorf("create Agent %d: %w", i, err)
 		}
@@ -2417,7 +2418,7 @@ func (r *AgentSQLiteRepository) updateOne(ctx context.Context, id types.Identity
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, AgentFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{record}, AgentFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2524,7 +2525,7 @@ func (r *AgentSQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 			return err
 		}
 		plainUpdate := update
-		record, err := sqliteMembersOf(input)
+		record, err := agentSQLite.inputOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert Agent: %w", err)
 		}
@@ -2542,7 +2543,7 @@ func (r *AgentSQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []sqliteRecord{upserted.record}, AgentFields{}, false)
+		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, AgentFields{}, false)
 		if err != nil {
 			return err
 		}
@@ -2602,7 +2603,7 @@ func (r *AgentSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]sqliteRecord, len(inputs))
+		records := make([]*sqliteRow, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
@@ -2619,7 +2620,7 @@ func (r *AgentSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.
 		if err != nil {
 			return err
 		}
-		written := make([]sqliteRecord, len(upserted))
+		written := make([]*sqliteRow, len(upserted))
 		for i, u := range upserted {
 			written[i] = u.record
 		}

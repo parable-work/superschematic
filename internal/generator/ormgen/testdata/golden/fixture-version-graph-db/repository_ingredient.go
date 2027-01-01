@@ -747,224 +747,22 @@ func (r *IngredientRepository) batchRefByIDs(ctx context.Context, ids []types.Id
 
 // GetOne retrieves a single Ingredient by ID
 func (r *IngredientRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *IngredientGetOptions) (*types.Ingredient, error) {
-	// Determine if we're using partial field selection
+	var fields IngredientFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero() {
-			fieldStrings = append(fieldStrings, "recipe_id")
-		}
-		if opts.Fields.StepKey {
-			fieldStrings = append(fieldStrings, "step_key")
-		}
-		if opts.Fields.Quantity {
-			fieldStrings = append(fieldStrings, "quantity")
-		}
-		if opts.Fields.Substitutes {
-			fieldStrings = append(fieldStrings, "substitutes")
-		}
-		if opts.Fields.EntityKey {
-			fieldStrings = append(fieldStrings, "entity_key")
-		}
-		if opts.Fields.Ref || !opts.Fields.RefNested.IsZero() {
-			fieldStrings = append(fieldStrings, "ref_id")
-		}
-		if opts.Fields.DeletedOnRef {
-			fieldStrings = append(fieldStrings, "deleted_on_ref")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "recipe_id", "step_key", "quantity", "substitutes", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM ingredient WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = ingredientFieldStrings(fields)
 		if err := validateFields(fieldStrings, IngredientAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "ingredient")
 		query = fmt.Sprintf(`SELECT %s FROM ingredient WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "recipe_id", "step_key", "quantity", "substitutes", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM ingredient WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Ingredient{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempSubstitutes []byte
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-	var selectedRelRecipe bool
-	var selectedRelRef bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "step_key":
-				scanDest[i] = &result.StepKey
-			case "quantity":
-				scanDest[i] = &result.Quantity
-			case "substitutes":
-				scanDest[i] = &tempSubstitutes
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "deleted_on_ref":
-				scanDest[i] = &result.DeletedOnRef
-			case "_version":
-				scanDest[i] = &result.Version
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Ingredient.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if len(tempSubstitutes) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempSubstitutes, &result.Substitutes); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field substitutes: %w", err)
-				}
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelRecipe = true
-		selectedRelRef = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelRecipe,
-
-			&result.StepKey,
-
-			&result.Quantity,
-
-			&tempSubstitutes,
-
-			&result.EntityKey,
-
-			&tempRelRef,
-
-			&result.DeletedOnRef,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if len(tempSubstitutes) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempSubstitutes, &result.Substitutes); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field substitutes: %w", err)
-				}
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelRecipe && tempRelRecipe != nil {
-		relRequested := opts != nil && (opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero())
-		if relRequested {
-			childFields := (RecipeFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RecipeNested.IsZero() {
-				childFields = opts.Fields.RecipeNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRecipe]; ok {
-				result.Recipe = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Recipe.Id = ingredientUUIDPtr(*tempRelRecipe)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Recipe.Id = ingredientUUIDPtr(*tempRelRecipe)
-		}
-	}
-	if selectedRelRef && tempRelRef != nil {
-		relRequested := opts != nil && (opts.Fields.Ref || !opts.Fields.RefNested.IsZero())
-		if relRequested {
-			childFields := (RecipeRefFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RefNested.IsZero() {
-				childFields = opts.Fields.RefNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RefIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch ref: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRef]; ok {
-				result.Ref = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Ref.Id = ingredientUUIDPtr(*tempRelRef)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Ref.Id = ingredientUUIDPtr(*tempRelRef)
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Ingredient records by their IDs: a query
@@ -1027,55 +825,9 @@ func (r *IngredientRepository) getManyByIDs(ctx context.Context, uniqueIDs []typ
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Ingredient, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Ingredient{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempSubstitutes []byte
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelRecipe *types.IdentityUUID
-		var tempRelRef *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&tempRelRecipe,
-
-			&entity.StepKey,
-
-			&entity.Quantity,
-
-			&tempSubstitutes,
-
-			&entity.EntityKey,
-
-			&tempRelRef,
-
-			&entity.DeletedOnRef,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if len(tempSubstitutes) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempSubstitutes, &entity.Substitutes); err != nil {
-				return nil, fmt.Errorf("failed to decode JSON field substitutes: %w", err)
-			}
-		}
-
-		// Set relationship IDs from scanned FK values
-		if tempRelRecipe != nil {
-			entity.Recipe.Id = ingredientUUIDPtr(*tempRelRecipe)
-		}
-		if tempRelRef != nil {
-			entity.Ref.Id = ingredientUUIDPtr(*tempRelRef)
 		}
 
 		entityID, ok := ingredientUUIDValue(entity.Id)
@@ -1093,51 +845,18 @@ func (r *IngredientRepository) getManyByIDs(ctx context.Context, uniqueIDs []typ
 
 // FindOne retrieves the first Ingredient matching the filter
 func (r *IngredientRepository) FindOne(ctx context.Context, filter *IngredientFilter, opts *IngredientFindOptions) (*types.Ingredient, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &IngredientFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "recipe_id", "step_key", "quantity", "substitutes", "entity_key", "ref_id", "deleted_on_ref", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero() {
-			fieldStrings = append(fieldStrings, "recipe_id")
-		}
-		if opts.Fields.StepKey {
-			fieldStrings = append(fieldStrings, "step_key")
-		}
-		if opts.Fields.Quantity {
-			fieldStrings = append(fieldStrings, "quantity")
-		}
-		if opts.Fields.Substitutes {
-			fieldStrings = append(fieldStrings, "substitutes")
-		}
-		if opts.Fields.EntityKey {
-			fieldStrings = append(fieldStrings, "entity_key")
-		}
-		if opts.Fields.Ref || !opts.Fields.RefNested.IsZero() {
-			fieldStrings = append(fieldStrings, "ref_id")
-		}
-		if opts.Fields.DeletedOnRef {
-			fieldStrings = append(fieldStrings, "deleted_on_ref")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = ingredientFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, IngredientAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "ingredient")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "recipe_id", "step_key", "quantity", "substitutes", "entity_key", "ref_id", "deleted_on_ref", "_version"`
-		if opts == nil {
-			opts = &IngredientFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -1152,185 +871,20 @@ func (r *IngredientRepository) FindOne(ctx context.Context, filter *IngredientFi
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM ingredient%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Ingredient{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempSubstitutes []byte
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelRecipe bool
-		var selectedRelRef bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "step_key":
-				scanDest[i] = &result.StepKey
-			case "quantity":
-				scanDest[i] = &result.Quantity
-			case "substitutes":
-				scanDest[i] = &tempSubstitutes
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "deleted_on_ref":
-				scanDest[i] = &result.DeletedOnRef
-			case "_version":
-				scanDest[i] = &result.Version
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Ingredient.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if len(tempSubstitutes) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempSubstitutes, &result.Substitutes); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field substitutes: %w", err)
-				}
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelRecipe && tempRelRecipe != nil {
-				result.Recipe.Id = ingredientUUIDPtr(*tempRelRecipe)
-			}
-			if selectedRelRef && tempRelRef != nil {
-				result.Ref.Id = ingredientUUIDPtr(*tempRelRef)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelRecipe,
-
-			&result.StepKey,
-
-			&result.Quantity,
-
-			&tempSubstitutes,
-
-			&result.EntityKey,
-
-			&tempRelRef,
-
-			&result.DeletedOnRef,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if len(tempSubstitutes) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempSubstitutes, &result.Substitutes); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field substitutes: %w", err)
-				}
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *IngredientRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields IngredientFields) (*types.Ingredient, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelRecipe != nil {
-		relRequested := opts != nil && (opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero())
-		if relRequested {
-			childFields := (RecipeFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RecipeNested.IsZero() {
-				childFields = opts.Fields.RecipeNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRecipe]; ok {
-				result.Recipe = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Recipe.Id = ingredientUUIDPtr(*tempRelRecipe)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Recipe.Id = ingredientUUIDPtr(*tempRelRecipe)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-	if tempRelRef != nil {
-		relRequested := opts != nil && (opts.Fields.Ref || !opts.Fields.RefNested.IsZero())
-		if relRequested {
-			childFields := (RecipeRefFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RefNested.IsZero() {
-				childFields = opts.Fields.RefNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RefIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch ref: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRef]; ok {
-				result.Ref = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Ref.Id = ingredientUUIDPtr(*tempRelRef)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Ref.Id = ingredientUUIDPtr(*tempRelRef)
-		}
-	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Ingredient records matching the filter, and how
@@ -1487,11 +1041,41 @@ func ingredientFieldStrings(fields IngredientFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *IngredientRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields IngredientFields) ([]*types.Ingredient, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "recipe_id":
+				projection[i] = 1
+			case "step_key":
+				projection[i] = 2
+			case "quantity":
+				projection[i] = 3
+			case "substitutes":
+				projection[i] = 4
+			case "entity_key":
+				projection[i] = 5
+			case "ref_id":
+				projection[i] = 6
+			case "deleted_on_ref":
+				projection[i] = 7
+			case "_version":
+				projection[i] = 8
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Ingredient.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1504,76 +1088,12 @@ func (r *IngredientRepository) findRows(ctx context.Context, method, query strin
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Ingredient{}
 	for rows.Next() {
-		result := &types.Ingredient{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempSubstitutes []byte
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelRecipe *types.IdentityUUID
-		var tempRelRef *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelRecipe bool
-		var selectedRelRef bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "step_key":
-				scanDest[i] = &result.StepKey
-			case "quantity":
-				scanDest[i] = &result.Quantity
-			case "substitutes":
-				scanDest[i] = &tempSubstitutes
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "deleted_on_ref":
-				scanDest[i] = &result.DeletedOnRef
-			case "_version":
-				scanDest[i] = &result.Version
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Ingredient.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if len(tempSubstitutes) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempSubstitutes, &result.Substitutes); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field substitutes: %w", err)
-			}
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelRecipe && tempRelRecipe != nil {
-			result.Recipe.Id = ingredientUUIDPtr(*tempRelRecipe)
-		}
-		if selectedRelRef && tempRelRef != nil {
-			result.Ref.Id = ingredientUUIDPtr(*tempRelRef)
-		}
-
 		results = append(results, result)
 	}
 
@@ -1850,81 +1370,128 @@ func (r *IngredientRepository) pageKeyExists(ctx context.Context, key any) error
 	return nil
 }
 
-// CreateOne inserts a new Ingredient record
-func (r *IngredientRepository) CreateOne(ctx context.Context, input *types.Ingredient) (*types.Ingredient, error) {
-	// Set audit fields
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *IngredientRepository) insertColumns(input *types.Ingredient) (*types.Ingredient, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := ingredientUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: stepKey
-	fields = append(fields, `step_key`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.StepKey.ToUUID())
-	// Required field: quantity
-	fields = append(fields, `quantity`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Quantity)
-	// Required field: substitutes
-	fields = append(fields, `substitutes`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	jsonValueSubstitutes, err := marshalJSONFieldValue(input.Substitutes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal JSON field substitutes: %w", err)
-	}
-	values = append(values, jsonValueSubstitutes)
-	// Auto-generated field: entityKey - only add if set
 	{
-		if !reflect.ValueOf(input.EntityKey).IsZero() {
-			fields = append(fields, `entity_key`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.EntityKey.ToUUID())
-		}
+		cell := batchInsertCell{column: `step_key`}
+		cell.value = input.StepKey.ToUUID()
+		cell.set = true
+		row = append(row, cell)
 	}
-	// Required field: deletedOnRef
-	fields = append(fields, `deleted_on_ref`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.DeletedOnRef)
+	{
+		cell := batchInsertCell{column: `quantity`}
+		cell.value = input.Quantity
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `substitutes`}
+		jsonValue, err := marshalJSONFieldValue(input.Substitutes)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to marshal JSON field substitutes: %w", err)
+		}
+		cell.value = jsonValue
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `entity_key`}
+		if !reflect.ValueOf(input.EntityKey).IsZero() {
+			cell.value = input.EntityKey.ToUUID()
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `deleted_on_ref`}
+		cell.value = input.DeletedOnRef
+		cell.set = true
+		row = append(row, cell)
+	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
 	// Relationship: recipe (FK: recipe_id)
 	{
+		cell := batchInsertCell{column: `recipe_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := ingredientUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-			fields = append(fields, `recipe_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
 	// Relationship: ref (FK: ref_id)
 	{
+		cell := batchInsertCell{column: `ref_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := ingredientUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			fields = append(fields, `ref_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *IngredientRepository) updateSets(ctx context.Context, update *IngredientUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.StepKey != nil {
+		out.set(`step_key = $%d`, `ingredient.step_key`, `$%d`, (*update.StepKey).ToUUID())
+	}
+	if update.Quantity != nil {
+		out.set(`quantity = $%d`, `ingredient.quantity`, `$%d`, *update.Quantity)
+	}
+	if update.Substitutes != nil {
+		jsonValueSubstitutes, err := marshalJSONFieldValue(*update.Substitutes)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal JSON field substitutes: %w", err)
+		}
+		out.set(`substitutes = $%d`, `ingredient.substitutes`, `$%d`, jsonValueSubstitutes)
+	}
+	if update.EntityKey != nil {
+		out.set(`entity_key = $%d`, `ingredient.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
+	}
+	if update.DeletedOnRef != nil {
+		out.set(`deleted_on_ref = $%d`, `ingredient.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
+	}
+	// Handle relationship foreign key: recipe
+	if update.RecipeID != nil {
+		out.set(`recipe_id = $%d`, `ingredient.recipe_id`, `$%d`, update.RecipeID.ToUUID())
+	}
+	// Handle relationship foreign key: ref
+	if update.RefID != nil {
+		out.set(`ref_id = $%d`, `ingredient.ref_id`, `$%d`, update.RefID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new Ingredient record
+func (r *IngredientRepository) CreateOne(ctx context.Context, input *types.Ingredient) (*types.Ingredient, error) {
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "recipe_id", "step_key", "quantity", "substitutes", "entity_key", "ref_id", "deleted_on_ref", "_version"`
@@ -1943,54 +1510,9 @@ func (r *IngredientRepository) CreateOne(ctx context.Context, input *types.Ingre
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Ingredient{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempSubstitutes []byte
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelRecipe,
-
-		&result.StepKey,
-
-		&result.Quantity,
-
-		&tempSubstitutes,
-
-		&result.EntityKey,
-
-		&tempRelRef,
-
-		&result.DeletedOnRef,
-
-		&result.Version,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if len(tempSubstitutes) > 0 {
-		if err := unmarshalGenericJSONFieldValue(tempSubstitutes, &result.Substitutes); err != nil {
-			return nil, fmt.Errorf("failed to decode JSON field substitutes: %w", err)
-		}
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelRecipe != nil {
-		result.Recipe.Id = ingredientUUIDPtr(*tempRelRecipe)
-	}
-	if tempRelRef != nil {
-		result.Ref.Id = ingredientUUIDPtr(*tempRelRef)
 	}
 
 	return result, nil
@@ -2032,10 +1554,11 @@ func (r *IngredientRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Ingredient in IngredientSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *IngredientRepository) scanReturned(row pgx.Row, extra ...any) (*types.Ingredient, error) {
+// scanReturned reads a row in IngredientSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *IngredientRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Ingredient, error) {
 	result := &types.Ingredient{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -2066,9 +1589,14 @@ func (r *IngredientRepository) scanReturned(row pgx.Row, extra ...any) (*types.I
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -2110,7 +1638,7 @@ func (r *IngredientRepository) QueryRows(ctx context.Context, query string, args
 	defer rows.Close()
 	results := []*types.Ingredient{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Ingredient row: %w", err)
 		}
@@ -2181,150 +1709,24 @@ func ingredientUpdateSetsField(update *IngredientUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *IngredientRepository) upsertRow(ctx context.Context, input *types.Ingredient, on IngredientUniqueKey, update *IngredientUpdate, onlyIfChanged bool) (*UpsertResult[*types.Ingredient], error) {
 	key := ingredientUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := ingredientUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: stepKey
-	fields = append(fields, `step_key`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.StepKey.ToUUID())
-	// Required field: quantity
-	fields = append(fields, `quantity`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Quantity)
-	// Required field: substitutes
-	fields = append(fields, `substitutes`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	jsonValueSubstitutes, err := marshalJSONFieldValue(input.Substitutes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal JSON field substitutes: %w", err)
-	}
-	values = append(values, jsonValueSubstitutes)
-	// Auto-generated field: entityKey - only add if set
-	{
-		if !reflect.ValueOf(input.EntityKey).IsZero() {
-			fields = append(fields, `entity_key`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.EntityKey.ToUUID())
-		}
-	}
-	// Required field: deletedOnRef
-	fields = append(fields, `deleted_on_ref`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.DeletedOnRef)
-
-	// Handle relationship foreign key columns
-	// Relationship: recipe (FK: recipe_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := ingredientUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-			fields = append(fields, `recipe_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-	// Relationship: ref (FK: ref_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := ingredientUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			fields = append(fields, `ref_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.StepKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`step_key = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ingredient.step_key`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, (*update.StepKey).ToUUID())
-	}
-	if update.Quantity != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`quantity = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ingredient.quantity`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Quantity)
-	}
-	if update.Substitutes != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`substitutes = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ingredient.substitutes`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		jsonValueSubstitutes, err := marshalJSONFieldValue(*update.Substitutes)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal JSON field substitutes: %w", err)
-		}
-		values = append(values, jsonValueSubstitutes)
-	}
-	if update.EntityKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`entity_key = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ingredient.entity_key`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, (*update.EntityKey).ToUUID())
-	}
-	if update.DeletedOnRef != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`deleted_on_ref = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ingredient.deleted_on_ref`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.DeletedOnRef)
-	}
-	// Handle relationship foreign key: recipe
-	if update.RecipeID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("recipe_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `ingredient.recipe_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.RecipeID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `ingredient.ref_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -2344,7 +1746,7 @@ func (r *IngredientRepository) upsertRow(ctx context.Context, input *types.Ingre
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Ingredient]
 	switch {
 	case err == nil:
@@ -2364,7 +1766,7 @@ func (r *IngredientRepository) upsertRow(ctx context.Context, input *types.Ingre
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Ingredient row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2425,8 +1827,6 @@ func (r *IngredientRepository) UpsertMany(ctx context.Context, inputs []*types.I
 func (r *IngredientRepository) upsertBatches(ctx context.Context, inputs []*types.Ingredient, on IngredientUniqueKey, update IngredientFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Ingredient], error) {
 	key := ingredientUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -2470,79 +1870,13 @@ func (r *IngredientRepository) upsertBatches(ctx context.Context, inputs []*type
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := ingredientUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: stepKey
-			{
-				cell := batchInsertCell{column: `step_key`, set: true}
-				cell.value = input.StepKey.ToUUID()
-				row = append(row, cell)
-			}
-			// Required field: quantity
-			{
-				cell := batchInsertCell{column: `quantity`, set: true}
-				cell.value = input.Quantity
-				row = append(row, cell)
-			}
-			// Required field: substitutes
-			{
-				cell := batchInsertCell{column: `substitutes`, set: true}
-				jsonValue, err := marshalJSONFieldValue(input.Substitutes)
-				if err != nil {
-					return nil, fmt.Errorf("failed to marshal JSON field substitutes: %w", err)
-				}
-				cell.value = jsonValue
-				row = append(row, cell)
-			}
-			// Auto-generated field: entityKey
-			{
-				cell := batchInsertCell{column: `entity_key`}
-				if !reflect.ValueOf(input.EntityKey).IsZero() {
-					cell.value = input.EntityKey.ToUUID()
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: deletedOnRef
-			{
-				cell := batchInsertCell{column: `deleted_on_ref`, set: true}
-				cell.value = input.DeletedOnRef
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: recipe (FK: recipe_id)
-			{
-				cell := batchInsertCell{column: `recipe_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := ingredientUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			// Relationship: ref (FK: ref_id)
-			{
-				cell := batchInsertCell{column: `ref_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := ingredientUUIDValue(input.Ref.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -2646,7 +1980,7 @@ func (r *IngredientRepository) upsertReturned(ctx context.Context, query string,
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2680,7 +2014,7 @@ func (r *IngredientRepository) rowsOfKeys(ctx context.Context, on IngredientUniq
 	defer rows.Close()
 	found := map[string]*types.Ingredient{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2723,7 +2057,7 @@ func (r *IngredientRepository) heldOfKey(ctx context.Context, on IngredientUniqu
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Ingredient row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2740,84 +2074,13 @@ func (r *IngredientRepository) CreateMany(ctx context.Context, inputs []*types.I
 	if len(inputs) == 0 {
 		return []*types.Ingredient{}, nil
 	}
-
-	// Set audit fields
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := ingredientUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Required field: stepKey
-		{
-			cell := batchInsertCell{column: `step_key`, set: true}
-			cell.value = input.StepKey.ToUUID()
-			row = append(row, cell)
-		}
-		// Required field: quantity
-		{
-			cell := batchInsertCell{column: `quantity`, set: true}
-			cell.value = input.Quantity
-			row = append(row, cell)
-		}
-		// Required field: substitutes
-		{
-			cell := batchInsertCell{column: `substitutes`, set: true}
-			jsonValue, err := marshalJSONFieldValue(input.Substitutes)
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field substitutes: %w", err)
-			}
-			cell.value = jsonValue
-			row = append(row, cell)
-		}
-		// Auto-generated field: entityKey
-		{
-			cell := batchInsertCell{column: `entity_key`}
-			if !reflect.ValueOf(input.EntityKey).IsZero() {
-				cell.value = input.EntityKey.ToUUID()
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: deletedOnRef
-		{
-			cell := batchInsertCell{column: `deleted_on_ref`, set: true}
-			cell.value = input.DeletedOnRef
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: recipe (FK: recipe_id)
-		{
-			cell := batchInsertCell{column: `recipe_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := ingredientUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		// Relationship: ref (FK: ref_id)
-		{
-			cell := batchInsertCell{column: `ref_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := ingredientUUIDValue(input.Ref.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -2866,7 +2129,7 @@ func (r *IngredientRepository) createBatch(ctx context.Context, batch [][]batchI
 	defer rows.Close()
 	results := make([]*types.Ingredient, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2916,59 +2179,16 @@ func (r *IngredientRepository) updateOne(ctx context.Context, id types.IdentityU
 	if update == nil {
 		update = &IngredientUpdate{}
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.StepKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`step_key = $%d`, paramNum))
-		values = append(values, (*update.StepKey).ToUUID())
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.Quantity != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`quantity = $%d`, paramNum))
-		values = append(values, *update.Quantity)
-	}
-	if update.Substitutes != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`substitutes = $%d`, paramNum))
-		jsonValueSubstitutes, err := marshalJSONFieldValue(*update.Substitutes)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal JSON field substitutes: %w", err)
-		}
-		values = append(values, jsonValueSubstitutes)
-	}
-	if update.EntityKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`entity_key = $%d`, paramNum))
-		values = append(values, (*update.EntityKey).ToUUID())
-	}
-	if update.DeletedOnRef != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`deleted_on_ref = $%d`, paramNum))
-		values = append(values, *update.DeletedOnRef)
-	}
-	// Handle relationship foreign key: recipe
-	if update.RecipeID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("recipe_id = $%d", paramNum))
-		values = append(values, update.RecipeID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2995,37 +2215,8 @@ func (r *IngredientRepository) updateOne(ctx context.Context, id types.IdentityU
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Ingredient{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempSubstitutes []byte
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelRecipe,
-
-		&result.StepKey,
-
-		&result.Quantity,
-
-		&tempSubstitutes,
-
-		&result.EntityKey,
-
-		&tempRelRef,
-
-		&result.DeletedOnRef,
-
-		&result.Version,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			if expectedVersion != nil {
 				return nil, r.versionMiss(ctx, id)
@@ -3035,77 +2226,18 @@ func (r *IngredientRepository) updateOne(ctx context.Context, id types.IdentityU
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
 
-	// Copy nullable fields when present
-
-	if len(tempSubstitutes) > 0 {
-		if err := unmarshalGenericJSONFieldValue(tempSubstitutes, &result.Substitutes); err != nil {
-			return nil, fmt.Errorf("failed to decode JSON field substitutes: %w", err)
-		}
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelRecipe != nil {
-		result.Recipe.Id = ingredientUUIDPtr(*tempRelRecipe)
-	}
-	if tempRelRef != nil {
-		result.Ref.Id = ingredientUUIDPtr(*tempRelRef)
-	}
-
 	return result, nil
 }
 
 // UpdateMany updates multiple Ingredient records matching the filter
 func (r *IngredientRepository) UpdateMany(ctx context.Context, filter *IngredientFilter, update *IngredientUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.StepKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`step_key = $%d`, paramNum))
-		values = append(values, (*update.StepKey).ToUUID())
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Quantity != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`quantity = $%d`, paramNum))
-		values = append(values, *update.Quantity)
-	}
-	if update.Substitutes != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`substitutes = $%d`, paramNum))
-		jsonValueSubstitutes, err := marshalJSONFieldValue(*update.Substitutes)
-		if err != nil {
-			return 0, fmt.Errorf("failed to marshal JSON field substitutes: %w", err)
-		}
-		values = append(values, jsonValueSubstitutes)
-	}
-	if update.EntityKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`entity_key = $%d`, paramNum))
-		values = append(values, (*update.EntityKey).ToUUID())
-	}
-	if update.DeletedOnRef != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`deleted_on_ref = $%d`, paramNum))
-		values = append(values, *update.DeletedOnRef)
-	}
-	// Handle relationship foreign key: recipe
-	if update.RecipeID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("recipe_id = $%d", paramNum))
-		values = append(values, update.RecipeID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

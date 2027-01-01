@@ -32,7 +32,7 @@ const leaseDefaultTTL = 60000
 // behavior Lease config: <reason>`, and like the core it reports the
 // first, in the core's order. A config the configSchema refuses is
 // reported by checkTypeBehaviors and left alone here.
-func checkLeaseConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+func (checks *behaviorChecks) checkLeaseConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
 	var config struct {
 		TTLMs        *int64          `json:"ttlMs"`
 		HeartbeatMs  *int64          `json:"heartbeatMs"`
@@ -48,7 +48,7 @@ func checkLeaseConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, use
 	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
 		return
 	}
-	if why := leaseProblem(schema, td, config.TTLMs, config.HeartbeatMs, config.MaxHoldField, config.Status, config.OnExpiry, config.Escalate,
+	if why := checks.leaseProblem(td, config.TTLMs, config.HeartbeatMs, config.MaxHoldField, config.Status, config.OnExpiry, config.Escalate,
 		config.MaxExpiries, config.Exempt, len(config.DirectOn) > 0, len(config.SweepMs) > 0, uses); why != "" {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
@@ -56,7 +56,7 @@ func checkLeaseConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, use
 
 // leaseProblem is the first problem of a table's Lease config, in the
 // core's order, or "".
-func leaseProblem(schema *ir.Schema, td *ir.TypeDef, ttlMs, heartbeatMs *int64, maxHoldField, status *string, onExpiry, escalate *statusMove,
+func (checks *behaviorChecks) leaseProblem(td *ir.TypeDef, ttlMs, heartbeatMs *int64, maxHoldField, status *string, onExpiry, escalate *statusMove,
 	maxExpiries *int64, exempt []string, directOn, sweepMs bool, uses map[string]registry.Behavior) string {
 	ttl := int64(leaseDefaultTTL)
 	if ttlMs != nil {
@@ -72,7 +72,7 @@ func leaseProblem(schema *ir.Schema, td *ir.TypeDef, ttlMs, heartbeatMs *int64, 
 	if maxHoldField != nil {
 		rule := fieldRule{at: "maxHoldField", member: "maxHoldField", names: "the table's own field", holds: "one integer",
 			types: func(t string) bool { return slices.Contains(holdTypes, t) }, wrong: "is not an integer field"}
-		if why := fieldProblem(tableFieldsOf(schema, td, uses), rule, *maxHoldField); why != "" {
+		if why := fieldProblem(checks.tableFieldsOf(td, uses), rule, *maxHoldField); why != "" {
 			return why
 		}
 	}

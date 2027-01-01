@@ -359,348 +359,23 @@ func (r *EntryRepository) batchTransferByIDs(ctx context.Context, ids []types.Id
 
 // GetOne retrieves a single Entry by ID
 func (r *EntryRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *EntryGetOptions) (*types.Entry, error) {
-	// Determine if we're using partial field selection
+	var fields EntryFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Account || !opts.Fields.AccountNested.IsZero() {
-			fieldStrings = append(fieldStrings, "account_id")
-		}
-		if opts.Fields.Transfer || !opts.Fields.TransferNested.IsZero() {
-			fieldStrings = append(fieldStrings, "transfer_id")
-		}
-		if opts.Fields.AmountCents {
-			fieldStrings = append(fieldStrings, "amount_cents")
-		}
-		if opts.Fields.BookedOn {
-			fieldStrings = append(fieldStrings, "booked_on")
-		}
-		if opts.Fields.Kind {
-			fieldStrings = append(fieldStrings, "kind")
-		}
-		if opts.Fields.Memo {
-			fieldStrings = append(fieldStrings, "memo")
-		}
-		if opts.Fields.ExternalId {
-			fieldStrings = append(fieldStrings, "external_id")
-		}
-		if opts.Fields.Tags {
-			fieldStrings = append(fieldStrings, "tags")
-		}
-		if opts.Fields.Metadata {
-			fieldStrings = append(fieldStrings, "metadata")
-		}
-		if opts.Fields.ReviewedAt {
-			fieldStrings = append(fieldStrings, "reviewed_at")
-		}
-		if opts.Fields.SettlesAt {
-			fieldStrings = append(fieldStrings, "settles_at")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		if opts.Fields.UpdatedAt {
-			fieldStrings = append(fieldStrings, "updated_at")
-		}
-		if opts.Fields.UpdatedBy {
-			fieldStrings = append(fieldStrings, "updated_by")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "deleted_at")
-		}
-		if opts.Fields.DeletedBy {
-			fieldStrings = append(fieldStrings, "deleted_by")
-		}
-		// Validate fields
+	query := `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = entryFieldStrings(fields)
 		if err := validateFields(fieldStrings, EntryAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "entry")
 		query = fmt.Sprintf(`SELECT %s FROM entry WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE id = $1`
 	}
 	query += " AND deleted_at IS NULL"
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Entry{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempBookedOn pgtype.Date
-	var tempMemo sql.NullString
-	var tempExternalId sql.NullString
-	var tempTags []*string
-	var tempMetadata []byte
-	var tempReviewedAt *types.TemporalDateTime
-	var tempSettlesAt pgtype.Timestamp
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-	var tempRelTransfer *types.IdentityUUID
-	var selectedRelAccount bool
-	var selectedRelTransfer bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedBookedOn bool
-		var selectedMemo bool
-		var selectedExternalId bool
-		var selectedReviewedAt bool
-		var selectedSettlesAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "amount_cents":
-				scanDest[i] = &result.AmountCents
-			case "booked_on":
-				scanDest[i] = &tempBookedOn
-				selectedBookedOn = true
-			case "kind":
-				scanDest[i] = &result.Kind
-			case "memo":
-				scanDest[i] = &tempMemo
-				selectedMemo = true
-			case "external_id":
-				scanDest[i] = &tempExternalId
-				selectedExternalId = true
-			case "tags":
-				scanDest[i] = &tempTags
-			case "metadata":
-				scanDest[i] = &tempMetadata
-			case "reviewed_at":
-				scanDest[i] = &tempReviewedAt
-				selectedReviewedAt = true
-			case "settles_at":
-				scanDest[i] = &tempSettlesAt
-				selectedSettlesAt = true
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "deleted_by":
-				scanDest[i] = &result.DeletedBy
-			case "account_id":
-				scanDest[i] = &tempRelAccount
-				selectedRelAccount = true
-			case "transfer_id":
-				scanDest[i] = &tempRelTransfer
-				selectedRelTransfer = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Entry.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedBookedOn && tempBookedOn.Valid {
-				result.BookedOn = types.TemporalDate(tempBookedOn.Time.Format("2006-01-02"))
-			}
-			if selectedMemo && tempMemo.Valid {
-				result.Memo = tempMemo.String
-			}
-			if selectedExternalId && tempExternalId.Valid {
-				result.ExternalId = tempExternalId.String
-			}
-			if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode field tags: %w", err)
-			}
-			if len(tempMetadata) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempMetadata, &result.Metadata); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field metadata: %w", err)
-				}
-			}
-			if selectedReviewedAt && tempReviewedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.ReviewedAt = tempReviewedAt
-			}
-			if selectedSettlesAt && tempSettlesAt.Valid {
-				// Nullable date scalar: typegen emits *Scalar, take address of converted value
-				tmpSettlesAt := types.TemporalLocalDateTime(tempSettlesAt.Time.Format("2006-01-02T15:04:05.999999999"))
-				result.SettlesAt = &tmpSettlesAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelAccount = true
-		selectedRelTransfer = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelAccount,
-
-			&tempRelTransfer,
-
-			&result.AmountCents,
-
-			&tempBookedOn,
-
-			&result.Kind,
-
-			&tempMemo,
-
-			&tempExternalId,
-
-			&tempTags,
-
-			&tempMetadata,
-
-			&tempReviewedAt,
-
-			&tempSettlesAt,
-
-			&result.CreatedAt,
-
-			&result.CreatedBy,
-
-			&result.UpdatedAt,
-
-			&result.UpdatedBy,
-
-			&result.DeletedAt,
-
-			&result.DeletedBy,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempBookedOn.Valid {
-				result.BookedOn = types.TemporalDate(tempBookedOn.Time.Format("2006-01-02"))
-			}
-			if tempMemo.Valid {
-				result.Memo = tempMemo.String
-			}
-			if tempExternalId.Valid {
-				result.ExternalId = tempExternalId.String
-			}
-			if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-				return nil, fmt.Errorf("failed to decode field tags: %w", err)
-			}
-			if len(tempMetadata) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempMetadata, &result.Metadata); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field metadata: %w", err)
-				}
-			}
-			if tempReviewedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.ReviewedAt = tempReviewedAt
-			}
-			if tempSettlesAt.Valid {
-				// Nullable date scalar: typegen emits *Scalar, take address of converted value
-				tmpSettlesAt := types.TemporalLocalDateTime(tempSettlesAt.Time.Format("2006-01-02T15:04:05.999999999"))
-				result.SettlesAt = &tmpSettlesAt
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelAccount && tempRelAccount != nil {
-		relRequested := opts != nil && (opts.Fields.Account || !opts.Fields.AccountNested.IsZero())
-		if relRequested {
-			childFields := (AccountFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.AccountNested.IsZero() {
-				childFields = opts.Fields.AccountNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchAccountByIDs(ctx, []types.IdentityUUID{*tempRelAccount}, &AccountFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.AccountIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch account: %w", err)
-			}
-			if rel, ok := relMap[*tempRelAccount]; ok {
-				result.Account = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Account.Id = entryUUIDPtr(*tempRelAccount)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Account.Id = entryUUIDPtr(*tempRelAccount)
-		}
-	}
-	if selectedRelTransfer && tempRelTransfer != nil {
-		relRequested := opts != nil && (opts.Fields.Transfer || !opts.Fields.TransferNested.IsZero())
-		if relRequested {
-			childFields := (AccountFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.TransferNested.IsZero() {
-				childFields = opts.Fields.TransferNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchTransferByIDs(ctx, []types.IdentityUUID{*tempRelTransfer}, &AccountFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.TransferIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch transfer: %w", err)
-			}
-			if rel, ok := relMap[*tempRelTransfer]; ok {
-				result.Transfer = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Transfer = &types.Account{Id: entryUUIDPtr(*tempRelTransfer)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Transfer = &types.Account{Id: entryUUIDPtr(*tempRelTransfer)}
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Entry records by their IDs: a query
@@ -764,100 +439,9 @@ func (r *EntryRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Id
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Entry, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Entry{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempBookedOn pgtype.Date
-		var tempMemo sql.NullString
-		var tempExternalId sql.NullString
-		var tempTags []*string
-		var tempMetadata []byte
-		var tempReviewedAt *types.TemporalDateTime
-		var tempSettlesAt pgtype.Timestamp
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelAccount *types.IdentityUUID
-		var tempRelTransfer *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&tempRelAccount,
-
-			&tempRelTransfer,
-
-			&entity.AmountCents,
-
-			&tempBookedOn,
-
-			&entity.Kind,
-
-			&tempMemo,
-
-			&tempExternalId,
-
-			&tempTags,
-
-			&tempMetadata,
-
-			&tempReviewedAt,
-
-			&tempSettlesAt,
-
-			&entity.CreatedAt,
-
-			&entity.CreatedBy,
-
-			&entity.UpdatedAt,
-
-			&entity.UpdatedBy,
-
-			&entity.DeletedAt,
-
-			&entity.DeletedBy,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if tempBookedOn.Valid {
-			entity.BookedOn = types.TemporalDate(tempBookedOn.Time.Format("2006-01-02"))
-		}
-		if tempMemo.Valid {
-			entity.Memo = tempMemo.String
-		}
-		if tempExternalId.Valid {
-			entity.ExternalId = tempExternalId.String
-		}
-		if err := copyListElements("tags", tempTags, &entity.Tags); err != nil {
-			return nil, fmt.Errorf("failed to decode field tags: %w", err)
-		}
-		if len(tempMetadata) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempMetadata, &entity.Metadata); err != nil {
-				return nil, fmt.Errorf("failed to decode JSON field metadata: %w", err)
-			}
-		}
-		if tempReviewedAt != nil {
-			entity.ReviewedAt = tempReviewedAt
-		}
-		if tempSettlesAt.Valid {
-			// Nullable date scalar: typegen emits *Scalar, take address of converted value
-			tmpSettlesAt := types.TemporalLocalDateTime(tempSettlesAt.Time.Format("2006-01-02T15:04:05.999999999"))
-			entity.SettlesAt = &tmpSettlesAt
-		}
-
-		// Set relationship IDs from scanned FK values
-		if tempRelAccount != nil {
-			entity.Account.Id = entryUUIDPtr(*tempRelAccount)
-		}
-		if tempRelTransfer != nil {
-			// Initialize pointer for optional relationship before setting ID
-			entity.Transfer = &types.Account{Id: entryUUIDPtr(*tempRelTransfer)}
 		}
 
 		entityID, ok := entryUUIDValue(entity.Id)
@@ -875,78 +459,18 @@ func (r *EntryRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Id
 
 // FindOne retrieves the first Entry matching the filter
 func (r *EntryRepository) FindOne(ctx context.Context, filter *EntryFilter, opts *EntryFindOptions) (*types.Entry, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &EntryFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Account || !opts.Fields.AccountNested.IsZero() {
-			fieldStrings = append(fieldStrings, "account_id")
-		}
-		if opts.Fields.Transfer || !opts.Fields.TransferNested.IsZero() {
-			fieldStrings = append(fieldStrings, "transfer_id")
-		}
-		if opts.Fields.AmountCents {
-			fieldStrings = append(fieldStrings, "amount_cents")
-		}
-		if opts.Fields.BookedOn {
-			fieldStrings = append(fieldStrings, "booked_on")
-		}
-		if opts.Fields.Kind {
-			fieldStrings = append(fieldStrings, "kind")
-		}
-		if opts.Fields.Memo {
-			fieldStrings = append(fieldStrings, "memo")
-		}
-		if opts.Fields.ExternalId {
-			fieldStrings = append(fieldStrings, "external_id")
-		}
-		if opts.Fields.Tags {
-			fieldStrings = append(fieldStrings, "tags")
-		}
-		if opts.Fields.Metadata {
-			fieldStrings = append(fieldStrings, "metadata")
-		}
-		if opts.Fields.ReviewedAt {
-			fieldStrings = append(fieldStrings, "reviewed_at")
-		}
-		if opts.Fields.SettlesAt {
-			fieldStrings = append(fieldStrings, "settles_at")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		if opts.Fields.UpdatedAt {
-			fieldStrings = append(fieldStrings, "updated_at")
-		}
-		if opts.Fields.UpdatedBy {
-			fieldStrings = append(fieldStrings, "updated_by")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "deleted_at")
-		}
-		if opts.Fields.DeletedBy {
-			fieldStrings = append(fieldStrings, "deleted_by")
-		}
-		// Validate fields
+		fieldStrings = entryFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, EntryAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "entry")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`
-		if opts == nil {
-			opts = &EntryFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -973,284 +497,20 @@ func (r *EntryRepository) FindOne(ctx context.Context, filter *EntryFilter, opts
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM entry%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Entry{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempBookedOn pgtype.Date
-	var tempMemo sql.NullString
-	var tempExternalId sql.NullString
-	var tempTags []*string
-	var tempMetadata []byte
-	var tempReviewedAt *types.TemporalDateTime
-	var tempSettlesAt pgtype.Timestamp
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-	var tempRelTransfer *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedBookedOn bool
-		var selectedMemo bool
-		var selectedExternalId bool
-		var selectedReviewedAt bool
-		var selectedSettlesAt bool
-		var selectedRelAccount bool
-		var selectedRelTransfer bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "amount_cents":
-				scanDest[i] = &result.AmountCents
-			case "booked_on":
-				scanDest[i] = &tempBookedOn
-				selectedBookedOn = true
-			case "kind":
-				scanDest[i] = &result.Kind
-			case "memo":
-				scanDest[i] = &tempMemo
-				selectedMemo = true
-			case "external_id":
-				scanDest[i] = &tempExternalId
-				selectedExternalId = true
-			case "tags":
-				scanDest[i] = &tempTags
-			case "metadata":
-				scanDest[i] = &tempMetadata
-			case "reviewed_at":
-				scanDest[i] = &tempReviewedAt
-				selectedReviewedAt = true
-			case "settles_at":
-				scanDest[i] = &tempSettlesAt
-				selectedSettlesAt = true
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "deleted_by":
-				scanDest[i] = &result.DeletedBy
-			case "account_id":
-				scanDest[i] = &tempRelAccount
-				selectedRelAccount = true
-			case "transfer_id":
-				scanDest[i] = &tempRelTransfer
-				selectedRelTransfer = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Entry.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedBookedOn && tempBookedOn.Valid {
-				result.BookedOn = types.TemporalDate(tempBookedOn.Time.Format("2006-01-02"))
-			}
-			if selectedMemo && tempMemo.Valid {
-				result.Memo = tempMemo.String
-			}
-			if selectedExternalId && tempExternalId.Valid {
-				result.ExternalId = tempExternalId.String
-			}
-			if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode field tags: %w", err)
-			}
-			if len(tempMetadata) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempMetadata, &result.Metadata); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field metadata: %w", err)
-				}
-			}
-			if selectedReviewedAt && tempReviewedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.ReviewedAt = tempReviewedAt
-			}
-			if selectedSettlesAt && tempSettlesAt.Valid {
-				// Nullable date scalar: typegen emits *Scalar, take address of converted value
-				tmpSettlesAt := types.TemporalLocalDateTime(tempSettlesAt.Time.Format("2006-01-02T15:04:05.999999999"))
-				result.SettlesAt = &tmpSettlesAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelAccount && tempRelAccount != nil {
-				result.Account.Id = entryUUIDPtr(*tempRelAccount)
-			}
-			if selectedRelTransfer && tempRelTransfer != nil {
-				// Initialize pointer for optional relationship before setting ID
-				if result.Transfer == nil {
-					result.Transfer = &types.Account{}
-				}
-				result.Transfer.Id = entryUUIDPtr(*tempRelTransfer)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelAccount,
-
-			&tempRelTransfer,
-
-			&result.AmountCents,
-
-			&tempBookedOn,
-
-			&result.Kind,
-
-			&tempMemo,
-
-			&tempExternalId,
-
-			&tempTags,
-
-			&tempMetadata,
-
-			&tempReviewedAt,
-
-			&tempSettlesAt,
-
-			&result.CreatedAt,
-
-			&result.CreatedBy,
-
-			&result.UpdatedAt,
-
-			&result.UpdatedBy,
-
-			&result.DeletedAt,
-
-			&result.DeletedBy,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempBookedOn.Valid {
-				result.BookedOn = types.TemporalDate(tempBookedOn.Time.Format("2006-01-02"))
-			}
-			if tempMemo.Valid {
-				result.Memo = tempMemo.String
-			}
-			if tempExternalId.Valid {
-				result.ExternalId = tempExternalId.String
-			}
-			if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-				return nil, fmt.Errorf("failed to decode field tags: %w", err)
-			}
-			if len(tempMetadata) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempMetadata, &result.Metadata); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field metadata: %w", err)
-				}
-			}
-			if tempReviewedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.ReviewedAt = tempReviewedAt
-			}
-			if tempSettlesAt.Valid {
-				// Nullable date scalar: typegen emits *Scalar, take address of converted value
-				tmpSettlesAt := types.TemporalLocalDateTime(tempSettlesAt.Time.Format("2006-01-02T15:04:05.999999999"))
-				result.SettlesAt = &tmpSettlesAt
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *EntryRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields EntryFields) (*types.Entry, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelAccount != nil {
-		relRequested := opts != nil && (opts.Fields.Account || !opts.Fields.AccountNested.IsZero())
-		if relRequested {
-			childFields := (AccountFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.AccountNested.IsZero() {
-				childFields = opts.Fields.AccountNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchAccountByIDs(ctx, []types.IdentityUUID{*tempRelAccount}, &AccountFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.AccountIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch account: %w", err)
-			}
-			if rel, ok := relMap[*tempRelAccount]; ok {
-				result.Account = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Account.Id = entryUUIDPtr(*tempRelAccount)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Account.Id = entryUUIDPtr(*tempRelAccount)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-	if tempRelTransfer != nil {
-		relRequested := opts != nil && (opts.Fields.Transfer || !opts.Fields.TransferNested.IsZero())
-		if relRequested {
-			childFields := (AccountFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.TransferNested.IsZero() {
-				childFields = opts.Fields.TransferNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchTransferByIDs(ctx, []types.IdentityUUID{*tempRelTransfer}, &AccountFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.TransferIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch transfer: %w", err)
-			}
-			if rel, ok := relMap[*tempRelTransfer]; ok {
-				result.Transfer = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Transfer = &types.Account{Id: entryUUIDPtr(*tempRelTransfer)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Transfer = &types.Account{Id: entryUUIDPtr(*tempRelTransfer)}
-		}
-	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Entry records matching the filter, and how
@@ -1452,11 +712,59 @@ func entryFieldStrings(fields EntryFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *EntryRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields EntryFields) ([]*types.Entry, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "account_id":
+				projection[i] = 1
+			case "transfer_id":
+				projection[i] = 2
+			case "amount_cents":
+				projection[i] = 3
+			case "booked_on":
+				projection[i] = 4
+			case "kind":
+				projection[i] = 5
+			case "memo":
+				projection[i] = 6
+			case "external_id":
+				projection[i] = 7
+			case "tags":
+				projection[i] = 8
+			case "metadata":
+				projection[i] = 9
+			case "reviewed_at":
+				projection[i] = 10
+			case "settles_at":
+				projection[i] = 11
+			case "created_at":
+				projection[i] = 12
+			case "created_by":
+				projection[i] = 13
+			case "updated_at":
+				projection[i] = 14
+			case "updated_by":
+				projection[i] = 15
+			case "deleted_at":
+				projection[i] = 16
+			case "deleted_by":
+				projection[i] = 17
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Entry.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1469,132 +777,12 @@ func (r *EntryRepository) findRows(ctx context.Context, method, query string, ar
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Entry{}
 	for rows.Next() {
-		result := &types.Entry{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempBookedOn pgtype.Date
-		var tempMemo sql.NullString
-		var tempExternalId sql.NullString
-		var tempTags []*string
-		var tempMetadata []byte
-		var tempReviewedAt *types.TemporalDateTime
-		var tempSettlesAt pgtype.Timestamp
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelAccount *types.IdentityUUID
-		var tempRelTransfer *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedBookedOn bool
-		var selectedMemo bool
-		var selectedExternalId bool
-		var selectedReviewedAt bool
-		var selectedSettlesAt bool
-		var selectedRelAccount bool
-		var selectedRelTransfer bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "amount_cents":
-				scanDest[i] = &result.AmountCents
-			case "booked_on":
-				scanDest[i] = &tempBookedOn
-				selectedBookedOn = true
-			case "kind":
-				scanDest[i] = &result.Kind
-			case "memo":
-				scanDest[i] = &tempMemo
-				selectedMemo = true
-			case "external_id":
-				scanDest[i] = &tempExternalId
-				selectedExternalId = true
-			case "tags":
-				scanDest[i] = &tempTags
-			case "metadata":
-				scanDest[i] = &tempMetadata
-			case "reviewed_at":
-				scanDest[i] = &tempReviewedAt
-				selectedReviewedAt = true
-			case "settles_at":
-				scanDest[i] = &tempSettlesAt
-				selectedSettlesAt = true
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "deleted_by":
-				scanDest[i] = &result.DeletedBy
-			case "account_id":
-				scanDest[i] = &tempRelAccount
-				selectedRelAccount = true
-			case "transfer_id":
-				scanDest[i] = &tempRelTransfer
-				selectedRelTransfer = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Entry.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedBookedOn && tempBookedOn.Valid {
-			result.BookedOn = types.TemporalDate(tempBookedOn.Time.Format("2006-01-02"))
-		}
-		if selectedMemo && tempMemo.Valid {
-			result.Memo = tempMemo.String
-		}
-		if selectedExternalId && tempExternalId.Valid {
-			result.ExternalId = tempExternalId.String
-		}
-		if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-			jsonFieldDecodeErr = fmt.Errorf("failed to decode field tags: %w", err)
-		}
-		if len(tempMetadata) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempMetadata, &result.Metadata); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field metadata: %w", err)
-			}
-		}
-		if selectedReviewedAt && tempReviewedAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.ReviewedAt = tempReviewedAt
-		}
-		if selectedSettlesAt && tempSettlesAt.Valid {
-			// Nullable date scalar: typegen emits *Scalar, take address of converted value
-			tmpSettlesAt := types.TemporalLocalDateTime(tempSettlesAt.Time.Format("2006-01-02T15:04:05.999999999"))
-			result.SettlesAt = &tmpSettlesAt
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelAccount && tempRelAccount != nil {
-			result.Account.Id = entryUUIDPtr(*tempRelAccount)
-		}
-		if selectedRelTransfer && tempRelTransfer != nil {
-			// Initialize pointer for optional relationship before setting ID
-			result.Transfer = &types.Account{Id: entryUUIDPtr(*tempRelTransfer)}
-		}
-
 		results = append(results, result)
 	}
 
@@ -1895,158 +1083,266 @@ func (r *EntryRepository) pageKeyExists(ctx context.Context, key any, deleted bo
 	return nil
 }
 
-// CreateOne inserts a new Entry record
-func (r *EntryRepository) CreateOne(ctx context.Context, input *types.Entry) (*types.Entry, error) {
-	// Set audit fields
+// Validate all inputs before stamping audit fields or sending the first batch.
+func (r *EntryRepository) prepareInserts(ctx context.Context, inputs []*types.Entry, operation string, batch bool) error {
 	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+		return ErrNoUserInContext
 	}
-	input.CreatedBy = GetUserID(ctx)
-	input.UpdatedBy = GetUserID(ctx)
+	for _, input := range inputs {
+		input.CreatedBy = GetUserID(ctx)
+	}
+	for _, input := range inputs {
+		input.UpdatedBy = GetUserID(ctx)
+	}
+	return nil
+}
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *EntryRepository) insertColumns(input *types.Entry) (*types.Entry, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := entryUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: amountCents
-	fields = append(fields, `amount_cents`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.AmountCents)
-	// Required field: bookedOn
-	fields = append(fields, `booked_on`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.BookedOn)
-	// Required field: kind
-	fields = append(fields, `kind`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	// An unset enum takes its schema default; "" is never a member.
-	if input.Kind == "" {
-		values = append(values, types.EntryKind("debit"))
-	} else {
-		values = append(values, input.Kind)
-	}
-	// Optional field: memo - only add if set
 	{
+		cell := batchInsertCell{column: `amount_cents`}
+		cell.value = input.AmountCents
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `booked_on`}
+		cell.value = input.BookedOn
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `kind`}
+		cell.value = input.Kind
+		if input.Kind == "" {
+			cell.value = types.EntryKind("debit")
+		}
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `memo`}
 		if !reflect.ValueOf(input.Memo).IsZero() {
-			fields = append(fields, `memo`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Memo)
+			cell.value = input.Memo
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: externalId - only add if set
 	{
+		cell := batchInsertCell{column: `external_id`}
 		if !reflect.ValueOf(input.ExternalId).IsZero() {
-			fields = append(fields, `external_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.ExternalId)
+			cell.value = input.ExternalId
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Required field: tags
-	fields = append(fields, `tags`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Tags)
-	// Optional field: metadata - only add if set
 	{
+		cell := batchInsertCell{column: `tags`}
+		cell.value = input.Tags
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `metadata`}
 		if input.Metadata != nil {
-			fields = append(fields, `metadata`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			jsonValueMetadata, err := marshalJSONFieldValue(input.Metadata)
+			jsonValue, err := marshalJSONFieldValue(input.Metadata)
 			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field metadata: %w", err)
+				return nil, nil, fmt.Errorf("failed to marshal JSON field metadata: %w", err)
 			}
-			values = append(values, jsonValueMetadata)
+			cell.value = jsonValue
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: reviewedAt - only add if set
 	{
+		cell := batchInsertCell{column: `reviewed_at`}
 		if input.ReviewedAt != nil {
-			fields = append(fields, `reviewed_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.ReviewedAt))
+			cell.value = time.Time(*input.ReviewedAt)
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: settlesAt - only add if set
 	{
+		cell := batchInsertCell{column: `settles_at`}
 		if input.SettlesAt != nil {
-			fields = append(fields, `settles_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.SettlesAt)
+			cell.value = *input.SettlesAt
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Required field: createdBy
-	fields = append(fields, `created_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.CreatedBy.ToUUID())
-	// Required field: updatedBy
-	fields = append(fields, `updated_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.UpdatedBy.ToUUID())
-	// Optional field: deletedAt - only add if set
 	{
+		cell := batchInsertCell{column: `created_by`}
+		cell.value = input.CreatedBy.ToUUID()
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `updated_by`}
+		cell.value = input.UpdatedBy.ToUUID()
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `deleted_at`}
 		if input.DeletedAt != nil {
-			fields = append(fields, `deleted_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.DeletedAt))
+			cell.value = time.Time(*input.DeletedAt)
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: deletedBy - only add if set
 	{
+		cell := batchInsertCell{column: `deleted_by`}
 		if input.DeletedBy != nil {
-			fields = append(fields, `deleted_by`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.DeletedBy.ToUUID())
+			cell.value = input.DeletedBy.ToUUID()
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
 	// Relationship: account (FK: account_id)
 	{
+		cell := batchInsertCell{column: `account_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := entryUUIDValue(input.Account.Id); ok && relID != zeroId {
-			fields = append(fields, `account_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
 	// Relationship: transfer (FK: transfer_id)
 	{
+		cell := batchInsertCell{column: `transfer_id`}
 		var zeroId types.IdentityUUID
 		if input.Transfer != nil {
 			if relID, ok := entryUUIDValue(input.Transfer.Id); ok && relID != zeroId {
-				fields = append(fields, `transfer_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
+				cell.value, cell.set = relID.ToUUID(), true
 			}
 		}
+		row = append(row, cell)
 	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *EntryRepository) updateSets(ctx context.Context, update *EntryUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.AmountCents != nil {
+		out.set(`amount_cents = $%d`, `entry.amount_cents`, `$%d`, *update.AmountCents)
+	}
+	if update.BookedOn != nil {
+		out.set(`booked_on = $%d`, `entry.booked_on`, `$%d`, *update.BookedOn)
+	}
+	if update.Kind != nil {
+		out.set(`kind = $%d`, `entry.kind`, `$%d`, *update.Kind)
+	}
+	if update.Memo != nil && update.MemoSetNull {
+		return nil, fmt.Errorf("memo cannot be updated with both value and null assignment")
+	}
+	if update.MemoSetNull {
+		out.setNull(`memo = NULL`, `entry.memo`, `NULL`)
+	} else if update.Memo != nil {
+		out.set(`memo = $%d`, `entry.memo`, `$%d`, *update.Memo)
+	}
+	if update.ExternalId != nil && update.ExternalIdSetNull {
+		return nil, fmt.Errorf("external_id cannot be updated with both value and null assignment")
+	}
+	if update.ExternalIdSetNull {
+		out.setNull(`external_id = NULL`, `entry.external_id`, `NULL`)
+	} else if update.ExternalId != nil {
+		out.set(`external_id = $%d`, `entry.external_id`, `$%d`, *update.ExternalId)
+	}
+	if update.Tags != nil {
+		out.set(`tags = $%d`, `entry.tags`, `$%d`, *update.Tags)
+	}
+	if update.Metadata != nil && update.MetadataSetNull {
+		return nil, fmt.Errorf("metadata cannot be updated with both value and null assignment")
+	}
+	if update.MetadataSetNull {
+		out.setNull(`metadata = NULL`, `entry.metadata`, `NULL`)
+	} else if update.Metadata != nil {
+		jsonValueMetadata, err := marshalJSONFieldValue(*update.Metadata)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal JSON field metadata: %w", err)
+		}
+		out.set(`metadata = $%d`, `entry.metadata`, `$%d`, jsonValueMetadata)
+	}
+	if update.ReviewedAt != nil && update.ReviewedAtSetNull {
+		return nil, fmt.Errorf("reviewed_at cannot be updated with both value and null assignment")
+	}
+	if update.ReviewedAtSetNull {
+		out.setNull(`reviewed_at = NULL`, `entry.reviewed_at`, `NULL`)
+	} else if update.ReviewedAt != nil {
+		out.set(`reviewed_at = $%d`, `entry.reviewed_at`, `$%d`, time.Time(*update.ReviewedAt))
+	}
+	if update.SettlesAt != nil && update.SettlesAtSetNull {
+		return nil, fmt.Errorf("settles_at cannot be updated with both value and null assignment")
+	}
+	if update.SettlesAtSetNull {
+		out.setNull(`settles_at = NULL`, `entry.settles_at`, `NULL`)
+	} else if update.SettlesAt != nil {
+		out.set(`settles_at = $%d`, `entry.settles_at`, `$%d`, *update.SettlesAt)
+	}
+	// Handle relationship foreign key: account
+	if update.AccountID != nil {
+		out.set(`account_id = $%d`, `entry.account_id`, `$%d`, update.AccountID.ToUUID())
+	}
+	// Handle relationship foreign key: transfer
+	if update.TransferID != nil && update.TransferIDSetNull {
+		return nil, fmt.Errorf("transfer_id cannot be updated with both value and null assignment")
+	}
+	if update.TransferIDSetNull {
+		out.setNull(`transfer_id = NULL`, `entry.transfer_id`, `NULL`)
+	} else if update.TransferID != nil {
+		out.set(`transfer_id = $%d`, `entry.transfer_id`, `$%d`, update.TransferID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	// Restoring without a patch keeps the original stamps.
+	if mode != restoreUpdate || out.assigned > 0 {
+		out.clauses = append(out.clauses, "updated_at = statement_timestamp()")
+		if update.UpdatedBy != nil {
+			out.values = append(out.values, *update.UpdatedBy)
+			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+		} else if HasUserID(ctx) {
+			out.values = append(out.values, GetUserID(ctx))
+			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+		}
+	}
+	if mode == restoreUpdate {
+		out.clauses = append(out.clauses, `deleted_at = NULL`, `deleted_by = NULL`)
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new Entry record
+func (r *EntryRepository) CreateOne(ctx context.Context, input *types.Entry) (*types.Entry, error) {
+	if err := r.prepareInserts(ctx, []*types.Entry{input}, "create", false); err != nil {
+		return nil, err
+	}
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`
@@ -2065,100 +1361,9 @@ func (r *EntryRepository) CreateOne(ctx context.Context, input *types.Entry) (*t
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Entry{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempBookedOn pgtype.Date
-	var tempMemo sql.NullString
-	var tempExternalId sql.NullString
-	var tempTags []*string
-	var tempMetadata []byte
-	var tempReviewedAt *types.TemporalDateTime
-	var tempSettlesAt pgtype.Timestamp
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-	var tempRelTransfer *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelAccount,
-
-		&tempRelTransfer,
-
-		&result.AmountCents,
-
-		&tempBookedOn,
-
-		&result.Kind,
-
-		&tempMemo,
-
-		&tempExternalId,
-
-		&tempTags,
-
-		&tempMetadata,
-
-		&tempReviewedAt,
-
-		&tempSettlesAt,
-
-		&result.CreatedAt,
-
-		&result.CreatedBy,
-
-		&result.UpdatedAt,
-
-		&result.UpdatedBy,
-
-		&result.DeletedAt,
-
-		&result.DeletedBy,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if tempBookedOn.Valid {
-		result.BookedOn = types.TemporalDate(tempBookedOn.Time.Format("2006-01-02"))
-	}
-	if tempMemo.Valid {
-		result.Memo = tempMemo.String
-	}
-	if tempExternalId.Valid {
-		result.ExternalId = tempExternalId.String
-	}
-	if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-		return nil, fmt.Errorf("failed to decode field tags: %w", err)
-	}
-	if len(tempMetadata) > 0 {
-		if err := unmarshalGenericJSONFieldValue(tempMetadata, &result.Metadata); err != nil {
-			return nil, fmt.Errorf("failed to decode JSON field metadata: %w", err)
-		}
-	}
-	if tempReviewedAt != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.ReviewedAt = tempReviewedAt
-	}
-	if tempSettlesAt.Valid {
-		// Nullable date scalar: typegen emits *Scalar, take address of converted value
-		tmpSettlesAt := types.TemporalLocalDateTime(tempSettlesAt.Time.Format("2006-01-02T15:04:05.999999999"))
-		result.SettlesAt = &tmpSettlesAt
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelAccount != nil {
-		result.Account.Id = entryUUIDPtr(*tempRelAccount)
-	}
-	if tempRelTransfer != nil {
-		// Initialize pointer for optional relationship before setting ID
-		result.Transfer = &types.Account{Id: entryUUIDPtr(*tempRelTransfer)}
 	}
 
 	return result, nil
@@ -2200,10 +1405,11 @@ func (r *EntryRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Entry in EntrySQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *EntryRepository) scanReturned(row pgx.Row, extra ...any) (*types.Entry, error) {
+// scanReturned reads a row in EntrySQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *EntryRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Entry, error) {
 	result := &types.Entry{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -2258,9 +1464,14 @@ func (r *EntryRepository) scanReturned(row pgx.Row, extra ...any) (*types.Entry,
 
 		&result.DeletedBy,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -2324,7 +1535,7 @@ func (r *EntryRepository) QueryRows(ctx context.Context, query string, args ...a
 	defer rows.Close()
 	results := []*types.Entry{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Entry row: %w", err)
 		}
@@ -2396,307 +1607,27 @@ func entryUpdateSetsField(update *EntryUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *EntryRepository) upsertRow(ctx context.Context, input *types.Entry, on EntryUniqueKey, update *EntryUpdate, onlyIfChanged bool) (*UpsertResult[*types.Entry], error) {
 	key := entryUniqueKeys[on]
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, []*types.Entry{input}, "upsert", false); err != nil {
+		return nil, err
 	}
-	input.CreatedBy = GetUserID(ctx)
-	input.UpdatedBy = GetUserID(ctx)
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := entryUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: amountCents
-	fields = append(fields, `amount_cents`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.AmountCents)
-	// Required field: bookedOn
-	fields = append(fields, `booked_on`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.BookedOn)
-	// Required field: kind
-	fields = append(fields, `kind`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	// An unset enum takes its schema default; "" is never a member.
-	if input.Kind == "" {
-		values = append(values, types.EntryKind("debit"))
-	} else {
-		values = append(values, input.Kind)
-	}
-	// Optional field: memo - only add if set
-	{
-		if !reflect.ValueOf(input.Memo).IsZero() {
-			fields = append(fields, `memo`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Memo)
-		}
-	}
-	// Optional field: externalId - only add if set
-	{
-		if !reflect.ValueOf(input.ExternalId).IsZero() {
-			fields = append(fields, `external_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.ExternalId)
-		}
-	}
-	// Required field: tags
-	fields = append(fields, `tags`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Tags)
-	// Optional field: metadata - only add if set
-	{
-		if input.Metadata != nil {
-			fields = append(fields, `metadata`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			jsonValueMetadata, err := marshalJSONFieldValue(input.Metadata)
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field metadata: %w", err)
-			}
-			values = append(values, jsonValueMetadata)
-		}
-	}
-	// Optional field: reviewedAt - only add if set
-	{
-		if input.ReviewedAt != nil {
-			fields = append(fields, `reviewed_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.ReviewedAt))
-		}
-	}
-	// Optional field: settlesAt - only add if set
-	{
-		if input.SettlesAt != nil {
-			fields = append(fields, `settles_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.SettlesAt)
-		}
-	}
-	// Required field: createdBy
-	fields = append(fields, `created_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.CreatedBy.ToUUID())
-	// Required field: updatedBy
-	fields = append(fields, `updated_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.UpdatedBy.ToUUID())
-	// Optional field: deletedAt - only add if set
-	{
-		if input.DeletedAt != nil {
-			fields = append(fields, `deleted_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.DeletedAt))
-		}
-	}
-	// Optional field: deletedBy - only add if set
-	{
-		if input.DeletedBy != nil {
-			fields = append(fields, `deleted_by`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.DeletedBy.ToUUID())
-		}
-	}
-
-	// Handle relationship foreign key columns
-	// Relationship: account (FK: account_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := entryUUIDValue(input.Account.Id); ok && relID != zeroId {
-			fields = append(fields, `account_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-	// Relationship: transfer (FK: transfer_id)
-	{
-		var zeroId types.IdentityUUID
-		if input.Transfer != nil {
-			if relID, ok := entryUUIDValue(input.Transfer.Id); ok && relID != zeroId {
-				fields = append(fields, `transfer_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
-			}
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.AmountCents != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount_cents = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `entry.amount_cents`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.AmountCents)
-	}
-	if update.BookedOn != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`booked_on = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `entry.booked_on`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.BookedOn)
-	}
-	if update.Kind != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`kind = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `entry.kind`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Kind)
-	}
-	if update.Memo != nil && update.MemoSetNull {
-		return nil, fmt.Errorf("memo cannot be updated with both value and null assignment")
-	}
-	if update.MemoSetNull {
-		setClauses = append(setClauses, `memo = NULL`)
-		compareCurrent = append(compareCurrent, `entry.memo`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Memo != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`memo = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `entry.memo`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Memo)
-	}
-	if update.ExternalId != nil && update.ExternalIdSetNull {
-		return nil, fmt.Errorf("external_id cannot be updated with both value and null assignment")
-	}
-	if update.ExternalIdSetNull {
-		setClauses = append(setClauses, `external_id = NULL`)
-		compareCurrent = append(compareCurrent, `entry.external_id`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.ExternalId != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`external_id = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `entry.external_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.ExternalId)
-	}
-	if update.Tags != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`tags = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `entry.tags`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Tags)
-	}
-	if update.Metadata != nil && update.MetadataSetNull {
-		return nil, fmt.Errorf("metadata cannot be updated with both value and null assignment")
-	}
-	if update.MetadataSetNull {
-		setClauses = append(setClauses, `metadata = NULL`)
-		compareCurrent = append(compareCurrent, `entry.metadata`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Metadata != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`metadata = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `entry.metadata`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		jsonValueMetadata, err := marshalJSONFieldValue(*update.Metadata)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal JSON field metadata: %w", err)
-		}
-		values = append(values, jsonValueMetadata)
-	}
-	if update.ReviewedAt != nil && update.ReviewedAtSetNull {
-		return nil, fmt.Errorf("reviewed_at cannot be updated with both value and null assignment")
-	}
-	if update.ReviewedAtSetNull {
-		setClauses = append(setClauses, `reviewed_at = NULL`)
-		compareCurrent = append(compareCurrent, `entry.reviewed_at`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.ReviewedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`reviewed_at = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `entry.reviewed_at`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, time.Time(*update.ReviewedAt))
-	}
-	if update.SettlesAt != nil && update.SettlesAtSetNull {
-		return nil, fmt.Errorf("settles_at cannot be updated with both value and null assignment")
-	}
-	if update.SettlesAtSetNull {
-		setClauses = append(setClauses, `settles_at = NULL`)
-		compareCurrent = append(compareCurrent, `entry.settles_at`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.SettlesAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`settles_at = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `entry.settles_at`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.SettlesAt)
-	}
-	// Handle relationship foreign key: account
-	if update.AccountID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("account_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `entry.account_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.AccountID.ToUUID())
-	}
-	// Handle relationship foreign key: transfer
-	if update.TransferID != nil && update.TransferIDSetNull {
-		return nil, fmt.Errorf("transfer_id cannot be updated with both value and null assignment")
-	}
-	if update.TransferIDSetNull {
-		setClauses = append(setClauses, "transfer_id = NULL")
-		compareCurrent = append(compareCurrent, `entry.transfer_id`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.TransferID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("transfer_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `entry.transfer_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.TransferID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-		setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-		// Set updated_by
-		if update.UpdatedBy != nil {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-			values = append(values, *update.UpdatedBy)
-		} else if HasUserID(ctx) {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-			values = append(values, GetUserID(ctx))
-		}
-
 	}
 
 	query := fmt.Sprintf(
@@ -2716,7 +1647,7 @@ func (r *EntryRepository) upsertRow(ctx context.Context, input *types.Entry, on 
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Entry]
 	switch {
 	case err == nil:
@@ -2736,7 +1667,7 @@ func (r *EntryRepository) upsertRow(ctx context.Context, input *types.Entry, on 
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Entry row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2812,16 +1743,8 @@ func (r *EntryRepository) UpsertMany(ctx context.Context, inputs []*types.Entry,
 // of each encrypted field.
 func (r *EntryRepository) upsertBatches(ctx context.Context, inputs []*types.Entry, on EntryUniqueKey, update EntryFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Entry], error) {
 	key := entryUniqueKeys[on]
-
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
-	}
-	for _, input := range inputs {
-		input.UpdatedBy = GetUserID(ctx)
+	if err := r.prepareInserts(ctx, inputs, "upsert", true); err != nil {
+		return nil, err
 	}
 
 	// Each field update names takes the value the input would have
@@ -2887,152 +1810,13 @@ func (r *EntryRepository) upsertBatches(ctx context.Context, inputs []*types.Ent
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := entryUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: amountCents
-			{
-				cell := batchInsertCell{column: `amount_cents`, set: true}
-				cell.value = input.AmountCents
-				row = append(row, cell)
-			}
-			// Required field: bookedOn
-			{
-				cell := batchInsertCell{column: `booked_on`, set: true}
-				cell.value = input.BookedOn
-				row = append(row, cell)
-			}
-			// Required field: kind
-			{
-				cell := batchInsertCell{column: `kind`, set: true}
-				// An unset enum takes its schema default; "" is never a member.
-				cell.value = input.Kind
-				if input.Kind == "" {
-					cell.value = types.EntryKind("debit")
-				}
-				row = append(row, cell)
-			}
-			// Optional field: memo
-			{
-				cell := batchInsertCell{column: `memo`}
-				if !reflect.ValueOf(input.Memo).IsZero() {
-					cell.value = input.Memo
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: externalId
-			{
-				cell := batchInsertCell{column: `external_id`}
-				if !reflect.ValueOf(input.ExternalId).IsZero() {
-					cell.value = input.ExternalId
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: tags
-			{
-				cell := batchInsertCell{column: `tags`, set: true}
-				cell.value = input.Tags
-				row = append(row, cell)
-			}
-			// Optional field: metadata
-			{
-				cell := batchInsertCell{column: `metadata`}
-				if input.Metadata != nil {
-					jsonValue, err := marshalJSONFieldValue(input.Metadata)
-					if err != nil {
-						return nil, fmt.Errorf("failed to marshal JSON field metadata: %w", err)
-					}
-					cell.value = jsonValue
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: reviewedAt
-			{
-				cell := batchInsertCell{column: `reviewed_at`}
-				if input.ReviewedAt != nil {
-					cell.value = time.Time(*input.ReviewedAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: settlesAt
-			{
-				cell := batchInsertCell{column: `settles_at`}
-				if input.SettlesAt != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.SettlesAt
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: createdBy
-			{
-				cell := batchInsertCell{column: `created_by`, set: true}
-				cell.value = input.CreatedBy.ToUUID()
-				row = append(row, cell)
-			}
-			// Required field: updatedBy
-			{
-				cell := batchInsertCell{column: `updated_by`, set: true}
-				cell.value = input.UpdatedBy.ToUUID()
-				row = append(row, cell)
-			}
-			// Optional field: deletedAt
-			{
-				cell := batchInsertCell{column: `deleted_at`}
-				if input.DeletedAt != nil {
-					cell.value = time.Time(*input.DeletedAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: deletedBy
-			{
-				cell := batchInsertCell{column: `deleted_by`}
-				if input.DeletedBy != nil {
-					cell.value = input.DeletedBy.ToUUID()
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: account (FK: account_id)
-			{
-				cell := batchInsertCell{column: `account_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := entryUUIDValue(input.Account.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			// Relationship: transfer (FK: transfer_id)
-			{
-				cell := batchInsertCell{column: `transfer_id`}
-				var zeroId types.IdentityUUID
-				if input.Transfer != nil {
-					if relID, ok := entryUUIDValue(input.Transfer.Id); ok && relID != zeroId {
-						cell.value, cell.set = relID.ToUUID(), true
-					}
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -3141,7 +1925,7 @@ func (r *EntryRepository) upsertReturned(ctx context.Context, query string, valu
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3175,7 +1959,7 @@ func (r *EntryRepository) rowsOfKeys(ctx context.Context, on EntryUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Entry{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3218,7 +2002,7 @@ func (r *EntryRepository) heldOfKey(ctx context.Context, on EntryUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the Entry row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -3235,166 +2019,16 @@ func (r *EntryRepository) CreateMany(ctx context.Context, inputs []*types.Entry)
 	if len(inputs) == 0 {
 		return []*types.Entry{}, nil
 	}
-
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, inputs, "create", true); err != nil {
+		return nil, err
 	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
-	}
-	for _, input := range inputs {
-		input.UpdatedBy = GetUserID(ctx)
-	}
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := entryUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Required field: amountCents
-		{
-			cell := batchInsertCell{column: `amount_cents`, set: true}
-			cell.value = input.AmountCents
-			row = append(row, cell)
-		}
-		// Required field: bookedOn
-		{
-			cell := batchInsertCell{column: `booked_on`, set: true}
-			cell.value = input.BookedOn
-			row = append(row, cell)
-		}
-		// Required field: kind
-		{
-			cell := batchInsertCell{column: `kind`, set: true}
-			// An unset enum takes its schema default; "" is never a member.
-			cell.value = input.Kind
-			if input.Kind == "" {
-				cell.value = types.EntryKind("debit")
-			}
-			row = append(row, cell)
-		}
-		// Optional field: memo
-		{
-			cell := batchInsertCell{column: `memo`}
-			if !reflect.ValueOf(input.Memo).IsZero() {
-				cell.value = input.Memo
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Optional field: externalId
-		{
-			cell := batchInsertCell{column: `external_id`}
-			if !reflect.ValueOf(input.ExternalId).IsZero() {
-				cell.value = input.ExternalId
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: tags
-		{
-			cell := batchInsertCell{column: `tags`, set: true}
-			cell.value = input.Tags
-			row = append(row, cell)
-		}
-		// Optional field: metadata
-		{
-			cell := batchInsertCell{column: `metadata`}
-			if input.Metadata != nil {
-				jsonValue, err := marshalJSONFieldValue(input.Metadata)
-				if err != nil {
-					return nil, fmt.Errorf("failed to marshal JSON field metadata: %w", err)
-				}
-				cell.value = jsonValue
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Optional field: reviewedAt
-		{
-			cell := batchInsertCell{column: `reviewed_at`}
-			if input.ReviewedAt != nil {
-				cell.value = time.Time(*input.ReviewedAt)
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Optional field: settlesAt
-		{
-			cell := batchInsertCell{column: `settles_at`}
-			if input.SettlesAt != nil {
-				// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-				cell.value = *input.SettlesAt
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: createdBy
-		{
-			cell := batchInsertCell{column: `created_by`, set: true}
-			cell.value = input.CreatedBy.ToUUID()
-			row = append(row, cell)
-		}
-		// Required field: updatedBy
-		{
-			cell := batchInsertCell{column: `updated_by`, set: true}
-			cell.value = input.UpdatedBy.ToUUID()
-			row = append(row, cell)
-		}
-		// Optional field: deletedAt
-		{
-			cell := batchInsertCell{column: `deleted_at`}
-			if input.DeletedAt != nil {
-				cell.value = time.Time(*input.DeletedAt)
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Optional field: deletedBy
-		{
-			cell := batchInsertCell{column: `deleted_by`}
-			if input.DeletedBy != nil {
-				cell.value = input.DeletedBy.ToUUID()
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: account (FK: account_id)
-		{
-			cell := batchInsertCell{column: `account_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := entryUUIDValue(input.Account.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		// Relationship: transfer (FK: transfer_id)
-		{
-			cell := batchInsertCell{column: `transfer_id`}
-			var zeroId types.IdentityUUID
-			if input.Transfer != nil {
-				if relID, ok := entryUUIDValue(input.Transfer.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -3443,7 +2077,7 @@ func (r *EntryRepository) createBatch(ctx context.Context, batch [][]batchInsert
 	defer rows.Close()
 	results := make([]*types.Entry, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3479,127 +2113,19 @@ func (r *EntryRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	if restore && !HasUserID(ctx) {
 		return nil, ErrNoUserInContext
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.AmountCents != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount_cents = $%d`, paramNum))
-		values = append(values, *update.AmountCents)
-	}
-	if update.BookedOn != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`booked_on = $%d`, paramNum))
-		values = append(values, *update.BookedOn)
-	}
-	if update.Kind != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`kind = $%d`, paramNum))
-		values = append(values, *update.Kind)
-	}
-	if update.Memo != nil && update.MemoSetNull {
-		return nil, fmt.Errorf("memo cannot be updated with both value and null assignment")
-	}
-	if update.MemoSetNull {
-		setClauses = append(setClauses, `memo = NULL`)
-	} else if update.Memo != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`memo = $%d`, paramNum))
-		values = append(values, *update.Memo)
-	}
-	if update.ExternalId != nil && update.ExternalIdSetNull {
-		return nil, fmt.Errorf("external_id cannot be updated with both value and null assignment")
-	}
-	if update.ExternalIdSetNull {
-		setClauses = append(setClauses, `external_id = NULL`)
-	} else if update.ExternalId != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`external_id = $%d`, paramNum))
-		values = append(values, *update.ExternalId)
-	}
-	if update.Tags != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`tags = $%d`, paramNum))
-		values = append(values, *update.Tags)
-	}
-	if update.Metadata != nil && update.MetadataSetNull {
-		return nil, fmt.Errorf("metadata cannot be updated with both value and null assignment")
-	}
-	if update.MetadataSetNull {
-		setClauses = append(setClauses, `metadata = NULL`)
-	} else if update.Metadata != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`metadata = $%d`, paramNum))
-		jsonValueMetadata, err := marshalJSONFieldValue(*update.Metadata)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal JSON field metadata: %w", err)
-		}
-		values = append(values, jsonValueMetadata)
-	}
-	if update.ReviewedAt != nil && update.ReviewedAtSetNull {
-		return nil, fmt.Errorf("reviewed_at cannot be updated with both value and null assignment")
-	}
-	if update.ReviewedAtSetNull {
-		setClauses = append(setClauses, `reviewed_at = NULL`)
-	} else if update.ReviewedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`reviewed_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.ReviewedAt))
-	}
-	if update.SettlesAt != nil && update.SettlesAtSetNull {
-		return nil, fmt.Errorf("settles_at cannot be updated with both value and null assignment")
-	}
-	if update.SettlesAtSetNull {
-		setClauses = append(setClauses, `settles_at = NULL`)
-	} else if update.SettlesAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`settles_at = $%d`, paramNum))
-		values = append(values, *update.SettlesAt)
-	}
-	// Handle relationship foreign key: account
-	if update.AccountID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("account_id = $%d", paramNum))
-		values = append(values, update.AccountID.ToUUID())
-	}
-	// Handle relationship foreign key: transfer
-	if update.TransferID != nil && update.TransferIDSetNull {
-		return nil, fmt.Errorf("transfer_id cannot be updated with both value and null assignment")
-	}
-	if update.TransferIDSetNull {
-		setClauses = append(setClauses, "transfer_id = NULL")
-	} else if update.TransferID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("transfer_id = $%d", paramNum))
-		values = append(values, update.TransferID.ToUUID())
-	}
-	// A restore that sets nothing leaves the row as its delete found it, so
-	// only one with a patch stamps who updated it, and when.
-	stamps := !restore || len(setClauses) > 0
-
-	// Set updated_at
-	if stamps {
-		setClauses = append(setClauses, "updated_at = statement_timestamp()")
-	}
-
-	// Set updated_by
-	if stamps && update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if stamps && HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, GetUserID(ctx))
-	}
+	mode := singleUpdate
 	if restore {
-		setClauses = append(setClauses, `deleted_at = NULL`, `deleted_by = NULL`)
+		mode = restoreUpdate
 	}
-
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
+	}
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -3626,103 +2152,12 @@ func (r *EntryRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Entry{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempBookedOn pgtype.Date
-	var tempMemo sql.NullString
-	var tempExternalId sql.NullString
-	var tempTags []*string
-	var tempMetadata []byte
-	var tempReviewedAt *types.TemporalDateTime
-	var tempSettlesAt pgtype.Timestamp
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-	var tempRelTransfer *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelAccount,
-
-		&tempRelTransfer,
-
-		&result.AmountCents,
-
-		&tempBookedOn,
-
-		&result.Kind,
-
-		&tempMemo,
-
-		&tempExternalId,
-
-		&tempTags,
-
-		&tempMetadata,
-
-		&tempReviewedAt,
-
-		&tempSettlesAt,
-
-		&result.CreatedAt,
-
-		&result.CreatedBy,
-
-		&result.UpdatedAt,
-
-		&result.UpdatedBy,
-
-		&result.DeletedAt,
-
-		&result.DeletedBy,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if tempBookedOn.Valid {
-		result.BookedOn = types.TemporalDate(tempBookedOn.Time.Format("2006-01-02"))
-	}
-	if tempMemo.Valid {
-		result.Memo = tempMemo.String
-	}
-	if tempExternalId.Valid {
-		result.ExternalId = tempExternalId.String
-	}
-	if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-		return nil, fmt.Errorf("failed to decode field tags: %w", err)
-	}
-	if len(tempMetadata) > 0 {
-		if err := unmarshalGenericJSONFieldValue(tempMetadata, &result.Metadata); err != nil {
-			return nil, fmt.Errorf("failed to decode JSON field metadata: %w", err)
-		}
-	}
-	if tempReviewedAt != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.ReviewedAt = tempReviewedAt
-	}
-	if tempSettlesAt.Valid {
-		// Nullable date scalar: typegen emits *Scalar, take address of converted value
-		tmpSettlesAt := types.TemporalLocalDateTime(tempSettlesAt.Time.Format("2006-01-02T15:04:05.999999999"))
-		result.SettlesAt = &tmpSettlesAt
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelAccount != nil {
-		result.Account.Id = entryUUIDPtr(*tempRelAccount)
-	}
-	if tempRelTransfer != nil {
-		// Initialize pointer for optional relationship before setting ID
-		result.Transfer = &types.Account{Id: entryUUIDPtr(*tempRelTransfer)}
 	}
 
 	return result, nil
@@ -3731,115 +2166,12 @@ func (r *EntryRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 // UpdateMany updates multiple Entry records matching the filter
 func (r *EntryRepository) UpdateMany(ctx context.Context, filter *EntryFilter, update *EntryUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.AmountCents != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount_cents = $%d`, paramNum))
-		values = append(values, *update.AmountCents)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.BookedOn != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`booked_on = $%d`, paramNum))
-		values = append(values, *update.BookedOn)
-	}
-	if update.Kind != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`kind = $%d`, paramNum))
-		values = append(values, *update.Kind)
-	}
-	if update.Memo != nil && update.MemoSetNull {
-		return 0, fmt.Errorf("memo cannot be updated with both value and null assignment")
-	}
-	if update.MemoSetNull {
-		setClauses = append(setClauses, `memo = NULL`)
-	} else if update.Memo != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`memo = $%d`, paramNum))
-		values = append(values, *update.Memo)
-	}
-	if update.ExternalId != nil && update.ExternalIdSetNull {
-		return 0, fmt.Errorf("external_id cannot be updated with both value and null assignment")
-	}
-	if update.ExternalIdSetNull {
-		setClauses = append(setClauses, `external_id = NULL`)
-	} else if update.ExternalId != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`external_id = $%d`, paramNum))
-		values = append(values, *update.ExternalId)
-	}
-	if update.Tags != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`tags = $%d`, paramNum))
-		values = append(values, *update.Tags)
-	}
-	if update.Metadata != nil && update.MetadataSetNull {
-		return 0, fmt.Errorf("metadata cannot be updated with both value and null assignment")
-	}
-	if update.MetadataSetNull {
-		setClauses = append(setClauses, `metadata = NULL`)
-	} else if update.Metadata != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`metadata = $%d`, paramNum))
-		jsonValueMetadata, err := marshalJSONFieldValue(*update.Metadata)
-		if err != nil {
-			return 0, fmt.Errorf("failed to marshal JSON field metadata: %w", err)
-		}
-		values = append(values, jsonValueMetadata)
-	}
-	if update.ReviewedAt != nil && update.ReviewedAtSetNull {
-		return 0, fmt.Errorf("reviewed_at cannot be updated with both value and null assignment")
-	}
-	if update.ReviewedAtSetNull {
-		setClauses = append(setClauses, `reviewed_at = NULL`)
-	} else if update.ReviewedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`reviewed_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.ReviewedAt))
-	}
-	if update.SettlesAt != nil && update.SettlesAtSetNull {
-		return 0, fmt.Errorf("settles_at cannot be updated with both value and null assignment")
-	}
-	if update.SettlesAtSetNull {
-		setClauses = append(setClauses, `settles_at = NULL`)
-	} else if update.SettlesAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`settles_at = $%d`, paramNum))
-		values = append(values, *update.SettlesAt)
-	}
-	// Handle relationship foreign key: account
-	if update.AccountID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("account_id = $%d", paramNum))
-		values = append(values, update.AccountID.ToUUID())
-	}
-	// Handle relationship foreign key: transfer
-	if update.TransferID != nil && update.TransferIDSetNull {
-		return 0, fmt.Errorf("transfer_id cannot be updated with both value and null assignment")
-	}
-	if update.TransferIDSetNull {
-		setClauses = append(setClauses, "transfer_id = NULL")
-	} else if update.TransferID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("transfer_id = $%d", paramNum))
-		values = append(values, update.TransferID.ToUUID())
-	}
-
-	// Set updated_at
-	setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-	// Set updated_by
-	if update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, GetUserID(ctx))
-	}
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

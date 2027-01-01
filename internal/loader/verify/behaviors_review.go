@@ -11,7 +11,7 @@ import (
 )
 
 // Check the relationships that the individual item schemas cannot express.
-func checkChecklistConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+func (checks *behaviorChecks) checkChecklistConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
 	var config struct {
 		Status   *string
 		Items    map[string]struct{ ResetOn []string }
@@ -51,7 +51,7 @@ func checkChecklistConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 			}
 		}
 	}
-	fields := tableFieldsOf(schema, td, uses)
+	fields := checks.tableFieldsOf(td, uses)
 	for _, name := range slices.Sorted(maps.Keys(config.Items)) {
 		for _, field := range config.Items[name].ResetOn {
 			class, _, column, fd := fields.classify(field, false)

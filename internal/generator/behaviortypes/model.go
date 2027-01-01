@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -201,10 +202,11 @@ func Build(schema *ir.Schema, reg *registry.Registry) ([]Type, error) {
 	if reg == nil {
 		return nil, fmt.Errorf("type %s composes behavior %s, and no registry declares the behaviors", tds[0].Name, tds[0].TypeBehaviors()[0].Name)
 	}
+	models := behaviorlayout.NewModels(schema)
 	names := declaredNames(schema)
 	out := make([]Type, 0, len(tds))
 	for _, td := range tds {
-		t, err := buildType(schema, td, reg)
+		t, err := buildType(schema, td, reg, models)
 		if err != nil {
 			return nil, err
 		}
@@ -271,9 +273,9 @@ type typeBuilder struct {
 	building   map[string]bool
 }
 
-func buildType(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry) (Type, error) {
+func buildType(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, models *behaviorlayout.Models) (Type, error) {
 	t := Type{Name: td.Name, BehaviorsName: BehaviorsName(td.Name)}
-	target := Target{Schema: schema.Name, Base: td.Name, Document: schema, Instance: td}
+	target := Target{Schema: schema.Name, Base: td.Name, Document: schema, Instance: td, SpecFields: models.SpecFields}
 	b := typeBuilder{t: &t, aliases: map[string]Alias{}, scalars: schema.Scalars}
 	for _, ref := range td.TypeBehaviors() {
 		declaration, ok := reg.Behavior(ref.Name)

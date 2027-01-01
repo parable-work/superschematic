@@ -88,7 +88,7 @@ type ChangeTrigger struct {
 // schema whose change queue the loader added (ir.BehaviorQueueChanges),
 // from the tables and the queues' tables as sqlgen built them, sorted by
 // table.
-func buildChangeTriggers(tableTypes []*ir.TypeDef, tables []Table, schema *ir.Schema) ([]ChangeTrigger, error) {
+func buildChangeTriggers(tableTypes []*ir.TypeDef, tables []Table, schema *ir.Schema, models *behaviorlayout.Models) ([]ChangeTrigger, error) {
 	byName := map[string]*Table{}
 	for i := range tables {
 		byName[tables[i].OriginalName+"/"+tables[i].Name] = &tables[i]
@@ -104,7 +104,7 @@ func buildChangeTriggers(tableTypes []*ir.TypeDef, tables []Table, schema *ir.Sc
 		if source == nil || queue == nil {
 			return nil, fmt.Errorf("sqlgen: table %s: its change queue %s has no table, or it has none", td.Name, queueDef.Name)
 		}
-		image := behaviorlayout.ImageColumns(schema, td)
+		image := models.ImageColumns(td)
 		if image == nil {
 			return nil, fmt.Errorf("sqlgen: table %s: the columns of its change trigger's image cannot be modelled", td.Name)
 		}
@@ -119,7 +119,7 @@ func buildChangeTriggers(tableTypes []*ir.TypeDef, tables []Table, schema *ir.Sc
 			TriggerName:      "trg_" + source.Name + "_changes",
 			Key:              source.PrimaryKey,
 			Image:            image,
-			Live:             behaviorlayout.LiveColumn(schema, td),
+			Live:             models.LiveColumn(td),
 			TenantScoped:     source.TenantScoped && queue.TenantScoped,
 		}
 		for _, name := range []string{t.FunctionName, t.TriggerName, t.TriggerName + "_" + ir.EnqueueOnInsert, t.TriggerName + "_" + ir.EnqueueOnUpdate, t.TriggerName + "_" + ir.EnqueueOnDelete} {

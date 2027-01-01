@@ -23,6 +23,9 @@ type Target struct {
 	Base     string
 	Document *ir.Schema
 	Instance *ir.TypeDef
+	// SpecFields reads a table's fields from this pass's layout or models.
+	// A standalone narrowing may omit it.
+	SpecFields func(*ir.TypeDef) []behaviorlayout.Column
 }
 
 // Alias is a type a narrowing names, such as a Workflow's states: a node
@@ -1198,7 +1201,10 @@ func narrowPool(n *Narrowing, config map[string]any, target Target) error {
 	}
 	match := target.Base + "Match"
 	properties := map[string]any{}
-	for _, column := range behaviorlayout.SpecFields(target.Document, target.Instance) {
+	if target.SpecFields == nil {
+		target.SpecFields = behaviorlayout.NewModels(target.Document).SpecFields
+	}
+	for _, column := range target.SpecFields(target.Instance) {
 		fd := OwnField(target.Instance, column.Field)
 		if fd != nil && (fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.EncryptedAtRest) {
 			continue

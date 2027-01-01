@@ -1318,8 +1318,8 @@ func TestGenerateGeoLocationColumns(t *testing.T) {
 	for _, want := range []string{
 		"var tempRoute []pgtype.Point",
 		`copyGeoLocationPoints("route", tempRoute, &result.Route)`,
-		"values = append(values, geoLocationPoints(input.Route))",
-		"values = append(values, geoLocationPoints(*update.Route))",
+		"cell.value = geoLocationPoints(input.Route)",
+		", geoLocationPoints(*update.Route))",
 	} {
 		if !strings.Contains(repository, want) {
 			t.Errorf("repository_stop.go is missing %q", want)
@@ -1395,10 +1395,10 @@ func TestGenerateDurationColumns(t *testing.T) {
 	}
 	repository := read("repository_leg.go")
 	for _, want := range []string{
-		"values = append(values, time.Duration(input.Planned))",
-		"values = append(values, time.Duration(*input.Delay))",
-		"values = append(values, time.Duration(*update.Planned))",
-		"values = append(values, intervalList(input.Splits))",
+		"cell.value = time.Duration(input.Planned)",
+		"cell.value = time.Duration(*input.Delay)",
+		", time.Duration(*update.Planned))",
+		"cell.value = intervalList(input.Splits)",
 		"(*time.Duration)(&result.Planned),",
 		"var tempDelay *time.Duration",
 		"result.Delay = (*types.TemporalDuration)(tempDelay)",
@@ -1411,7 +1411,7 @@ func TestGenerateDurationColumns(t *testing.T) {
 			t.Errorf("repository_leg.go is missing %q", want)
 		}
 	}
-	for _, refused := range []string{"values = append(values, input.Planned)", "&result.Planned,", "[]*types.TemporalDuration"} {
+	for _, refused := range []string{"cell.value = input.Planned", "&result.Planned,", "[]*types.TemporalDuration"} {
 		if strings.Contains(repository, refused) {
 			t.Errorf("repository_leg.go has %q, which crosses the scalar's Valuer or Scanner", refused)
 		}
@@ -1434,24 +1434,18 @@ func TestGenerateCreateOnePreservesExplicitPrimaryKey(t *testing.T) {
 		t.Fatalf("read repository_tenant.go: %v", err)
 	}
 	repo := string(repoFile)
-	start := strings.Index(repo, "func (r *TenantRepository) CreateOne(")
-	if start == -1 {
-		t.Fatal("repository_tenant.go missing CreateOne")
-	}
-	nextFunc := strings.Index(repo[start+1:], "\nfunc (r *TenantRepository)")
-	if nextFunc == -1 {
-		t.Fatal("repository_tenant.go CreateOne is not bounded by another method")
-	}
-	createOne := repo[start : start+1+nextFunc]
-
-	if !strings.Contains(createOne, "if primaryKey, ok := tenantUUIDValue(input.Id)") {
-		t.Error("CreateOne must detect an explicit schema-owned primary key")
-	}
-	if !strings.Contains(createOne, "fields = append(fields, `id`)") {
-		t.Error("CreateOne must insert the explicit primary-key column")
-	}
-	if !strings.Contains(createOne, "values = append(values, primaryKey.ToUUID())") {
-		t.Error("CreateOne must bind the explicit primary-key value")
+	// Both single and batched writes bind a supplied key through the same
+	// helper. No key means the database can still fill its default.
+	for want, count := range map[string]int{
+		"r.insertColumns(input)":                4,
+		"r.updateSets(ctx, update, ":            3,
+		"cell := batchInsertCell{column: `id`}": 1,
+		"if primaryKey, ok := tenantUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {": 1,
+		"cell.value, cell.set = primaryKey.ToUUID(), true":                                     1,
+	} {
+		if got := strings.Count(repo, want); got != count {
+			t.Errorf("repository_tenant.go has %d copies of %q, want %d", got, want, count)
+		}
 	}
 }
 
@@ -1903,18 +1897,13 @@ func TestRequiredEnumDefaultAppliesToLocalAndImportedEnums(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read repository: %v", err)
 	}
-	// CreateOne and UpsertOne bind the default as a value, and CreateMany
-	// and UpsertMany (D89) as a row's cell.
-	// TestCreateBindsTheEnumDefaultWhenUnset in compile_test.go runs
-	// CreateOne and CreateMany.
-	for want, count := range map[string]int{
-		`values = append(values, types.OrderStatus("pending"))`:  2,
-		`values = append(values, types.OrderPriority("normal"))`: 2,
-		`cell.value = types.OrderStatus("pending")`:              2,
-		`cell.value = types.OrderPriority("normal")`:             2,
+	// Single inserts, batches and upserts share the same enum default.
+	for _, want := range []string{
+		`cell.value = types.OrderStatus("pending")`,
+		`cell.value = types.OrderPriority("normal")`,
 	} {
-		if n := strings.Count(string(source), want); n != count {
-			t.Errorf("CreateOne, UpsertOne and CreateMany must each insert the default; found %d of %q, want %d", n, want, count)
+		if n := strings.Count(string(source), want); n != 1 {
+			t.Errorf("shared insert should bind each default once, found %d copies of %q", n, want)
 		}
 	}
 }

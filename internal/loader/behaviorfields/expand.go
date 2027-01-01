@@ -95,6 +95,7 @@ func Expand(schema *ir.Schema, reg *registry.Registry) ([]string, error) {
 	names := slices.Sorted(maps.Keys(schema.Types))
 	heardBy := HeardBy(schema, reg)
 	var scalars []string
+	var readers []*ir.TypeDef
 	for _, name := range names {
 		td := schema.Types[name]
 		if td == nil || td.Role != ir.RoleDBTable || (len(td.TableBehaviors()) == 0 && len(heardBy[name]) == 0) {
@@ -107,7 +108,7 @@ func Expand(schema *ir.Schema, reg *registry.Registry) ([]string, error) {
 				return nil, err
 			}
 			expandOwnedIndexes(td, reg)
-			expandReadIndexes(schema, td)
+			readers = append(readers, td)
 			if added, err = expandStorage(schema, td, reg); err != nil {
 				return nil, err
 			}
@@ -134,6 +135,16 @@ func Expand(schema *ir.Schema, reg *registry.Registry) ([]string, error) {
 		if schema.Scalars[scalar] == nil {
 			schema.Scalars[scalar] = &ir.ScalarDef{Name: scalar}
 		}
+	}
+	// Plan read indexes against the complete expanded schema. Apply them
+	// after the last lookup so that the models never span a mutation.
+	models := behaviorlayout.NewModels(schema)
+	indexes := make([][]ir.IndexDef, len(readers))
+	for i, td := range readers {
+		indexes[i] = readIndexes(models, td)
+	}
+	for i, td := range readers {
+		td.Indexes = indexes[i]
 	}
 	return scalars, nil
 }
@@ -347,7 +358,7 @@ func startsWith(idx ir.IndexDef, fields []string) bool {
 	return ir.IndexDef{Keys: idx.Keys[:len(fields)]}.OverFields(fields...)
 }
 
-// expandReadIndexes adds the indexes a use's reads of its own table need
+// readIndexes includes the indexes a use's reads of its own table need
 // (#1315), over each table's own fields and positions. For each Ordered
 // field in whose order it reads the row before (registry.RowOrders: a
 // Formulas' before) and that orders within a field, that field and the
@@ -358,34 +369,36 @@ func startsWith(idx ir.IndexDef, fields []string) bool {
 // takes its key from: a write of the row looked up reads the rows that hold
 // its key. An index already present that starts with the same columns is
 // kept, so Expand may run again on its own output.
-func expandReadIndexes(schema *ir.Schema, td *ir.TypeDef) {
+func readIndexes(models *behaviorlayout.Models, td *ir.TypeDef) []ir.IndexDef {
+	indexes := td.Indexes
 	add := func(keys []string) {
-		if len(keys) == 0 || slices.ContainsFunc(td.Indexes, func(idx ir.IndexDef) bool {
+		if len(keys) == 0 || slices.ContainsFunc(indexes, func(idx ir.IndexDef) bool {
 			return startsWith(idx, keys) && idx.Where == "" && idx.Method == "" && idx.Ops == ""
 		}) {
 			return
 		}
-		td.Indexes = append(td.Indexes, ir.IndexDef{Keys: ir.IndexKeys(keys...), Origin: ir.OriginBehavior})
+		indexes = append(indexes, ir.IndexDef{Keys: ir.IndexKeys(keys...), Origin: ir.OriginBehavior})
 	}
 	for _, use := range td.TableBehaviors() {
 		for _, field := range registry.RowOrders(use.Name, use.Config) {
-			add(orderKeys(schema, td, field))
+			add(orderKeys(models, td, field))
 		}
 		for _, keys := range registry.LookupKeys(use.Name, use.Config) {
-			unindexed := slices.ContainsFunc(keys, func(key string) bool { return !indexable(schema, td, key) })
+			unindexed := slices.ContainsFunc(keys, func(key string) bool { return !indexable(models, td, key) })
 			if fd := fieldNamed(td, keys[0]); unindexed || len(keys) == 1 && fd != nil && (fd.Key || fd.Unique) {
 				continue
 			}
 			add(keys)
 		}
 	}
+	return indexes
 }
 
 // orderKeys are the fields an index of an Ordered field's groups names:
 // what its config's within names, and the position. Nil for a field that
 // carries no Ordered, and for one whose order is the whole table's, which
 // the position's own index has.
-func orderKeys(schema *ir.Schema, td *ir.TypeDef, field string) []string {
+func orderKeys(models *behaviorlayout.Models, td *ir.TypeDef, field string) []string {
 	for _, use := range td.FieldBehaviors() {
 		var config struct {
 			Within string `json:"within"`
@@ -394,7 +407,7 @@ func orderKeys(schema *ir.Schema, td *ir.TypeDef, field string) []string {
 			continue
 		}
 		position := behaviorlayout.OwnedFieldName(behaviorlayout.UseMember(use), "position", true)
-		if !indexable(schema, td, config.Within) || fieldNamed(td, position) == nil {
+		if !indexable(models, td, config.Within) || fieldNamed(td, position) == nil {
 			return nil
 		}
 		return []string{config.Within, position}
@@ -405,8 +418,8 @@ func orderKeys(schema *ir.Schema, td *ir.TypeDef, field string) []string {
 // indexable says whether an index's key may name the field: a field of td,
 // a to-one relation, or the own field that holds a relation's key. A field
 // that is none is a problem the verifier reports.
-func indexable(schema *ir.Schema, td *ir.TypeDef, name string) bool {
-	return fieldNamed(td, name) != nil || slices.ContainsFunc(behaviorlayout.SpecFields(schema, td), func(column behaviorlayout.Column) bool {
+func indexable(models *behaviorlayout.Models, td *ir.TypeDef, name string) bool {
+	return fieldNamed(td, name) != nil || slices.ContainsFunc(models.SpecFields(td), func(column behaviorlayout.Column) bool {
 		return column.Field == name
 	})
 }

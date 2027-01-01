@@ -25,7 +25,7 @@ import (
 // config schema refuses, which checkTypeBehaviors reports. A behavior's
 // own check runs only when its references hold, so a problem the
 // declaration states is reported once, and first.
-func configReferencesHold(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, behavior registry.Behavior, r *Result) bool {
+func (checks *behaviorChecks) configReferencesHold(td *ir.TypeDef, ref ir.BehaviorRef, behavior registry.Behavior, r *Result) bool {
 	if len(behavior.References) == 0 || len(ref.Config) == 0 || behavior.ValidateConfig(ref.Config) != nil {
 		return true
 	}
@@ -63,7 +63,7 @@ func configReferencesHold(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 		switch reference.Kind {
 		case registry.ReferenceField:
 			if len(values) > 0 && !ownRead {
-				own, ownRead = behaviorlayout.OwnFields(schema, td), true
+				own, ownRead = checks.models.OwnFields(td), true
 			}
 			for _, v := range values {
 				if why := fieldReferenceProblem(td, own, v, reference); why != "" {

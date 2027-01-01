@@ -152,6 +152,20 @@ func TestFenceOverAnEncryptedFieldOnPostgres(t *testing.T) {` + strings.Replace(
 	id = *created.Id
 	rotation("a create", sealing, 0, "key-1")
 
+	// Selecting only the secret appends the key after it, reversing their
+	// schema order. Leave the other columns unselected.
+	secretOnly := CredentialFields{Secret: true}
+	checkSecret := func(method string, row *types.Credential, err error) {
+		t.Helper()
+		if err != nil || row == nil || row.Secret != "key-1" || row.Id == nil || *row.Id != id || row.Service != "" || row.Label != "" {
+			t.Fatalf("%s secret projection = %+v, %v", method, row, err)
+		}
+	}
+	got, err := sealing.Credential.GetOne(ctx, id, &CredentialGetOptions{Fields: secretOnly})
+	checkSecret("GetOne", got, err)
+	found, err := sealing.Credential.FindOne(ctx, nil, &CredentialFindOptions{Fields: secretOnly})
+	checkSecret("FindOne", found, err)
+
 	if _, err := sealing.Credential.UpdateOne(ctx, id, &CredentialUpdate{Secret: text("key-2")}); err != nil {
 		t.Fatalf("update the secret: %v", err)
 	}

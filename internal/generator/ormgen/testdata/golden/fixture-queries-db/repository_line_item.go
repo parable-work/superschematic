@@ -425,233 +425,22 @@ func (r *LineItemRepository) batchTransferGroupByIDs(ctx context.Context, ids []
 
 // GetOne retrieves a single LineItem by ID
 func (r *LineItemRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *LineItemGetOptions) (*types.LineItem, error) {
-	// Determine if we're using partial field selection
+	var fields LineItemFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Date {
-			fieldStrings = append(fieldStrings, "date")
-		}
-		if opts.Fields.Name {
-			fieldStrings = append(fieldStrings, "name")
-		}
-		if opts.Fields.Amount {
-			fieldStrings = append(fieldStrings, "amount")
-		}
-		if opts.Fields.Account || !opts.Fields.AccountNested.IsZero() {
-			fieldStrings = append(fieldStrings, "account_id")
-		}
-		if opts.Fields.Category || !opts.Fields.CategoryNested.IsZero() {
-			fieldStrings = append(fieldStrings, "category_id")
-		}
-		if opts.Fields.TransferGroup || !opts.Fields.TransferGroupNested.IsZero() {
-			fieldStrings = append(fieldStrings, "transfer_group_id")
-		}
-		// Validate fields
+	query := `SELECT "id", "date", "name", "amount", "account_id", "category_id", "transfer_group_id" FROM line_item WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = lineItemFieldStrings(fields)
 		if err := validateFields(fieldStrings, LineItemAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "line_item")
 		query = fmt.Sprintf(`SELECT %s FROM line_item WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "date", "name", "amount", "account_id", "category_id", "transfer_group_id" FROM line_item WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.LineItem{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-	var tempRelCategory *types.IdentityUUID
-	var tempRelTransferGroup *types.IdentityUUID
-	var selectedRelAccount bool
-	var selectedRelCategory bool
-	var selectedRelTransferGroup bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "date":
-				scanDest[i] = &result.Date
-			case "name":
-				scanDest[i] = &result.Name
-			case "amount":
-				scanDest[i] = &result.Amount
-			case "account_id":
-				scanDest[i] = &tempRelAccount
-				selectedRelAccount = true
-			case "category_id":
-				scanDest[i] = &tempRelCategory
-				selectedRelCategory = true
-			case "transfer_group_id":
-				scanDest[i] = &tempRelTransferGroup
-				selectedRelTransferGroup = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LineItem.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelAccount = true
-		selectedRelCategory = true
-		selectedRelTransferGroup = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Date,
-
-			&result.Name,
-
-			&result.Amount,
-
-			&tempRelAccount,
-
-			&tempRelCategory,
-
-			&tempRelTransferGroup,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelAccount && tempRelAccount != nil {
-		relRequested := opts != nil && (opts.Fields.Account || !opts.Fields.AccountNested.IsZero())
-		if relRequested {
-			childFields := (AccountFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.AccountNested.IsZero() {
-				childFields = opts.Fields.AccountNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchAccountByIDs(ctx, []types.IdentityUUID{*tempRelAccount}, &AccountFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.AccountIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch account: %w", err)
-			}
-			if rel, ok := relMap[*tempRelAccount]; ok {
-				result.Account = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-		}
-	}
-	if selectedRelCategory && tempRelCategory != nil {
-		relRequested := opts != nil && (opts.Fields.Category || !opts.Fields.CategoryNested.IsZero())
-		if relRequested {
-			childFields := (CategoryFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.CategoryNested.IsZero() {
-				childFields = opts.Fields.CategoryNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchCategoryByIDs(ctx, []types.IdentityUUID{*tempRelCategory}, &CategoryFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.CategoryIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch category: %w", err)
-			}
-			if rel, ok := relMap[*tempRelCategory]; ok {
-				result.Category = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Category = &types.Category{Id: lineItemUUIDPtr(*tempRelCategory)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Category = &types.Category{Id: lineItemUUIDPtr(*tempRelCategory)}
-		}
-	}
-	if selectedRelTransferGroup && tempRelTransferGroup != nil {
-		relRequested := opts != nil && (opts.Fields.TransferGroup || !opts.Fields.TransferGroupNested.IsZero())
-		if relRequested {
-			childFields := (TransferGroupFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.TransferGroupNested.IsZero() {
-				childFields = opts.Fields.TransferGroupNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchTransferGroupByIDs(ctx, []types.IdentityUUID{*tempRelTransferGroup}, &TransferGroupFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.TransferGroupIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch transferGroup: %w", err)
-			}
-			if rel, ok := relMap[*tempRelTransferGroup]; ok {
-				result.TransferGroup = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.TransferGroup = &types.TransferGroup{Id: lineItemUUIDPtr(*tempRelTransferGroup)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.TransferGroup = &types.TransferGroup{Id: lineItemUUIDPtr(*tempRelTransferGroup)}
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple LineItem records by their IDs: a query
@@ -714,49 +503,9 @@ func (r *LineItemRepository) getManyByIDs(ctx context.Context, uniqueIDs []types
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.LineItem, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.LineItem{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelAccount *types.IdentityUUID
-		var tempRelCategory *types.IdentityUUID
-		var tempRelTransferGroup *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Date,
-
-			&entity.Name,
-
-			&entity.Amount,
-
-			&tempRelAccount,
-
-			&tempRelCategory,
-
-			&tempRelTransferGroup,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		// Set relationship IDs from scanned FK values
-		if tempRelAccount != nil {
-			entity.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-		}
-		if tempRelCategory != nil {
-			// Initialize pointer for optional relationship before setting ID
-			entity.Category = &types.Category{Id: lineItemUUIDPtr(*tempRelCategory)}
-		}
-		if tempRelTransferGroup != nil {
-			// Initialize pointer for optional relationship before setting ID
-			entity.TransferGroup = &types.TransferGroup{Id: lineItemUUIDPtr(*tempRelTransferGroup)}
 		}
 
 		entityID, ok := lineItemUUIDValue(entity.Id)
@@ -774,45 +523,18 @@ func (r *LineItemRepository) getManyByIDs(ctx context.Context, uniqueIDs []types
 
 // FindOne retrieves the first LineItem matching the filter
 func (r *LineItemRepository) FindOne(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) (*types.LineItem, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &LineItemFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "date", "name", "amount", "account_id", "category_id", "transfer_group_id"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Date {
-			fieldStrings = append(fieldStrings, "date")
-		}
-		if opts.Fields.Name {
-			fieldStrings = append(fieldStrings, "name")
-		}
-		if opts.Fields.Amount {
-			fieldStrings = append(fieldStrings, "amount")
-		}
-		if opts.Fields.Account || !opts.Fields.AccountNested.IsZero() {
-			fieldStrings = append(fieldStrings, "account_id")
-		}
-		if opts.Fields.Category || !opts.Fields.CategoryNested.IsZero() {
-			fieldStrings = append(fieldStrings, "category_id")
-		}
-		if opts.Fields.TransferGroup || !opts.Fields.TransferGroupNested.IsZero() {
-			fieldStrings = append(fieldStrings, "transfer_group_id")
-		}
-		// Validate fields
+		fieldStrings = lineItemFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, LineItemAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "line_item")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "date", "name", "amount", "account_id", "category_id", "transfer_group_id"`
-		if opts == nil {
-			opts = &LineItemFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -827,210 +549,20 @@ func (r *LineItemRepository) FindOne(ctx context.Context, filter *LineItemFilter
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM line_item%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.LineItem{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-	var tempRelCategory *types.IdentityUUID
-	var tempRelTransferGroup *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelAccount bool
-		var selectedRelCategory bool
-		var selectedRelTransferGroup bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "date":
-				scanDest[i] = &result.Date
-			case "name":
-				scanDest[i] = &result.Name
-			case "amount":
-				scanDest[i] = &result.Amount
-			case "account_id":
-				scanDest[i] = &tempRelAccount
-				selectedRelAccount = true
-			case "category_id":
-				scanDest[i] = &tempRelCategory
-				selectedRelCategory = true
-			case "transfer_group_id":
-				scanDest[i] = &tempRelTransferGroup
-				selectedRelTransferGroup = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LineItem.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelAccount && tempRelAccount != nil {
-				result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-			}
-			if selectedRelCategory && tempRelCategory != nil {
-				// Initialize pointer for optional relationship before setting ID
-				if result.Category == nil {
-					result.Category = &types.Category{}
-				}
-				result.Category.Id = lineItemUUIDPtr(*tempRelCategory)
-			}
-			if selectedRelTransferGroup && tempRelTransferGroup != nil {
-				// Initialize pointer for optional relationship before setting ID
-				if result.TransferGroup == nil {
-					result.TransferGroup = &types.TransferGroup{}
-				}
-				result.TransferGroup.Id = lineItemUUIDPtr(*tempRelTransferGroup)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Date,
-
-			&result.Name,
-
-			&result.Amount,
-
-			&tempRelAccount,
-
-			&tempRelCategory,
-
-			&tempRelTransferGroup,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *LineItemRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields LineItemFields) (*types.LineItem, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelAccount != nil {
-		relRequested := opts != nil && (opts.Fields.Account || !opts.Fields.AccountNested.IsZero())
-		if relRequested {
-			childFields := (AccountFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.AccountNested.IsZero() {
-				childFields = opts.Fields.AccountNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchAccountByIDs(ctx, []types.IdentityUUID{*tempRelAccount}, &AccountFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.AccountIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch account: %w", err)
-			}
-			if rel, ok := relMap[*tempRelAccount]; ok {
-				result.Account = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-	if tempRelCategory != nil {
-		relRequested := opts != nil && (opts.Fields.Category || !opts.Fields.CategoryNested.IsZero())
-		if relRequested {
-			childFields := (CategoryFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.CategoryNested.IsZero() {
-				childFields = opts.Fields.CategoryNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchCategoryByIDs(ctx, []types.IdentityUUID{*tempRelCategory}, &CategoryFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.CategoryIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch category: %w", err)
-			}
-			if rel, ok := relMap[*tempRelCategory]; ok {
-				result.Category = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Category = &types.Category{Id: lineItemUUIDPtr(*tempRelCategory)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Category = &types.Category{Id: lineItemUUIDPtr(*tempRelCategory)}
-		}
-	}
-	if tempRelTransferGroup != nil {
-		relRequested := opts != nil && (opts.Fields.TransferGroup || !opts.Fields.TransferGroupNested.IsZero())
-		if relRequested {
-			childFields := (TransferGroupFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.TransferGroupNested.IsZero() {
-				childFields = opts.Fields.TransferGroupNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchTransferGroupByIDs(ctx, []types.IdentityUUID{*tempRelTransferGroup}, &TransferGroupFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.TransferGroupIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch transferGroup: %w", err)
-			}
-			if rel, ok := relMap[*tempRelTransferGroup]; ok {
-				result.TransferGroup = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.TransferGroup = &types.TransferGroup{Id: lineItemUUIDPtr(*tempRelTransferGroup)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.TransferGroup = &types.TransferGroup{Id: lineItemUUIDPtr(*tempRelTransferGroup)}
-		}
-	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple LineItem records matching the filter, and how
@@ -1181,11 +713,37 @@ func lineItemFieldStrings(fields LineItemFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *LineItemRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields LineItemFields) ([]*types.LineItem, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "date":
+				projection[i] = 1
+			case "name":
+				projection[i] = 2
+			case "amount":
+				projection[i] = 3
+			case "account_id":
+				projection[i] = 4
+			case "category_id":
+				projection[i] = 5
+			case "transfer_group_id":
+				projection[i] = 6
+			default:
+				return nil, fmt.Errorf("unexpected field %q for LineItem.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1198,73 +756,12 @@ func (r *LineItemRepository) findRows(ctx context.Context, method, query string,
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.LineItem{}
 	for rows.Next() {
-		result := &types.LineItem{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelAccount *types.IdentityUUID
-		var tempRelCategory *types.IdentityUUID
-		var tempRelTransferGroup *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelAccount bool
-		var selectedRelCategory bool
-		var selectedRelTransferGroup bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "date":
-				scanDest[i] = &result.Date
-			case "name":
-				scanDest[i] = &result.Name
-			case "amount":
-				scanDest[i] = &result.Amount
-			case "account_id":
-				scanDest[i] = &tempRelAccount
-				selectedRelAccount = true
-			case "category_id":
-				scanDest[i] = &tempRelCategory
-				selectedRelCategory = true
-			case "transfer_group_id":
-				scanDest[i] = &tempRelTransferGroup
-				selectedRelTransferGroup = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LineItem.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelAccount && tempRelAccount != nil {
-			result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-		}
-		if selectedRelCategory && tempRelCategory != nil {
-			// Initialize pointer for optional relationship before setting ID
-			result.Category = &types.Category{Id: lineItemUUIDPtr(*tempRelCategory)}
-		}
-		if selectedRelTransferGroup && tempRelTransferGroup != nil {
-			// Initialize pointer for optional relationship before setting ID
-			result.TransferGroup = &types.TransferGroup{Id: lineItemUUIDPtr(*tempRelTransferGroup)}
-		}
-
 		results = append(results, result)
 	}
 
@@ -1593,77 +1090,127 @@ func (r *LineItemRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
-// CreateOne inserts a new LineItem record
-func (r *LineItemRepository) CreateOne(ctx context.Context, input *types.LineItem) (*types.LineItem, error) {
-	// Set audit fields
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *LineItemRepository) insertColumns(input *types.LineItem) (*types.LineItem, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := lineItemUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: date
-	fields = append(fields, `"date"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, time.Time(input.Date))
-	// Required field: name
-	fields = append(fields, `"name"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Name)
-	// Required field: amount
-	fields = append(fields, `amount`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Amount)
+	{
+		cell := batchInsertCell{column: `"date"`}
+		cell.value = time.Time(input.Date)
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `"name"`}
+		cell.value = input.Name
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `amount`}
+		cell.value = input.Amount
+		cell.set = true
+		row = append(row, cell)
+	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
 	// Relationship: account (FK: account_id)
 	{
+		cell := batchInsertCell{column: `account_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := lineItemUUIDValue(input.Account.Id); ok && relID != zeroId {
-			fields = append(fields, `account_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
 	// Relationship: category (FK: category_id)
 	{
+		cell := batchInsertCell{column: `category_id`}
 		var zeroId types.IdentityUUID
 		if input.Category != nil {
 			if relID, ok := lineItemUUIDValue(input.Category.Id); ok && relID != zeroId {
-				fields = append(fields, `category_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
+				cell.value, cell.set = relID.ToUUID(), true
 			}
 		}
+		row = append(row, cell)
 	}
 	// Relationship: transferGroup (FK: transfer_group_id)
 	{
+		cell := batchInsertCell{column: `transfer_group_id`}
 		var zeroId types.IdentityUUID
 		if input.TransferGroup != nil {
 			if relID, ok := lineItemUUIDValue(input.TransferGroup.Id); ok && relID != zeroId {
-				fields = append(fields, `transfer_group_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
+				cell.value, cell.set = relID.ToUUID(), true
 			}
 		}
+		row = append(row, cell)
 	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *LineItemRepository) updateSets(ctx context.Context, update *LineItemUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Date != nil {
+		out.set(`"date" = $%d`, `line_item."date"`, `$%d`, time.Time(*update.Date))
+	}
+	if update.Name != nil {
+		out.set(`"name" = $%d`, `line_item."name"`, `$%d`, *update.Name)
+	}
+	if update.Amount != nil {
+		out.set(`amount = $%d`, `line_item.amount`, `$%d`, *update.Amount)
+	}
+	// Handle relationship foreign key: account
+	if update.AccountID != nil {
+		out.set(`account_id = $%d`, `line_item.account_id`, `$%d`, update.AccountID.ToUUID())
+	}
+	// Handle relationship foreign key: category
+	if update.CategoryID != nil && update.CategoryIDSetNull {
+		return nil, fmt.Errorf("category_id cannot be updated with both value and null assignment")
+	}
+	if update.CategoryIDSetNull {
+		out.setNull(`category_id = NULL`, `line_item.category_id`, `NULL`)
+	} else if update.CategoryID != nil {
+		out.set(`category_id = $%d`, `line_item.category_id`, `$%d`, update.CategoryID.ToUUID())
+	}
+	// Handle relationship foreign key: transferGroup
+	if update.TransferGroupID != nil && update.TransferGroupIDSetNull {
+		return nil, fmt.Errorf("transfer_group_id cannot be updated with both value and null assignment")
+	}
+	if update.TransferGroupIDSetNull {
+		out.setNull(`transfer_group_id = NULL`, `line_item.transfer_group_id`, `NULL`)
+	} else if update.TransferGroupID != nil {
+		out.set(`transfer_group_id = $%d`, `line_item.transfer_group_id`, `$%d`, update.TransferGroupID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new LineItem record
+func (r *LineItemRepository) CreateOne(ctx context.Context, input *types.LineItem) (*types.LineItem, error) {
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "date", "name", "amount", "account_id", "category_id", "transfer_group_id"`
@@ -1682,48 +1229,9 @@ func (r *LineItemRepository) CreateOne(ctx context.Context, input *types.LineIte
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.LineItem{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-	var tempRelCategory *types.IdentityUUID
-	var tempRelTransferGroup *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Date,
-
-		&result.Name,
-
-		&result.Amount,
-
-		&tempRelAccount,
-
-		&tempRelCategory,
-
-		&tempRelTransferGroup,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelAccount != nil {
-		result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-	}
-	if tempRelCategory != nil {
-		// Initialize pointer for optional relationship before setting ID
-		result.Category = &types.Category{Id: lineItemUUIDPtr(*tempRelCategory)}
-	}
-	if tempRelTransferGroup != nil {
-		// Initialize pointer for optional relationship before setting ID
-		result.TransferGroup = &types.TransferGroup{Id: lineItemUUIDPtr(*tempRelTransferGroup)}
 	}
 
 	return result, nil
@@ -1762,10 +1270,11 @@ func (r *LineItemRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of LineItem in LineItemSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *LineItemRepository) scanReturned(row pgx.Row, extra ...any) (*types.LineItem, error) {
+// scanReturned reads a row in LineItemSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *LineItemRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.LineItem, error) {
 	result := &types.LineItem{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1791,9 +1300,14 @@ func (r *LineItemRepository) scanReturned(row pgx.Row, extra ...any) (*types.Lin
 
 		&tempRelTransferGroup,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1834,7 +1348,7 @@ func (r *LineItemRepository) QueryRows(ctx context.Context, query string, args .
 	defer rows.Close()
 	results := []*types.LineItem{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan LineItem row: %w", err)
 		}
@@ -1905,150 +1419,24 @@ func lineItemUpdateSetsField(update *LineItemUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *LineItemRepository) upsertRow(ctx context.Context, input *types.LineItem, on LineItemUniqueKey, update *LineItemUpdate, onlyIfChanged bool) (*UpsertResult[*types.LineItem], error) {
 	key := lineItemUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := lineItemUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: date
-	fields = append(fields, `"date"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, time.Time(input.Date))
-	// Required field: name
-	fields = append(fields, `"name"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Name)
-	// Required field: amount
-	fields = append(fields, `amount`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Amount)
-
-	// Handle relationship foreign key columns
-	// Relationship: account (FK: account_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := lineItemUUIDValue(input.Account.Id); ok && relID != zeroId {
-			fields = append(fields, `account_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-	// Relationship: category (FK: category_id)
-	{
-		var zeroId types.IdentityUUID
-		if input.Category != nil {
-			if relID, ok := lineItemUUIDValue(input.Category.Id); ok && relID != zeroId {
-				fields = append(fields, `category_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
-			}
-		}
-	}
-	// Relationship: transferGroup (FK: transfer_group_id)
-	{
-		var zeroId types.IdentityUUID
-		if input.TransferGroup != nil {
-			if relID, ok := lineItemUUIDValue(input.TransferGroup.Id); ok && relID != zeroId {
-				fields = append(fields, `transfer_group_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
-			}
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Date != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"date" = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `line_item."date"`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, time.Time(*update.Date))
-	}
-	if update.Name != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"name" = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `line_item."name"`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Name)
-	}
-	if update.Amount != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `line_item.amount`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Amount)
-	}
-	// Handle relationship foreign key: account
-	if update.AccountID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("account_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `line_item.account_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.AccountID.ToUUID())
-	}
-	// Handle relationship foreign key: category
-	if update.CategoryID != nil && update.CategoryIDSetNull {
-		return nil, fmt.Errorf("category_id cannot be updated with both value and null assignment")
-	}
-	if update.CategoryIDSetNull {
-		setClauses = append(setClauses, "category_id = NULL")
-		compareCurrent = append(compareCurrent, `line_item.category_id`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.CategoryID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("category_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `line_item.category_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.CategoryID.ToUUID())
-	}
-	// Handle relationship foreign key: transferGroup
-	if update.TransferGroupID != nil && update.TransferGroupIDSetNull {
-		return nil, fmt.Errorf("transfer_group_id cannot be updated with both value and null assignment")
-	}
-	if update.TransferGroupIDSetNull {
-		setClauses = append(setClauses, "transfer_group_id = NULL")
-		compareCurrent = append(compareCurrent, `line_item.transfer_group_id`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.TransferGroupID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("transfer_group_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `line_item.transfer_group_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.TransferGroupID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -2068,7 +1456,7 @@ func (r *LineItemRepository) upsertRow(ctx context.Context, input *types.LineIte
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.LineItem]
 	switch {
 	case err == nil:
@@ -2088,7 +1476,7 @@ func (r *LineItemRepository) upsertRow(ctx context.Context, input *types.LineIte
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no LineItem row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2146,8 +1534,6 @@ func (r *LineItemRepository) UpsertMany(ctx context.Context, inputs []*types.Lin
 func (r *LineItemRepository) upsertBatches(ctx context.Context, inputs []*types.LineItem, on LineItemUniqueKey, update LineItemFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.LineItem], error) {
 	key := lineItemUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -2186,73 +1572,13 @@ func (r *LineItemRepository) upsertBatches(ctx context.Context, inputs []*types.
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := lineItemUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: date
-			{
-				cell := batchInsertCell{column: `"date"`, set: true}
-				cell.value = time.Time(input.Date)
-				row = append(row, cell)
-			}
-			// Required field: name
-			{
-				cell := batchInsertCell{column: `"name"`, set: true}
-				cell.value = input.Name
-				row = append(row, cell)
-			}
-			// Required field: amount
-			{
-				cell := batchInsertCell{column: `amount`, set: true}
-				cell.value = input.Amount
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: account (FK: account_id)
-			{
-				cell := batchInsertCell{column: `account_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := lineItemUUIDValue(input.Account.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			// Relationship: category (FK: category_id)
-			{
-				cell := batchInsertCell{column: `category_id`}
-				var zeroId types.IdentityUUID
-				if input.Category != nil {
-					if relID, ok := lineItemUUIDValue(input.Category.Id); ok && relID != zeroId {
-						cell.value, cell.set = relID.ToUUID(), true
-					}
-				}
-				row = append(row, cell)
-			}
-			// Relationship: transferGroup (FK: transfer_group_id)
-			{
-				cell := batchInsertCell{column: `transfer_group_id`}
-				var zeroId types.IdentityUUID
-				if input.TransferGroup != nil {
-					if relID, ok := lineItemUUIDValue(input.TransferGroup.Id); ok && relID != zeroId {
-						cell.value, cell.set = relID.ToUUID(), true
-					}
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -2356,7 +1682,7 @@ func (r *LineItemRepository) upsertReturned(ctx context.Context, query string, v
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2390,7 +1716,7 @@ func (r *LineItemRepository) rowsOfKeys(ctx context.Context, on LineItemUniqueKe
 	defer rows.Close()
 	found := map[string]*types.LineItem{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2433,7 +1759,7 @@ func (r *LineItemRepository) heldOfKey(ctx context.Context, on LineItemUniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the LineItem row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2450,78 +1776,13 @@ func (r *LineItemRepository) CreateMany(ctx context.Context, inputs []*types.Lin
 	if len(inputs) == 0 {
 		return []*types.LineItem{}, nil
 	}
-
-	// Set audit fields
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := lineItemUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Required field: date
-		{
-			cell := batchInsertCell{column: `"date"`, set: true}
-			cell.value = time.Time(input.Date)
-			row = append(row, cell)
-		}
-		// Required field: name
-		{
-			cell := batchInsertCell{column: `"name"`, set: true}
-			cell.value = input.Name
-			row = append(row, cell)
-		}
-		// Required field: amount
-		{
-			cell := batchInsertCell{column: `amount`, set: true}
-			cell.value = input.Amount
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: account (FK: account_id)
-		{
-			cell := batchInsertCell{column: `account_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := lineItemUUIDValue(input.Account.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		// Relationship: category (FK: category_id)
-		{
-			cell := batchInsertCell{column: `category_id`}
-			var zeroId types.IdentityUUID
-			if input.Category != nil {
-				if relID, ok := lineItemUUIDValue(input.Category.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-			}
-			row = append(row, cell)
-		}
-		// Relationship: transferGroup (FK: transfer_group_id)
-		{
-			cell := batchInsertCell{column: `transfer_group_id`}
-			var zeroId types.IdentityUUID
-			if input.TransferGroup != nil {
-				if relID, ok := lineItemUUIDValue(input.TransferGroup.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -2570,7 +1831,7 @@ func (r *LineItemRepository) createBatch(ctx context.Context, batch [][]batchIns
 	defer rows.Close()
 	results := make([]*types.LineItem, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2587,61 +1848,16 @@ func (r *LineItemRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 	if update == nil {
 		update = &LineItemUpdate{}
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Date != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"date" = $%d`, paramNum))
-		values = append(values, time.Time(*update.Date))
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.Name != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"name" = $%d`, paramNum))
-		values = append(values, *update.Name)
-	}
-	if update.Amount != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount = $%d`, paramNum))
-		values = append(values, *update.Amount)
-	}
-	// Handle relationship foreign key: account
-	if update.AccountID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("account_id = $%d", paramNum))
-		values = append(values, update.AccountID.ToUUID())
-	}
-	// Handle relationship foreign key: category
-	if update.CategoryID != nil && update.CategoryIDSetNull {
-		return nil, fmt.Errorf("category_id cannot be updated with both value and null assignment")
-	}
-	if update.CategoryIDSetNull {
-		setClauses = append(setClauses, "category_id = NULL")
-	} else if update.CategoryID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("category_id = $%d", paramNum))
-		values = append(values, update.CategoryID.ToUUID())
-	}
-	// Handle relationship foreign key: transferGroup
-	if update.TransferGroupID != nil && update.TransferGroupIDSetNull {
-		return nil, fmt.Errorf("transfer_group_id cannot be updated with both value and null assignment")
-	}
-	if update.TransferGroupIDSetNull {
-		setClauses = append(setClauses, "transfer_group_id = NULL")
-	} else if update.TransferGroupID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("transfer_group_id = $%d", paramNum))
-		values = append(values, update.TransferGroupID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2663,51 +1879,12 @@ func (r *LineItemRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.LineItem{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-	var tempRelCategory *types.IdentityUUID
-	var tempRelTransferGroup *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Date,
-
-		&result.Name,
-
-		&result.Amount,
-
-		&tempRelAccount,
-
-		&tempRelCategory,
-
-		&tempRelTransferGroup,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelAccount != nil {
-		result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-	}
-	if tempRelCategory != nil {
-		// Initialize pointer for optional relationship before setting ID
-		result.Category = &types.Category{Id: lineItemUUIDPtr(*tempRelCategory)}
-	}
-	if tempRelTransferGroup != nil {
-		// Initialize pointer for optional relationship before setting ID
-		result.TransferGroup = &types.TransferGroup{Id: lineItemUUIDPtr(*tempRelTransferGroup)}
 	}
 
 	return result, nil
@@ -2716,57 +1893,12 @@ func (r *LineItemRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 // UpdateMany updates multiple LineItem records matching the filter
 func (r *LineItemRepository) UpdateMany(ctx context.Context, filter *LineItemFilter, update *LineItemUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Date != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"date" = $%d`, paramNum))
-		values = append(values, time.Time(*update.Date))
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Name != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"name" = $%d`, paramNum))
-		values = append(values, *update.Name)
-	}
-	if update.Amount != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount = $%d`, paramNum))
-		values = append(values, *update.Amount)
-	}
-	// Handle relationship foreign key: account
-	if update.AccountID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("account_id = $%d", paramNum))
-		values = append(values, update.AccountID.ToUUID())
-	}
-	// Handle relationship foreign key: category
-	if update.CategoryID != nil && update.CategoryIDSetNull {
-		return 0, fmt.Errorf("category_id cannot be updated with both value and null assignment")
-	}
-	if update.CategoryIDSetNull {
-		setClauses = append(setClauses, "category_id = NULL")
-	} else if update.CategoryID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("category_id = $%d", paramNum))
-		values = append(values, update.CategoryID.ToUUID())
-	}
-	// Handle relationship foreign key: transferGroup
-	if update.TransferGroupID != nil && update.TransferGroupIDSetNull {
-		return 0, fmt.Errorf("transfer_group_id cannot be updated with both value and null assignment")
-	}
-	if update.TransferGroupIDSetNull {
-		setClauses = append(setClauses, "transfer_group_id = NULL")
-	} else if update.TransferGroupID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("transfer_group_id = $%d", paramNum))
-		values = append(values, update.TransferGroupID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

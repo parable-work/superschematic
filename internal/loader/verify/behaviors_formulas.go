@@ -37,12 +37,12 @@ const formulasBehavior = "Formulas"
 // circle of formulas through other tables. A config
 // the configSchema refuses is reported by checkTypeBehaviors and left
 // alone here.
-func checkFormulasConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
+func (checks *behaviorChecks) checkFormulasConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 	config, ok := readFormulas(ref.Config)
 	if !ok {
 		return
 	}
-	if why := formulasProblem(schema, td, config); why != "" {
+	if why := checks.formulasProblem(td, config); why != "" {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
@@ -248,8 +248,9 @@ func formulasOf(td *ir.TypeDef) (formulasConfig, bool) {
 }
 
 // formulasProblem is the first problem of a table's Formulas config, or "".
-func formulasProblem(schema *ir.Schema, td *ir.TypeDef, config formulasConfig) string {
-	own := specFieldNames(schema, td)
+func (checks *behaviorChecks) formulasProblem(td *ir.TypeDef, config formulasConfig) string {
+	schema := checks.schema
+	own := checks.specFieldNames(td)
 	kept := constantsFields(td)
 	names, from, given := config.names, config.from, config.given
 	for i, name := range config.setNames {
@@ -367,18 +368,18 @@ func formulasProblem(schema *ir.Schema, td *ir.TypeDef, config formulasConfig) s
 			if _, _, ok := config.row(input); ok || !strings.Contains(input, ".") {
 				continue
 			}
-			if why := formulaPathProblem(schema, td, name, input); why != "" {
+			if why := checks.formulaPathProblem(td, name, input); why != "" {
 				return why
 			}
 		}
 	}
 	for i, name := range config.setNames {
-		if why := formulaSetProblem(schema, td, name, config.sets[i]); why != "" {
+		if why := checks.formulaSetProblem(td, name, config.sets[i]); why != "" {
 			return why
 		}
 	}
 	for _, lookup := range config.lookups {
-		if why := formulaLookupProblem(schema, td, config, lookup); why != "" {
+		if why := checks.formulaLookupProblem(td, config, lookup); why != "" {
 			return why
 		}
 	}
@@ -479,7 +480,8 @@ func formulaRowOnType(td *ir.TypeDef, own []string, name, input string, lookup *
 // declares no @audience; its key the table's own key or one of its unique
 // keys, whole, each field of the type of the own field it is taken from;
 // and each field the formulas read one of that table, none of them secret.
-func formulaLookupProblem(schema *ir.Schema, td *ir.TypeDef, config formulasConfig, lookup formulaLookup) string {
+func (checks *behaviorChecks) formulaLookupProblem(td *ir.TypeDef, config formulasConfig, lookup formulaLookup) string {
+	schema := checks.schema
 	name := lookup.name
 	found := schema.Types[lookup.schema]
 	if found == nil || found.Role != ir.RoleDBTable || found.JsonField {
@@ -499,18 +501,18 @@ func formulaLookupProblem(schema *ir.Schema, td *ir.TypeDef, config formulasConf
 	}
 	own := keyFieldOf(found)
 	if len(theirs) != 1 || own == nil || theirs[0] != own.Name {
-		if !uniqueOver(schema, found, theirs) {
+		if !checks.uniqueOver(found, theirs) {
 			return fmt.Sprintf("lookups: %s: %s is no unique key of %s: a lookup names every field of its key, or of one unique key with no condition and no expression, so it finds one row", name, strings.Join(theirs, ", "), found.Name)
 		}
 	}
 	for _, key := range lookup.key {
-		held := rollupColumn(schema, td, key.ours)
+		held := checks.rollupColumn(td, key.ours)
 		kind := ""
 		if own != nil && key.theirs == own.Name {
 			if kind = own.TypeRef.Name; slices.Contains(rollupNumbers, kind) {
 				return fmt.Sprintf("lookups: %s: %s's key %s holds %s, and a lookup by a table's key takes a text one", name, found.Name, key.theirs, numberWords(kind))
 			}
-		} else if column := rollupColumn(schema, found, key.theirs); column != nil {
+		} else if column := checks.rollupColumn(found, key.theirs); column != nil {
 			kind = column.Type
 		}
 		for _, on := range []struct {
@@ -528,7 +530,7 @@ func formulaLookupProblem(schema *ir.Schema, td *ir.TypeDef, config formulasConf
 			return fmt.Sprintf("lookups: %s takes its key's %s, which holds a %s, from %s, which holds a %s", name, key.theirs, kind, key.ours, held.Type)
 		}
 	}
-	fields := specFieldNames(schema, found)
+	fields := checks.specFieldNames(found)
 	for i, reading := range config.names {
 		for _, input := range config.from[i] {
 			of, field, ok := config.row(input)
@@ -567,13 +569,13 @@ func keyFieldOf(td *ir.TypeDef) *ir.FieldDef {
 // uniqueOver says whether one unique key of td is over exactly the fields
 // named, in any order: a @unique field, or a unique @index with neither a
 // where nor an expression, beside the tenant's id on a @tenantScoped table.
-func uniqueOver(schema *ir.Schema, td *ir.TypeDef, fields []string) bool {
+func (checks *behaviorChecks) uniqueOver(td *ir.TypeDef, fields []string) bool {
 	for _, fd := range td.Fields {
 		if fd != nil && fd.Unique && !fd.Key && len(fields) == 1 && fd.Name == fields[0] {
 			return true
 		}
 	}
-	columns := behaviorlayout.SpecFields(schema, td)
+	columns := checks.specFields(td)
 	for _, idx := range td.Indexes {
 		keys, all := idx.FieldKeys()
 		if !idx.Unique || idx.Where != "" || !all {
@@ -692,7 +694,8 @@ func formulaPathEnd(schema *ir.Schema, td *ir.TypeDef, input string) (*ir.TypeDe
 // formulaPathProblem is what only the build sees of a path: each relation
 // after the first a to-one relation of the table the one before reaches,
 // and its field one of the last table, not secret.
-func formulaPathProblem(schema *ir.Schema, td *ir.TypeDef, name, input string) string {
+func (checks *behaviorChecks) formulaPathProblem(td *ir.TypeDef, name, input string) string {
+	schema := checks.schema
 	segments := strings.Split(input, ".")
 	at := td
 	for _, hop := range segments[:len(segments)-1] {
@@ -707,7 +710,7 @@ func formulaPathProblem(schema *ir.Schema, td *ir.TypeDef, name, input string) s
 		at = next
 	}
 	leaf := segments[len(segments)-1]
-	if !slices.Contains(specFieldNames(schema, at), leaf) {
+	if !slices.Contains(checks.specFieldNames(at), leaf) {
 		return fmt.Sprintf("fields: %s reads %s: %s has no field %s", name, input, at.Name, leaf)
 	}
 	if why := unreadable(at, leaf); why != "" {
@@ -721,7 +724,8 @@ func formulaPathProblem(schema *ir.Schema, td *ir.TypeDef, name, input string) s
 // table's to-one relation to td, each field it reads one of that table,
 // not secret, a number or an integer for a sum, a
 // min and a max, and what its conditions hold (formulaConditionProblem).
-func formulaSetProblem(schema *ir.Schema, td *ir.TypeDef, name string, set formulaSet) string {
+func (checks *behaviorChecks) formulaSetProblem(td *ir.TypeDef, name string, set formulaSet) string {
+	schema := checks.schema
 	linking := schema.Types[set.Schema]
 	if linking == nil || linking.Role != ir.RoleDBTable || linking.JsonField {
 		return fmt.Sprintf("sets: %s: %s is not a table of %s", name, set.Schema, schema.Name)
@@ -744,7 +748,7 @@ func formulaSetProblem(schema *ir.Schema, td *ir.TypeDef, name string, set formu
 		return fmt.Sprintf("sets: %s: %s composes no behavior, so the behaviors' core holds none of its rows and no worker runs its change queue: a set reads a table that composes one (D103)", name, set.Schema)
 	}
 	for _, field := range set.reads() {
-		column := rollupColumn(schema, linking, field)
+		column := checks.rollupColumn(linking, field)
 		if column == nil {
 			return fmt.Sprintf("sets: %s: %s has no field %s a set reads", name, set.Schema, field)
 		}
@@ -753,13 +757,13 @@ func formulaSetProblem(schema *ir.Schema, td *ir.TypeDef, name string, set formu
 		}
 	}
 	if set.Fold != nil && set.Field != nil {
-		if column := rollupColumn(schema, linking, *set.Field); column != nil && !slices.Contains(rollupNumbers, column.Type) {
+		if column := checks.rollupColumn(linking, *set.Field); column != nil && !slices.Contains(rollupNumbers, column.Type) {
 			return fmt.Sprintf("sets: %s: %s takes a number or integer field, and %s's %s holds %s", name, *set.Fold, set.Schema, *set.Field, rollupKind(column))
 		}
 	}
 	for _, condition := range set.conditions() {
 		for _, member := range sortedKeys(condition) {
-			if why := formulaConditionProblem(schema, linking, name, member, condition[member]); why != "" {
+			if why := checks.formulaConditionProblem(linking, name, member, condition[member]); why != "" {
 				return why
 			}
 		}
@@ -774,7 +778,8 @@ func formulaSetProblem(schema *ir.Schema, td *ir.TypeDef, name string, set formu
 // a date-time. Its gt, gte, lt and lte take no boolean and no enum, and an
 // operand of the field's kind; a date's and a date-time's every operand is
 // the text of one.
-func formulaConditionProblem(schema *ir.Schema, linking *ir.TypeDef, name, member string, given json.RawMessage) string {
+func (checks *behaviorChecks) formulaConditionProblem(linking *ir.TypeDef, name, member string, given json.RawMessage) string {
+	schema := checks.schema
 	on, field := linking, member
 	if relation, leaf, ok := strings.Cut(member, "."); ok {
 		if strings.Contains(leaf, ".") || relation == "" || leaf == "" {
@@ -787,14 +792,14 @@ func formulaConditionProblem(schema *ir.Schema, linking *ir.TypeDef, name, membe
 		if on, field = schema.Types[target], leaf; on == nil || on.Role != ir.RoleDBTable {
 			return fmt.Sprintf("sets: %s: where's %s: %s is not a table of %s", name, member, target, schema.Name)
 		}
-		if rollupColumn(schema, on, field) == nil {
+		if checks.rollupColumn(on, field) == nil {
 			return fmt.Sprintf("sets: %s: where's %s: %s has no field %s a set reads", name, member, on.Name, field)
 		}
 		if why := unreadable(on, field); why != "" {
 			return fmt.Sprintf("sets: %s reads %s's %s, which is %s", name, on.Name, field, why)
 		}
 	}
-	column := rollupColumn(schema, on, field)
+	column := checks.rollupColumn(on, field)
 	if column == nil {
 		return ""
 	}

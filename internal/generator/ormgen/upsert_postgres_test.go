@@ -128,5 +128,39 @@ func TestUpsertOnPostgres(t *testing.T) {` + strings.Replace(pageTestSetup, "PRE
 	if err != nil || total != 1 || *found[0].Id != *fresh.Id {
 		t.Fatalf("entries of 5 or 6 with no memo = %+v, %d, %v; want the fresh one", found, total, err)
 	}
+
+	t.Run("sparse inserts and conflict parameters", func(t *testing.T) {
+		withMemo, withoutMemo := input(71), input(72)
+		withMemo.ExternalId, withMemo.Memo = "sparse-a", "old"
+		withoutMemo.ExternalId = "sparse-b"
+		rows, err := db.Entry.CreateMany(ctx, []*types.Entry{withMemo, withoutMemo})
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("sparse batch: %v, %v", rows, err)
+		}
+		// The insert omits memo and metadata. The update sets memo to NULL,
+		// which consumes no parameter, then binds metadata and the audit stamp.
+		patch := &EntryUpdate{AmountCents: amount(73), MemoSetNull: true, Metadata: &metadata}
+		options := &UpsertOptions{OnlyIfChanged: true}
+		for _, want := range []UpsertStatus{UpsertUpdated, UpsertUnchanged} {
+			row := input(999)
+			row.ExternalId = withMemo.ExternalId
+			result, err := db.Entry.UpsertOneResult(ctx, row, EntryUniqueByAccountExternalId, patch, options)
+			if err != nil || result.Status != want || result.Row.AmountCents != 73 || result.Row.Memo != "" || result.Row.Metadata == nil {
+				t.Fatalf("conflict: %+v, %v, want %s with the patch applied", result, err, want)
+			}
+		}
+		// A bulk update starts its filter after the assignments, with no
+		// leading insert arguments, and must leave the other row untouched.
+		count, err := db.Entry.UpdateMany(ctx, &EntryFilter{ExternalId: &StringFilter{Eq: &withoutMemo.ExternalId}}, patch)
+		if err != nil || count != 1 {
+			t.Fatalf("bulk update: %d, %v", count, err)
+		}
+		for _, row := range rows {
+			got, err := db.Entry.GetOne(ctx, *row.Id, nil)
+			if err != nil || got.AmountCents != 73 || got.Memo != "" || got.Metadata == nil {
+				t.Fatalf("read after patch: %+v, %v", got, err)
+			}
+		}
+	})
 }
 `

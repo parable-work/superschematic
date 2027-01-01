@@ -333,218 +333,22 @@ func (r *PartReleasedRepository) batchCommitByIDs(ctx context.Context, ids []typ
 
 // GetOne retrieves a single PartReleased by ID
 func (r *PartReleasedRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *PartReleasedGetOptions) (*types.PartReleased, error) {
-	// Determine if we're using partial field selection
+	var fields PartReleasedFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero() {
-			fieldStrings = append(fieldStrings, "recipe_id")
-		}
-		if opts.Fields.EntityKey {
-			fieldStrings = append(fieldStrings, "entity_key")
-		}
-		if opts.Fields.ParentKey {
-			fieldStrings = append(fieldStrings, "parent_key")
-		}
-		if opts.Fields.Rank {
-			fieldStrings = append(fieldStrings, "rank")
-		}
-		if opts.Fields.Heading {
-			fieldStrings = append(fieldStrings, "heading")
-		}
-		if opts.Fields.Commit || !opts.Fields.CommitNested.IsZero() {
-			fieldStrings = append(fieldStrings, "commit_id")
-		}
-		if opts.Fields.Sequence {
-			fieldStrings = append(fieldStrings, "sequence")
-		}
-		// Validate fields
+	query := `SELECT "id", "recipe_id", "entity_key", "parent_key", "rank", "heading", "commit_id", "sequence" FROM recipe_part_released WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = partReleasedFieldStrings(fields)
 		if err := validateFields(fieldStrings, PartReleasedAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part_released")
 		query = fmt.Sprintf(`SELECT %s FROM recipe_part_released WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "recipe_id", "entity_key", "parent_key", "rank", "heading", "commit_id", "sequence" FROM recipe_part_released WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.PartReleased{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempParentKey *types.IdentityUUID
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelCommit *types.IdentityUUID
-	var selectedRelRecipe bool
-	var selectedRelCommit bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedParentKey bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "parent_key":
-				scanDest[i] = &tempParentKey
-				selectedParentKey = true
-			case "rank":
-				scanDest[i] = &result.Rank
-			case "heading":
-				scanDest[i] = &result.Heading
-			case "sequence":
-				scanDest[i] = &result.Sequence
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "commit_id":
-				scanDest[i] = &tempRelCommit
-				selectedRelCommit = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for PartReleased.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedParentKey && tempParentKey != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.ParentKey = tempParentKey
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelRecipe = true
-		selectedRelCommit = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelRecipe,
-
-			&result.EntityKey,
-
-			&tempParentKey,
-
-			&result.Rank,
-
-			&result.Heading,
-
-			&tempRelCommit,
-
-			&result.Sequence,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempParentKey != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.ParentKey = tempParentKey
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelRecipe && tempRelRecipe != nil {
-		relRequested := opts != nil && (opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero())
-		if relRequested {
-			childFields := (RecipeFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RecipeNested.IsZero() {
-				childFields = opts.Fields.RecipeNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRecipe]; ok {
-				result.Recipe = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Recipe.Id = partReleasedUUIDPtr(*tempRelRecipe)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Recipe.Id = partReleasedUUIDPtr(*tempRelRecipe)
-		}
-	}
-	if selectedRelCommit && tempRelCommit != nil {
-		relRequested := opts != nil && (opts.Fields.Commit || !opts.Fields.CommitNested.IsZero())
-		if relRequested {
-			childFields := (RecipeCommitFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.CommitNested.IsZero() {
-				childFields = opts.Fields.CommitNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchCommitByIDs(ctx, []types.IdentityUUID{*tempRelCommit}, &RecipeCommitFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.CommitIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch commit: %w", err)
-			}
-			if rel, ok := relMap[*tempRelCommit]; ok {
-				result.Commit = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Commit.Id = partReleasedUUIDPtr(*tempRelCommit)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Commit.Id = partReleasedUUIDPtr(*tempRelCommit)
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple PartReleased records by their IDs: a query
@@ -607,51 +411,9 @@ func (r *PartReleasedRepository) getManyByIDs(ctx context.Context, uniqueIDs []t
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.PartReleased, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.PartReleased{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempParentKey *types.IdentityUUID
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelRecipe *types.IdentityUUID
-		var tempRelCommit *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&tempRelRecipe,
-
-			&entity.EntityKey,
-
-			&tempParentKey,
-
-			&entity.Rank,
-
-			&entity.Heading,
-
-			&tempRelCommit,
-
-			&entity.Sequence,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if tempParentKey != nil {
-			entity.ParentKey = tempParentKey
-		}
-
-		// Set relationship IDs from scanned FK values
-		if tempRelRecipe != nil {
-			entity.Recipe.Id = partReleasedUUIDPtr(*tempRelRecipe)
-		}
-		if tempRelCommit != nil {
-			entity.Commit.Id = partReleasedUUIDPtr(*tempRelCommit)
 		}
 
 		entityID, ok := partReleasedUUIDValue(entity.Id)
@@ -669,48 +431,18 @@ func (r *PartReleasedRepository) getManyByIDs(ctx context.Context, uniqueIDs []t
 
 // FindOne retrieves the first PartReleased matching the filter
 func (r *PartReleasedRepository) FindOne(ctx context.Context, filter *PartReleasedFilter, opts *PartReleasedFindOptions) (*types.PartReleased, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &PartReleasedFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "recipe_id", "entity_key", "parent_key", "rank", "heading", "commit_id", "sequence"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero() {
-			fieldStrings = append(fieldStrings, "recipe_id")
-		}
-		if opts.Fields.EntityKey {
-			fieldStrings = append(fieldStrings, "entity_key")
-		}
-		if opts.Fields.ParentKey {
-			fieldStrings = append(fieldStrings, "parent_key")
-		}
-		if opts.Fields.Rank {
-			fieldStrings = append(fieldStrings, "rank")
-		}
-		if opts.Fields.Heading {
-			fieldStrings = append(fieldStrings, "heading")
-		}
-		if opts.Fields.Commit || !opts.Fields.CommitNested.IsZero() {
-			fieldStrings = append(fieldStrings, "commit_id")
-		}
-		if opts.Fields.Sequence {
-			fieldStrings = append(fieldStrings, "sequence")
-		}
-		// Validate fields
+		fieldStrings = partReleasedFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, PartReleasedAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "recipe_part_released")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "recipe_id", "entity_key", "parent_key", "rank", "heading", "commit_id", "sequence"`
-		if opts == nil {
-			opts = &PartReleasedFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -725,181 +457,20 @@ func (r *PartReleasedRepository) FindOne(ctx context.Context, filter *PartReleas
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM recipe_part_released%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.PartReleased{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempParentKey *types.IdentityUUID
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelCommit *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedParentKey bool
-		var selectedRelRecipe bool
-		var selectedRelCommit bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "parent_key":
-				scanDest[i] = &tempParentKey
-				selectedParentKey = true
-			case "rank":
-				scanDest[i] = &result.Rank
-			case "heading":
-				scanDest[i] = &result.Heading
-			case "sequence":
-				scanDest[i] = &result.Sequence
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "commit_id":
-				scanDest[i] = &tempRelCommit
-				selectedRelCommit = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for PartReleased.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedParentKey && tempParentKey != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.ParentKey = tempParentKey
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelRecipe && tempRelRecipe != nil {
-				result.Recipe.Id = partReleasedUUIDPtr(*tempRelRecipe)
-			}
-			if selectedRelCommit && tempRelCommit != nil {
-				result.Commit.Id = partReleasedUUIDPtr(*tempRelCommit)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelRecipe,
-
-			&result.EntityKey,
-
-			&tempParentKey,
-
-			&result.Rank,
-
-			&result.Heading,
-
-			&tempRelCommit,
-
-			&result.Sequence,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempParentKey != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.ParentKey = tempParentKey
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *PartReleasedRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields PartReleasedFields) (*types.PartReleased, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelRecipe != nil {
-		relRequested := opts != nil && (opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero())
-		if relRequested {
-			childFields := (RecipeFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RecipeNested.IsZero() {
-				childFields = opts.Fields.RecipeNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRecipe]; ok {
-				result.Recipe = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Recipe.Id = partReleasedUUIDPtr(*tempRelRecipe)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Recipe.Id = partReleasedUUIDPtr(*tempRelRecipe)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-	if tempRelCommit != nil {
-		relRequested := opts != nil && (opts.Fields.Commit || !opts.Fields.CommitNested.IsZero())
-		if relRequested {
-			childFields := (RecipeCommitFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.CommitNested.IsZero() {
-				childFields = opts.Fields.CommitNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchCommitByIDs(ctx, []types.IdentityUUID{*tempRelCommit}, &RecipeCommitFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.CommitIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch commit: %w", err)
-			}
-			if rel, ok := relMap[*tempRelCommit]; ok {
-				result.Commit = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Commit.Id = partReleasedUUIDPtr(*tempRelCommit)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Commit.Id = partReleasedUUIDPtr(*tempRelCommit)
-		}
-	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple PartReleased records matching the filter, and how
@@ -1053,11 +624,39 @@ func partReleasedFieldStrings(fields PartReleasedFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *PartReleasedRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields PartReleasedFields) ([]*types.PartReleased, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "recipe_id":
+				projection[i] = 1
+			case "entity_key":
+				projection[i] = 2
+			case "parent_key":
+				projection[i] = 3
+			case "rank":
+				projection[i] = 4
+			case "heading":
+				projection[i] = 5
+			case "commit_id":
+				projection[i] = 6
+			case "sequence":
+				projection[i] = 7
+			default:
+				return nil, fmt.Errorf("unexpected field %q for PartReleased.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1070,75 +669,12 @@ func (r *PartReleasedRepository) findRows(ctx context.Context, method, query str
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.PartReleased{}
 	for rows.Next() {
-		result := &types.PartReleased{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempParentKey *types.IdentityUUID
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelRecipe *types.IdentityUUID
-		var tempRelCommit *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedParentKey bool
-		var selectedRelRecipe bool
-		var selectedRelCommit bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "parent_key":
-				scanDest[i] = &tempParentKey
-				selectedParentKey = true
-			case "rank":
-				scanDest[i] = &result.Rank
-			case "heading":
-				scanDest[i] = &result.Heading
-			case "sequence":
-				scanDest[i] = &result.Sequence
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "commit_id":
-				scanDest[i] = &tempRelCommit
-				selectedRelCommit = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for PartReleased.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedParentKey && tempParentKey != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.ParentKey = tempParentKey
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelRecipe && tempRelRecipe != nil {
-			result.Recipe.Id = partReleasedUUIDPtr(*tempRelRecipe)
-		}
-		if selectedRelCommit && tempRelCommit != nil {
-			result.Commit.Id = partReleasedUUIDPtr(*tempRelCommit)
-		}
-
 		results = append(results, result)
 	}
 
@@ -1415,10 +951,11 @@ func (r *PartReleasedRepository) pageKeyExists(ctx context.Context, key any) err
 	return nil
 }
 
-// scanReturned scans a row of every column of PartReleased in PartReleasedSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *PartReleasedRepository) scanReturned(row pgx.Row, extra ...any) (*types.PartReleased, error) {
+// scanReturned reads a row in PartReleasedSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *PartReleasedRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.PartReleased, error) {
 	result := &types.PartReleased{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1447,9 +984,14 @@ func (r *PartReleasedRepository) scanReturned(row pgx.Row, extra ...any) (*types
 
 		&result.Sequence,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1490,7 +1032,7 @@ func (r *PartReleasedRepository) QueryRows(ctx context.Context, query string, ar
 	defer rows.Close()
 	results := []*types.PartReleased{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan PartReleased row: %w", err)
 		}

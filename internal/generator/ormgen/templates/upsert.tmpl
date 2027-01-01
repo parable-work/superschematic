@@ -218,16 +218,6 @@ func upsertKeyTuples(keys [][]any) (tuples []string, values []any) {
 	return tuples, values
 }
 
-// upsertCells are the cells of an insert of the columns fields, each set to
-// its value, the first of values.
-func upsertCells(fields []string, values []any) []batchInsertCell {
-	cells := make([]batchInsertCell, len(fields))
-	for i, field := range fields {
-		cells[i] = batchInsertCell{column: field, value: values[i], set: true}
-	}
-	return cells
-}
-
 // upsertCellValues are the values a row of a batch insert binds in the
 // columns of a key, its placeholders' values, or false when it leaves one
 // to the database.

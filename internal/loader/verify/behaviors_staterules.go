@@ -111,7 +111,8 @@ func (f flow) has(state string) bool {
 // freezes every field the core sees change, and leaves those unfrozen. A
 // config the configSchema refuses is reported by checkTypeBehaviors and
 // left alone here.
-func checkStateRulesConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+func (checks *behaviorChecks) checkStateRulesConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+	schema := checks.schema
 	var config struct {
 		Status *string `json:"status"`
 		States map[string]struct {
@@ -131,7 +132,7 @@ func checkStateRulesConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef
 		fail("%s", why)
 		return
 	}
-	fields := tableFieldsOf(schema, td, uses)
+	fields := checks.tableFieldsOf(td, uses)
 	held := func(at, name string) string {
 		class, owner, column, fd := fields.classify(name, true)
 		switch class {

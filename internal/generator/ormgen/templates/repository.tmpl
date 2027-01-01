@@ -536,81 +536,6 @@ if temp{{ toGoName $member.Field.Name }} != nil {
 {{- end }}
 {{- end }}
 
-{{- define "nullablePostCopyMembersForEntity" -}}
-{{- range $member := . }}
-{{- if $member.IsRelationship }}
-{{- else if $member.Field.IsTypedEncrypted }}
-{{- else if and $member.Field.IsJSONField $member.Field.IsUnion }}
-if len(temp{{ toGoName $member.Field.Name }}) > 0 {
-	decoded, err := {{ $member.Field.JSONUnionDecoder }}(temp{{ toGoName $member.Field.Name }}{{ if $member.Field.VariantByFunc }}, {{ $member.Field.VariantByFunc }}(entity){{ end }})
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode JSON field {{ $member.Field.Name }}: %w", err)
-	}
-	entity.{{ toGoName $member.Field.Name }} = decoded
-}
-{{- else if $member.Field.IsJSONField }}
-if len(temp{{ toGoName $member.Field.Name }}) > 0 {
-	if err := {{ $member.Field.JSONDecodeCall (printf "temp%s" (toGoName $member.Field.Name)) (printf "&entity.%s" (toGoName $member.Field.Name)) }}; err != nil {
-		return nil, fmt.Errorf("failed to decode JSON field {{ $member.Field.Name }}: %w", err)
-	}
-}
-{{- else if $member.Field.NativeGenericJSONList }}
-if err := {{ $member.Field.GenericJSONNullCheck (printf "entity.%s" (toGoName $member.Field.Name)) }}; err != nil {
-	return nil, fmt.Errorf("failed to decode field {{ $member.Field.Name }}: %w", err)
-}
-{{- else if $member.Field.ScansElementPointers }}
-if err := {{ $member.Field.ListCopyCall (printf "temp%s" (toGoName $member.Field.Name)) (printf "&entity.%s" (toGoName $member.Field.Name)) }}; err != nil {
-	return nil, fmt.Errorf("failed to decode field {{ $member.Field.Name }}: %w", err)
-}
-{{- else if $member.Field.IsGeoPointList }}
-if err := {{ $member.Field.GeoPointListCopy (printf "temp%s" (toGoName $member.Field.Name)) (printf "&entity.%s" (toGoName $member.Field.Name)) }}; err != nil {
-	return nil, fmt.Errorf("failed to decode field {{ $member.Field.Name }}: %w", err)
-}
-{{- else if or $member.Field.IsVector $member.Field.IsVectorList }}
-{{- else if $member.Field.IsGeoPoint }}
-if temp{{ toGoName $member.Field.Name }}.Valid {
-	// A POINT is (x, y): x is the longitude and y the latitude.
-	{{- if $member.Field.IsNullableScalar }}
-	tmp{{ toGoName $member.Field.Name }} := {{ $member.Field.GoType }}{Lat: temp{{ toGoName $member.Field.Name }}.P.Y, Lon: temp{{ toGoName $member.Field.Name }}.P.X}
-	entity.{{ toGoName $member.Field.Name }} = &tmp{{ toGoName $member.Field.Name }}
-	{{- else }}
-	entity.{{ toGoName $member.Field.Name }} = {{ $member.Field.GoType }}{Lat: temp{{ toGoName $member.Field.Name }}.P.Y, Lon: temp{{ toGoName $member.Field.Name }}.P.X}
-	{{- end }}
-}
-{{- else if and $member.Field.IsInterval $member.Field.IsNullableScalar }}
-// An INTERVAL reads as a time.Duration: its microseconds, a day 24 hours
-// and a month 30 days. A NULL leaves it nil.
-entity.{{ toGoName $member.Field.Name }} = (*{{ $member.Field.GoType }})(temp{{ toGoName $member.Field.Name }})
-{{- else if $member.Field.ScansCalendar }}
-if temp{{ toGoName $member.Field.Name }}.Valid {
-	{{- if $member.Field.GoPointer }}
-	{{- if $member.Field.IsNullableScalar }}
-	// Nullable date scalar: typegen emits *Scalar, take address of converted value
-	{{- end }}
-	tmp{{ toGoName $member.Field.Name }} := {{ $member.Field.GoType }}(temp{{ toGoName $member.Field.Name }}.Time.Format({{ $member.Field.CalendarLayout }}))
-	entity.{{ toGoName $member.Field.Name }} = &tmp{{ toGoName $member.Field.Name }}
-	{{- else }}
-	entity.{{ toGoName $member.Field.Name }} = {{ $member.Field.GoType }}(temp{{ toGoName $member.Field.Name }}.Time.Format({{ $member.Field.CalendarLayout }}))
-	{{- end }}
-}
-{{- else if and (not $member.Field.IsRequired) (not $member.Field.IsPrimaryKey) (not $member.Field.IsAuditField) (not $member.Field.IsArray) (eq $member.Field.GoType "string") (not $member.Field.IsNullableBool) }}
-if temp{{ toGoName $member.Field.Name }}.Valid {
-	entity.{{ toGoName $member.Field.Name }} = temp{{ toGoName $member.Field.Name }}.String
-}
-{{- else if and (not $member.Field.IsRequired) (not $member.Field.IsPrimaryKey) (not $member.Field.IsAuditField) (not $member.Field.IsArray) }}
-if temp{{ toGoName $member.Field.Name }} != nil {
-	{{- if or $member.Field.IsNullableEnum $member.Field.IsNullableScalar $member.Field.IsNullableBool }}
-	entity.{{ toGoName $member.Field.Name }} = temp{{ toGoName $member.Field.Name }}
-	{{- else if or (not (hasPrefix $member.Field.GoType "types.")) $member.Field.IsScalarType }}
-	entity.{{ toGoName $member.Field.Name }} = *temp{{ toGoName $member.Field.Name }}
-	{{- else }}
-	entity.{{ toGoName $member.Field.Name }} = temp{{ toGoName $member.Field.Name }}
-	{{- end }}
-}
-{{- end }}
-{{- end }}
-{{- end }}
-
 {{- define "scanArgForMember" -}}
 {{- $member := . -}}
 {{- if $member.IsRelationship }}
@@ -637,186 +562,6 @@ vectorListScanner{field: {{ printf "%q" $member.Field.Name }}, dst: &result.{{ t
 &temp{{ toGoName $member.Field.Name }},
 {{- else }}
 &result.{{ toGoName $member.Field.Name }},
-{{- end }}
-{{- end }}
-
-{{- define "scanArgForMemberEntity" -}}
-{{- $member := . -}}
-{{- if $member.IsRelationship }}
-&tempRel{{ toGoName $member.Relationship.FieldName }},
-{{- else if $member.Field.IsTypedEncrypted }}
-&tempEnc{{ toGoName $member.Field.Name }},
-{{- else if $member.Field.IsJSONField }}
-&temp{{ toGoName $member.Field.Name }},
-{{- else if $member.Field.ScansElementPointers }}
-&temp{{ toGoName $member.Field.Name }},
-{{- else if $member.Field.IsGeoPointList }}
-&temp{{ toGoName $member.Field.Name }},
-{{- else if $member.Field.IsVectorList }}
-vectorListScanner{field: {{ printf "%q" $member.Field.Name }}, dst: &entity.{{ toGoName $member.Field.Name }}},
-{{- else if $member.Field.IsVector }}
-{{ if $member.Field.IsNullableScalar }}vectorPtrScanner{{ else }}vectorScanner{{ end }}{&entity.{{ toGoName $member.Field.Name }}},
-{{- else if $member.Field.IsGeoPoint }}
-&temp{{ toGoName $member.Field.Name }},
-{{- else if and $member.Field.IsInterval (not $member.Field.IsNullableScalar) }}
-(*time.Duration)(&entity.{{ toGoName $member.Field.Name }}),
-{{- else if $member.Field.ScansCalendar }}
-&temp{{ toGoName $member.Field.Name }},
-{{- else if and (not $member.Field.IsRequired) (not $member.Field.IsPrimaryKey) (not $member.Field.IsAuditField) (not $member.Field.IsArray) }}
-&temp{{ toGoName $member.Field.Name }},
-{{- else }}
-&entity.{{ toGoName $member.Field.Name }},
-{{- end }}
-{{- end }}
-
-{{- define "nullableTempVarsFields" -}}
-{{- range $field := . }}
-{{- if $field.IsTypedEncrypted }}
-var tempEnc{{ toGoName $field.Name }} *string
-{{- else if $field.IsJSONField }}
-var temp{{ toGoName $field.Name }} []byte
-{{- else if $field.ScansElementPointers }}
-var temp{{ toGoName $field.Name }} []*{{ $field.ListElementScanType }}
-{{- else if $field.IsGeoPointList }}
-var temp{{ toGoName $field.Name }} []pgtype.Point
-{{- else if or $field.IsVector $field.IsVectorList }}
-{{- else if $field.IsGeoPoint }}
-var temp{{ toGoName $field.Name }} pgtype.Point
-{{- else if and $field.IsInterval $field.IsNullableScalar }}
-var temp{{ toGoName $field.Name }} *time.Duration
-{{- else if $field.ScansCalendar }}
-var temp{{ toGoName $field.Name }} {{ $field.CalendarScanType }}
-{{- else if and (not $field.IsRequired) (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) (eq $field.GoType "string") (not $field.IsNullableBool) }}
-var temp{{ toGoName $field.Name }} sql.NullString
-{{- else if and (not $field.IsRequired) (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) }}
-var temp{{ toGoName $field.Name }} *{{ $field.GoType }}
-{{- end }}
-{{- end }}
-{{- end }}
-
-{{- define "nullableSelectedFlagsFields" -}}
-{{- range $field := . }}
-{{- if $field.ScansCalendar }}
-var selected{{ toGoName $field.Name }} bool
-{{- else if and (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) (not $field.IsJSONField) (not $field.IsVector) (not $field.IsTypedEncrypted) }}
-{{- if or (not $field.IsRequired) $field.IsGeoPoint }}
-var selected{{ toGoName $field.Name }} bool
-{{- end }}
-{{- end }}
-{{- end }}
-{{- end }}
-
-{{- define "scanDestCaseForField" -}}
-{{- $field := . -}}
-case "{{ $field.DBName }}":
-	{{- if $field.IsTypedEncrypted }}
-	scanDest[i] = &tempEnc{{ toGoName $field.Name }}
-	{{- else if $field.IsJSONField }}
-	scanDest[i] = &temp{{ toGoName $field.Name }}
-	{{- else if $field.ScansElementPointers }}
-	scanDest[i] = &temp{{ toGoName $field.Name }}
-	{{- else if $field.IsGeoPointList }}
-	scanDest[i] = &temp{{ toGoName $field.Name }}
-	{{- else if $field.IsVectorList }}
-	scanDest[i] = vectorListScanner{field: {{ printf "%q" $field.Name }}, dst: &result.{{ toGoName $field.Name }}}
-	{{- else if $field.IsVector }}
-	// A vector reads as pgvector's text, [0.5,-1] (D84).
-	scanDest[i] = {{ if $field.IsNullableScalar }}vectorPtrScanner{{ else }}vectorScanner{{ end }}{&result.{{ toGoName $field.Name }}}
-	{{- else if $field.IsGeoPoint }}
-	scanDest[i] = &temp{{ toGoName $field.Name }}
-	selected{{ toGoName $field.Name }} = true
-	{{- else if and $field.IsInterval (not $field.IsNullableScalar) }}
-	// An INTERVAL reads as a time.Duration: its microseconds, a day 24 hours
-	// and a month 30 days.
-	scanDest[i] = (*time.Duration)(&result.{{ toGoName $field.Name }})
-	{{- else if $field.ScansCalendar }}
-	scanDest[i] = &temp{{ toGoName $field.Name }}
-	selected{{ toGoName $field.Name }} = true
-	{{- else if and (not $field.IsRequired) (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) }}
-	scanDest[i] = &temp{{ toGoName $field.Name }}
-	selected{{ toGoName $field.Name }} = true
-	{{- else }}
-	scanDest[i] = &result.{{ toGoName $field.Name }}
-	{{- end }}
-{{- end }}
-
-{{- define "nullablePostCopyFields" -}}
-{{- range $field := . }}
-{{- if $field.IsTypedEncrypted }}
-{{- else if and $field.IsJSONField $field.IsUnion }}
-if len(temp{{ toGoName $field.Name }}) > 0 {
-	decoded, err := {{ $field.JSONUnionDecoder }}(temp{{ toGoName $field.Name }}{{ if $field.VariantByFunc }}, {{ $field.VariantByFunc }}(result){{ end }})
-	if err != nil {
-		jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field {{ $field.Name }}: %w", err)
-	} else {
-		result.{{ toGoName $field.Name }} = decoded
-	}
-}
-{{- else if $field.IsJSONField }}
-if len(temp{{ toGoName $field.Name }}) > 0 {
-	if err := {{ $field.JSONDecodeCall (printf "temp%s" (toGoName $field.Name)) (printf "&result.%s" (toGoName $field.Name)) }}; err != nil {
-		jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field {{ $field.Name }}: %w", err)
-	}
-}
-{{- else if $field.NativeGenericJSONList }}
-if err := {{ $field.GenericJSONNullCheck (printf "result.%s" (toGoName $field.Name)) }}; err != nil {
-	jsonFieldDecodeErr = fmt.Errorf("failed to decode field {{ $field.Name }}: %w", err)
-}
-{{- else if $field.ScansElementPointers }}
-if err := {{ $field.ListCopyCall (printf "temp%s" (toGoName $field.Name)) (printf "&result.%s" (toGoName $field.Name)) }}; err != nil {
-	jsonFieldDecodeErr = fmt.Errorf("failed to decode field {{ $field.Name }}: %w", err)
-}
-{{- else if $field.IsGeoPointList }}
-if err := {{ $field.GeoPointListCopy (printf "temp%s" (toGoName $field.Name)) (printf "&result.%s" (toGoName $field.Name)) }}; err != nil {
-	jsonFieldDecodeErr = fmt.Errorf("failed to decode field {{ $field.Name }}: %w", err)
-}
-{{- else if or $field.IsVector $field.IsVectorList }}
-{{- else if $field.IsGeoPoint }}
-if selected{{ toGoName $field.Name }} && temp{{ toGoName $field.Name }}.Valid {
-	// A POINT is (x, y): x is the longitude and y the latitude.
-	{{- if $field.IsNullableScalar }}
-	tmp{{ toGoName $field.Name }} := {{ $field.GoType }}{Lat: temp{{ toGoName $field.Name }}.P.Y, Lon: temp{{ toGoName $field.Name }}.P.X}
-	result.{{ toGoName $field.Name }} = &tmp{{ toGoName $field.Name }}
-	{{- else }}
-	result.{{ toGoName $field.Name }} = {{ $field.GoType }}{Lat: temp{{ toGoName $field.Name }}.P.Y, Lon: temp{{ toGoName $field.Name }}.P.X}
-	{{- end }}
-}
-{{- else if and $field.IsInterval $field.IsNullableScalar }}
-if selected{{ toGoName $field.Name }} {
-	// An INTERVAL reads as a time.Duration: its microseconds, a day 24
-	// hours and a month 30 days. A NULL leaves it nil.
-	result.{{ toGoName $field.Name }} = (*{{ $field.GoType }})(temp{{ toGoName $field.Name }})
-}
-{{- else if $field.ScansCalendar }}
-if selected{{ toGoName $field.Name }} && temp{{ toGoName $field.Name }}.Valid {
-	{{- if $field.GoPointer }}
-	{{- if $field.IsNullableScalar }}
-	// Nullable date scalar: typegen emits *Scalar, take address of converted value
-	{{- end }}
-	tmp{{ toGoName $field.Name }} := {{ $field.GoType }}(temp{{ toGoName $field.Name }}.Time.Format({{ $field.CalendarLayout }}))
-	result.{{ toGoName $field.Name }} = &tmp{{ toGoName $field.Name }}
-	{{- else }}
-	result.{{ toGoName $field.Name }} = {{ $field.GoType }}(temp{{ toGoName $field.Name }}.Time.Format({{ $field.CalendarLayout }}))
-	{{- end }}
-}
-{{- else if and (not $field.IsRequired) (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) (eq $field.GoType "string") (not $field.IsNullableBool) }}
-if selected{{ toGoName $field.Name }} && temp{{ toGoName $field.Name }}.Valid {
-	result.{{ toGoName $field.Name }} = temp{{ toGoName $field.Name }}.String
-}
-{{- else if and (not $field.IsRequired) (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) }}
-if selected{{ toGoName $field.Name }} && temp{{ toGoName $field.Name }} != nil {
-	{{- if or $field.IsNullableEnum $field.IsNullableScalar $field.IsNullableBool }}
-	// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-	result.{{ toGoName $field.Name }} = temp{{ toGoName $field.Name }}
-	{{- else if or (not (hasPrefix $field.GoType "types.")) $field.IsScalarType }}
-	// Value type (primitive): dereference pointer temp to value
-	result.{{ toGoName $field.Name }} = *temp{{ toGoName $field.Name }}
-	{{- else }}
-	// Complex type: nullable complex types are pointers, assign directly
-	result.{{ toGoName $field.Name }} = temp{{ toGoName $field.Name }}
-	{{- end }}
-}
-{{- end }}
 {{- end }}
 {{- end }}
 
@@ -1927,240 +1672,32 @@ func (r *{{ .Name }}) GetOne(ctx context.Context, id {{ .PrimaryKeyType }}, opts
 		return nil, err
 	}
 	{{- end }}
-	// Determine if we're using partial field selection
+	var fields {{ .TypeName }}Fields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		{{- range .OrderedMembers }}
-		{{- if .IsRelationship }}
-		if opts.Fields.{{ toGoName .Relationship.FieldName }} || {{- if .Relationship.NestedByPointer }} (opts.Fields.{{ toGoName .Relationship.FieldName }}Nested != nil && !opts.Fields.{{ toGoName .Relationship.FieldName }}Nested.IsZero()) {{- else }} !opts.Fields.{{ toGoName .Relationship.FieldName }}Nested.IsZero() {{- end }} {
-			fieldStrings = append(fieldStrings, "{{ .Relationship.DBColumnName }}")
-		}
-		{{- else }}
-		if opts.Fields.{{ toGoName .Field.Name }} {
-			fieldStrings = append(fieldStrings, "{{ .Field.DBName }}")
-		}
-		{{- end }}
-		{{- end }}
-		{{- if .HasArrayRelationships }}
-		// hasMany hydration needs the parent primary key for child mapping.
-		hasManyRequested := false
-		{{- range $i, $rel := .Relationships }}
-		{{- if $rel.IsArray }}
-		if opts.Fields.{{ toGoName $rel.FieldName }}Nested != nil {
-			hasManyRequested = true
-		}
-		{{- end }}
-		{{- end }}
-		if hasManyRequested && !containsString(fieldStrings, "{{ .PrimaryKeyCol }}") {
-			fieldStrings = append(fieldStrings, "{{ .PrimaryKeyCol }}")
-		}
-		{{- end }}
-		{{- if .EncryptedFields }}
-		// An encrypted field's envelope is bound to the row's key, which
-		// opening it reads (D85).
-		if ({{ range $i, $f := .EncryptedFields }}{{ if $i }} || {{ end }}opts.Fields.{{ toGoName $f.Name }}{{ end }}) && !containsString(fieldStrings, "{{ .PrimaryKeyCol }}") {
-			fieldStrings = append(fieldStrings, "{{ .PrimaryKeyCol }}")
-		}
-		{{- end }}
-		// Validate fields
+	query := {{ goRawString .SQL.GetOne }}
+	if !fields.IsZero() {
+		fieldStrings = {{ lowerFirst .TypeName }}FieldStrings(fields)
 		if err := validateFields(fieldStrings, {{ .TypeName }}AllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "{{ .TableName }}")
 		query = fmt.Sprintf({{ goRawString .SQL.GetOneFields }}, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = {{ goRawString .SQL.GetOne }}
 	}
 
 	{{- if .ReadsLive }}
 	query += {{ printf "%q" .SQL.Live }}
 	{{- end }}
-	{{- if .TenantScoped }}
 	queryArgs := []any{id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}}
+	{{- if .TenantScoped }}
 	if hasTenant {
 		queryArgs = append(queryArgs, tenantID)
 		query += fmt.Sprintf({{ goRawString .SQL.TenantAnd }}, len(queryArgs))
 	}
 	{{- end }}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		{{- if .TenantScoped }}
-		row = r.tx.QueryRow(ctx, query, queryArgs...)
-		{{- else }}
-		row = r.tx.QueryRow(ctx, query, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }})
-		{{- end }}
-	} else {
-		{{- if .TenantScoped }}
-		row = r.db.pool.QueryRow(ctx, query, queryArgs...)
-		{{- else }}
-		row = r.db.pool.QueryRow(ctx, query, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }})
-		{{- end }}
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.{{ .TypeName }}{}
-
-	{{- if eq (len .OrderedMembers) 0 }}
-	// No fields to scan
-	return result, nil
-	{{- else }}
-	// Create temporary variables for nullable fields that need pointer scanning
-	{{ template "nullableTempVarsMembers" .OrderedMembers }}
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	{{- range $i, $member := .OrderedMembers }}
-	{{- if $member.IsRelationship }}
-	var tempRel{{ toGoName $member.Relationship.FieldName }} *{{ $.UUIDGoType }}
-	{{- end }}
-	{{- end }}
-	{{- range $i, $rel := .Relationships }}
-	{{- if not $rel.IsArray }}
-	var selectedRel{{ toGoName $rel.FieldName }} bool
-	{{- end }}
-	{{- end }}
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-		{{ template "nullableSelectedFlagsFields" .Fields }}
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-		{{- range $i, $field := .Fields }}
-		{{ template "scanDestCaseForField" $field }}
-		{{- end }}
-			{{- range $i, $rel := .Relationships }}
-			{{- if not $rel.IsArray }}
-			case "{{ $rel.DBColumnName }}":
-				scanDest[i] = &tempRel{{ toGoName $rel.FieldName }}
-				selectedRel{{ toGoName $rel.FieldName }} = true
-			{{- end }}
-			{{- end }}
-			default:
-				return nil, fmt.Errorf("unexpected field %q for {{ .TypeName }}.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-			{{ template "nullablePostCopyFields" .Fields }}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		{{- range $i, $rel := .Relationships }}
-		{{- if not $rel.IsArray }}
-		selectedRel{{ toGoName $rel.FieldName }} = true
-		{{- end }}
-		{{- end }}
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-			{{- range $i, $member := .OrderedMembers }}
-			{{ template "scanArgForMember" $member }}
-			{{- end }}
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-			{{ template "nullablePostCopyMembers" .OrderedMembers }}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	{{- range $i, $rel := .Relationships }}
-	{{- if not $rel.IsArray }}
-	if selectedRel{{ toGoName $rel.FieldName }} && tempRel{{ toGoName $rel.FieldName }} != nil {
-		relRequested := opts != nil && (opts.Fields.{{ toGoName $rel.FieldName }} || {{- if $rel.NestedByPointer }} (opts.Fields.{{ toGoName $rel.FieldName }}Nested != nil && !opts.Fields.{{ toGoName $rel.FieldName }}Nested.IsZero()) {{- else }} !opts.Fields.{{ toGoName $rel.FieldName }}Nested.IsZero() {{- end }})
-		if relRequested {
-			childFields := ({{ $rel.TargetType }}Fields{}).{{ if $.OwnSelection }}Own{{ else }}All{{ end }}()
-			childFieldsAreDefault := true
-			{{- if $rel.NestedByPointer }}
-			if opts.Fields.{{ toGoName $rel.FieldName }}Nested != nil && !opts.Fields.{{ toGoName $rel.FieldName }}Nested.IsZero() {
-				childFields = *opts.Fields.{{ toGoName $rel.FieldName }}Nested
-				childFieldsAreDefault = false
-			}
-			{{- else }}
-			if !opts.Fields.{{ toGoName $rel.FieldName }}Nested.IsZero() {
-				childFields = opts.Fields.{{ toGoName $rel.FieldName }}Nested
-				childFieldsAreDefault = false
-			}
-			{{- end }}
-
-			relMap, err := r.batch{{ toGoName $rel.FieldName }}ByIDs(ctx, []{{ $.UUIDGoType }}{*tempRel{{ toGoName $rel.FieldName }}}, &{{ $rel.TargetType }}FindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.{{ toGoName $rel.FieldName }}IncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch {{ $rel.FieldName }}: %w", err)
-			}
-			if rel, ok := relMap[*tempRel{{ toGoName $rel.FieldName }}]; ok {
-				{{- if $rel.IsRequired }}
-				result.{{ toGoName $rel.FieldName }} = *rel
-				{{- else }}
-				result.{{ toGoName $rel.FieldName }} = rel
-				{{- end }}
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				{{- if $rel.IsRequired }}
-				result.{{ toGoName $rel.FieldName }}.Id = {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}
-				{{- else }}
-				result.{{ toGoName $rel.FieldName }} = &types.{{ $rel.TargetType }}{Id: {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}}
-				{{- end }}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			{{- if $rel.IsRequired }}
-			result.{{ toGoName $rel.FieldName }}.Id = {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}
-			{{- else }}
-			// Initialize pointer for optional relationship before setting ID
-			result.{{ toGoName $rel.FieldName }} = &types.{{ $rel.TargetType }}{Id: {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}}
-			{{- end }}
-		}
-	}
-	{{- end }}
-	{{- end }}
-	{{- if .HasArrayRelationships }}
-	if opts != nil {
-		if err := r.hydrateHasMany(ctx, []*types.{{ .TypeName }}{result}, opts.Fields); err != nil {
-			return nil, err
-		}
-	}
-	{{- end }}
-	{{- if .EncryptedFields }}
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
-		return nil, err
-	}
-	{{- end }}
-	{{- if and .HasConformanceHooks (or .TenantScoped .HasAudience) }}
-	r.recordConformanceRead(ctx, []*types.{{ .TypeName }}{result})
-	{{- end }}
-
-	return result, nil
-	{{- end }}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple {{ .TypeName }} records by their IDs: a query
@@ -2276,49 +1813,10 @@ func (r *{{ .Name }}) getManyByIDs(ctx context.Context, uniqueIDs []{{ .LookupKe
 	return resultMap, nil
 	{{- else }}
 	for rows.Next() {
-		entity := &types.{{ .TypeName }}{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-		{{ template "nullableTempVarsMembers" .OrderedMembers }}
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		{{- range $i, $member := .OrderedMembers }}
-		{{- if $member.IsRelationship }}
-		var tempRel{{ toGoName $member.Relationship.FieldName }} *{{ $.UUIDGoType }}
-		{{- end }}
-		{{- end }}
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-			{{- range $i, $member := .OrderedMembers }}
-			{{ template "scanArgForMemberEntity" $member }}
-			{{- end }}
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		{{ template "nullablePostCopyMembersForEntity" .OrderedMembers }}
-
-		// Set relationship IDs from scanned FK values
-		{{- range $i, $rel := .Relationships }}
-		{{- if not $rel.IsArray }}
-		if tempRel{{ toGoName $rel.FieldName }} != nil {
-			{{- if $rel.IsRequired }}
-			entity.{{ toGoName $rel.FieldName }}.Id = {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}
-			{{- else }}
-			// Initialize pointer for optional relationship before setting ID
-			entity.{{ toGoName $rel.FieldName }} = &types.{{ $rel.TargetType }}{Id: {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}}
-			{{- end }}
-		}
-		{{- end }}
-		{{- end }}
-		{{- if .EncryptedFields }}
-		if err := r.open(entity{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
-			return nil, err
-		}
-		{{- end }}
 		{{- if .PrimaryKeyIsUUID }}
 
 		entityID, ok := {{ lowerFirst .TypeName }}UUIDValue(entity.{{ toGoName .PrimaryKeyField }})
@@ -2352,56 +1850,18 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 		})
 	}
 	{{- end }}
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &{{ .TypeName }}FindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := {{ goRawString .SQL.Columns }}
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		{{- range .OrderedMembers }}
-		{{- if .IsRelationship }}
-		if opts.Fields.{{ toGoName .Relationship.FieldName }} || {{- if .Relationship.NestedByPointer }} (opts.Fields.{{ toGoName .Relationship.FieldName }}Nested != nil && !opts.Fields.{{ toGoName .Relationship.FieldName }}Nested.IsZero()) {{- else }} !opts.Fields.{{ toGoName .Relationship.FieldName }}Nested.IsZero() {{- end }} {
-			fieldStrings = append(fieldStrings, "{{ .Relationship.DBColumnName }}")
-		}
-		{{- else }}
-		if opts.Fields.{{ toGoName .Field.Name }} {
-			fieldStrings = append(fieldStrings, "{{ .Field.DBName }}")
-		}
-		{{- end }}
-		{{- end }}
-		{{- if .HasArrayRelationships }}
-		// hasMany hydration needs the parent primary key for child mapping.
-		hasManyRequested := false
-		{{- range $i, $rel := .Relationships }}
-		{{- if $rel.IsArray }}
-		if opts.Fields.{{ toGoName $rel.FieldName }}Nested != nil {
-			hasManyRequested = true
-		}
-		{{- end }}
-		{{- end }}
-		if hasManyRequested && !containsString(fieldStrings, "{{ .PrimaryKeyCol }}") {
-			fieldStrings = append(fieldStrings, "{{ .PrimaryKeyCol }}")
-		}
-		{{- end }}
-		{{- if .EncryptedFields }}
-		// An encrypted field's envelope is bound to the row's key, which
-		// opening it reads (D85).
-		if ({{ range $i, $f := .EncryptedFields }}{{ if $i }} || {{ end }}opts.Fields.{{ toGoName $f.Name }}{{ end }}) && !containsString(fieldStrings, "{{ .PrimaryKeyCol }}") {
-			fieldStrings = append(fieldStrings, "{{ .PrimaryKeyCol }}")
-		}
-		{{- end }}
-		// Validate fields
+		fieldStrings = {{ lowerFirst .TypeName }}FieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, {{ .TypeName }}AllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "{{ .TableName }}")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = {{ goRawString .SQL.Columns }}
-		if opts == nil {
-			opts = &{{ .TypeName }}FindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -2452,180 +1912,23 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 
 	// Build query
 	query := fmt.Sprintf({{ goRawString .SQL.FindOne }}, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.{{ .TypeName }}{}
-
-	{{- if eq (len .OrderedMembers) 0 }}
-	// No fields to scan
-	return result, nil
-	{{- else }}
-	// Create temporary variables for nullable fields that need pointer scanning
-	{{ template "nullableTempVarsMembers" .OrderedMembers }}
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	{{- range $i, $member := .OrderedMembers }}
-	{{- if $member.IsRelationship }}
-	var tempRel{{ toGoName $member.Relationship.FieldName }} *{{ $.UUIDGoType }}
-	{{- end }}
-	{{- end }}
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-		{{ template "nullableSelectedFlagsFields" .Fields }}
-		{{- range $i, $rel := .Relationships }}
-		{{- if not $rel.IsArray }}
-		var selectedRel{{ toGoName $rel.FieldName }} bool
-		{{- end }}
-		{{- end }}
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-		{{- range $i, $field := .Fields }}
-		{{ template "scanDestCaseForField" $field }}
-		{{- end }}
-			{{- range $i, $rel := .Relationships }}
-			{{- if not $rel.IsArray }}
-			case "{{ $rel.DBColumnName }}":
-				scanDest[i] = &tempRel{{ toGoName $rel.FieldName }}
-				selectedRel{{ toGoName $rel.FieldName }} = true
-			{{- end }}
-			{{- end }}
-			default:
-				return nil, fmt.Errorf("unexpected field %q for {{ .TypeName }}.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-			{{ template "nullablePostCopyFields" .Fields }}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			{{- range $i, $rel := .Relationships }}
-			{{- if not $rel.IsArray }}
-			if selectedRel{{ toGoName $rel.FieldName }} && tempRel{{ toGoName $rel.FieldName }} != nil {
-				{{- if $rel.IsRequired }}
-				result.{{ toGoName $rel.FieldName }}.Id = {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}
-				{{- else }}
-				// Initialize pointer for optional relationship before setting ID
-				if result.{{ toGoName $rel.FieldName }} == nil {
-					result.{{ toGoName $rel.FieldName }} = &types.{{ $rel.TargetType }}{}
-				}
-				result.{{ toGoName $rel.FieldName }}.Id = {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}
-				{{- end }}
-			}
-			{{- end }}
-			{{- end }}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-			{{- range $i, $member := .OrderedMembers }}
-			{{ template "scanArgForMember" $member }}
-			{{- end }}
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-			{{ template "nullablePostCopyMembers" .OrderedMembers }}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *{{ .Name }}) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields {{ .TypeName }}Fields) (*types.{{ .TypeName }}, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields{{ if .FindWithTotal }}, 0{{ end }}{{ if .VectorFields }}, nil{{ end }})
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	{{- range $i, $member := .OrderedMembers }}
-	{{- if $member.IsRelationship }}
-	if tempRel{{ toGoName $member.Relationship.FieldName }} != nil {
-		relRequested := opts != nil && (opts.Fields.{{ toGoName $member.Relationship.FieldName }} || {{- if $member.Relationship.NestedByPointer }} (opts.Fields.{{ toGoName $member.Relationship.FieldName }}Nested != nil && !opts.Fields.{{ toGoName $member.Relationship.FieldName }}Nested.IsZero()) {{- else }} !opts.Fields.{{ toGoName $member.Relationship.FieldName }}Nested.IsZero() {{- end }})
-		if relRequested {
-			childFields := ({{ $member.Relationship.TargetType }}Fields{}).{{ if $.OwnSelection }}Own{{ else }}All{{ end }}()
-			childFieldsAreDefault := true
-			{{- if $member.Relationship.NestedByPointer }}
-			if opts.Fields.{{ toGoName $member.Relationship.FieldName }}Nested != nil && !opts.Fields.{{ toGoName $member.Relationship.FieldName }}Nested.IsZero() {
-				childFields = *opts.Fields.{{ toGoName $member.Relationship.FieldName }}Nested
-				childFieldsAreDefault = false
-			}
-			{{- else }}
-			if !opts.Fields.{{ toGoName $member.Relationship.FieldName }}Nested.IsZero() {
-				childFields = opts.Fields.{{ toGoName $member.Relationship.FieldName }}Nested
-				childFieldsAreDefault = false
-			}
-			{{- end }}
-
-			relMap, err := r.batch{{ toGoName $member.Relationship.FieldName }}ByIDs(ctx, []{{ $.UUIDGoType }}{*tempRel{{ toGoName $member.Relationship.FieldName }}}, &{{ $member.Relationship.TargetType }}FindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.{{ toGoName $member.Relationship.FieldName }}IncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch {{ $member.Relationship.FieldName }}: %w", err)
-			}
-			if rel, ok := relMap[*tempRel{{ toGoName $member.Relationship.FieldName }}]; ok {
-				{{- if $member.Relationship.IsRequired }}
-				result.{{ toGoName $member.Relationship.FieldName }} = *rel
-				{{- else }}
-				result.{{ toGoName $member.Relationship.FieldName }} = rel
-				{{- end }}
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				{{- if $member.Relationship.IsRequired }}
-				result.{{ toGoName $member.Relationship.FieldName }}.Id = {{ if $member.Relationship.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $member.Relationship.FieldName }}){{ else }}*tempRel{{ toGoName $member.Relationship.FieldName }}{{ end }}
-				{{- else }}
-				result.{{ toGoName $member.Relationship.FieldName }} = &types.{{ $member.Relationship.TargetType }}{Id: {{ if $member.Relationship.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $member.Relationship.FieldName }}){{ else }}*tempRel{{ toGoName $member.Relationship.FieldName }}{{ end }}}
-				{{- end }}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			{{- if $member.Relationship.IsRequired }}
-			result.{{ toGoName $member.Relationship.FieldName }}.Id = {{ if $member.Relationship.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $member.Relationship.FieldName }}){{ else }}*tempRel{{ toGoName $member.Relationship.FieldName }}{{ end }}
-			{{- else }}
-			// Initialize pointer for optional relationship before setting ID
-			result.{{ toGoName $member.Relationship.FieldName }} = &types.{{ $member.Relationship.TargetType }}{Id: {{ if $member.Relationship.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $member.Relationship.FieldName }}){{ else }}*tempRel{{ toGoName $member.Relationship.FieldName }}{{ end }}}
-			{{- end }}
-		}
-	}
-	{{- end }}
-	{{- end }}
-	{{- if .HasArrayRelationships }}
-	if err := r.hydrateHasMany(ctx, []*types.{{ .TypeName }}{result}, opts.Fields); err != nil {
 		return nil, err
 	}
-	{{- end }}
-	{{- if .EncryptedFields }}
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
-		return nil, err
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-	{{- end }}
 	{{- if and .HasConformanceHooks (or .TenantScoped .HasAudience) }}
-	r.recordConformanceRead(ctx, []*types.{{ .TypeName }}{result})
+	r.recordConformanceRead(ctx, results)
 	{{- end }}
-
-	return result, nil
-	{{- end }}
+	return results[0], nil
 }
 
 {{- if .FindWithTotal }}
@@ -2966,9 +2269,9 @@ func {{ lowerFirst .TypeName }}FieldStrings(fields {{ .TypeName }}Fields) []stri
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 {{- if .FindWithTotal }}
 // With refuseOver above zero, a read of more rows than refuseOver returns
 // ErrDefaultLimitExceeded and no rows before it hydrates any relation.
@@ -2978,7 +2281,23 @@ func {{ lowerFirst .TypeName }}FieldStrings(fields {{ .TypeName }}Fields) []stri
 // which it appends, row by row (D84).
 {{- end }}
 func (r *{{ .Name }}) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields {{ .TypeName }}Fields{{ if .FindWithTotal }}, refuseOver int{{ end }}{{ if .VectorFields }}, distances *[]float64{{ end }}) ([]*types.{{ .TypeName }}, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			{{- range $index, $member := .OrderedMembers }}
+			case {{ if $member.IsRelationship }}{{ printf "%q" $member.Relationship.DBColumnName }}{{ else }}{{ printf "%q" $member.Field.DBName }}{{ end }}:
+				projection[i] = {{ $index }}
+			{{- end }}
+			default:
+				return nil, fmt.Errorf("unexpected field %q for {{ .TypeName }}.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -2991,55 +2310,17 @@ func (r *{{ .Name }}) findRows(ctx context.Context, method, query string, args [
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.{{ .TypeName }}{}
+	{{- if .VectorFields }}
+	var distance float64
+	var extra []any
+	if distances != nil {
+		extra = []any{&distance}
+	}
+	{{- end }}
 	for rows.Next() {
-		result := &types.{{ .TypeName }}{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-		{{ template "nullableTempVarsFields" .Fields }}
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		{{- range $i, $rel := .Relationships }}
-		{{- if not $rel.IsArray }}
-		var tempRel{{ toGoName $rel.FieldName }} *{{ $.UUIDGoType }}
-		{{- end }}
-		{{- end }}
-
-		// Track whether special fields were selected so we can post-process after Scan.
-		{{ template "nullableSelectedFlagsFields" .Fields }}
-		{{- range $i, $rel := .Relationships }}
-		{{- if not $rel.IsArray }}
-		var selectedRel{{ toGoName $rel.FieldName }} bool
-		{{- end }}
-		{{- end }}
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-		{{- range $i, $field := .Fields }}
-		{{ template "scanDestCaseForField" $field }}
-		{{- end }}
-			{{- range $i, $rel := .Relationships }}
-			{{- if not $rel.IsArray }}
-			case "{{ $rel.DBColumnName }}":
-				scanDest[i] = &tempRel{{ toGoName $rel.FieldName }}
-				selectedRel{{ toGoName $rel.FieldName }} = true
-			{{- end }}
-			{{- end }}
-			default:
-				return nil, fmt.Errorf("unexpected field %q for {{ .TypeName }}.%s", fieldName, method)
-			}
-		}
-
-		{{- if .VectorFields }}
-		var distance float64
-		if distances != nil {
-			scanDest = append(scanDest, &distance)
-		}
-		{{- end }}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection{{ if .VectorFields }}, extra...{{ end }})
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
 		{{- if .VectorFields }}
@@ -3047,33 +2328,6 @@ func (r *{{ .Name }}) findRows(ctx context.Context, method, query string, args [
 			*distances = append(*distances, distance)
 		}
 		{{- end }}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-		{{ template "nullablePostCopyFields" .Fields }}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-		{{- if .EncryptedFields }}
-		if err := r.open(result{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
-			return nil, err
-		}
-		{{- end }}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		{{- range $i, $rel := .Relationships }}
-		{{- if not $rel.IsArray }}
-		if selectedRel{{ toGoName $rel.FieldName }} && tempRel{{ toGoName $rel.FieldName }} != nil {
-			{{- if $rel.IsRequired }}
-			result.{{ toGoName $rel.FieldName }}.Id = {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}
-			{{- else }}
-			// Initialize pointer for optional relationship before setting ID
-			result.{{ toGoName $rel.FieldName }} = &types.{{ $rel.TargetType }}{Id: {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}}
-			{{- end }}
-		}
-		{{- end }}
-		{{- end }}
-
 		results = append(results, result)
 	}
 
@@ -3756,6 +3010,337 @@ Nearest runs on: every declaration from CreateOne to DeleteMany is a write
 or what only a write uses.
 */}}
 {{- if not .Released }}
+{{- if or (not .HasBehaviors) (not .OmitUpserts) }}
+{{- if or .GenericJSONListFields .RichTextFields .HasJSONDefaults (.HasField "createdBy") (.HasField "updatedBy") }}
+
+// Validate all inputs before stamping audit fields or sending the first batch.
+func (r *{{ .Name }}) prepareInserts(ctx context.Context, inputs []*types.{{ .TypeName }}, operation string, batch bool) error {
+	{{- if or .GenericJSONListFields .RichTextFields }}
+	invalid := func(i int, err error) error {
+		if batch {
+			return fmt.Errorf("%s {{ .TypeName }} %d: %w", operation, i, err)
+		}
+		return fmt.Errorf("%s {{ .TypeName }}: %w", operation, err)
+	}
+	{{- end }}
+	{{- if .GenericJSONListFields }}
+	for i, input := range inputs {
+		if err := refuseNull{{ .TypeName }}GenericJSONElements(input); err != nil {
+			return invalid(i, err)
+		}
+	}
+	{{- end }}
+	{{- if .RichTextFields }}
+	for i, input := range inputs {
+		if err := refuse{{ .TypeName }}Documents(input); err != nil {
+			return invalid(i, err)
+		}
+	}
+	{{- end }}
+	{{- if .HasJSONDefaults }}
+	for _, input := range inputs {
+		if err := fill{{ .TypeName }}Defaults(input); err != nil {
+			return err
+		}
+	}
+	{{- end }}
+
+	{{- range .Fields }}
+	{{- if eq .Name "createdBy" }}
+	{{- if .GoPointer }}
+	if HasUserID(ctx) {
+		for _, input := range inputs {
+			userID := GetUserID(ctx)
+			input.CreatedBy = &userID
+		}
+	}
+	{{- else }}
+	if !HasUserID(ctx) {
+		return ErrNoUserInContext
+	}
+	for _, input := range inputs {
+		input.CreatedBy = GetUserID(ctx)
+	}
+	{{- end }}
+	{{- end }}
+	{{- if eq .Name "updatedBy" }}
+	{{- if .IsRequired }}
+	for _, input := range inputs {
+		input.UpdatedBy = GetUserID(ctx)
+	}
+	{{- else }}
+	{{- if $.RequireUpdatedBy }}
+	if !HasUserID(ctx) {
+		return ErrNoUserInContext
+	}
+	{{- end }}
+	if HasUserID(ctx) {
+		for _, input := range inputs {
+			userID := GetUserID(ctx)
+			input.UpdatedBy = &userID
+		}
+	}
+	{{- end }}
+	{{- end }}
+	{{- end }}
+	return nil
+}
+{{- end }}
+
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *{{ .Name }}) insertColumns(input *types.{{ .TypeName }}{{ if .TenantScoped }}, tenantID string{{ end }}{{ if .EncryptedFields }}, operation string, index int{{ end }}) (*types.{{ .TypeName }}, []batchInsertCell, error) {
+	{{- if .EncryptedFields }}
+	{{- if .UseSealedValues }}
+	input, sealedVals, err := r.sealValues(input)
+	{{- else }}
+	input, err := r.seal(input)
+	{{- end }}
+	if err != nil {
+		if index >= 0 {
+			return nil, nil, fmt.Errorf("%s {{ .TypeName }} %d: %w", operation, index, err)
+		}
+		return nil, nil, fmt.Errorf("%s {{ .TypeName }}: %w", operation, err)
+	}
+	{{- end }}
+	var row []batchInsertCell
+	{{- if .TenantScoped }}
+	row = append(row, batchInsertCell{column: `"{{ .SQL.TenantColumn }}"`, value: tenantID, set: true})
+	{{- end }}
+	{{- range .Fields }}
+	{{- if and .IsPrimaryKey $.PrimaryKeyIsUUID }}
+	// Primary key: {{ .Name }}. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
+	{
+		cell := batchInsertCell{column: `{{ .QuotedDBName }}`}
+		var zeroPrimaryKey {{ $.UUIDGoType }}
+		if primaryKey, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName .Name }}); ok && primaryKey != zeroPrimaryKey {
+			cell.value, cell.set = primaryKey.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	{{- else if and (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
+	{{- if and .IsEncrypted $.UseSealedValues }}
+	// Encrypted field: {{ .Name }}
+	{
+		cell := batchInsertCell{column: `{{ .QuotedDBName }}`}
+		if sealedVals.{{ toGoName .Name }}Set {
+			cell.value, cell.set = sealedVals.{{ toGoName .Name }}, true
+		}
+		row = append(row, cell)
+		{{- if .HasBlindIndex }}
+		bidxCell := batchInsertCell{column: `{{ .QuotedBlindIndexDBName }}`}
+		if sealedVals.{{ toGoName .Name }}Set {
+			bidxCell.value, bidxCell.set = sealedVals.{{ toGoName .Name }}Bidx, true
+		}
+		row = append(row, bidxCell)
+		{{- end }}
+	}
+	{{- else }}
+	{
+		cell := batchInsertCell{column: `{{ .QuotedDBName }}`}
+		{{- $required := and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
+		{{- if not $required }}
+		{{- if .OptionalNilCheck }}
+		if input.{{ toGoName .Name }} != nil {
+		{{- else }}
+		if !reflect.ValueOf(input.{{ toGoName .Name }}).IsZero() {
+		{{- end }}
+		{{- end }}
+			{{- if .IsJSONField }}
+			jsonValue, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
+			}
+			cell.value = jsonValue
+			{{- else if and $required .EnumDefault }}
+			cell.value = input.{{ toGoName .Name }}
+			if input.{{ toGoName .Name }} == "" {
+				cell.value = {{ .GoType }}({{ printf "%q" .EnumDefault }})
+			}
+			{{- else }}
+			cell.value = {{ template "columnArgument" (.At "input") }}
+			{{- end }}
+			cell.set = true
+		{{- if not $required }}
+		}
+		{{- end }}
+		row = append(row, cell)
+	}
+	{{- end }}
+	{{- end }}
+	{{- end }}
+
+	// Relationship foreign key columns, matching CreateOne
+	{{- range $i, $rel := .Relationships }}
+	{{- if not $rel.IsArray }}
+	// Relationship: {{ $rel.FieldName }} (FK: {{ $rel.DBColumnName }})
+	{
+		cell := batchInsertCell{column: `{{ $rel.QuotedDBColumn }}`}
+		var zeroId {{ $.UUIDGoType }}
+		{{- if $rel.IsRequired }}
+		if relID, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName $rel.FieldName }}.Id); ok && relID != zeroId {
+			cell.value, cell.set = relID.ToUUID(), true
+		}
+		{{- else }}
+		if input.{{ toGoName $rel.FieldName }} != nil {
+			if relID, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName $rel.FieldName }}.Id); ok && relID != zeroId {
+				cell.value, cell.set = relID.ToUUID(), true
+			}
+		}
+		{{- end }}
+		row = append(row, cell)
+	}
+	{{- end }}
+	{{- end }}
+	return input, row, nil
+}
+{{- end }}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *{{ .Name }}) updateSets(ctx context.Context, update *{{ .TypeName }}Update, mode updateMode, values []any{{ if .UseSealedValues }}, sealedVals {{ lowerFirst .TypeName }}SealedValues{{ end }}) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	{{- range .Fields }}
+	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) (not .IsOwned) }}
+	{{- if .IsIDList }}
+	if len(update.{{ toGoName .Name }}Add) > 0 || len(update.{{ toGoName .Name }}Remove) > 0 {
+		{{- if not $.HasBehaviors }}
+		if mode == bulkUpdate {
+			return nil, fmt.Errorf("UpdateMany does not support Add/Remove list operations on {{ .DBName }}; use UpdateOne")
+		}
+		if mode == conflictUpdate {
+			return nil, fmt.Errorf("UpsertOne does not support Add/Remove list operations on {{ .Name }}; use UpdateOne")
+		}
+		if update.{{ toGoName .Name }} != nil{{ if not .IsRequired }} || update.{{ toGoName .Name }}SetNull{{ end }} {
+			return nil, fmt.Errorf("{{ .DBName }} cannot be updated with both replacement and Add/Remove list operations")
+		}
+		listAdd{{ toGoName .Name }}, listRemove{{ toGoName .Name }} := dedupeListOp(update.{{ toGoName .Name }}Add, update.{{ toGoName .Name }}Remove)
+		out.hasListOps = true
+		var addIdx, rmIdx int
+		if len(listRemove{{ toGoName .Name }}) > 0 {
+			rmIdx = len(out.values) + 1
+			out.values = append(out.values, uuidListOpArgs(listRemove{{ toGoName .Name }}))
+			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf({{ goRawString $.Clauses.ListRemoveChanged }}, {{ goRawString .QuotedDBName }}, rmIdx))
+		}
+		if len(listAdd{{ toGoName .Name }}) > 0 {
+			addIdx = len(out.values) + 1
+			out.values = append(out.values, uuidListOpArgs(listAdd{{ toGoName .Name }}))
+			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf({{ goRawString $.Clauses.ListAddChanged }}, addIdx, {{ goRawString .QuotedDBName }}))
+		}
+		switch {
+		case addIdx > 0 && rmIdx > 0:
+			out.clauses = append(out.clauses, fmt.Sprintf({{ goRawString $.Clauses.ListPatchSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx, addIdx, {{ goRawString .QuotedDBName }}))
+			if update.{{ toGoName .Name }}Max != nil && *update.{{ toGoName .Name }}Max > 0 {
+				out.values = append(out.values, *update.{{ toGoName .Name }}Max)
+				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf({{ goRawString $.Clauses.ListPatchWithinMax }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx, addIdx, {{ goRawString .QuotedDBName }}, len(out.values)))
+			}
+		case addIdx > 0:
+			out.clauses = append(out.clauses, fmt.Sprintf({{ goRawString $.Clauses.ListAddSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, addIdx, {{ goRawString .QuotedDBName }}))
+			if update.{{ toGoName .Name }}Max != nil && *update.{{ toGoName .Name }}Max > 0 {
+				out.values = append(out.values, *update.{{ toGoName .Name }}Max)
+				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf({{ goRawString $.Clauses.ListAddWithinMax }}, {{ goRawString .QuotedDBName }}, addIdx, {{ goRawString .QuotedDBName }}, len(out.values)))
+			}
+		case rmIdx > 0:
+			out.clauses = append(out.clauses, fmt.Sprintf({{ goRawString $.Clauses.ListRemoveSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx))
+		}
+		{{- else }}
+		return nil, fmt.Errorf("UpdateMany does not support Add/Remove list operations on {{ .DBName }}; use UpdateOne")
+		{{- end }}
+	}
+	{{- end }}
+	{{- if not .IsRequired }}
+	if update.{{ toGoName .Name }} != nil && update.{{ toGoName .Name }}SetNull {
+		return nil, fmt.Errorf("{{ .DBName }} cannot be updated with both value and null assignment")
+	}
+	if update.{{ toGoName .Name }}SetNull {
+		out.setNull({{ goRawString .SQL.SetNull }}, {{ goRawString .SQL.Compared }}, {{ goRawString $.Clauses.Null }})
+		{{- if .HasBlindIndex }}
+		out.clauses = append(out.clauses, {{ printf "%q" (printf "%s = NULL" .QuotedBlindIndexDBName) }})
+		{{- end }}
+	} else if update.{{ toGoName .Name }} != nil {
+	{{- else }}
+	if update.{{ toGoName .Name }} != nil {
+	{{- end }}
+		{{- if and .IsEncrypted $.UseSealedValues }}
+		out.set({{ template "assignmentSQL" .SQL }}, sealedVals.{{ toGoName .Name }})
+		{{- if .HasBlindIndex }}
+		out.clauses = append(out.clauses, fmt.Sprintf({{ printf "%q" (printf "%s = $%%d" .QuotedBlindIndexDBName) }}, len(out.values) + 1))
+		out.values = append(out.values, sealedVals.{{ toGoName .Name }}Bidx)
+		{{- end }}
+		{{- else if .IsJSONField }}
+		jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "*update.%s" (toGoName .Name)) }}
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
+		}
+		out.set({{ template "assignmentSQL" .SQL }}, jsonValue{{ toGoName .Name }})
+		{{- else }}
+		out.set({{ template "assignmentSQL" .SQL }}, {{ template "columnArgument" .UpdateMember }})
+		{{- end }}
+	}
+	{{- end }}
+	{{- end }}
+
+	{{- range .Relationships }}
+	{{- if not .IsArray }}
+	// Handle relationship foreign key: {{ .FieldName }}
+	{{- if not .IsRequired }}
+	if update.{{ toGoName .FieldName }}ID != nil && update.{{ toGoName .FieldName }}IDSetNull {
+		return nil, fmt.Errorf("{{ .DBColumnName }} cannot be updated with both value and null assignment")
+	}
+	if update.{{ toGoName .FieldName }}IDSetNull {
+		out.setNull({{ goRawString .SQL.SetNull }}, {{ goRawString .SQL.Compared }}, {{ goRawString $.Clauses.Null }})
+	} else if update.{{ toGoName .FieldName }}ID != nil {
+	{{- else }}
+	if update.{{ toGoName .FieldName }}ID != nil {
+	{{- end }}
+		out.set({{ template "assignmentSQL" .SQL }}, update.{{ toGoName .FieldName }}ID.ToUUID())
+	}
+	{{- end }}
+	{{- end }}
+
+	out.assigned = len(out.clauses)
+	{{- if and .RestoresRow .HasUpdatableIDLists }}
+	if mode == restoreUpdate && out.hasListOps {
+		return nil, fmt.Errorf("Restore does not support Add/Remove list operations; use UpdateOne once the {{ .TypeName }} is restored")
+	}
+	{{- end }}
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate{{ if not .UpsertsThroughCore }} && out.assigned == 0{{ end }} {
+		return out, nil
+	}
+	{{- if or (.HasField "updatedAt") (.HasField "updatedBy") }}
+	// Restoring without a patch keeps the original stamps.
+	if mode != restoreUpdate || out.assigned > 0 {
+		{{- if .HasField "updatedAt" }}
+		out.clauses = append(out.clauses, {{ printf "%q" (filled .SQL.UpdatedAt) }})
+		{{- end }}
+		{{- if .HasField "updatedBy" }}
+		if update.UpdatedBy != nil {
+			out.values = append(out.values, *update.UpdatedBy)
+			out.clauses = append(out.clauses, fmt.Sprintf({{ printf "%q" .SQL.UpdatedBy }}, len(out.values)))
+		} else if HasUserID(ctx) {
+			out.values = append(out.values, GetUserID(ctx))
+			out.clauses = append(out.clauses, fmt.Sprintf({{ printf "%q" .SQL.UpdatedBy }}, len(out.values)))
+		}{{ if .RequireUpdatedBy }} else {
+			return nil, ErrNoUserInContext
+		}{{ end }}
+		{{- end }}
+	}
+	{{- end }}
+	{{- if .RestoresRow }}
+	if mode == restoreUpdate {
+		out.clauses = append(out.clauses, {{ range .Fields }}{{ if eq .Name "deletedAt" }}{{ goRawString .SQL.SetNull }}{{ end }}{{ end }}{{ if .HasDeletedBy }}, {{ range .Fields }}{{ if eq .Name "deletedBy" }}{{ goRawString .SQL.SetNull }}{{ end }}{{ end }}{{ end }})
+	}
+	{{- end }}
+	{{- if .Fences }}
+	out.clauses = append(out.clauses, fenceBumps({{ lowerFirst .TypeName }}Fences, out.clauses)...)
+	{{- end }}
+	return out, nil
+}
+
 {{- if .HasBehaviors }}
 {{ template "behaviorCreateOne" . }}
 {{- else }}
@@ -3796,227 +3381,16 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 		return nil, err
 	}
 	{{- end }}
-	{{- if .GenericJSONListFields }}
-	if err := refuseNull{{ .TypeName }}GenericJSONElements(input); err != nil {
-		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
-	}
-	{{- end }}
-	{{- if .RichTextFields }}
-	if err := refuse{{ .TypeName }}Documents(input); err != nil {
-		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
-	}
-	{{- end }}
-	{{- if .HasJSONDefaults }}
-	if err := fill{{ .TypeName }}Defaults(input); err != nil {
+	{{- if or .GenericJSONListFields .RichTextFields .HasJSONDefaults (.HasField "createdBy") (.HasField "updatedBy") }}
+	if err := r.prepareInserts(ctx, []*types.{{ .TypeName }}{input}, "create", false); err != nil {
 		return nil, err
 	}
 	{{- end }}
-	// Set audit fields
-	{{- range .Fields }}
-	{{- if eq .Name "createdBy" }}
-	{{- if .GoPointer }}
-	if HasUserID(ctx) {
-		userID := GetUserID(ctx)
-		input.CreatedBy = &userID
+	_, cells, insertErr := r.insertColumns(input{{ if .TenantScoped }}, tenantID{{ end }}{{ if .EncryptedFields }}, "create", -1{{ end }})
+	if insertErr != nil {
+		return nil, insertErr
 	}
-	{{- else }}
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	input.CreatedBy = GetUserID(ctx)
-	{{- end }}
-	{{- end }}
-	{{- if eq .Name "updatedBy" }}
-	{{- if .IsRequired }}
-	input.UpdatedBy = GetUserID(ctx)
-	{{- else }}
-	{{- if $.RequireUpdatedBy }}
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	{{- end }}
-	if HasUserID(ctx) {
-		userID := GetUserID(ctx)
-		input.UpdatedBy = &userID
-	}
-	{{- end }}
-	{{- end }}
-	{{- end }}
-	{{- if .EncryptedFields }}
-
-	// The key, generated when unset, and each encrypted field sealed under
-	// it (D85).
-	{{- if .UseSealedValues }}
-	sealedInput, sealedVals, sealErr := r.sealValues(input)
-	{{- else }}
-	sealedInput, sealErr := r.seal(input)
-	{{- end }}
-	if sealErr != nil {
-		return nil, fmt.Errorf("create {{ .TypeName }}: %w", sealErr)
-	}
-	input = sealedInput
-	{{- end }}
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	{{- if .TenantScoped }}
-	fields = append(fields, `"{{ .SQL.TenantColumn }}"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, tenantID)
-	{{- end }}
-
-	{{- range .Fields }}
-	{{- if and .IsPrimaryKey $.PrimaryKeyIsUUID }}
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey {{ $.UUIDGoType }}
-		if primaryKey, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName .Name }}); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `{{ .QuotedDBName }}`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
-	}
-	{{- end }}
-	{{- end }}
-
-	{{- range .Fields }}
-	{{- if and (not (and .IsPrimaryKey $.PrimaryKeyIsUUID)) (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
-	{{- if and .IsEncrypted $.UseSealedValues }}
-	// Encrypted field: {{ .Name }}
-	if sealedVals.{{ toGoName .Name }}Set {
-		fields = append(fields, `{{ .QuotedDBName }}`)
-		paramNum++
-		placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-		values = append(values, sealedVals.{{ toGoName .Name }})
-		{{- if .HasBlindIndex }}
-		fields = append(fields, `{{ .QuotedBlindIndexDBName }}`)
-		paramNum++
-		placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-		values = append(values, sealedVals.{{ toGoName .Name }}Bidx)
-		{{- end }}
-	}
-	{{- else if and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
-	// Required field: {{ .Name }}
-	fields = append(fields, `{{ .QuotedDBName }}`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	{{- if .IsJSONField }}
-	jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
-	}
-	values = append(values, jsonValue{{ toGoName .Name }})
-	{{- else if .IsUUIDScalar }}
-	values = append(values, input.{{ toGoName .Name }}.ToUUID())
-	{{- else if .IsDateTimeScalar }}
-	values = append(values, time.Time(input.{{ toGoName .Name }}))
-	{{- else if .IsVector }}
-	values = append(values, vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
-	{{- else if .IsVectorList }}
-	values = append(values, vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
-	{{- else if .IsGeoPoint }}
-	values = append(values, {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }})
-	{{- else if .IsGeoPointList }}
-	values = append(values, {{ .GeoPointListValue (printf "input.%s" (toGoName .Name)) }})
-	{{- else if .IsInterval }}
-	// An INTERVAL goes as its microseconds, which pgx encodes from a
-	// time.Duration, sign and all.
-	values = append(values, time.Duration(input.{{ toGoName .Name }}))
-	{{- else if .IsIntervalList }}
-	values = append(values, intervalList(input.{{ toGoName .Name }}))
-	{{- else if .EnumDefault }}
-	// An unset enum takes its schema default; "" is never a member.
-	if input.{{ toGoName .Name }} == "" {
-		values = append(values, {{ .GoType }}({{ printf "%q" .EnumDefault }}))
-	} else {
-		values = append(values, input.{{ toGoName .Name }})
-	}
-	{{- else }}
-	values = append(values, input.{{ toGoName .Name }})
-	{{- end }}
-	{{- else }}
-	// {{ if .IsAutoGenerated }}Auto-generated{{ else }}Optional{{ end }} field: {{ .Name }} - only add if set
-	{
-		{{- if .OptionalNilCheck }}
-		if input.{{ toGoName .Name }} != nil {
-		{{- else }}
-		if !reflect.ValueOf(input.{{ toGoName .Name }}).IsZero() {
-		{{- end }}
-			fields = append(fields, `{{ .QuotedDBName }}`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			{{- if .IsJSONField }}
-			jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
-			}
-			values = append(values, jsonValue{{ toGoName .Name }})
-			{{- else if .IsUUIDScalar }}
-			values = append(values, input.{{ toGoName .Name }}.ToUUID())
-			{{- else if .IsDateTimeScalar }}
-			{{- if .GoPointer }}
-			values = append(values, time.Time(*input.{{ toGoName .Name }}))
-			{{- else }}
-			values = append(values, time.Time(input.{{ toGoName .Name }}))
-			{{- end }}
-			{{- else if .IsVector }}
-			values = append(values, vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
-			{{- else if .IsVectorList }}
-			values = append(values, vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
-			{{- else if .IsGeoPoint }}
-			values = append(values, {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }})
-			{{- else if .IsGeoPointList }}
-			values = append(values, {{ .GeoPointListValue (printf "input.%s" (toGoName .Name)) }})
-			{{- else if and .IsInterval .DerefValue }}
-			values = append(values, time.Duration(*input.{{ toGoName .Name }}))
-			{{- else if .IsInterval }}
-			values = append(values, time.Duration(input.{{ toGoName .Name }}))
-			{{- else if .IsIntervalList }}
-			values = append(values, intervalList(input.{{ toGoName .Name }}))
-			{{- else if .DerefValue }}
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.{{ toGoName .Name }})
-			{{- else }}
-			values = append(values, input.{{ toGoName .Name }})
-			{{- end }}
-		}
-	}
-	{{- end }}
-	{{- end }}
-	{{- end }}
-
-	// Handle relationship foreign key columns
-	{{- range $i, $rel := .Relationships }}
-	{{- if not $rel.IsArray }}
-	// Relationship: {{ $rel.FieldName }} (FK: {{ $rel.DBColumnName }})
-	{
-		var zeroId {{ $.UUIDGoType }}
-		{{- if $rel.IsRequired }}
-		if relID, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName $rel.FieldName }}.Id); ok && relID != zeroId {
-			fields = append(fields, `{{ $rel.QuotedDBColumn }}`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-		{{- else }}
-		if input.{{ toGoName $rel.FieldName }} != nil {
-			if relID, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName $rel.FieldName }}.Id); ok && relID != zeroId {
-			fields = append(fields, `{{ $rel.QuotedDBColumn }}`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-			}
-		}
-		{{- end }}
-	}
-	{{- end }}
-	{{- end }}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := {{ goRawString .SQL.Columns }}
@@ -4035,57 +3409,10 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.{{ .TypeName }}{}
-	{{- if eq (len .OrderedMembers) 0 }}
-	{{- if .SearchQueue }}
-	wakeQueue({{ printf "%q" .SearchQueue }})
-	{{- end }}
-	return result, nil
-	{{- else }}
-	// Create temporary variables for nullable fields that need pointer scanning
-	{{ template "nullableTempVarsMembers" .OrderedMembers }}
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	{{- range $i, $member := .OrderedMembers }}
-	{{- if $member.IsRelationship }}
-	var tempRel{{ toGoName $member.Relationship.FieldName }} *{{ $.UUIDGoType }}
-	{{- end }}
-	{{- end }}
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-		{{- range $i, $member := .OrderedMembers }}
-		{{ template "scanArgForMember" $member }}
-		{{- end }}
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
-
-	// Copy nullable fields when present
-	{{ template "nullablePostCopyMembers" .OrderedMembers }}
-
-	// Set relationship IDs from scanned FK values
-	{{- range $i, $rel := .Relationships }}
-	{{- if not $rel.IsArray }}
-	if tempRel{{ toGoName $rel.FieldName }} != nil {
-		{{- if $rel.IsRequired }}
-		result.{{ toGoName $rel.FieldName }}.Id = {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}
-		{{- else }}
-		// Initialize pointer for optional relationship before setting ID
-		result.{{ toGoName $rel.FieldName }} = &types.{{ $rel.TargetType }}{Id: {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}}
-		{{- end }}
-	}
-	{{- end }}
-	{{- end }}
-	{{- if .EncryptedFields }}
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
-		return nil, err
-	}
-	{{- end }}
-
 	{{- if $.HeldByAccess }}
 	if err := r.requireCreatedReach(ctx, result); err != nil {
 		return nil, err
@@ -4099,7 +3426,6 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 	{{- end }}
 
 	return result, nil
-	{{- end }}
 }
 {{- end }}
 
@@ -4297,10 +3623,11 @@ func (r *{{ .Name }}) requireTenant(ctx context.Context, forWrite bool) (context
 }
 {{- end }}
 
-// scanReturned scans a row of every column of {{ .TypeName }} in {{ .TypeName }}SQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *{{ .Name }}) scanReturned(row pgx.Row, extra ...any) (*types.{{ .TypeName }}, error) {
+// scanReturned reads a row in {{ .TypeName }}SQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *{{ .Name }}) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.{{ .TypeName }}, error) {
 	result := &types.{{ .TypeName }}{}
 	{{- if eq (len .OrderedMembers) 0 }}
 	if len(extra) > 0 {
@@ -4326,9 +3653,14 @@ func (r *{{ .Name }}) scanReturned(row pgx.Row, extra ...any) (*types.{{ .TypeNa
 		{{ template "scanArgForMember" $member }}
 		{{- end }}
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -4395,7 +3727,7 @@ func (r *{{ .Name }}) QueryRows(ctx context.Context, query string, args ...any) 
 	defer rows.Close()
 	results := []*types.{{ .TypeName }}{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan {{ .TypeName }} row: %w", err)
 		}
@@ -4587,67 +3919,18 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
 	}
 	{{- end }}
-	{{- if .GenericJSONListFields }}
-	if err := refuseNull{{ .TypeName }}GenericJSONElements(input); err != nil {
-		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
-	}
-	{{- end }}
-	{{- if .RichTextFields }}
-	if err := refuse{{ .TypeName }}Documents(input); err != nil {
-		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
-	}
-	{{- end }}
-	{{- if .HasJSONDefaults }}
-	if err := fill{{ .TypeName }}Defaults(input); err != nil {
+	{{- if or .GenericJSONListFields .RichTextFields .HasJSONDefaults (.HasField "createdBy") (.HasField "updatedBy") }}
+	if err := r.prepareInserts(ctx, []*types.{{ .TypeName }}{input}, "upsert", false); err != nil {
 		return nil, err
 	}
 	{{- end }}
-	// Set audit fields
-	{{- range .Fields }}
-	{{- if eq .Name "createdBy" }}
-	{{- if .GoPointer }}
-	if HasUserID(ctx) {
-		userID := GetUserID(ctx)
-		input.CreatedBy = &userID
+	input, cells, insertErr := r.insertColumns(input{{ if .TenantScoped }}, tenantID{{ end }}{{ if .EncryptedFields }}, "upsert", -1{{ end }})
+	if insertErr != nil {
+		return nil, insertErr
 	}
-	{{- else }}
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	input.CreatedBy = GetUserID(ctx)
-	{{- end }}
-	{{- end }}
-	{{- if eq .Name "updatedBy" }}
-	{{- if .IsRequired }}
-	input.UpdatedBy = GetUserID(ctx)
-	{{- else }}
-	{{- if $.RequireUpdatedBy }}
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	{{- end }}
-	if HasUserID(ctx) {
-		userID := GetUserID(ctx)
-		input.UpdatedBy = &userID
-	}
-	{{- end }}
-	{{- end }}
-	{{- end }}
+	fields, placeholders, values := bindInsert(cells)
 	{{- if .EncryptedFields }}
-
-	// The key, generated when unset, and each encrypted field sealed under
-	// it (D85). An encrypted field the update sets is sealed under the key
-	// of the row it updates, which only the statement names, so resealed
-	// sets it after it (D89); one it sets to null goes in the statement.
-	{{- if .UseSealedValues }}
-	sealedInput, sealedVals, sealErr := r.sealValues(input)
-	{{- else }}
-	sealedInput, sealErr := r.seal(input)
-	{{- end }}
-	if sealErr != nil {
-		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", sealErr)
-	}
-	input = sealedInput
+	// Values set on conflict must be resealed under the existing row's key.
 	sealing := update
 	{
 		plain := *update
@@ -4657,167 +3940,6 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 		update = &plain
 	}
 	{{- end }}
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	{{- if .TenantScoped }}
-	fields = append(fields, `"{{ .SQL.TenantColumn }}"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, tenantID)
-	{{- end }}
-
-	{{- range .Fields }}
-	{{- if and .IsPrimaryKey $.PrimaryKeyIsUUID }}
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey {{ $.UUIDGoType }}
-		if primaryKey, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName .Name }}); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `{{ .QuotedDBName }}`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
-	}
-	{{- end }}
-	{{- end }}
-
-	{{- range .Fields }}
-	{{- if and (not (and .IsPrimaryKey $.PrimaryKeyIsUUID)) (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
-	{{- if and .IsEncrypted $.UseSealedValues }}
-	// Encrypted field: {{ .Name }}
-	if sealedVals.{{ toGoName .Name }}Set {
-		fields = append(fields, `{{ .QuotedDBName }}`)
-		paramNum++
-		placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-		values = append(values, sealedVals.{{ toGoName .Name }})
-		{{- if .HasBlindIndex }}
-		fields = append(fields, `{{ .QuotedBlindIndexDBName }}`)
-		paramNum++
-		placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-		values = append(values, sealedVals.{{ toGoName .Name }}Bidx)
-		{{- end }}
-	}
-	{{- else if and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
-	// Required field: {{ .Name }}
-	fields = append(fields, `{{ .QuotedDBName }}`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	{{- if .IsJSONField }}
-	jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
-	}
-	values = append(values, jsonValue{{ toGoName .Name }})
-	{{- else if .IsUUIDScalar }}
-	values = append(values, input.{{ toGoName .Name }}.ToUUID())
-	{{- else if .IsDateTimeScalar }}
-	values = append(values, time.Time(input.{{ toGoName .Name }}))
-	{{- else if .IsVector }}
-	values = append(values, vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
-	{{- else if .IsVectorList }}
-	values = append(values, vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
-	{{- else if .IsGeoPoint }}
-	values = append(values, {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }})
-	{{- else if .IsGeoPointList }}
-	values = append(values, {{ .GeoPointListValue (printf "input.%s" (toGoName .Name)) }})
-	{{- else if .IsInterval }}
-	// An INTERVAL goes as its microseconds, which pgx encodes from a
-	// time.Duration, sign and all.
-	values = append(values, time.Duration(input.{{ toGoName .Name }}))
-	{{- else if .IsIntervalList }}
-	values = append(values, intervalList(input.{{ toGoName .Name }}))
-	{{- else if .EnumDefault }}
-	// An unset enum takes its schema default; "" is never a member.
-	if input.{{ toGoName .Name }} == "" {
-		values = append(values, {{ .GoType }}({{ printf "%q" .EnumDefault }}))
-	} else {
-		values = append(values, input.{{ toGoName .Name }})
-	}
-	{{- else }}
-	values = append(values, input.{{ toGoName .Name }})
-	{{- end }}
-	{{- else }}
-	// {{ if .IsAutoGenerated }}Auto-generated{{ else }}Optional{{ end }} field: {{ .Name }} - only add if set
-	{
-		{{- if .OptionalNilCheck }}
-		if input.{{ toGoName .Name }} != nil {
-		{{- else }}
-		if !reflect.ValueOf(input.{{ toGoName .Name }}).IsZero() {
-		{{- end }}
-			fields = append(fields, `{{ .QuotedDBName }}`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			{{- if .IsJSONField }}
-			jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
-			}
-			values = append(values, jsonValue{{ toGoName .Name }})
-			{{- else if .IsUUIDScalar }}
-			values = append(values, input.{{ toGoName .Name }}.ToUUID())
-			{{- else if .IsDateTimeScalar }}
-			{{- if .GoPointer }}
-			values = append(values, time.Time(*input.{{ toGoName .Name }}))
-			{{- else }}
-			values = append(values, time.Time(input.{{ toGoName .Name }}))
-			{{- end }}
-			{{- else if .IsVector }}
-			values = append(values, vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
-			{{- else if .IsVectorList }}
-			values = append(values, vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }}))
-			{{- else if .IsGeoPoint }}
-			values = append(values, {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }})
-			{{- else if .IsGeoPointList }}
-			values = append(values, {{ .GeoPointListValue (printf "input.%s" (toGoName .Name)) }})
-			{{- else if and .IsInterval .DerefValue }}
-			values = append(values, time.Duration(*input.{{ toGoName .Name }}))
-			{{- else if .IsInterval }}
-			values = append(values, time.Duration(input.{{ toGoName .Name }}))
-			{{- else if .IsIntervalList }}
-			values = append(values, intervalList(input.{{ toGoName .Name }}))
-			{{- else if .DerefValue }}
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.{{ toGoName .Name }})
-			{{- else }}
-			values = append(values, input.{{ toGoName .Name }})
-			{{- end }}
-		}
-	}
-	{{- end }}
-	{{- end }}
-	{{- end }}
-
-	// Handle relationship foreign key columns
-	{{- range $i, $rel := .Relationships }}
-	{{- if not $rel.IsArray }}
-	// Relationship: {{ $rel.FieldName }} (FK: {{ $rel.DBColumnName }})
-	{
-		var zeroId {{ $.UUIDGoType }}
-		{{- if $rel.IsRequired }}
-		if relID, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName $rel.FieldName }}.Id); ok && relID != zeroId {
-			fields = append(fields, `{{ $rel.QuotedDBColumn }}`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-		{{- else }}
-		if input.{{ toGoName $rel.FieldName }} != nil {
-			if relID, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName $rel.FieldName }}.Id); ok && relID != zeroId {
-			fields = append(fields, `{{ $rel.QuotedDBColumn }}`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-			}
-		}
-		{{- end }}
-	}
-	{{- end }}
-	{{- end }}
 	{{- if .UpsertsThroughCore }}
 
 	// inserts is how many values the insert binds, every value the
@@ -4826,87 +3948,13 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 	inserts := len(values)
 	{{- end }}
 
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-
-	{{- range .Fields }}
-	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) (not .IsOwned) }}
-	{{- if not .IsRequired }}
-	if update.{{ toGoName .Name }} != nil && update.{{ toGoName .Name }}SetNull {
-		return nil, fmt.Errorf("{{ .DBName }} cannot be updated with both value and null assignment")
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values{{ if .UseSealedValues }}, {{ lowerFirst .TypeName }}SealedValues{}{{ end }})
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.{{ toGoName .Name }}SetNull {
-		setClauses = append(setClauses, {{ goRawString .SQL.SetNull }})
-		{{- if .HasBlindIndex }}
-		setClauses = append(setClauses, {{ printf "%q" (printf "%s = NULL" .QuotedBlindIndexDBName) }})
-		{{- end }}
-		compareCurrent = append(compareCurrent, {{ goRawString .SQL.Compared }})
-		compareNext = append(compareNext, {{ goRawString $.Clauses.Null }})
-	} else if update.{{ toGoName .Name }} != nil {
-	{{- else }}
-	if update.{{ toGoName .Name }} != nil {
-	{{- end }}
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf({{ goRawString .SQL.Set }}, paramNum))
-		compareCurrent = append(compareCurrent, {{ goRawString .SQL.Compared }})
-		compareNext = append(compareNext, fmt.Sprintf({{ goRawString .SQL.CompareParam }}, paramNum))
-		{{- if .IsJSONField }}
-		jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "*update.%s" (toGoName .Name)) }}
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
-		}
-		values = append(values, jsonValue{{ toGoName .Name }})
-		{{- else if .IsUUIDScalar }}
-		values = append(values, (*update.{{ toGoName .Name }}).ToUUID())
-		{{- else if .IsDateTimeScalar }}
-		values = append(values, time.Time(*update.{{ toGoName .Name }}))
-		{{- else if .IsVector }}
-		values = append(values, vectorValue(*update.{{ toGoName .Name }}))
-		{{- else if .IsVectorList }}
-		values = append(values, vectorListValue(*update.{{ toGoName .Name }}))
-		{{- else if .IsGeoPoint }}
-		values = append(values, {{ template "geoPoint" (printf "update.%s" (toGoName .Name)) }})
-		{{- else if .IsGeoPointList }}
-		values = append(values, {{ .GeoPointListValue (printf "*update.%s" (toGoName .Name)) }})
-		{{- else if .IsInterval }}
-		// An INTERVAL goes as its microseconds, which pgx encodes from a
-		// time.Duration, sign and all.
-		values = append(values, time.Duration(*update.{{ toGoName .Name }}))
-		{{- else if .IsIntervalList }}
-		values = append(values, intervalList(*update.{{ toGoName .Name }}))
-		{{- else }}
-		values = append(values, *update.{{ toGoName .Name }})
-		{{- end }}
-	}
-	{{- end }}
-	{{- end }}
-
-	{{- range .Relationships }}
-	{{- if not .IsArray }}
-	// Handle relationship foreign key: {{ .FieldName }}
-	{{- if not .IsRequired }}
-	if update.{{ toGoName .FieldName }}ID != nil && update.{{ toGoName .FieldName }}IDSetNull {
-		return nil, fmt.Errorf("{{ .DBColumnName }} cannot be updated with both value and null assignment")
-	}
-	if update.{{ toGoName .FieldName }}IDSetNull {
-		setClauses = append(setClauses, {{ printf "%q" .SQL.SetNull }})
-		compareCurrent = append(compareCurrent, {{ goRawString .SQL.Compared }})
-		compareNext = append(compareNext, {{ goRawString $.Clauses.Null }})
-	} else if update.{{ toGoName .FieldName }}ID != nil {
-	{{- else }}
-	if update.{{ toGoName .FieldName }}ID != nil {
-	{{- end }}
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" .SQL.Set }}, paramNum))
-		compareCurrent = append(compareCurrent, {{ goRawString .SQL.Compared }})
-		compareNext = append(compareNext, fmt.Sprintf({{ goRawString .SQL.CompareParam }}, paramNum))
-		values = append(values, update.{{ toGoName .FieldName }}ID.ToUUID())
-	}
-	{{- end }}
-	{{- end }}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	{{- if .UpsertsThroughCore }}
 	// sets is whether update sets a field, whose update of the row the key
 	// holds runs through the core's update, as UpdateOne's does (D104).
@@ -4930,37 +3978,6 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-		{{- range .Fields }}
-		{{- if eq .Name "updatedAt" }}
-		setClauses = append(setClauses, {{ printf "%q" (filled $.SQL.UpdatedAt) }})
-		{{- end }}
-		{{- end }}
-
-		// Set updated_by
-		{{- range .Fields }}
-		{{- if eq .Name "updatedBy" }}
-		if update.UpdatedBy != nil {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" $.SQL.UpdatedBy }}, paramNum))
-			values = append(values, *update.UpdatedBy)
-		} else if HasUserID(ctx) {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" $.SQL.UpdatedBy }}, paramNum))
-			values = append(values, GetUserID(ctx))
-		}{{ if $.RequireUpdatedBy }} else {
-			return nil, ErrNoUserInContext
-		}{{ end }}
-		{{- end }}
-		{{- end }}
-		{{- if .Fences }}
-
-		// Each fence the update's columns advance moves on by one (D119).
-		setClauses = append(setClauses, fenceBumps({{ lowerFirst .TypeName }}Fences, setClauses)...)
-		{{- end }}
-
-
 	}
 	{{- end }}
 
@@ -4981,7 +3998,7 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.{{ .TypeName }}]
 	switch {
 	{{- if .UpsertsThroughCore }}
@@ -4993,7 +4010,7 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 	default:
 		// The row the key conflicts with, which the statement left as it
 		// was, read back by its key: a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no {{ .TypeName }} row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -5027,7 +4044,7 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no {{ .TypeName }} row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -5133,66 +4150,10 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 	}
 	{{- end }}
 	key := {{ lowerFirst .TypeName }}UniqueKeys[on]
-	{{- if .GenericJSONListFields }}
-	for i, input := range inputs {
-		if err := refuseNull{{ .TypeName }}GenericJSONElements(input); err != nil {
-			return nil, fmt.Errorf("upsert {{ .TypeName }} %d: %w", i, err)
-		}
+	{{- if or .GenericJSONListFields .RichTextFields .HasJSONDefaults (.HasField "createdBy") (.HasField "updatedBy") }}
+	if err := r.prepareInserts(ctx, inputs, "upsert", true); err != nil {
+		return nil, err
 	}
-	{{- end }}
-	{{- if .RichTextFields }}
-	for i, input := range inputs {
-		if err := refuse{{ .TypeName }}Documents(input); err != nil {
-			return nil, fmt.Errorf("upsert {{ .TypeName }} %d: %w", i, err)
-		}
-	}
-	{{- end }}
-	{{- if .HasJSONDefaults }}
-	for _, input := range inputs {
-		if err := fill{{ .TypeName }}Defaults(input); err != nil {
-			return nil, err
-		}
-	}
-	{{- end }}
-
-	// Set audit fields
-	{{- range .Fields }}
-	{{- if eq .Name "createdBy" }}
-	{{- if .GoPointer }}
-	if HasUserID(ctx) {
-		for _, input := range inputs {
-			userID := GetUserID(ctx)
-			input.CreatedBy = &userID
-		}
-	}
-	{{- else }}
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
-	}
-	{{- end }}
-	{{- end }}
-	{{- if eq .Name "updatedBy" }}
-	{{- if .IsRequired }}
-	for _, input := range inputs {
-		input.UpdatedBy = GetUserID(ctx)
-	}
-	{{- else }}
-	{{- if $.RequireUpdatedBy }}
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	{{- end }}
-	if HasUserID(ctx) {
-		for _, input := range inputs {
-			userID := GetUserID(ctx)
-			input.UpdatedBy = &userID
-		}
-	}
-	{{- end }}
-	{{- end }}
 	{{- end }}
 
 	// Each field update names takes the value the input would have
@@ -5234,39 +4195,20 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		{{- if .EncryptedFields }}
-		// Each row's key, generated when unset, and its encrypted fields
-		// sealed under it (D85).
 		prepared := make([]*types.{{ .TypeName }}, len(chunk))
-		{{- if .UseSealedValues }}
-		sealedValsList := make([]{{ lowerFirst .TypeName }}SealedValues, len(chunk))
-		{{- end }}
-		for i, input := range chunk {
-			{{- if .UseSealedValues }}
-			sealed, sealedVals, err := r.sealValues(input)
-			{{- else }}
-			sealed, err := r.seal(input)
-			{{- end }}
-			if err != nil {
-				return nil, fmt.Errorf("upsert {{ .TypeName }} %d: %w", start+i, err)
-			}
-			prepared[i] = sealed
-			{{- if .UseSealedValues }}
-			sealedValsList[i] = sealedVals
-			{{- end }}
-		}
 		{{- else }}
 		prepared := chunk
 		{{- end }}
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for {{ if .UseSealedValues }}i{{ else }}_{{ end }}, input := range prepared {
-			{{- if .UseSealedValues }}
-			sealedVals := sealedValsList[i]
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			{{ if .EncryptedFields }}sealed{{ else }}_{{ end }}, row, err := r.insertColumns(input{{ if .TenantScoped }}, tenantID{{ end }}{{ if .EncryptedFields }}, "upsert", start+i{{ end }})
+			if err != nil {
+				return nil, err
+			}
+			{{- if .EncryptedFields }}
+			prepared[i] = sealed
 			{{- end }}
-			var row []batchInsertCell
-			{{- template "batchInsertRow" . }}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		{{- if .UpsertsThroughCore }}
@@ -5589,7 +4531,7 @@ func (r *{{ .Name }}) upsertReturned(ctx context.Context, query string, values [
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -5623,7 +4565,7 @@ func (r *{{ .Name }}) rowsOfKeys(ctx context.Context, on {{ .TypeName }}UniqueKe
 	defer rows.Close()
 	found := map[string]*types.{{ .TypeName }}{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -5667,7 +4609,7 @@ func (r *{{ .Name }}) upsertReturnedExpr(ctx context.Context, query string, valu
 	for rows.Next() {
 		var flag bool
 		var exprKey *string
-		row, err := r.scanReturned(rows, &flag, &exprKey)
+		row, err := r.scanReturned(rows, nil, &flag, &exprKey)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -5761,7 +4703,7 @@ func (r *{{ .Name }}) exprRowsOfKeys(ctx context.Context, on {{ .TypeName }}Uniq
 	out := make([]*types.{{ .TypeName }}, len(keys))
 	for rows.Next() {
 		var ord int
-		row, err := r.scanReturned(rows, &ord)
+		row, err := r.scanReturned(rows, nil, &ord)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -5811,7 +4753,7 @@ func (r *{{ .Name }}) heldOfKey(ctx context.Context, on {{ .TypeName }}UniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows{{ if .HasSoftDelete }} || (err == nil && upsertHolds(row.DeletedAt)){{ end }} {
 		return nil, fmt.Errorf("the {{ .TypeName }} row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -6095,7 +5037,7 @@ func (r *{{ .Name }}) resealMany(ctx context.Context, matched []*UpsertResult[*t
 		}
 		byID := make(map[{{ .PrimaryKeyType }}]*types.{{ .TypeName }}, len(sub))
 		for rows.Next() {
-			row, scanErr := r.scanReturned(rows)
+			row, scanErr := r.scanReturned(rows, nil)
 			if scanErr != nil {
 				rows.Close()
 				return fmt.Errorf("failed to scan resealed {{ .TypeName }} row: %w", scanErr)
@@ -6152,105 +5094,18 @@ func (r *{{ .Name }}) CreateMany(ctx context.Context, inputs []*types.{{ .TypeNa
 		return nil, err
 	}
 	{{- end }}
-	{{- if .GenericJSONListFields }}
-	for i, input := range inputs {
-		if err := refuseNull{{ .TypeName }}GenericJSONElements(input); err != nil {
-			return nil, fmt.Errorf("create {{ .TypeName }} %d: %w", i, err)
-		}
+	{{- if or .GenericJSONListFields .RichTextFields .HasJSONDefaults (.HasField "createdBy") (.HasField "updatedBy") }}
+	if err := r.prepareInserts(ctx, inputs, "create", true); err != nil {
+		return nil, err
 	}
 	{{- end }}
-	{{- if .RichTextFields }}
+	batch := make([][]batchInsertCell, len(inputs))
 	for i, input := range inputs {
-		if err := refuse{{ .TypeName }}Documents(input); err != nil {
-			return nil, fmt.Errorf("create {{ .TypeName }} %d: %w", i, err)
-		}
-	}
-	{{- end }}
-	{{- if .HasJSONDefaults }}
-	for _, input := range inputs {
-		if err := fill{{ .TypeName }}Defaults(input); err != nil {
+		_, row, err := r.insertColumns(input{{ if .TenantScoped }}, tenantID{{ end }}{{ if .EncryptedFields }}, "create", i{{ end }})
+		if err != nil {
 			return nil, err
 		}
-	}
-	{{- end }}
-
-	// Set audit fields
-	{{- range .Fields }}
-	{{- if eq .Name "createdBy" }}
-	{{- if .GoPointer }}
-	if HasUserID(ctx) {
-		for _, input := range inputs {
-			userID := GetUserID(ctx)
-			input.CreatedBy = &userID
-		}
-	}
-	{{- else }}
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
-	}
-	{{- end }}
-	{{- end }}
-	{{- if eq .Name "updatedBy" }}
-	{{- if .IsRequired }}
-	for _, input := range inputs {
-		input.UpdatedBy = GetUserID(ctx)
-	}
-	{{- else }}
-	{{- if $.RequireUpdatedBy }}
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	{{- end }}
-	if HasUserID(ctx) {
-		for _, input := range inputs {
-			userID := GetUserID(ctx)
-			input.UpdatedBy = &userID
-		}
-	}
-	{{- end }}
-	{{- end }}
-	{{- end }}
-
-	{{- if .EncryptedFields }}
-
-	// Each row's key, generated when unset, and its encrypted fields sealed
-	// under it (D85).
-	sealedInputs := make([]*types.{{ .TypeName }}, len(inputs))
-	{{- if .UseSealedValues }}
-	sealedValsList := make([]{{ lowerFirst .TypeName }}SealedValues, len(inputs))
-	{{- end }}
-	for i, input := range inputs {
-		{{- if .UseSealedValues }}
-		sealed, sealedVals, err := r.sealValues(input)
-		{{- else }}
-		sealed, err := r.seal(input)
-		{{- end }}
-		if err != nil {
-			return nil, fmt.Errorf("create {{ .TypeName }} %d: %w", i, err)
-		}
-		sealedInputs[i] = sealed
-		{{- if .UseSealedValues }}
-		sealedValsList[i] = sealedVals
-		{{- end }}
-	}
-	inputs = sealedInputs
-	{{- end }}
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for {{ if .UseSealedValues }}i{{ else }}_{{ end }}, input := range inputs {
-		{{- if .UseSealedValues }}
-		sealedVals := sealedValsList[i]
-		{{- end }}
-		var row []batchInsertCell
-		{{- template "batchInsertRow" . }}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	{{- if $.HeldByAccess }}
 	// More than one statement, or a read of the rows' access after the
@@ -6318,7 +5173,7 @@ func (r *{{ .Name }}) createBatch(ctx context.Context, batch [][]batchInsertCell
 	defer rows.Close()
 	results := make([]*types.{{ .TypeName }}, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -6565,214 +5420,30 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	update = sealedUpdate
 	{{- end }}
 	{{- end }}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	{{- if .HasUpdatableIDLists }}
-	hasOrdinary := false
-	hasListOps := false
-	var listChangedGuards []string
-	var listMaxGuards []string
-	{{- end }}
-
-	{{- range .Fields }}
-	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) }}
-	{{- if .IsIDList }}
-	var (
-		listAdd{{ toGoName .Name }}    []{{ .GoType }}
-		listRemove{{ toGoName .Name }} []{{ .GoType }}
-	)
-	if len(update.{{ toGoName .Name }}Add) > 0 || len(update.{{ toGoName .Name }}Remove) > 0 {
-		if update.{{ toGoName .Name }} != nil{{ if not .IsRequired }} || update.{{ toGoName .Name }}SetNull{{ end }} {
-			return nil, fmt.Errorf("{{ .DBName }} cannot be updated with both replacement and Add/Remove list operations")
-		}
-		listAdd{{ toGoName .Name }}, listRemove{{ toGoName .Name }} = dedupeListOp(update.{{ toGoName .Name }}Add, update.{{ toGoName .Name }}Remove)
-		hasListOps = true
-		var addIdx, rmIdx int
-		if len(listRemove{{ toGoName .Name }}) > 0 {
-			paramNum++
-			rmIdx = paramNum
-			values = append(values, uuidListOpArgs(listRemove{{ toGoName .Name }}))
-			listChangedGuards = append(listChangedGuards, fmt.Sprintf({{ goRawString $.Clauses.ListRemoveChanged }}, {{ goRawString .QuotedDBName }}, rmIdx))
-		}
-		if len(listAdd{{ toGoName .Name }}) > 0 {
-			paramNum++
-			addIdx = paramNum
-			values = append(values, uuidListOpArgs(listAdd{{ toGoName .Name }}))
-			listChangedGuards = append(listChangedGuards, fmt.Sprintf({{ goRawString $.Clauses.ListAddChanged }}, addIdx, {{ goRawString .QuotedDBName }}))
-		}
-		switch {
-		case addIdx > 0 && rmIdx > 0:
-			setClauses = append(setClauses, fmt.Sprintf({{ goRawString $.Clauses.ListPatchSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx, addIdx, {{ goRawString .QuotedDBName }}))
-			if update.{{ toGoName .Name }}Max != nil && *update.{{ toGoName .Name }}Max > 0 {
-				paramNum++
-				values = append(values, *update.{{ toGoName .Name }}Max)
-				listMaxGuards = append(listMaxGuards, fmt.Sprintf({{ goRawString $.Clauses.ListPatchWithinMax }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx, addIdx, {{ goRawString .QuotedDBName }}, paramNum))
-			}
-		case addIdx > 0:
-			setClauses = append(setClauses, fmt.Sprintf({{ goRawString $.Clauses.ListAddSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, addIdx, {{ goRawString .QuotedDBName }}))
-			if update.{{ toGoName .Name }}Max != nil && *update.{{ toGoName .Name }}Max > 0 {
-				paramNum++
-				values = append(values, *update.{{ toGoName .Name }}Max)
-				listMaxGuards = append(listMaxGuards, fmt.Sprintf({{ goRawString $.Clauses.ListAddWithinMax }}, {{ goRawString .QuotedDBName }}, addIdx, {{ goRawString .QuotedDBName }}, paramNum))
-			}
-		case rmIdx > 0:
-			setClauses = append(setClauses, fmt.Sprintf({{ goRawString $.Clauses.ListRemoveSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx))
-		}
-	}
-	{{- end }}
-	{{- if not .IsRequired }}
-	if update.{{ toGoName .Name }} != nil && update.{{ toGoName .Name }}SetNull {
-		return nil, fmt.Errorf("{{ .DBName }} cannot be updated with both value and null assignment")
-	}
-	if update.{{ toGoName .Name }}SetNull {
-		{{- if $.HasUpdatableIDLists }}
-		hasOrdinary = true
-		{{- end }}
-		setClauses = append(setClauses, {{ goRawString .SQL.SetNull }})
-		{{- if .HasBlindIndex }}
-		setClauses = append(setClauses, {{ printf "%q" (printf "%s = NULL" .QuotedBlindIndexDBName) }})
-		{{- end }}
-	} else if update.{{ toGoName .Name }} != nil {
-	{{- else }}
-	if update.{{ toGoName .Name }} != nil {
-	{{- end }}
-		{{- if $.HasUpdatableIDLists }}
-		hasOrdinary = true
-		{{- end }}
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf({{ goRawString .SQL.Set }}, paramNum))
-		{{- if and .IsEncrypted $.UseSealedValues }}
-		values = append(values, sealedVals.{{ toGoName .Name }})
-		{{- if .HasBlindIndex }}
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" (printf "%s = $%%d" .QuotedBlindIndexDBName) }}, paramNum))
-		values = append(values, sealedVals.{{ toGoName .Name }}Bidx)
-		{{- end }}
-		{{- else if .IsJSONField }}
-		jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "*update.%s" (toGoName .Name)) }}
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
-		}
-		values = append(values, jsonValue{{ toGoName .Name }})
-		{{- else if .IsUUIDScalar }}
-		values = append(values, (*update.{{ toGoName .Name }}).ToUUID())
-		{{- else if .IsDateTimeScalar }}
-		values = append(values, time.Time(*update.{{ toGoName .Name }}))
-		{{- else if .IsVector }}
-		values = append(values, vectorValue(*update.{{ toGoName .Name }}))
-		{{- else if .IsVectorList }}
-		values = append(values, vectorListValue(*update.{{ toGoName .Name }}))
-		{{- else if .IsGeoPoint }}
-		values = append(values, {{ template "geoPoint" (printf "update.%s" (toGoName .Name)) }})
-		{{- else if .IsGeoPointList }}
-		values = append(values, {{ .GeoPointListValue (printf "*update.%s" (toGoName .Name)) }})
-		{{- else if .IsInterval }}
-		// An INTERVAL goes as its microseconds, which pgx encodes from a
-		// time.Duration, sign and all.
-		values = append(values, time.Duration(*update.{{ toGoName .Name }}))
-		{{- else if .IsIntervalList }}
-		values = append(values, intervalList(*update.{{ toGoName .Name }}))
-		{{- else }}
-		values = append(values, *update.{{ toGoName .Name }})
-		{{- end }}
-	}
-	{{- end }}
-	{{- end }}
-
-	{{- range .Relationships }}
-	{{- if not .IsArray }}
-	// Handle relationship foreign key: {{ .FieldName }}
-	{{- if not .IsRequired }}
-	if update.{{ toGoName .FieldName }}ID != nil && update.{{ toGoName .FieldName }}IDSetNull {
-		return nil, fmt.Errorf("{{ .DBColumnName }} cannot be updated with both value and null assignment")
-	}
-	if update.{{ toGoName .FieldName }}IDSetNull {
-		{{- if $.HasUpdatableIDLists }}
-		hasOrdinary = true
-		{{- end }}
-		setClauses = append(setClauses, {{ printf "%q" .SQL.SetNull }})
-	} else if update.{{ toGoName .FieldName }}ID != nil {
-	{{- else }}
-	if update.{{ toGoName .FieldName }}ID != nil {
-	{{- end }}
-		{{- if $.HasUpdatableIDLists }}
-		hasOrdinary = true
-		{{- end }}
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" .SQL.Set }}, paramNum))
-		values = append(values, update.{{ toGoName .FieldName }}ID.ToUUID())
-	}
-	{{- end }}
-	{{- end }}
-
-	{{- if .RestoresRow }}
-	{{- if .HasUpdatableIDLists }}
-	if restore && hasListOps {
-		return nil, fmt.Errorf("Restore does not support Add/Remove list operations; use UpdateOne once the {{ .TypeName }} is restored")
-	}
-	{{- end }}
-	{{- if or (.HasField "updatedAt") (.HasField "updatedBy") }}
-	// A restore that sets nothing leaves the row as its delete found it, so
-	// only one with a patch stamps who updated it, and when.
-	stamps := !restore || len(setClauses) > 0
-	{{- end }}
-	{{- end }}
-
-	// Set updated_at
-	{{- range .Fields }}
-	{{- if eq .Name "updatedAt" }}
-	{{- if $.RestoresRow }}
-	if stamps {
-		setClauses = append(setClauses, {{ printf "%q" (filled $.SQL.UpdatedAt) }})
-	}
-	{{- else }}
-	setClauses = append(setClauses, {{ printf "%q" (filled $.SQL.UpdatedAt) }})
-	{{- end }}
-	{{- end }}
-	{{- end }}
-
-	// Set updated_by
-	{{- range .Fields }}
-	{{- if eq .Name "updatedBy" }}
-	if {{ if $.RestoresRow }}stamps && {{ end }}update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" $.SQL.UpdatedBy }}, paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if {{ if $.RestoresRow }}stamps && {{ end }}HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" $.SQL.UpdatedBy }}, paramNum))
-		values = append(values, GetUserID(ctx))
-	}{{ if $.RequireUpdatedBy }} else {{ if $.RestoresRow }}if stamps {{ end }}{
-		return nil, ErrNoUserInContext
-	}{{ end }}
-	{{- end }}
-	{{- end }}
+	mode := singleUpdate
 	{{- if .RestoresRow }}
 	if restore {
-		setClauses = append(setClauses, {{ range .Fields }}{{ if eq .Name "deletedAt" }}{{ goRawString .SQL.SetNull }}{{ end }}{{ end }}{{ if .HasDeletedBy }}, {{ range .Fields }}{{ if eq .Name "deletedBy" }}{{ goRawString .SQL.SetNull }}{{ end }}{{ end }}{{ end }})
+		mode = restoreUpdate
 	}
 	{{- end }}
-	{{- if .Fences }}
-
+	assignments, setErr := r.updateSets(ctx, update, mode, nil{{ if .UseSealedValues }}, sealedVals{{ end }})
+	if setErr != nil {
+		return nil, setErr
+	}
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
-
-	// Each fence the update's columns advance moves on by one (D119).
-	setClauses = append(setClauses, fenceBumps({{ lowerFirst .TypeName }}Fences, setClauses)...)
 	{{- if .FenceCAS }}
 	if fence != nil && !fenceAssigned(setClauses, fence.column) {
 		setClauses = append(setClauses, fence.bump)
 	}
 	{{- end }}
-	{{- else }}
-
-	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
-	}
+	{{- if .HasUpdatableIDLists }}
+	hasOrdinary, hasListOps := assignments.hasOrdinary, assignments.hasListOps
+	listChangedGuards, listMaxGuards := assignments.listChangedGuards, assignments.listMaxGuards
 	{{- end }}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }})
@@ -6837,30 +5508,8 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.{{ .TypeName }}{}
-	{{- if eq (len .OrderedMembers) 0 }}
-	{{- if .SearchQueue }}
-	wakeQueue({{ printf "%q" .SearchQueue }})
-	{{- end }}
-	return result, nil
-	{{- else }}
-	// Create temporary variables for nullable fields that need pointer scanning
-	{{ template "nullableTempVarsMembers" .OrderedMembers }}
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	{{- range $i, $member := .OrderedMembers }}
-	{{- if $member.IsRelationship }}
-	var tempRel{{ toGoName $member.Relationship.FieldName }} *{{ $.UUIDGoType }}
-	{{- end }}
-	{{- end }}
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-		{{- range $i, $member := .OrderedMembers }}
-		{{ template "scanArgForMember" $member }}
-		{{- end }}
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			{{- if .HasUpdatableIDLists }}
 			if hasListOps {
@@ -6887,6 +5536,7 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 				{{- end }}
 				anyChanged := false
 				{{- range .UpdatableIDListFields }}
+				listAdd{{ toGoName .Name }}, listRemove{{ toGoName .Name }} := dedupeListOp(update.{{ toGoName .Name }}Add, update.{{ toGoName .Name }}Remove)
 				if len(listAdd{{ toGoName .Name }}) > 0 || len(listRemove{{ toGoName .Name }}) > 0 {
 					afterLen, _, changed := listOpDelta(current.{{ toGoName .Name }}, listAdd{{ toGoName .Name }}, listRemove{{ toGoName .Name }})
 					if len(listAdd{{ toGoName .Name }}) > 0 && update.{{ toGoName .Name }}Max != nil && *update.{{ toGoName .Name }}Max > 0 && (changed || hasOrdinary) && afterLen > *update.{{ toGoName .Name }}Max {
@@ -6916,30 +5566,6 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
-
-	// Copy nullable fields when present
-	{{ template "nullablePostCopyMembers" .OrderedMembers }}
-
-	// Set relationship IDs from scanned FK values
-	{{- range $i, $rel := .Relationships }}
-	{{- if not $rel.IsArray }}
-	if tempRel{{ toGoName $rel.FieldName }} != nil {
-		{{- if $rel.IsRequired }}
-		result.{{ toGoName $rel.FieldName }}.Id = {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}
-		{{- else }}
-		// Initialize pointer for optional relationship before setting ID
-		result.{{ toGoName $rel.FieldName }} = &types.{{ $rel.TargetType }}{Id: {{ if $rel.TargetPrimaryKeyIsPointer }}{{ lowerFirst $.TypeName }}UUIDPtr(*tempRel{{ toGoName $rel.FieldName }}){{ else }}*tempRel{{ toGoName $rel.FieldName }}{{ end }}}
-		{{- end }}
-	}
-	{{- end }}
-	{{- end }}
-	{{- if .EncryptedFields }}
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
-		return nil, err
-	}
-	{{- end }}
 	{{- if .SearchQueue }}
 	wakeQueue({{ printf "%q" .SearchQueue }})
 	{{- end }}
@@ -6958,7 +5584,6 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- end }}
 
 	return result, nil
-	{{- end }}
 }
 {{- end }}
 
@@ -7008,112 +5633,12 @@ func (r *{{ .Name }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	}
 	{{- end }}
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-
-	{{- range .Fields }}
-	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) (not .IsOwned) }}
-	{{- if .IsIDList }}
-	if len(update.{{ toGoName .Name }}Add) > 0 || len(update.{{ toGoName .Name }}Remove) > 0 {
-		return 0, fmt.Errorf("UpdateMany does not support Add/Remove list operations on {{ .DBName }}; use UpdateOne")
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil{{ if .UseSealedValues }}, {{ lowerFirst .TypeName }}SealedValues{}{{ end }})
+	if setErr != nil {
+		return 0, setErr
 	}
-	{{- end }}
-	{{- if not .IsRequired }}
-	if update.{{ toGoName .Name }} != nil && update.{{ toGoName .Name }}SetNull {
-		return 0, fmt.Errorf("{{ .DBName }} cannot be updated with both value and null assignment")
-	}
-	if update.{{ toGoName .Name }}SetNull {
-		setClauses = append(setClauses, {{ goRawString .SQL.SetNull }})
-		{{- if .HasBlindIndex }}
-		setClauses = append(setClauses, {{ printf "%q" (printf "%s = NULL" .QuotedBlindIndexDBName) }})
-		{{- end }}
-	} else if update.{{ toGoName .Name }} != nil {
-	{{- else }}
-	if update.{{ toGoName .Name }} != nil {
-	{{- end }}
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf({{ goRawString .SQL.Set }}, paramNum))
-		{{- if .IsJSONField }}
-		jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "*update.%s" (toGoName .Name)) }}
-		if err != nil {
-			return 0, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
-		}
-		values = append(values, jsonValue{{ toGoName .Name }})
-		{{- else if .IsUUIDScalar }}
-		values = append(values, (*update.{{ toGoName .Name }}).ToUUID())
-		{{- else if .IsDateTimeScalar }}
-		values = append(values, time.Time(*update.{{ toGoName .Name }}))
-		{{- else if .IsVector }}
-		values = append(values, vectorValue(*update.{{ toGoName .Name }}))
-		{{- else if .IsVectorList }}
-		values = append(values, vectorListValue(*update.{{ toGoName .Name }}))
-		{{- else if .IsGeoPoint }}
-		values = append(values, {{ template "geoPoint" (printf "update.%s" (toGoName .Name)) }})
-		{{- else if .IsGeoPointList }}
-		values = append(values, {{ .GeoPointListValue (printf "*update.%s" (toGoName .Name)) }})
-		{{- else if .IsInterval }}
-		// An INTERVAL goes as its microseconds, which pgx encodes from a
-		// time.Duration, sign and all.
-		values = append(values, time.Duration(*update.{{ toGoName .Name }}))
-		{{- else if .IsIntervalList }}
-		values = append(values, intervalList(*update.{{ toGoName .Name }}))
-		{{- else }}
-		values = append(values, *update.{{ toGoName .Name }})
-		{{- end }}
-	}
-	{{- end }}
-	{{- end }}
-
-	{{- range .Relationships }}
-	{{- if not .IsArray }}
-	// Handle relationship foreign key: {{ .FieldName }}
-	{{- if not .IsRequired }}
-	if update.{{ toGoName .FieldName }}ID != nil && update.{{ toGoName .FieldName }}IDSetNull {
-		return 0, fmt.Errorf("{{ .DBColumnName }} cannot be updated with both value and null assignment")
-	}
-	if update.{{ toGoName .FieldName }}IDSetNull {
-		setClauses = append(setClauses, {{ printf "%q" .SQL.SetNull }})
-	} else if update.{{ toGoName .FieldName }}ID != nil {
-	{{- else }}
-	if update.{{ toGoName .FieldName }}ID != nil {
-	{{- end }}
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" .SQL.Set }}, paramNum))
-		values = append(values, update.{{ toGoName .FieldName }}ID.ToUUID())
-	}
-	{{- end }}
-	{{- end }}
-
-	// Set updated_at
-	{{- range .Fields }}
-	{{- if eq .Name "updatedAt" }}
-	setClauses = append(setClauses, {{ printf "%q" (filled $.SQL.UpdatedAt) }})
-	{{- end }}
-	{{- end }}
-
-	// Set updated_by
-	{{- range .Fields }}
-	{{- if eq .Name "updatedBy" }}
-	if update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" $.SQL.UpdatedBy }}, paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" $.SQL.UpdatedBy }}, paramNum))
-		values = append(values, GetUserID(ctx))
-	}{{ if $.RequireUpdatedBy }} else {
-		return 0, ErrNoUserInContext
-	}{{ end }}
-	{{- end }}
-	{{- end }}
-	{{- if .Fences }}
-
-	// Each fence the update's columns advance moves on by one (D119).
-	setClauses = append(setClauses, fenceBumps({{ lowerFirst .TypeName }}Fences, setClauses)...)
-	{{- end }}
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}
@@ -7725,158 +6250,6 @@ func (r *{{ .Name }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 }
 
 {{- end }}
-{{- end }}
-
-{{- /*
-batchInsertRow appends to row, in CreateMany's order, a cell per column a
-batch insert of input may write (D79), the value it binds or none when it
-leaves an optional column unset: CreateMany's and UpsertMany's rows (D89).
-*/}}
-{{- define "batchInsertRow" }}
-		{{- if .TenantScoped }}
-		row = append(row, batchInsertCell{column: `"{{ .SQL.TenantColumn }}"`, value: tenantID, set: true})
-		{{- end }}
-		{{- range .Fields }}
-		{{- if and .IsPrimaryKey $.PrimaryKeyIsUUID }}
-		// Primary key: {{ .Name }}. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `{{ .QuotedDBName }}`}
-			var zeroPrimaryKey {{ $.UUIDGoType }}
-			if primaryKey, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName .Name }}); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		{{- else if and (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
-		{{- if and .IsEncrypted $.UseSealedValues }}
-		// Encrypted field: {{ .Name }}
-		{
-			cell := batchInsertCell{column: `{{ .QuotedDBName }}`}
-			if sealedVals.{{ toGoName .Name }}Set {
-				cell.value, cell.set = sealedVals.{{ toGoName .Name }}, true
-			}
-			row = append(row, cell)
-			{{- if .HasBlindIndex }}
-			bidxCell := batchInsertCell{column: `{{ .QuotedBlindIndexDBName }}`}
-			if sealedVals.{{ toGoName .Name }}Set {
-				bidxCell.value, bidxCell.set = sealedVals.{{ toGoName .Name }}Bidx, true
-			}
-			row = append(row, bidxCell)
-			{{- end }}
-		}
-		{{- else if and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
-		// Required field: {{ .Name }}
-		{
-			cell := batchInsertCell{column: `{{ .QuotedDBName }}`, set: true}
-			{{- if .IsJSONField }}
-			jsonValue, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
-			}
-			cell.value = jsonValue
-			{{- else if .IsUUIDScalar }}
-			cell.value = input.{{ toGoName .Name }}.ToUUID()
-			{{- else if .IsDateTimeScalar }}
-			cell.value = time.Time(input.{{ toGoName .Name }})
-			{{- else if .IsVector }}
-			cell.value = vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }})
-			{{- else if .IsVectorList }}
-			cell.value = vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }})
-			{{- else if .IsGeoPoint }}
-			cell.value = {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }}
-			{{- else if .IsGeoPointList }}
-			cell.value = {{ .GeoPointListValue (printf "input.%s" (toGoName .Name)) }}
-			{{- else if .IsInterval }}
-			// An INTERVAL goes as its microseconds, which pgx encodes from a
-			// time.Duration, sign and all.
-			cell.value = time.Duration(input.{{ toGoName .Name }})
-			{{- else if .IsIntervalList }}
-			cell.value = intervalList(input.{{ toGoName .Name }})
-			{{- else if .EnumDefault }}
-			// An unset enum takes its schema default; "" is never a member.
-			cell.value = input.{{ toGoName .Name }}
-			if input.{{ toGoName .Name }} == "" {
-				cell.value = {{ .GoType }}({{ printf "%q" .EnumDefault }})
-			}
-			{{- else }}
-			cell.value = input.{{ toGoName .Name }}
-			{{- end }}
-			row = append(row, cell)
-		}
-		{{- else }}
-		// {{ if .IsAutoGenerated }}Auto-generated{{ else }}Optional{{ end }} field: {{ .Name }}
-		{
-			cell := batchInsertCell{column: `{{ .QuotedDBName }}`}
-			{{- if .OptionalNilCheck }}
-			if input.{{ toGoName .Name }} != nil {
-			{{- else }}
-			if !reflect.ValueOf(input.{{ toGoName .Name }}).IsZero() {
-			{{- end }}
-				{{- if .IsJSONField }}
-				jsonValue, err := {{ .JSONEncodeCall (printf "input.%s" (toGoName .Name)) }}
-				if err != nil {
-					return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
-				}
-				cell.value = jsonValue
-				{{- else if .IsUUIDScalar }}
-				cell.value = input.{{ toGoName .Name }}.ToUUID()
-				{{- else if .IsDateTimeScalar }}
-				{{- if .GoPointer }}
-				cell.value = time.Time(*input.{{ toGoName .Name }})
-				{{- else }}
-				cell.value = time.Time(input.{{ toGoName .Name }})
-				{{- end }}
-				{{- else if .IsVector }}
-				cell.value = vectorValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }})
-				{{- else if .IsVectorList }}
-				cell.value = vectorListValue({{ if .DerefValue }}*{{ end }}input.{{ toGoName .Name }})
-				{{- else if .IsGeoPoint }}
-				cell.value = {{ template "geoPoint" (printf "input.%s" (toGoName .Name)) }}
-				{{- else if .IsGeoPointList }}
-				cell.value = {{ .GeoPointListValue (printf "input.%s" (toGoName .Name)) }}
-				{{- else if and .IsInterval .DerefValue }}
-				cell.value = time.Duration(*input.{{ toGoName .Name }})
-				{{- else if .IsInterval }}
-				cell.value = time.Duration(input.{{ toGoName .Name }})
-				{{- else if .IsIntervalList }}
-				cell.value = intervalList(input.{{ toGoName .Name }})
-				{{- else if .DerefValue }}
-				// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-				cell.value = *input.{{ toGoName .Name }}
-				{{- else }}
-				cell.value = input.{{ toGoName .Name }}
-				{{- end }}
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		{{- end }}
-		{{- end }}
-		{{- end }}
-
-		// Relationship foreign key columns, matching CreateOne
-		{{- range $i, $rel := .Relationships }}
-		{{- if not $rel.IsArray }}
-		// Relationship: {{ $rel.FieldName }} (FK: {{ $rel.DBColumnName }})
-		{
-			cell := batchInsertCell{column: `{{ $rel.QuotedDBColumn }}`}
-			var zeroId {{ $.UUIDGoType }}
-			{{- if $rel.IsRequired }}
-			if relID, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName $rel.FieldName }}.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			{{- else }}
-			if input.{{ toGoName $rel.FieldName }} != nil {
-				if relID, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName $rel.FieldName }}.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-			}
-			{{- end }}
-			row = append(row, cell)
-		}
-		{{- end }}
-		{{- end }}
 {{- end }}
 
 {{- /*
@@ -8653,11 +7026,47 @@ unset lists and maps to their defaults, as CreateOne does with its input.
 	{{- end }}
 {{- end }}
 
+{{- define "assignmentSQL" -}}
+{{ goRawString .Set }}, {{ goRawString .Compared }}, {{ goRawString .CompareParam }}
+{{- end }}
+
+{{- /*
+columnArgument is the Go expression pgx binds for an ordinary column. JSON
+encoders can fail, so the caller handles their error in its own return shape.
+*/}}
+{{- define "columnArgument" -}}
+{{- $v := .Member -}}
+{{- $update := .Update -}}
+{{- with .Field -}}
+{{- $deref := or $update .DerefValue -}}
+{{- if .IsUUIDScalar -}}
+{{ if $update }}(*{{ $v }}){{ else }}{{ $v }}{{ end }}.ToUUID()
+{{- else if .IsDateTimeScalar -}}
+time.Time({{ if or $update .GoPointer }}*{{ end }}{{ $v }})
+{{- else if .IsVector -}}
+vectorValue({{ if $deref }}*{{ end }}{{ $v }})
+{{- else if .IsVectorList -}}
+vectorListValue({{ if $deref }}*{{ end }}{{ $v }})
+{{- else if .IsGeoPoint -}}
+{{ template "geoPoint" $v }}
+{{- else if .IsGeoPointList -}}
+{{ if $update }}{{ .GeoPointListValue (printf "*%s" $v) }}{{ else }}{{ .GeoPointListValue $v }}{{ end }}
+{{- else if .IsInterval -}}
+time.Duration({{ if $deref }}*{{ end }}{{ $v }})
+{{- else if .IsIntervalList -}}
+intervalList({{ if $update }}*{{ end }}{{ $v }})
+{{- else -}}
+{{ if $deref }}*{{ end }}{{ $v }}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
 {{- /*
 behaviorColumnValue sets columns[<column>] to the value of a field (a
 FieldAt) as CreateOne's insert binds it.
 */}}
 {{- define "behaviorColumnValue" }}
+{{- $source := . }}
 {{- $v := .Member }}
 {{- with .Field }}
 	{{- if .IsJSONField }}
@@ -8666,24 +7075,6 @@ FieldAt) as CreateOne's insert binds it.
 		return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 	}
 	columns[{{ printf "%q" .DBName }}] = jsonValue{{ toGoName .Name }}
-	{{- else if .IsUUIDScalar }}
-	columns[{{ printf "%q" .DBName }}] = {{ $v }}.ToUUID()
-	{{- else if .IsDateTimeScalar }}
-	columns[{{ printf "%q" .DBName }}] = time.Time({{ if .DerefValue }}*{{ end }}{{ $v }})
-	{{- else if .IsVector }}
-	columns[{{ printf "%q" .DBName }}] = vectorValue({{ if .DerefValue }}*{{ end }}{{ $v }})
-	{{- else if .IsVectorList }}
-	columns[{{ printf "%q" .DBName }}] = vectorListValue({{ if .DerefValue }}*{{ end }}{{ $v }})
-	{{- else if .IsGeoPoint }}
-	columns[{{ printf "%q" .DBName }}] = {{ template "geoPoint" $v }}
-	{{- else if .IsGeoPointList }}
-	columns[{{ printf "%q" .DBName }}] = {{ .GeoPointListValue $v }}
-	{{- else if .IsInterval }}
-	// An INTERVAL goes as its microseconds, which pgx encodes from a
-	// time.Duration, sign and all.
-	columns[{{ printf "%q" .DBName }}] = time.Duration({{ if .DerefValue }}*{{ end }}{{ $v }})
-	{{- else if .IsIntervalList }}
-	columns[{{ printf "%q" .DBName }}] = intervalList({{ $v }})
 	{{- else if .EnumDefault }}
 	// An unset enum takes its schema default; "" is never a member.
 	if {{ $v }} == "" {
@@ -8691,10 +7082,8 @@ FieldAt) as CreateOne's insert binds it.
 	} else {
 		columns[{{ printf "%q" .DBName }}] = {{ $v }}
 	}
-	{{- else if .DerefValue }}
-	columns[{{ printf "%q" .DBName }}] = *{{ $v }}
 	{{- else }}
-	columns[{{ printf "%q" .DBName }}] = {{ $v }}
+	columns[{{ printf "%q" .DBName }}] = {{ template "columnArgument" $source }}
 	{{- end }}
 {{- end }}
 {{- end }}
@@ -8710,26 +7099,8 @@ field to, as UpdateOne's statement binds it.
 			return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 		}
 		columns[{{ printf "%q" .DBName }}] = jsonValue{{ toGoName .Name }}
-		{{- else if .IsUUIDScalar }}
-		columns[{{ printf "%q" .DBName }}] = (*update.{{ toGoName .Name }}).ToUUID()
-		{{- else if .IsDateTimeScalar }}
-		columns[{{ printf "%q" .DBName }}] = time.Time(*update.{{ toGoName .Name }})
-		{{- else if .IsVector }}
-		columns[{{ printf "%q" .DBName }}] = vectorValue(*update.{{ toGoName .Name }})
-		{{- else if .IsVectorList }}
-		columns[{{ printf "%q" .DBName }}] = vectorListValue(*update.{{ toGoName .Name }})
-		{{- else if .IsGeoPoint }}
-		columns[{{ printf "%q" .DBName }}] = {{ template "geoPoint" (printf "update.%s" (toGoName .Name)) }}
-		{{- else if .IsGeoPointList }}
-		columns[{{ printf "%q" .DBName }}] = {{ .GeoPointListValue (printf "*update.%s" (toGoName .Name)) }}
-		{{- else if .IsInterval }}
-		// An INTERVAL goes as its microseconds, which pgx encodes from a
-		// time.Duration, sign and all.
-		columns[{{ printf "%q" .DBName }}] = time.Duration(*update.{{ toGoName .Name }})
-		{{- else if .IsIntervalList }}
-		columns[{{ printf "%q" .DBName }}] = intervalList(*update.{{ toGoName .Name }})
 		{{- else }}
-		columns[{{ printf "%q" .DBName }}] = *update.{{ toGoName .Name }}
+		columns[{{ printf "%q" .DBName }}] = {{ template "columnArgument" .UpdateMember }}
 		{{- end }}
 {{- end }}
 
@@ -9350,7 +7721,7 @@ func (r *{{ .Name }}) upsertChanged(ctx context.Context, id {{ .PrimaryKeyType }
 	{{- else }}
 	query := {{ goRawString .SQL.GetOne }} + {{ goRawString .Clauses.And }} + fmt.Sprintf({{ goRawString .Clauses.Changed }}, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
 	{{- end }}
-	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...)); {
+	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...), nil); {
 	case err == nil:
 		return true, nil
 	case err == pgx.ErrNoRows:

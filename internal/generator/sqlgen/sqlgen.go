@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -867,11 +868,12 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	changeTriggers, err := buildChangeTriggers(tableTypes, tables, schema)
+	models := behaviorlayout.NewModels(schema)
+	changeTriggers, err := buildChangeTriggers(tableTypes, tables, schema, models)
 	if err != nil {
 		return nil, err
 	}
-	targetChangeTriggers, err := buildTargetChangeTriggers(tableTypes, tables, changeTriggers, schema)
+	targetChangeTriggers, err := buildTargetChangeTriggers(tableTypes, tables, changeTriggers, schema, models)
 	if err != nil {
 		return nil, err
 	}

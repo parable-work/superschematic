@@ -62,7 +62,7 @@ type Member struct {
 // blocks may name one (#1037); nil otherwise, so a schema with no graph, or
 // with no conversation, writes the document it wrote before. tables are
 // the tables sqlutil models of schema.
-func membersOf(schema *ir.Schema, tables []sqlutil.TableModel) (map[string]*Member, error) {
+func membersOf(schema *ir.Schema, tables tableModels) (map[string]*Member, error) {
 	comments := false
 	for _, td := range sqlutil.TableTypes(schema) {
 		for _, ref := range td.TableBehaviors() {
@@ -81,17 +81,9 @@ func membersOf(schema *ir.Schema, tables []sqlutil.TableModel) (map[string]*Memb
 	if len(graphs) == 0 {
 		return nil, nil
 	}
-	model := func(name string) *sqlutil.TableModel {
-		for i := range tables {
-			if tables[i].Type == name {
-				return &tables[i]
-			}
-		}
-		return nil
-	}
 	out := map[string]*Member{}
 	for _, g := range graphs {
-		root, refs := model(g.Root.Name), model(g.Name+"Ref")
+		root, refs := tables[g.Root.Name], tables[g.Name+"Ref"]
 		if root == nil || refs == nil {
 			return nil, fmt.Errorf("behaviorlayout: version graph %s: the schema has no table of its root or of its refs", g.Name)
 		}

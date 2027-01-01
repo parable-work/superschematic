@@ -59,14 +59,15 @@ const (
 // table whose Formulas config has a problem, which CheckBehaviors reports,
 // gives none.
 func FormulaSources(schema *ir.Schema, enums map[string]*ir.EnumDef, host FormulaHost) []FormulaSource {
+	checks := newBehaviorChecks(schema)
+	types := sourceTypes{behaviorChecks: checks, enums: enums, host: host}
 	var out []FormulaSource
 	for _, name := range sortedKeys(schema.Types) {
 		td := schema.Types[name]
 		config, ok := formulasOf(td)
-		if !ok || !config.givesSource() || formulasProblem(schema, td, config) != "" {
+		if !ok || !config.givesSource() || checks.formulasProblem(td, config) != "" {
 			continue
 		}
-		types := sourceTypes{schema: schema, enums: enums, host: host}
 		for i, field := range config.names {
 			given := config.given[field]
 			if given.Source == nil {
@@ -99,9 +100,9 @@ func (r *Result) ReportFormulaSource(source FormulaSource, line, col int, messag
 // sourceTypes writes the TypeScript types of what a formula's source is
 // handed.
 type sourceTypes struct {
-	schema *ir.Schema
-	enums  map[string]*ir.EnumDef
-	host   FormulaHost
+	*behaviorChecks
+	enums map[string]*ir.EnumDef
+	host  FormulaHost
 }
 
 // input is one input of a formula of td, as inputs_of
@@ -157,7 +158,7 @@ func (t sourceTypes) field(td *ir.TypeDef, name string) (kind string, optional b
 	if td == nil {
 		return "any", true
 	}
-	columns := behaviorlayout.SpecFields(t.schema, td)
+	columns := t.specFields(td)
 	at := slices.IndexFunc(columns, func(column behaviorlayout.Column) bool { return column.Field == name })
 	if at < 0 {
 		return "any", true

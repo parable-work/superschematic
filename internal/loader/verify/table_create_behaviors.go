@@ -128,6 +128,7 @@ func checkTableCreateBehaviors(schema *ir.Schema, in Input, r *Result) {
 			imported[name] = true
 		}
 	}
+	planner := behaviorops.NewPlanner(in.Database, reg)
 	plannedTables := map[string]bool{}
 	plannedTypes := map[string]*ir.TypeDef{}
 	plannedEnums := map[string]*ir.EnumDef{}
@@ -136,7 +137,7 @@ func checkTableCreateBehaviors(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		plannedTables[t.Table.Name] = true
-		plan, err := behaviorops.PlanCreateBehaviors(t.Table, in.Database, reg)
+		plan, err := planner.PlanCreateBehaviors(t.Table)
 		if err != nil {
 			r.errorf(t.Body.Owner, "%s: create behaviors of %s: %v", t.Operation, t.Table.Name, err)
 			continue

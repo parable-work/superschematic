@@ -256,264 +256,23 @@ func (r *LineItemRepository) batchAccountByIDs(ctx context.Context, ids []types.
 
 // GetOne retrieves a single LineItem by ID
 func (r *LineItemRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *LineItemGetOptions) (*types.LineItem, error) {
-	// Determine if we're using partial field selection
+	var fields LineItemFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.PlaidTransactionId {
-			fieldStrings = append(fieldStrings, "plaid_transaction_id")
-		}
-		if opts.Fields.Account || !opts.Fields.AccountNested.IsZero() {
-			fieldStrings = append(fieldStrings, "account_id")
-		}
-		if opts.Fields.Reference {
-			fieldStrings = append(fieldStrings, "reference")
-		}
-		if opts.Fields.Name {
-			fieldStrings = append(fieldStrings, "name")
-		}
-		if opts.Fields.Amount {
-			fieldStrings = append(fieldStrings, "amount")
-		}
-		if opts.Fields.PostedAt {
-			fieldStrings = append(fieldStrings, "posted_at")
-		}
-		if opts.Fields.Pending {
-			fieldStrings = append(fieldStrings, "pending")
-		}
-		if opts.Fields.Location {
-			fieldStrings = append(fieldStrings, "location")
-		}
-		if opts.Fields.Details {
-			fieldStrings = append(fieldStrings, "details")
-		}
-		if opts.Fields.Tags {
-			fieldStrings = append(fieldStrings, "tags")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.UpdatedAt {
-			fieldStrings = append(fieldStrings, "updated_at")
-		}
-		if opts.Fields.UpdatedBy {
-			fieldStrings = append(fieldStrings, "updated_by")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "deleted_at")
-		}
-		// Validate fields
+	query := `SELECT "id", "plaid_transaction_id", "account_id", "reference", "name", "amount", "posted_at", "pending", "location", "details", "tags", "created_at", "updated_at", "updated_by", "deleted_at" FROM line_item WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = lineItemFieldStrings(fields)
 		if err := validateFields(fieldStrings, LineItemAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "line_item")
 		query = fmt.Sprintf(`SELECT %s FROM line_item WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "plaid_transaction_id", "account_id", "reference", "name", "amount", "posted_at", "pending", "location", "details", "tags", "created_at", "updated_at", "updated_by", "deleted_at" FROM line_item WHERE id = $1`
 	}
 	query += " AND deleted_at IS NULL"
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.LineItem{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempPlaidTransactionId sql.NullString
-	var tempLocation pgtype.Point
-	var tempDetails []byte
-	var tempTags []*string
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-	var selectedRelAccount bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedPlaidTransactionId bool
-		var selectedLocation bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "plaid_transaction_id":
-				scanDest[i] = &tempPlaidTransactionId
-				selectedPlaidTransactionId = true
-			case "reference":
-				scanDest[i] = &result.Reference
-			case "name":
-				scanDest[i] = &result.Name
-			case "amount":
-				scanDest[i] = &result.Amount
-			case "posted_at":
-				scanDest[i] = &result.PostedAt
-			case "pending":
-				scanDest[i] = &result.Pending
-			case "location":
-				scanDest[i] = &tempLocation
-				selectedLocation = true
-			case "details":
-				scanDest[i] = &tempDetails
-			case "tags":
-				scanDest[i] = &tempTags
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "account_id":
-				scanDest[i] = &tempRelAccount
-				selectedRelAccount = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LineItem.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedPlaidTransactionId && tempPlaidTransactionId.Valid {
-				result.PlaidTransactionId = tempPlaidTransactionId.String
-			}
-			if selectedLocation && tempLocation.Valid {
-				// A POINT is (x, y): x is the longitude and y the latitude.
-				tmpLocation := types.GeoLocation{Lat: tempLocation.P.Y, Lon: tempLocation.P.X}
-				result.Location = &tmpLocation
-			}
-			if len(tempDetails) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempDetails, &result.Details); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field details: %w", err)
-				}
-			}
-			if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode field tags: %w", err)
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelAccount = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempPlaidTransactionId,
-
-			&tempRelAccount,
-
-			&result.Reference,
-
-			&result.Name,
-
-			&result.Amount,
-
-			&result.PostedAt,
-
-			&result.Pending,
-
-			&tempLocation,
-
-			&tempDetails,
-
-			&tempTags,
-
-			&result.CreatedAt,
-
-			&result.UpdatedAt,
-
-			&result.UpdatedBy,
-
-			&result.DeletedAt,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempPlaidTransactionId.Valid {
-				result.PlaidTransactionId = tempPlaidTransactionId.String
-			}
-			if tempLocation.Valid {
-				// A POINT is (x, y): x is the longitude and y the latitude.
-				tmpLocation := types.GeoLocation{Lat: tempLocation.P.Y, Lon: tempLocation.P.X}
-				result.Location = &tmpLocation
-			}
-			if len(tempDetails) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempDetails, &result.Details); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field details: %w", err)
-				}
-			}
-			if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-				return nil, fmt.Errorf("failed to decode field tags: %w", err)
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelAccount && tempRelAccount != nil {
-		relRequested := opts != nil && (opts.Fields.Account || !opts.Fields.AccountNested.IsZero())
-		if relRequested {
-			childFields := (BankAccountFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.AccountNested.IsZero() {
-				childFields = opts.Fields.AccountNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchAccountByIDs(ctx, []types.IdentityUUID{*tempRelAccount}, &BankAccountFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.AccountIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch account: %w", err)
-			}
-			if rel, ok := relMap[*tempRelAccount]; ok {
-				result.Account = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple LineItem records by their IDs: a query
@@ -577,77 +336,9 @@ func (r *LineItemRepository) getManyByIDs(ctx context.Context, uniqueIDs []types
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.LineItem, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.LineItem{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempPlaidTransactionId sql.NullString
-		var tempLocation pgtype.Point
-		var tempDetails []byte
-		var tempTags []*string
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelAccount *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&tempPlaidTransactionId,
-
-			&tempRelAccount,
-
-			&entity.Reference,
-
-			&entity.Name,
-
-			&entity.Amount,
-
-			&entity.PostedAt,
-
-			&entity.Pending,
-
-			&tempLocation,
-
-			&tempDetails,
-
-			&tempTags,
-
-			&entity.CreatedAt,
-
-			&entity.UpdatedAt,
-
-			&entity.UpdatedBy,
-
-			&entity.DeletedAt,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if tempPlaidTransactionId.Valid {
-			entity.PlaidTransactionId = tempPlaidTransactionId.String
-		}
-		if tempLocation.Valid {
-			// A POINT is (x, y): x is the longitude and y the latitude.
-			tmpLocation := types.GeoLocation{Lat: tempLocation.P.Y, Lon: tempLocation.P.X}
-			entity.Location = &tmpLocation
-		}
-		if len(tempDetails) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempDetails, &entity.Details); err != nil {
-				return nil, fmt.Errorf("failed to decode JSON field details: %w", err)
-			}
-		}
-		if err := copyListElements("tags", tempTags, &entity.Tags); err != nil {
-			return nil, fmt.Errorf("failed to decode field tags: %w", err)
-		}
-
-		// Set relationship IDs from scanned FK values
-		if tempRelAccount != nil {
-			entity.Account.Id = lineItemUUIDPtr(*tempRelAccount)
 		}
 
 		entityID, ok := lineItemUUIDValue(entity.Id)
@@ -665,69 +356,18 @@ func (r *LineItemRepository) getManyByIDs(ctx context.Context, uniqueIDs []types
 
 // FindOne retrieves the first LineItem matching the filter
 func (r *LineItemRepository) FindOne(ctx context.Context, filter *LineItemFilter, opts *LineItemFindOptions) (*types.LineItem, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &LineItemFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "plaid_transaction_id", "account_id", "reference", "name", "amount", "posted_at", "pending", "location", "details", "tags", "created_at", "updated_at", "updated_by", "deleted_at"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.PlaidTransactionId {
-			fieldStrings = append(fieldStrings, "plaid_transaction_id")
-		}
-		if opts.Fields.Account || !opts.Fields.AccountNested.IsZero() {
-			fieldStrings = append(fieldStrings, "account_id")
-		}
-		if opts.Fields.Reference {
-			fieldStrings = append(fieldStrings, "reference")
-		}
-		if opts.Fields.Name {
-			fieldStrings = append(fieldStrings, "name")
-		}
-		if opts.Fields.Amount {
-			fieldStrings = append(fieldStrings, "amount")
-		}
-		if opts.Fields.PostedAt {
-			fieldStrings = append(fieldStrings, "posted_at")
-		}
-		if opts.Fields.Pending {
-			fieldStrings = append(fieldStrings, "pending")
-		}
-		if opts.Fields.Location {
-			fieldStrings = append(fieldStrings, "location")
-		}
-		if opts.Fields.Details {
-			fieldStrings = append(fieldStrings, "details")
-		}
-		if opts.Fields.Tags {
-			fieldStrings = append(fieldStrings, "tags")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.UpdatedAt {
-			fieldStrings = append(fieldStrings, "updated_at")
-		}
-		if opts.Fields.UpdatedBy {
-			fieldStrings = append(fieldStrings, "updated_by")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "deleted_at")
-		}
-		// Validate fields
+		fieldStrings = lineItemFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, LineItemAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "line_item")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "plaid_transaction_id", "account_id", "reference", "name", "amount", "posted_at", "pending", "location", "details", "tags", "created_at", "updated_at", "updated_by", "deleted_at"`
-		if opts == nil {
-			opts = &LineItemFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -754,203 +394,20 @@ func (r *LineItemRepository) FindOne(ctx context.Context, filter *LineItemFilter
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM line_item%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.LineItem{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempPlaidTransactionId sql.NullString
-	var tempLocation pgtype.Point
-	var tempDetails []byte
-	var tempTags []*string
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedPlaidTransactionId bool
-		var selectedLocation bool
-		var selectedRelAccount bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "plaid_transaction_id":
-				scanDest[i] = &tempPlaidTransactionId
-				selectedPlaidTransactionId = true
-			case "reference":
-				scanDest[i] = &result.Reference
-			case "name":
-				scanDest[i] = &result.Name
-			case "amount":
-				scanDest[i] = &result.Amount
-			case "posted_at":
-				scanDest[i] = &result.PostedAt
-			case "pending":
-				scanDest[i] = &result.Pending
-			case "location":
-				scanDest[i] = &tempLocation
-				selectedLocation = true
-			case "details":
-				scanDest[i] = &tempDetails
-			case "tags":
-				scanDest[i] = &tempTags
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "account_id":
-				scanDest[i] = &tempRelAccount
-				selectedRelAccount = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LineItem.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedPlaidTransactionId && tempPlaidTransactionId.Valid {
-				result.PlaidTransactionId = tempPlaidTransactionId.String
-			}
-			if selectedLocation && tempLocation.Valid {
-				// A POINT is (x, y): x is the longitude and y the latitude.
-				tmpLocation := types.GeoLocation{Lat: tempLocation.P.Y, Lon: tempLocation.P.X}
-				result.Location = &tmpLocation
-			}
-			if len(tempDetails) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempDetails, &result.Details); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field details: %w", err)
-				}
-			}
-			if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode field tags: %w", err)
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelAccount && tempRelAccount != nil {
-				result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempPlaidTransactionId,
-
-			&tempRelAccount,
-
-			&result.Reference,
-
-			&result.Name,
-
-			&result.Amount,
-
-			&result.PostedAt,
-
-			&result.Pending,
-
-			&tempLocation,
-
-			&tempDetails,
-
-			&tempTags,
-
-			&result.CreatedAt,
-
-			&result.UpdatedAt,
-
-			&result.UpdatedBy,
-
-			&result.DeletedAt,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempPlaidTransactionId.Valid {
-				result.PlaidTransactionId = tempPlaidTransactionId.String
-			}
-			if tempLocation.Valid {
-				// A POINT is (x, y): x is the longitude and y the latitude.
-				tmpLocation := types.GeoLocation{Lat: tempLocation.P.Y, Lon: tempLocation.P.X}
-				result.Location = &tmpLocation
-			}
-			if len(tempDetails) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempDetails, &result.Details); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field details: %w", err)
-				}
-			}
-			if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-				return nil, fmt.Errorf("failed to decode field tags: %w", err)
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *LineItemRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields LineItemFields) (*types.LineItem, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelAccount != nil {
-		relRequested := opts != nil && (opts.Fields.Account || !opts.Fields.AccountNested.IsZero())
-		if relRequested {
-			childFields := (BankAccountFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.AccountNested.IsZero() {
-				childFields = opts.Fields.AccountNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchAccountByIDs(ctx, []types.IdentityUUID{*tempRelAccount}, &BankAccountFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.AccountIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch account: %w", err)
-			}
-			if rel, ok := relMap[*tempRelAccount]; ok {
-				result.Account = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple LineItem records matching the filter, and how
@@ -1143,11 +600,53 @@ func lineItemFieldStrings(fields LineItemFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *LineItemRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields LineItemFields) ([]*types.LineItem, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "plaid_transaction_id":
+				projection[i] = 1
+			case "account_id":
+				projection[i] = 2
+			case "reference":
+				projection[i] = 3
+			case "name":
+				projection[i] = 4
+			case "amount":
+				projection[i] = 5
+			case "posted_at":
+				projection[i] = 6
+			case "pending":
+				projection[i] = 7
+			case "location":
+				projection[i] = 8
+			case "details":
+				projection[i] = 9
+			case "tags":
+				projection[i] = 10
+			case "created_at":
+				projection[i] = 11
+			case "updated_at":
+				projection[i] = 12
+			case "updated_by":
+				projection[i] = 13
+			case "deleted_at":
+				projection[i] = 14
+			default:
+				return nil, fmt.Errorf("unexpected field %q for LineItem.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1160,100 +659,12 @@ func (r *LineItemRepository) findRows(ctx context.Context, method, query string,
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.LineItem{}
 	for rows.Next() {
-		result := &types.LineItem{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempPlaidTransactionId sql.NullString
-		var tempLocation pgtype.Point
-		var tempDetails []byte
-		var tempTags []*string
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelAccount *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedPlaidTransactionId bool
-		var selectedLocation bool
-		var selectedRelAccount bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "plaid_transaction_id":
-				scanDest[i] = &tempPlaidTransactionId
-				selectedPlaidTransactionId = true
-			case "reference":
-				scanDest[i] = &result.Reference
-			case "name":
-				scanDest[i] = &result.Name
-			case "amount":
-				scanDest[i] = &result.Amount
-			case "posted_at":
-				scanDest[i] = &result.PostedAt
-			case "pending":
-				scanDest[i] = &result.Pending
-			case "location":
-				scanDest[i] = &tempLocation
-				selectedLocation = true
-			case "details":
-				scanDest[i] = &tempDetails
-			case "tags":
-				scanDest[i] = &tempTags
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "account_id":
-				scanDest[i] = &tempRelAccount
-				selectedRelAccount = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LineItem.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedPlaidTransactionId && tempPlaidTransactionId.Valid {
-			result.PlaidTransactionId = tempPlaidTransactionId.String
-		}
-		if selectedLocation && tempLocation.Valid {
-			// A POINT is (x, y): x is the longitude and y the latitude.
-			tmpLocation := types.GeoLocation{Lat: tempLocation.P.Y, Lon: tempLocation.P.X}
-			result.Location = &tmpLocation
-		}
-		if len(tempDetails) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempDetails, &result.Details); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field details: %w", err)
-			}
-		}
-		if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-			jsonFieldDecodeErr = fmt.Errorf("failed to decode field tags: %w", err)
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelAccount && tempRelAccount != nil {
-			result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
-		}
-
 		results = append(results, result)
 	}
 
@@ -1508,114 +919,209 @@ func (r *LineItemRepository) pageKeyExists(ctx context.Context, key any, deleted
 	return nil
 }
 
-// CreateOne inserts a new LineItem record
-func (r *LineItemRepository) CreateOne(ctx context.Context, input *types.LineItem) (*types.LineItem, error) {
-	// Set audit fields
-	input.UpdatedBy = GetUserID(ctx)
+// Validate all inputs before stamping audit fields or sending the first batch.
+func (r *LineItemRepository) prepareInserts(ctx context.Context, inputs []*types.LineItem, operation string, batch bool) error {
+	for _, input := range inputs {
+		input.UpdatedBy = GetUserID(ctx)
+	}
+	return nil
+}
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *LineItemRepository) insertColumns(input *types.LineItem) (*types.LineItem, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := lineItemUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: plaidTransactionId - only add if set
 	{
+		cell := batchInsertCell{column: `plaid_transaction_id`}
 		if !reflect.ValueOf(input.PlaidTransactionId).IsZero() {
-			fields = append(fields, `plaid_transaction_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.PlaidTransactionId)
+			cell.value = input.PlaidTransactionId
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Required field: reference
-	fields = append(fields, `reference`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Reference)
-	// Required field: name
-	fields = append(fields, `"name"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Name)
-	// Required field: amount
-	fields = append(fields, `amount`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Amount)
-	// Required field: postedAt
-	fields = append(fields, `posted_at`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, time.Time(input.PostedAt))
-	// Required field: pending
-	fields = append(fields, `pending`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Pending)
-	// Optional field: location - only add if set
 	{
+		cell := batchInsertCell{column: `reference`}
+		cell.value = input.Reference
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `"name"`}
+		cell.value = input.Name
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `amount`}
+		cell.value = input.Amount
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `posted_at`}
+		cell.value = time.Time(input.PostedAt)
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `pending`}
+		cell.value = input.Pending
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `location`}
 		if input.Location != nil {
-			fields = append(fields, `location`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, pgtype.Point{P: pgtype.Vec2{X: input.Location.Lon, Y: input.Location.Lat}, Valid: true})
+			cell.value = pgtype.Point{P: pgtype.Vec2{X: input.Location.Lon, Y: input.Location.Lat}, Valid: true}
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: details - only add if set
 	{
+		cell := batchInsertCell{column: `details`}
 		if input.Details != nil {
-			fields = append(fields, `details`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			jsonValueDetails, err := marshalJSONFieldValue(input.Details)
+			jsonValue, err := marshalJSONFieldValue(input.Details)
 			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field details: %w", err)
+				return nil, nil, fmt.Errorf("failed to marshal JSON field details: %w", err)
 			}
-			values = append(values, jsonValueDetails)
+			cell.value = jsonValue
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Required field: tags
-	fields = append(fields, `tags`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Tags)
-	// Required field: updatedBy
-	fields = append(fields, `updated_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.UpdatedBy.ToUUID())
-	// Optional field: deletedAt - only add if set
 	{
+		cell := batchInsertCell{column: `tags`}
+		cell.value = input.Tags
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `updated_by`}
+		cell.value = input.UpdatedBy.ToUUID()
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `deleted_at`}
 		if input.DeletedAt != nil {
-			fields = append(fields, `deleted_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.DeletedAt))
+			cell.value = time.Time(*input.DeletedAt)
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
 	// Relationship: account (FK: account_id)
 	{
+		cell := batchInsertCell{column: `account_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := lineItemUUIDValue(input.Account.Id); ok && relID != zeroId {
-			fields = append(fields, `account_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *LineItemRepository) updateSets(ctx context.Context, update *LineItemUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.PlaidTransactionId != nil && update.PlaidTransactionIdSetNull {
+		return nil, fmt.Errorf("plaid_transaction_id cannot be updated with both value and null assignment")
+	}
+	if update.PlaidTransactionIdSetNull {
+		out.setNull(`plaid_transaction_id = NULL`, `line_item.plaid_transaction_id`, `NULL`)
+	} else if update.PlaidTransactionId != nil {
+		out.set(`plaid_transaction_id = $%d`, `line_item.plaid_transaction_id`, `$%d`, *update.PlaidTransactionId)
+	}
+	if update.Reference != nil {
+		out.set(`reference = $%d`, `line_item.reference`, `$%d`, *update.Reference)
+	}
+	if update.Name != nil {
+		out.set(`"name" = $%d`, `line_item."name"`, `$%d`, *update.Name)
+	}
+	if update.Amount != nil {
+		out.set(`amount = $%d`, `line_item.amount`, `$%d`, *update.Amount)
+	}
+	if update.PostedAt != nil {
+		out.set(`posted_at = $%d`, `line_item.posted_at`, `$%d`, time.Time(*update.PostedAt))
+	}
+	if update.Pending != nil {
+		out.set(`pending = $%d`, `line_item.pending`, `$%d`, *update.Pending)
+	}
+	if update.Location != nil && update.LocationSetNull {
+		return nil, fmt.Errorf("location cannot be updated with both value and null assignment")
+	}
+	if update.LocationSetNull {
+		out.setNull(`location = NULL`, `CAST(line_item.location AS POINT)::text`, `NULL`)
+	} else if update.Location != nil {
+		out.set(`location = $%d`, `CAST(line_item.location AS POINT)::text`, `CAST($%d AS POINT)::text`, pgtype.Point{P: pgtype.Vec2{X: update.Location.Lon, Y: update.Location.Lat}, Valid: true})
+	}
+	if update.Details != nil && update.DetailsSetNull {
+		return nil, fmt.Errorf("details cannot be updated with both value and null assignment")
+	}
+	if update.DetailsSetNull {
+		out.setNull(`details = NULL`, `line_item.details`, `NULL`)
+	} else if update.Details != nil {
+		jsonValueDetails, err := marshalJSONFieldValue(*update.Details)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal JSON field details: %w", err)
+		}
+		out.set(`details = $%d`, `line_item.details`, `$%d`, jsonValueDetails)
+	}
+	if update.Tags != nil {
+		out.set(`tags = $%d`, `line_item.tags`, `$%d`, *update.Tags)
+	}
+	// Handle relationship foreign key: account
+	if update.AccountID != nil {
+		out.set(`account_id = $%d`, `line_item.account_id`, `$%d`, update.AccountID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	// Restoring without a patch keeps the original stamps.
+	if mode != restoreUpdate || out.assigned > 0 {
+		out.clauses = append(out.clauses, "updated_at = statement_timestamp()")
+		if update.UpdatedBy != nil {
+			out.values = append(out.values, *update.UpdatedBy)
+			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+		} else if HasUserID(ctx) {
+			out.values = append(out.values, GetUserID(ctx))
+			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
 		}
 	}
+	if mode == restoreUpdate {
+		out.clauses = append(out.clauses, `deleted_at = NULL`)
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new LineItem record
+func (r *LineItemRepository) CreateOne(ctx context.Context, input *types.LineItem) (*types.LineItem, error) {
+	if err := r.prepareInserts(ctx, []*types.LineItem{input}, "create", false); err != nil {
+		return nil, err
+	}
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "plaid_transaction_id", "account_id", "reference", "name", "amount", "posted_at", "pending", "location", "details", "tags", "created_at", "updated_at", "updated_by", "deleted_at"`
@@ -1634,76 +1140,9 @@ func (r *LineItemRepository) CreateOne(ctx context.Context, input *types.LineIte
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.LineItem{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempPlaidTransactionId sql.NullString
-	var tempLocation pgtype.Point
-	var tempDetails []byte
-	var tempTags []*string
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempPlaidTransactionId,
-
-		&tempRelAccount,
-
-		&result.Reference,
-
-		&result.Name,
-
-		&result.Amount,
-
-		&result.PostedAt,
-
-		&result.Pending,
-
-		&tempLocation,
-
-		&tempDetails,
-
-		&tempTags,
-
-		&result.CreatedAt,
-
-		&result.UpdatedAt,
-
-		&result.UpdatedBy,
-
-		&result.DeletedAt,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if tempPlaidTransactionId.Valid {
-		result.PlaidTransactionId = tempPlaidTransactionId.String
-	}
-	if tempLocation.Valid {
-		// A POINT is (x, y): x is the longitude and y the latitude.
-		tmpLocation := types.GeoLocation{Lat: tempLocation.P.Y, Lon: tempLocation.P.X}
-		result.Location = &tmpLocation
-	}
-	if len(tempDetails) > 0 {
-		if err := unmarshalGenericJSONFieldValue(tempDetails, &result.Details); err != nil {
-			return nil, fmt.Errorf("failed to decode JSON field details: %w", err)
-		}
-	}
-	if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-		return nil, fmt.Errorf("failed to decode field tags: %w", err)
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelAccount != nil {
-		result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
 	}
 
 	return result, nil
@@ -1748,10 +1187,11 @@ func (r *LineItemRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of LineItem in LineItemSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *LineItemRepository) scanReturned(row pgx.Row, extra ...any) (*types.LineItem, error) {
+// scanReturned reads a row in LineItemSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *LineItemRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.LineItem, error) {
 	result := &types.LineItem{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1796,9 +1236,14 @@ func (r *LineItemRepository) scanReturned(row pgx.Row, extra ...any) (*types.Lin
 
 		&result.DeletedAt,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1848,7 +1293,7 @@ func (r *LineItemRepository) QueryRows(ctx context.Context, query string, args .
 	defer rows.Close()
 	results := []*types.LineItem{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan LineItem row: %w", err)
 		}
@@ -1920,234 +1365,27 @@ func lineItemUpdateSetsField(update *LineItemUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *LineItemRepository) upsertRow(ctx context.Context, input *types.LineItem, on LineItemUniqueKey, update *LineItemUpdate, onlyIfChanged bool) (*UpsertResult[*types.LineItem], error) {
 	key := lineItemUniqueKeys[on]
-	// Set audit fields
-	input.UpdatedBy = GetUserID(ctx)
+	if err := r.prepareInserts(ctx, []*types.LineItem{input}, "upsert", false); err != nil {
+		return nil, err
+	}
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := lineItemUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Optional field: plaidTransactionId - only add if set
-	{
-		if !reflect.ValueOf(input.PlaidTransactionId).IsZero() {
-			fields = append(fields, `plaid_transaction_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.PlaidTransactionId)
-		}
-	}
-	// Required field: reference
-	fields = append(fields, `reference`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Reference)
-	// Required field: name
-	fields = append(fields, `"name"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Name)
-	// Required field: amount
-	fields = append(fields, `amount`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Amount)
-	// Required field: postedAt
-	fields = append(fields, `posted_at`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, time.Time(input.PostedAt))
-	// Required field: pending
-	fields = append(fields, `pending`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Pending)
-	// Optional field: location - only add if set
-	{
-		if input.Location != nil {
-			fields = append(fields, `location`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, pgtype.Point{P: pgtype.Vec2{X: input.Location.Lon, Y: input.Location.Lat}, Valid: true})
-		}
-	}
-	// Optional field: details - only add if set
-	{
-		if input.Details != nil {
-			fields = append(fields, `details`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			jsonValueDetails, err := marshalJSONFieldValue(input.Details)
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field details: %w", err)
-			}
-			values = append(values, jsonValueDetails)
-		}
-	}
-	// Required field: tags
-	fields = append(fields, `tags`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Tags)
-	// Required field: updatedBy
-	fields = append(fields, `updated_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.UpdatedBy.ToUUID())
-	// Optional field: deletedAt - only add if set
-	{
-		if input.DeletedAt != nil {
-			fields = append(fields, `deleted_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.DeletedAt))
-		}
-	}
-
-	// Handle relationship foreign key columns
-	// Relationship: account (FK: account_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := lineItemUUIDValue(input.Account.Id); ok && relID != zeroId {
-			fields = append(fields, `account_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.PlaidTransactionId != nil && update.PlaidTransactionIdSetNull {
-		return nil, fmt.Errorf("plaid_transaction_id cannot be updated with both value and null assignment")
-	}
-	if update.PlaidTransactionIdSetNull {
-		setClauses = append(setClauses, `plaid_transaction_id = NULL`)
-		compareCurrent = append(compareCurrent, `line_item.plaid_transaction_id`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.PlaidTransactionId != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`plaid_transaction_id = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `line_item.plaid_transaction_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.PlaidTransactionId)
-	}
-	if update.Reference != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`reference = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `line_item.reference`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Reference)
-	}
-	if update.Name != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"name" = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `line_item."name"`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Name)
-	}
-	if update.Amount != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `line_item.amount`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Amount)
-	}
-	if update.PostedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`posted_at = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `line_item.posted_at`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, time.Time(*update.PostedAt))
-	}
-	if update.Pending != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`pending = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `line_item.pending`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Pending)
-	}
-	if update.Location != nil && update.LocationSetNull {
-		return nil, fmt.Errorf("location cannot be updated with both value and null assignment")
-	}
-	if update.LocationSetNull {
-		setClauses = append(setClauses, `location = NULL`)
-		compareCurrent = append(compareCurrent, `CAST(line_item.location AS POINT)::text`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Location != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`location = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `CAST(line_item.location AS POINT)::text`)
-		compareNext = append(compareNext, fmt.Sprintf(`CAST($%d AS POINT)::text`, paramNum))
-		values = append(values, pgtype.Point{P: pgtype.Vec2{X: update.Location.Lon, Y: update.Location.Lat}, Valid: true})
-	}
-	if update.Details != nil && update.DetailsSetNull {
-		return nil, fmt.Errorf("details cannot be updated with both value and null assignment")
-	}
-	if update.DetailsSetNull {
-		setClauses = append(setClauses, `details = NULL`)
-		compareCurrent = append(compareCurrent, `line_item.details`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Details != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`details = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `line_item.details`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		jsonValueDetails, err := marshalJSONFieldValue(*update.Details)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal JSON field details: %w", err)
-		}
-		values = append(values, jsonValueDetails)
-	}
-	if update.Tags != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`tags = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `line_item.tags`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Tags)
-	}
-	// Handle relationship foreign key: account
-	if update.AccountID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("account_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `line_item.account_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.AccountID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-		setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-		// Set updated_by
-		if update.UpdatedBy != nil {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-			values = append(values, *update.UpdatedBy)
-		} else if HasUserID(ctx) {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-			values = append(values, GetUserID(ctx))
-		}
-
 	}
 
 	query := fmt.Sprintf(
@@ -2167,7 +1405,7 @@ func (r *LineItemRepository) upsertRow(ctx context.Context, input *types.LineIte
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.LineItem]
 	switch {
 	case err == nil:
@@ -2187,7 +1425,7 @@ func (r *LineItemRepository) upsertRow(ctx context.Context, input *types.LineIte
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no LineItem row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2257,10 +1495,8 @@ func (r *LineItemRepository) UpsertMany(ctx context.Context, inputs []*types.Lin
 // of each encrypted field.
 func (r *LineItemRepository) upsertBatches(ctx context.Context, inputs []*types.LineItem, on LineItemUniqueKey, update LineItemFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.LineItem], error) {
 	key := lineItemUniqueKeys[on]
-
-	// Set audit fields
-	for _, input := range inputs {
-		input.UpdatedBy = GetUserID(ctx)
+	if err := r.prepareInserts(ctx, inputs, "upsert", true); err != nil {
+		return nil, err
 	}
 
 	// Each field update names takes the value the input would have
@@ -2321,115 +1557,13 @@ func (r *LineItemRepository) upsertBatches(ctx context.Context, inputs []*types.
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := lineItemUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Optional field: plaidTransactionId
-			{
-				cell := batchInsertCell{column: `plaid_transaction_id`}
-				if !reflect.ValueOf(input.PlaidTransactionId).IsZero() {
-					cell.value = input.PlaidTransactionId
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: reference
-			{
-				cell := batchInsertCell{column: `reference`, set: true}
-				cell.value = input.Reference
-				row = append(row, cell)
-			}
-			// Required field: name
-			{
-				cell := batchInsertCell{column: `"name"`, set: true}
-				cell.value = input.Name
-				row = append(row, cell)
-			}
-			// Required field: amount
-			{
-				cell := batchInsertCell{column: `amount`, set: true}
-				cell.value = input.Amount
-				row = append(row, cell)
-			}
-			// Required field: postedAt
-			{
-				cell := batchInsertCell{column: `posted_at`, set: true}
-				cell.value = time.Time(input.PostedAt)
-				row = append(row, cell)
-			}
-			// Required field: pending
-			{
-				cell := batchInsertCell{column: `pending`, set: true}
-				cell.value = input.Pending
-				row = append(row, cell)
-			}
-			// Optional field: location
-			{
-				cell := batchInsertCell{column: `location`}
-				if input.Location != nil {
-					cell.value = pgtype.Point{P: pgtype.Vec2{X: input.Location.Lon, Y: input.Location.Lat}, Valid: true}
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: details
-			{
-				cell := batchInsertCell{column: `details`}
-				if input.Details != nil {
-					jsonValue, err := marshalJSONFieldValue(input.Details)
-					if err != nil {
-						return nil, fmt.Errorf("failed to marshal JSON field details: %w", err)
-					}
-					cell.value = jsonValue
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: tags
-			{
-				cell := batchInsertCell{column: `tags`, set: true}
-				cell.value = input.Tags
-				row = append(row, cell)
-			}
-			// Required field: updatedBy
-			{
-				cell := batchInsertCell{column: `updated_by`, set: true}
-				cell.value = input.UpdatedBy.ToUUID()
-				row = append(row, cell)
-			}
-			// Optional field: deletedAt
-			{
-				cell := batchInsertCell{column: `deleted_at`}
-				if input.DeletedAt != nil {
-					cell.value = time.Time(*input.DeletedAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: account (FK: account_id)
-			{
-				cell := batchInsertCell{column: `account_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := lineItemUUIDValue(input.Account.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -2538,7 +1672,7 @@ func (r *LineItemRepository) upsertReturned(ctx context.Context, query string, v
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2572,7 +1706,7 @@ func (r *LineItemRepository) rowsOfKeys(ctx context.Context, on LineItemUniqueKe
 	defer rows.Close()
 	found := map[string]*types.LineItem{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2615,7 +1749,7 @@ func (r *LineItemRepository) heldOfKey(ctx context.Context, on LineItemUniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the LineItem row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2632,123 +1766,16 @@ func (r *LineItemRepository) CreateMany(ctx context.Context, inputs []*types.Lin
 	if len(inputs) == 0 {
 		return []*types.LineItem{}, nil
 	}
-
-	// Set audit fields
-	for _, input := range inputs {
-		input.UpdatedBy = GetUserID(ctx)
+	if err := r.prepareInserts(ctx, inputs, "create", true); err != nil {
+		return nil, err
 	}
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := lineItemUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Optional field: plaidTransactionId
-		{
-			cell := batchInsertCell{column: `plaid_transaction_id`}
-			if !reflect.ValueOf(input.PlaidTransactionId).IsZero() {
-				cell.value = input.PlaidTransactionId
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: reference
-		{
-			cell := batchInsertCell{column: `reference`, set: true}
-			cell.value = input.Reference
-			row = append(row, cell)
-		}
-		// Required field: name
-		{
-			cell := batchInsertCell{column: `"name"`, set: true}
-			cell.value = input.Name
-			row = append(row, cell)
-		}
-		// Required field: amount
-		{
-			cell := batchInsertCell{column: `amount`, set: true}
-			cell.value = input.Amount
-			row = append(row, cell)
-		}
-		// Required field: postedAt
-		{
-			cell := batchInsertCell{column: `posted_at`, set: true}
-			cell.value = time.Time(input.PostedAt)
-			row = append(row, cell)
-		}
-		// Required field: pending
-		{
-			cell := batchInsertCell{column: `pending`, set: true}
-			cell.value = input.Pending
-			row = append(row, cell)
-		}
-		// Optional field: location
-		{
-			cell := batchInsertCell{column: `location`}
-			if input.Location != nil {
-				cell.value = pgtype.Point{P: pgtype.Vec2{X: input.Location.Lon, Y: input.Location.Lat}, Valid: true}
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Optional field: details
-		{
-			cell := batchInsertCell{column: `details`}
-			if input.Details != nil {
-				jsonValue, err := marshalJSONFieldValue(input.Details)
-				if err != nil {
-					return nil, fmt.Errorf("failed to marshal JSON field details: %w", err)
-				}
-				cell.value = jsonValue
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: tags
-		{
-			cell := batchInsertCell{column: `tags`, set: true}
-			cell.value = input.Tags
-			row = append(row, cell)
-		}
-		// Required field: updatedBy
-		{
-			cell := batchInsertCell{column: `updated_by`, set: true}
-			cell.value = input.UpdatedBy.ToUUID()
-			row = append(row, cell)
-		}
-		// Optional field: deletedAt
-		{
-			cell := batchInsertCell{column: `deleted_at`}
-			if input.DeletedAt != nil {
-				cell.value = time.Time(*input.DeletedAt)
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: account (FK: account_id)
-		{
-			cell := batchInsertCell{column: `account_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := lineItemUUIDValue(input.Account.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -2797,7 +1824,7 @@ func (r *LineItemRepository) createBatch(ctx context.Context, batch [][]batchIns
 	defer rows.Close()
 	results := make([]*types.LineItem, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2832,106 +1859,19 @@ func (r *LineItemRepository) updateOne(ctx context.Context, id types.IdentityUUI
 	if restore && !HasUserID(ctx) {
 		return nil, ErrNoUserInContext
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.PlaidTransactionId != nil && update.PlaidTransactionIdSetNull {
-		return nil, fmt.Errorf("plaid_transaction_id cannot be updated with both value and null assignment")
-	}
-	if update.PlaidTransactionIdSetNull {
-		setClauses = append(setClauses, `plaid_transaction_id = NULL`)
-	} else if update.PlaidTransactionId != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`plaid_transaction_id = $%d`, paramNum))
-		values = append(values, *update.PlaidTransactionId)
-	}
-	if update.Reference != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`reference = $%d`, paramNum))
-		values = append(values, *update.Reference)
-	}
-	if update.Name != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"name" = $%d`, paramNum))
-		values = append(values, *update.Name)
-	}
-	if update.Amount != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount = $%d`, paramNum))
-		values = append(values, *update.Amount)
-	}
-	if update.PostedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`posted_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.PostedAt))
-	}
-	if update.Pending != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`pending = $%d`, paramNum))
-		values = append(values, *update.Pending)
-	}
-	if update.Location != nil && update.LocationSetNull {
-		return nil, fmt.Errorf("location cannot be updated with both value and null assignment")
-	}
-	if update.LocationSetNull {
-		setClauses = append(setClauses, `location = NULL`)
-	} else if update.Location != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`location = $%d`, paramNum))
-		values = append(values, pgtype.Point{P: pgtype.Vec2{X: update.Location.Lon, Y: update.Location.Lat}, Valid: true})
-	}
-	if update.Details != nil && update.DetailsSetNull {
-		return nil, fmt.Errorf("details cannot be updated with both value and null assignment")
-	}
-	if update.DetailsSetNull {
-		setClauses = append(setClauses, `details = NULL`)
-	} else if update.Details != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`details = $%d`, paramNum))
-		jsonValueDetails, err := marshalJSONFieldValue(*update.Details)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal JSON field details: %w", err)
-		}
-		values = append(values, jsonValueDetails)
-	}
-	if update.Tags != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`tags = $%d`, paramNum))
-		values = append(values, *update.Tags)
-	}
-	// Handle relationship foreign key: account
-	if update.AccountID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("account_id = $%d", paramNum))
-		values = append(values, update.AccountID.ToUUID())
-	}
-	// A restore that sets nothing leaves the row as its delete found it, so
-	// only one with a patch stamps who updated it, and when.
-	stamps := !restore || len(setClauses) > 0
-
-	// Set updated_at
-	if stamps {
-		setClauses = append(setClauses, "updated_at = statement_timestamp()")
-	}
-
-	// Set updated_by
-	if stamps && update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if stamps && HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, GetUserID(ctx))
-	}
+	mode := singleUpdate
 	if restore {
-		setClauses = append(setClauses, `deleted_at = NULL`)
+		mode = restoreUpdate
 	}
-
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
+	}
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2958,79 +1898,12 @@ func (r *LineItemRepository) updateOne(ctx context.Context, id types.IdentityUUI
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.LineItem{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempPlaidTransactionId sql.NullString
-	var tempLocation pgtype.Point
-	var tempDetails []byte
-	var tempTags []*string
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelAccount *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempPlaidTransactionId,
-
-		&tempRelAccount,
-
-		&result.Reference,
-
-		&result.Name,
-
-		&result.Amount,
-
-		&result.PostedAt,
-
-		&result.Pending,
-
-		&tempLocation,
-
-		&tempDetails,
-
-		&tempTags,
-
-		&result.CreatedAt,
-
-		&result.UpdatedAt,
-
-		&result.UpdatedBy,
-
-		&result.DeletedAt,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if tempPlaidTransactionId.Valid {
-		result.PlaidTransactionId = tempPlaidTransactionId.String
-	}
-	if tempLocation.Valid {
-		// A POINT is (x, y): x is the longitude and y the latitude.
-		tmpLocation := types.GeoLocation{Lat: tempLocation.P.Y, Lon: tempLocation.P.X}
-		result.Location = &tmpLocation
-	}
-	if len(tempDetails) > 0 {
-		if err := unmarshalGenericJSONFieldValue(tempDetails, &result.Details); err != nil {
-			return nil, fmt.Errorf("failed to decode JSON field details: %w", err)
-		}
-	}
-	if err := copyListElements("tags", tempTags, &result.Tags); err != nil {
-		return nil, fmt.Errorf("failed to decode field tags: %w", err)
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelAccount != nil {
-		result.Account.Id = lineItemUUIDPtr(*tempRelAccount)
 	}
 
 	return result, nil
@@ -3039,94 +1912,12 @@ func (r *LineItemRepository) updateOne(ctx context.Context, id types.IdentityUUI
 // UpdateMany updates multiple LineItem records matching the filter
 func (r *LineItemRepository) UpdateMany(ctx context.Context, filter *LineItemFilter, update *LineItemUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.PlaidTransactionId != nil && update.PlaidTransactionIdSetNull {
-		return 0, fmt.Errorf("plaid_transaction_id cannot be updated with both value and null assignment")
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.PlaidTransactionIdSetNull {
-		setClauses = append(setClauses, `plaid_transaction_id = NULL`)
-	} else if update.PlaidTransactionId != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`plaid_transaction_id = $%d`, paramNum))
-		values = append(values, *update.PlaidTransactionId)
-	}
-	if update.Reference != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`reference = $%d`, paramNum))
-		values = append(values, *update.Reference)
-	}
-	if update.Name != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"name" = $%d`, paramNum))
-		values = append(values, *update.Name)
-	}
-	if update.Amount != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount = $%d`, paramNum))
-		values = append(values, *update.Amount)
-	}
-	if update.PostedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`posted_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.PostedAt))
-	}
-	if update.Pending != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`pending = $%d`, paramNum))
-		values = append(values, *update.Pending)
-	}
-	if update.Location != nil && update.LocationSetNull {
-		return 0, fmt.Errorf("location cannot be updated with both value and null assignment")
-	}
-	if update.LocationSetNull {
-		setClauses = append(setClauses, `location = NULL`)
-	} else if update.Location != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`location = $%d`, paramNum))
-		values = append(values, pgtype.Point{P: pgtype.Vec2{X: update.Location.Lon, Y: update.Location.Lat}, Valid: true})
-	}
-	if update.Details != nil && update.DetailsSetNull {
-		return 0, fmt.Errorf("details cannot be updated with both value and null assignment")
-	}
-	if update.DetailsSetNull {
-		setClauses = append(setClauses, `details = NULL`)
-	} else if update.Details != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`details = $%d`, paramNum))
-		jsonValueDetails, err := marshalJSONFieldValue(*update.Details)
-		if err != nil {
-			return 0, fmt.Errorf("failed to marshal JSON field details: %w", err)
-		}
-		values = append(values, jsonValueDetails)
-	}
-	if update.Tags != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`tags = $%d`, paramNum))
-		values = append(values, *update.Tags)
-	}
-	// Handle relationship foreign key: account
-	if update.AccountID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("account_id = $%d", paramNum))
-		values = append(values, update.AccountID.ToUUID())
-	}
-
-	// Set updated_at
-	setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-	// Set updated_by
-	if update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, GetUserID(ctx))
-	}
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

@@ -470,202 +470,22 @@ func (r *DocumentRepository) GetOne(ctx context.Context, id types.IdentityUUID, 
 	if err := r.requireReach(ctx, id.ToUUID(), false); err != nil {
 		return nil, err
 	}
-	// Determine if we're using partial field selection
+	var fields DocumentFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Folder || !opts.Fields.FolderNested.IsZero() {
-			fieldStrings = append(fieldStrings, "folder_id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		if opts.Fields.Audience {
-			fieldStrings = append(fieldStrings, "audience")
-		}
-		if opts.Fields.AudienceNamed {
-			fieldStrings = append(fieldStrings, "audience_named")
-		}
-		if opts.Fields.AgentAccess {
-			fieldStrings = append(fieldStrings, "agent_access")
-		}
-		if opts.Fields.EffectiveAudience {
-			fieldStrings = append(fieldStrings, "effective_audience")
-		}
-		if opts.Fields.EffectiveAgents {
-			fieldStrings = append(fieldStrings, "effective_agents")
-		}
-		// Validate fields
+	query := `SELECT "id", "folder_id", "title", "created_at", "created_by", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents" FROM document WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = documentFieldStrings(fields)
 		if err := validateFields(fieldStrings, DocumentAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "document")
 		query = fmt.Sprintf(`SELECT %s FROM document WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "folder_id", "title", "created_at", "created_by", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents" FROM document WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Document{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempAudienceNamed []*types.IdentityUUID
-	var tempEffectiveAudience []*types.IdentityUUID
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelFolder *types.IdentityUUID
-	var selectedRelFolder bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "audience":
-				scanDest[i] = &result.Audience
-			case "audience_named":
-				scanDest[i] = &tempAudienceNamed
-			case "agent_access":
-				scanDest[i] = &result.AgentAccess
-			case "effective_audience":
-				scanDest[i] = &tempEffectiveAudience
-			case "effective_agents":
-				scanDest[i] = &result.EffectiveAgents
-			case "folder_id":
-				scanDest[i] = &tempRelFolder
-				selectedRelFolder = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Document.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if err := copyListElements("audienceNamed", tempAudienceNamed, &result.AudienceNamed); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode field audienceNamed: %w", err)
-			}
-			if err := copyListElements("effectiveAudience", tempEffectiveAudience, &result.EffectiveAudience); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode field effectiveAudience: %w", err)
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelFolder = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelFolder,
-
-			&result.Title,
-
-			&result.CreatedAt,
-
-			&result.CreatedBy,
-
-			&result.Audience,
-
-			&tempAudienceNamed,
-
-			&result.AgentAccess,
-
-			&tempEffectiveAudience,
-
-			&result.EffectiveAgents,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if err := copyListElements("audienceNamed", tempAudienceNamed, &result.AudienceNamed); err != nil {
-				return nil, fmt.Errorf("failed to decode field audienceNamed: %w", err)
-			}
-			if err := copyListElements("effectiveAudience", tempEffectiveAudience, &result.EffectiveAudience); err != nil {
-				return nil, fmt.Errorf("failed to decode field effectiveAudience: %w", err)
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelFolder && tempRelFolder != nil {
-		relRequested := opts != nil && (opts.Fields.Folder || !opts.Fields.FolderNested.IsZero())
-		if relRequested {
-			childFields := (FolderFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.FolderNested.IsZero() {
-				childFields = opts.Fields.FolderNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchFolderByIDs(ctx, []types.IdentityUUID{*tempRelFolder}, &FolderFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.FolderIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch folder: %w", err)
-			}
-			if rel, ok := relMap[*tempRelFolder]; ok {
-				result.Folder = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Folder = &types.Folder{Id: documentUUIDPtr(*tempRelFolder)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Folder = &types.Folder{Id: documentUUIDPtr(*tempRelFolder)}
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Document records by their IDs: a query
@@ -741,56 +561,9 @@ func (r *DocumentRepository) getManyByIDs(ctx context.Context, uniqueIDs []types
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Document, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Document{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempAudienceNamed []*types.IdentityUUID
-		var tempEffectiveAudience []*types.IdentityUUID
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelFolder *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&tempRelFolder,
-
-			&entity.Title,
-
-			&entity.CreatedAt,
-
-			&entity.CreatedBy,
-
-			&entity.Audience,
-
-			&tempAudienceNamed,
-
-			&entity.AgentAccess,
-
-			&tempEffectiveAudience,
-
-			&entity.EffectiveAgents,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if err := copyListElements("audienceNamed", tempAudienceNamed, &entity.AudienceNamed); err != nil {
-			return nil, fmt.Errorf("failed to decode field audienceNamed: %w", err)
-		}
-		if err := copyListElements("effectiveAudience", tempEffectiveAudience, &entity.EffectiveAudience); err != nil {
-			return nil, fmt.Errorf("failed to decode field effectiveAudience: %w", err)
-		}
-
-		// Set relationship IDs from scanned FK values
-		if tempRelFolder != nil {
-			// Initialize pointer for optional relationship before setting ID
-			entity.Folder = &types.Folder{Id: documentUUIDPtr(*tempRelFolder)}
 		}
 
 		entityID, ok := documentUUIDValue(entity.Id)
@@ -808,54 +581,18 @@ func (r *DocumentRepository) getManyByIDs(ctx context.Context, uniqueIDs []types
 
 // FindOne retrieves the first Document matching the filter
 func (r *DocumentRepository) FindOne(ctx context.Context, filter *DocumentFilter, opts *DocumentFindOptions) (*types.Document, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &DocumentFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "folder_id", "title", "created_at", "created_by", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Folder || !opts.Fields.FolderNested.IsZero() {
-			fieldStrings = append(fieldStrings, "folder_id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		if opts.Fields.Audience {
-			fieldStrings = append(fieldStrings, "audience")
-		}
-		if opts.Fields.AudienceNamed {
-			fieldStrings = append(fieldStrings, "audience_named")
-		}
-		if opts.Fields.AgentAccess {
-			fieldStrings = append(fieldStrings, "agent_access")
-		}
-		if opts.Fields.EffectiveAudience {
-			fieldStrings = append(fieldStrings, "effective_audience")
-		}
-		if opts.Fields.EffectiveAgents {
-			fieldStrings = append(fieldStrings, "effective_agents")
-		}
-		// Validate fields
+		fieldStrings = documentFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, DocumentAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "document")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "folder_id", "title", "created_at", "created_by", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents"`
-		if opts == nil {
-			opts = &DocumentFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -870,162 +607,20 @@ func (r *DocumentRepository) FindOne(ctx context.Context, filter *DocumentFilter
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM document%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Document{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempAudienceNamed []*types.IdentityUUID
-	var tempEffectiveAudience []*types.IdentityUUID
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelFolder *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelFolder bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "audience":
-				scanDest[i] = &result.Audience
-			case "audience_named":
-				scanDest[i] = &tempAudienceNamed
-			case "agent_access":
-				scanDest[i] = &result.AgentAccess
-			case "effective_audience":
-				scanDest[i] = &tempEffectiveAudience
-			case "effective_agents":
-				scanDest[i] = &result.EffectiveAgents
-			case "folder_id":
-				scanDest[i] = &tempRelFolder
-				selectedRelFolder = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Document.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if err := copyListElements("audienceNamed", tempAudienceNamed, &result.AudienceNamed); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode field audienceNamed: %w", err)
-			}
-			if err := copyListElements("effectiveAudience", tempEffectiveAudience, &result.EffectiveAudience); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode field effectiveAudience: %w", err)
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelFolder && tempRelFolder != nil {
-				// Initialize pointer for optional relationship before setting ID
-				if result.Folder == nil {
-					result.Folder = &types.Folder{}
-				}
-				result.Folder.Id = documentUUIDPtr(*tempRelFolder)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelFolder,
-
-			&result.Title,
-
-			&result.CreatedAt,
-
-			&result.CreatedBy,
-
-			&result.Audience,
-
-			&tempAudienceNamed,
-
-			&result.AgentAccess,
-
-			&tempEffectiveAudience,
-
-			&result.EffectiveAgents,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if err := copyListElements("audienceNamed", tempAudienceNamed, &result.AudienceNamed); err != nil {
-				return nil, fmt.Errorf("failed to decode field audienceNamed: %w", err)
-			}
-			if err := copyListElements("effectiveAudience", tempEffectiveAudience, &result.EffectiveAudience); err != nil {
-				return nil, fmt.Errorf("failed to decode field effectiveAudience: %w", err)
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *DocumentRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields DocumentFields) (*types.Document, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelFolder != nil {
-		relRequested := opts != nil && (opts.Fields.Folder || !opts.Fields.FolderNested.IsZero())
-		if relRequested {
-			childFields := (FolderFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.FolderNested.IsZero() {
-				childFields = opts.Fields.FolderNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchFolderByIDs(ctx, []types.IdentityUUID{*tempRelFolder}, &FolderFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.FolderIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch folder: %w", err)
-			}
-			if rel, ok := relMap[*tempRelFolder]; ok {
-				result.Folder = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Folder = &types.Folder{Id: documentUUIDPtr(*tempRelFolder)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Folder = &types.Folder{Id: documentUUIDPtr(*tempRelFolder)}
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Document records matching the filter, and how
@@ -1185,11 +780,43 @@ func documentFieldStrings(fields DocumentFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *DocumentRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields DocumentFields) ([]*types.Document, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "folder_id":
+				projection[i] = 1
+			case "title":
+				projection[i] = 2
+			case "created_at":
+				projection[i] = 3
+			case "created_by":
+				projection[i] = 4
+			case "audience":
+				projection[i] = 5
+			case "audience_named":
+				projection[i] = 6
+			case "agent_access":
+				projection[i] = 7
+			case "effective_audience":
+				projection[i] = 8
+			case "effective_agents":
+				projection[i] = 9
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Document.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1202,75 +829,12 @@ func (r *DocumentRepository) findRows(ctx context.Context, method, query string,
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Document{}
 	for rows.Next() {
-		result := &types.Document{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempAudienceNamed []*types.IdentityUUID
-		var tempEffectiveAudience []*types.IdentityUUID
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelFolder *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelFolder bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "audience":
-				scanDest[i] = &result.Audience
-			case "audience_named":
-				scanDest[i] = &tempAudienceNamed
-			case "agent_access":
-				scanDest[i] = &result.AgentAccess
-			case "effective_audience":
-				scanDest[i] = &tempEffectiveAudience
-			case "effective_agents":
-				scanDest[i] = &result.EffectiveAgents
-			case "folder_id":
-				scanDest[i] = &tempRelFolder
-				selectedRelFolder = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Document.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if err := copyListElements("audienceNamed", tempAudienceNamed, &result.AudienceNamed); err != nil {
-			jsonFieldDecodeErr = fmt.Errorf("failed to decode field audienceNamed: %w", err)
-		}
-		if err := copyListElements("effectiveAudience", tempEffectiveAudience, &result.EffectiveAudience); err != nil {
-			jsonFieldDecodeErr = fmt.Errorf("failed to decode field effectiveAudience: %w", err)
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelFolder && tempRelFolder != nil {
-			// Initialize pointer for optional relationship before setting ID
-			result.Folder = &types.Folder{Id: documentUUIDPtr(*tempRelFolder)}
-		}
-
 		results = append(results, result)
 	}
 
@@ -1513,6 +1077,234 @@ func (r *DocumentRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
+// Validate all inputs before stamping audit fields or sending the first batch.
+func (r *DocumentRepository) prepareInserts(ctx context.Context, inputs []*types.Document, operation string, batch bool) error {
+	if !HasUserID(ctx) {
+		return ErrNoUserInContext
+	}
+	for _, input := range inputs {
+		input.CreatedBy = GetUserID(ctx)
+	}
+	return nil
+}
+
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *DocumentRepository) insertColumns(input *types.Document) (*types.Document, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
+	{
+		cell := batchInsertCell{column: `id`}
+		var zeroPrimaryKey types.IdentityUUID
+		if primaryKey, ok := documentUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
+			cell.value, cell.set = primaryKey.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `title`}
+		cell.value = input.Title
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `created_by`}
+		cell.value = input.CreatedBy.ToUUID()
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `audience`}
+		cell.value = input.Audience
+		if input.Audience == "" {
+			cell.value = string("inherit")
+		}
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `audience_named`}
+		if !reflect.ValueOf(input.AudienceNamed).IsZero() {
+			cell.value = input.AudienceNamed
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `agent_access`}
+		cell.value = input.AgentAccess
+		if input.AgentAccess == "" {
+			cell.value = string("readOnly")
+		}
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `effective_audience`}
+		if !reflect.ValueOf(input.EffectiveAudience).IsZero() {
+			cell.value = input.EffectiveAudience
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `effective_agents`}
+		cell.value = input.EffectiveAgents
+		if input.EffectiveAgents == "" {
+			cell.value = string("followRole")
+		}
+		cell.set = true
+		row = append(row, cell)
+	}
+
+	// Relationship foreign key columns, matching CreateOne
+	// Relationship: folder (FK: folder_id)
+	{
+		cell := batchInsertCell{column: `folder_id`}
+		var zeroId types.IdentityUUID
+		if input.Folder != nil {
+			if relID, ok := documentUUIDValue(input.Folder.Id); ok && relID != zeroId {
+				cell.value, cell.set = relID.ToUUID(), true
+			}
+		}
+		row = append(row, cell)
+	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *DocumentRepository) updateSets(ctx context.Context, update *DocumentUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Title != nil {
+		out.set(`title = $%d`, `document.title`, `$%d`, *update.Title)
+	}
+	if update.Audience != nil {
+		out.set(`audience = $%d`, `document.audience`, `$%d`, *update.Audience)
+	}
+	if len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
+		if mode == bulkUpdate {
+			return nil, fmt.Errorf("UpdateMany does not support Add/Remove list operations on audience_named; use UpdateOne")
+		}
+		if mode == conflictUpdate {
+			return nil, fmt.Errorf("UpsertOne does not support Add/Remove list operations on audienceNamed; use UpdateOne")
+		}
+		if update.AudienceNamed != nil || update.AudienceNamedSetNull {
+			return nil, fmt.Errorf("audience_named cannot be updated with both replacement and Add/Remove list operations")
+		}
+		listAddAudienceNamed, listRemoveAudienceNamed := dedupeListOp(update.AudienceNamedAdd, update.AudienceNamedRemove)
+		out.hasListOps = true
+		var addIdx, rmIdx int
+		if len(listRemoveAudienceNamed) > 0 {
+			rmIdx = len(out.values) + 1
+			out.values = append(out.values, uuidListOpArgs(listRemoveAudienceNamed))
+			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `audience_named`, rmIdx))
+		}
+		if len(listAddAudienceNamed) > 0 {
+			addIdx = len(out.values) + 1
+			out.values = append(out.values, uuidListOpArgs(listAddAudienceNamed))
+			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `audience_named`))
+		}
+		switch {
+		case addIdx > 0 && rmIdx > 0:
+			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`))
+			if update.AudienceNamedMax != nil && *update.AudienceNamedMax > 0 {
+				out.values = append(out.values, *update.AudienceNamedMax)
+				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`, len(out.values)))
+			}
+		case addIdx > 0:
+			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `audience_named`, `audience_named`, addIdx, `audience_named`))
+			if update.AudienceNamedMax != nil && *update.AudienceNamedMax > 0 {
+				out.values = append(out.values, *update.AudienceNamedMax)
+				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `audience_named`, addIdx, `audience_named`, len(out.values)))
+			}
+		case rmIdx > 0:
+			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `audience_named`, `audience_named`, rmIdx))
+		}
+	}
+	if update.AudienceNamed != nil && update.AudienceNamedSetNull {
+		return nil, fmt.Errorf("audience_named cannot be updated with both value and null assignment")
+	}
+	if update.AudienceNamedSetNull {
+		out.setNull(`audience_named = NULL`, `document.audience_named`, `NULL`)
+	} else if update.AudienceNamed != nil {
+		out.set(`audience_named = $%d`, `document.audience_named`, `$%d`, *update.AudienceNamed)
+	}
+	if update.AgentAccess != nil {
+		out.set(`agent_access = $%d`, `document.agent_access`, `$%d`, *update.AgentAccess)
+	}
+	if len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0 {
+		if mode == bulkUpdate {
+			return nil, fmt.Errorf("UpdateMany does not support Add/Remove list operations on effective_audience; use UpdateOne")
+		}
+		if mode == conflictUpdate {
+			return nil, fmt.Errorf("UpsertOne does not support Add/Remove list operations on effectiveAudience; use UpdateOne")
+		}
+		if update.EffectiveAudience != nil || update.EffectiveAudienceSetNull {
+			return nil, fmt.Errorf("effective_audience cannot be updated with both replacement and Add/Remove list operations")
+		}
+		listAddEffectiveAudience, listRemoveEffectiveAudience := dedupeListOp(update.EffectiveAudienceAdd, update.EffectiveAudienceRemove)
+		out.hasListOps = true
+		var addIdx, rmIdx int
+		if len(listRemoveEffectiveAudience) > 0 {
+			rmIdx = len(out.values) + 1
+			out.values = append(out.values, uuidListOpArgs(listRemoveEffectiveAudience))
+			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `effective_audience`, rmIdx))
+		}
+		if len(listAddEffectiveAudience) > 0 {
+			addIdx = len(out.values) + 1
+			out.values = append(out.values, uuidListOpArgs(listAddEffectiveAudience))
+			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `effective_audience`))
+		}
+		switch {
+		case addIdx > 0 && rmIdx > 0:
+			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`))
+			if update.EffectiveAudienceMax != nil && *update.EffectiveAudienceMax > 0 {
+				out.values = append(out.values, *update.EffectiveAudienceMax)
+				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`, len(out.values)))
+			}
+		case addIdx > 0:
+			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `effective_audience`, `effective_audience`, addIdx, `effective_audience`))
+			if update.EffectiveAudienceMax != nil && *update.EffectiveAudienceMax > 0 {
+				out.values = append(out.values, *update.EffectiveAudienceMax)
+				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `effective_audience`, addIdx, `effective_audience`, len(out.values)))
+			}
+		case rmIdx > 0:
+			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `effective_audience`, `effective_audience`, rmIdx))
+		}
+	}
+	if update.EffectiveAudience != nil && update.EffectiveAudienceSetNull {
+		return nil, fmt.Errorf("effective_audience cannot be updated with both value and null assignment")
+	}
+	if update.EffectiveAudienceSetNull {
+		out.setNull(`effective_audience = NULL`, `document.effective_audience`, `NULL`)
+	} else if update.EffectiveAudience != nil {
+		out.set(`effective_audience = $%d`, `document.effective_audience`, `$%d`, *update.EffectiveAudience)
+	}
+	if update.EffectiveAgents != nil {
+		out.set(`effective_agents = $%d`, `document.effective_agents`, `$%d`, *update.EffectiveAgents)
+	}
+	// Handle relationship foreign key: folder
+	if update.FolderID != nil && update.FolderIDSetNull {
+		return nil, fmt.Errorf("folder_id cannot be updated with both value and null assignment")
+	}
+	if update.FolderIDSetNull {
+		out.setNull(`folder_id = NULL`, `document.folder_id`, `NULL`)
+	} else if update.FolderID != nil {
+		out.set(`folder_id = $%d`, `document.folder_id`, `$%d`, update.FolderID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
 // CreateOne inserts a new Document record: a party's or an agent run's in a
 // transaction of its own when none is open, so a create its grants do not
 // reach writes nothing (D156)
@@ -1528,100 +1320,14 @@ func (r *DocumentRepository) CreateOne(ctx context.Context, input *types.Documen
 	if err := r.requireParents(ctx, input); err != nil {
 		return nil, err
 	}
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, []*types.Document{input}, "create", false); err != nil {
+		return nil, err
 	}
-	input.CreatedBy = GetUserID(ctx)
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := documentUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
 	}
-	// Required field: title
-	fields = append(fields, `title`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Title)
-	// Required field: createdBy
-	fields = append(fields, `created_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.CreatedBy.ToUUID())
-	// Required field: audience
-	fields = append(fields, `audience`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	// An unset enum takes its schema default; "" is never a member.
-	if input.Audience == "" {
-		values = append(values, string("inherit"))
-	} else {
-		values = append(values, input.Audience)
-	}
-	// Optional field: audienceNamed - only add if set
-	{
-		if !reflect.ValueOf(input.AudienceNamed).IsZero() {
-			fields = append(fields, `audience_named`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.AudienceNamed)
-		}
-	}
-	// Required field: agentAccess
-	fields = append(fields, `agent_access`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	// An unset enum takes its schema default; "" is never a member.
-	if input.AgentAccess == "" {
-		values = append(values, string("readOnly"))
-	} else {
-		values = append(values, input.AgentAccess)
-	}
-	// Optional field: effectiveAudience - only add if set
-	{
-		if !reflect.ValueOf(input.EffectiveAudience).IsZero() {
-			fields = append(fields, `effective_audience`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.EffectiveAudience)
-		}
-	}
-	// Required field: effectiveAgents
-	fields = append(fields, `effective_agents`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	// An unset enum takes its schema default; "" is never a member.
-	if input.EffectiveAgents == "" {
-		values = append(values, string("followRole"))
-	} else {
-		values = append(values, input.EffectiveAgents)
-	}
-
-	// Handle relationship foreign key columns
-	// Relationship: folder (FK: folder_id)
-	{
-		var zeroId types.IdentityUUID
-		if input.Folder != nil {
-			if relID, ok := documentUUIDValue(input.Folder.Id); ok && relID != zeroId {
-				fields = append(fields, `folder_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
-			}
-		}
-	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "folder_id", "title", "created_at", "created_by", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents"`
@@ -1640,55 +1346,9 @@ func (r *DocumentRepository) CreateOne(ctx context.Context, input *types.Documen
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Document{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempAudienceNamed []*types.IdentityUUID
-	var tempEffectiveAudience []*types.IdentityUUID
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelFolder *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelFolder,
-
-		&result.Title,
-
-		&result.CreatedAt,
-
-		&result.CreatedBy,
-
-		&result.Audience,
-
-		&tempAudienceNamed,
-
-		&result.AgentAccess,
-
-		&tempEffectiveAudience,
-
-		&result.EffectiveAgents,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if err := copyListElements("audienceNamed", tempAudienceNamed, &result.AudienceNamed); err != nil {
-		return nil, fmt.Errorf("failed to decode field audienceNamed: %w", err)
-	}
-	if err := copyListElements("effectiveAudience", tempEffectiveAudience, &result.EffectiveAudience); err != nil {
-		return nil, fmt.Errorf("failed to decode field effectiveAudience: %w", err)
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelFolder != nil {
-		// Initialize pointer for optional relationship before setting ID
-		result.Folder = &types.Folder{Id: documentUUIDPtr(*tempRelFolder)}
 	}
 	if err := r.requireCreatedReach(ctx, result); err != nil {
 		return nil, err
@@ -1730,10 +1390,11 @@ func (r *DocumentRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Document in DocumentSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *DocumentRepository) scanReturned(row pgx.Row, extra ...any) (*types.Document, error) {
+// scanReturned reads a row in DocumentSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *DocumentRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Document, error) {
 	result := &types.Document{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1766,9 +1427,14 @@ func (r *DocumentRepository) scanReturned(row pgx.Row, extra ...any) (*types.Doc
 
 		&result.EffectiveAgents,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1812,7 +1478,7 @@ func (r *DocumentRepository) QueryRows(ctx context.Context, query string, args .
 	defer rows.Close()
 	results := []*types.Document{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Document row: %w", err)
 		}
@@ -1931,187 +1597,27 @@ func (r *DocumentRepository) upsertRow(ctx context.Context, input *types.Documen
 		return nil, err
 	}
 	key := documentUniqueKeys[on]
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, []*types.Document{input}, "upsert", false); err != nil {
+		return nil, err
 	}
-	input.CreatedBy = GetUserID(ctx)
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := documentUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: title
-	fields = append(fields, `title`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Title)
-	// Required field: createdBy
-	fields = append(fields, `created_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.CreatedBy.ToUUID())
-	// Required field: audience
-	fields = append(fields, `audience`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	// An unset enum takes its schema default; "" is never a member.
-	if input.Audience == "" {
-		values = append(values, string("inherit"))
-	} else {
-		values = append(values, input.Audience)
-	}
-	// Optional field: audienceNamed - only add if set
-	{
-		if !reflect.ValueOf(input.AudienceNamed).IsZero() {
-			fields = append(fields, `audience_named`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.AudienceNamed)
-		}
-	}
-	// Required field: agentAccess
-	fields = append(fields, `agent_access`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	// An unset enum takes its schema default; "" is never a member.
-	if input.AgentAccess == "" {
-		values = append(values, string("readOnly"))
-	} else {
-		values = append(values, input.AgentAccess)
-	}
-	// Optional field: effectiveAudience - only add if set
-	{
-		if !reflect.ValueOf(input.EffectiveAudience).IsZero() {
-			fields = append(fields, `effective_audience`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.EffectiveAudience)
-		}
-	}
-	// Required field: effectiveAgents
-	fields = append(fields, `effective_agents`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	// An unset enum takes its schema default; "" is never a member.
-	if input.EffectiveAgents == "" {
-		values = append(values, string("followRole"))
-	} else {
-		values = append(values, input.EffectiveAgents)
-	}
-
-	// Handle relationship foreign key columns
-	// Relationship: folder (FK: folder_id)
-	{
-		var zeroId types.IdentityUUID
-		if input.Folder != nil {
-			if relID, ok := documentUUIDValue(input.Folder.Id); ok && relID != zeroId {
-				fields = append(fields, `folder_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
-			}
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `document.title`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Title)
-	}
-	if update.Audience != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`audience = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `document.audience`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Audience)
-	}
-	if update.AudienceNamed != nil && update.AudienceNamedSetNull {
-		return nil, fmt.Errorf("audience_named cannot be updated with both value and null assignment")
-	}
-	if update.AudienceNamedSetNull {
-		setClauses = append(setClauses, `audience_named = NULL`)
-		compareCurrent = append(compareCurrent, `document.audience_named`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.AudienceNamed != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`audience_named = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `document.audience_named`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.AudienceNamed)
-	}
-	if update.AgentAccess != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`agent_access = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `document.agent_access`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.AgentAccess)
-	}
-	if update.EffectiveAudience != nil && update.EffectiveAudienceSetNull {
-		return nil, fmt.Errorf("effective_audience cannot be updated with both value and null assignment")
-	}
-	if update.EffectiveAudienceSetNull {
-		setClauses = append(setClauses, `effective_audience = NULL`)
-		compareCurrent = append(compareCurrent, `document.effective_audience`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.EffectiveAudience != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`effective_audience = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `document.effective_audience`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.EffectiveAudience)
-	}
-	if update.EffectiveAgents != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`effective_agents = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `document.effective_agents`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.EffectiveAgents)
-	}
-	// Handle relationship foreign key: folder
-	if update.FolderID != nil && update.FolderIDSetNull {
-		return nil, fmt.Errorf("folder_id cannot be updated with both value and null assignment")
-	}
-	if update.FolderIDSetNull {
-		setClauses = append(setClauses, "folder_id = NULL")
-		compareCurrent = append(compareCurrent, `document.folder_id`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.FolderID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("folder_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `document.folder_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.FolderID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -2131,7 +1637,7 @@ func (r *DocumentRepository) upsertRow(ctx context.Context, input *types.Documen
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Document]
 	switch {
 	case err == nil:
@@ -2151,7 +1657,7 @@ func (r *DocumentRepository) upsertRow(ctx context.Context, input *types.Documen
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Document row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2220,13 +1726,8 @@ func (r *DocumentRepository) upsertBatches(ctx context.Context, inputs []*types.
 		return nil, err
 	}
 	key := documentUniqueKeys[on]
-
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
+	if err := r.prepareInserts(ctx, inputs, "upsert", true); err != nil {
+		return nil, err
 	}
 
 	// Each field update names takes the value the input would have
@@ -2272,95 +1773,13 @@ func (r *DocumentRepository) upsertBatches(ctx context.Context, inputs []*types.
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := documentUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: title
-			{
-				cell := batchInsertCell{column: `title`, set: true}
-				cell.value = input.Title
-				row = append(row, cell)
-			}
-			// Required field: createdBy
-			{
-				cell := batchInsertCell{column: `created_by`, set: true}
-				cell.value = input.CreatedBy.ToUUID()
-				row = append(row, cell)
-			}
-			// Required field: audience
-			{
-				cell := batchInsertCell{column: `audience`, set: true}
-				// An unset enum takes its schema default; "" is never a member.
-				cell.value = input.Audience
-				if input.Audience == "" {
-					cell.value = string("inherit")
-				}
-				row = append(row, cell)
-			}
-			// Optional field: audienceNamed
-			{
-				cell := batchInsertCell{column: `audience_named`}
-				if !reflect.ValueOf(input.AudienceNamed).IsZero() {
-					cell.value = input.AudienceNamed
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: agentAccess
-			{
-				cell := batchInsertCell{column: `agent_access`, set: true}
-				// An unset enum takes its schema default; "" is never a member.
-				cell.value = input.AgentAccess
-				if input.AgentAccess == "" {
-					cell.value = string("readOnly")
-				}
-				row = append(row, cell)
-			}
-			// Optional field: effectiveAudience
-			{
-				cell := batchInsertCell{column: `effective_audience`}
-				if !reflect.ValueOf(input.EffectiveAudience).IsZero() {
-					cell.value = input.EffectiveAudience
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: effectiveAgents
-			{
-				cell := batchInsertCell{column: `effective_agents`, set: true}
-				// An unset enum takes its schema default; "" is never a member.
-				cell.value = input.EffectiveAgents
-				if input.EffectiveAgents == "" {
-					cell.value = string("followRole")
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: folder (FK: folder_id)
-			{
-				cell := batchInsertCell{column: `folder_id`}
-				var zeroId types.IdentityUUID
-				if input.Folder != nil {
-					if relID, ok := documentUUIDValue(input.Folder.Id); ok && relID != zeroId {
-						cell.value, cell.set = relID.ToUUID(), true
-					}
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -2464,7 +1883,7 @@ func (r *DocumentRepository) upsertReturned(ctx context.Context, query string, v
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2498,7 +1917,7 @@ func (r *DocumentRepository) rowsOfKeys(ctx context.Context, on DocumentUniqueKe
 	defer rows.Close()
 	found := map[string]*types.Document{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2541,7 +1960,7 @@ func (r *DocumentRepository) heldOfKey(ctx context.Context, on DocumentUniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Document row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2564,106 +1983,16 @@ func (r *DocumentRepository) CreateMany(ctx context.Context, inputs []*types.Doc
 	if err := r.requireParents(ctx, inputs...); err != nil {
 		return nil, err
 	}
-
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, inputs, "create", true); err != nil {
+		return nil, err
 	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
-	}
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := documentUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Required field: title
-		{
-			cell := batchInsertCell{column: `title`, set: true}
-			cell.value = input.Title
-			row = append(row, cell)
-		}
-		// Required field: createdBy
-		{
-			cell := batchInsertCell{column: `created_by`, set: true}
-			cell.value = input.CreatedBy.ToUUID()
-			row = append(row, cell)
-		}
-		// Required field: audience
-		{
-			cell := batchInsertCell{column: `audience`, set: true}
-			// An unset enum takes its schema default; "" is never a member.
-			cell.value = input.Audience
-			if input.Audience == "" {
-				cell.value = string("inherit")
-			}
-			row = append(row, cell)
-		}
-		// Optional field: audienceNamed
-		{
-			cell := batchInsertCell{column: `audience_named`}
-			if !reflect.ValueOf(input.AudienceNamed).IsZero() {
-				cell.value = input.AudienceNamed
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: agentAccess
-		{
-			cell := batchInsertCell{column: `agent_access`, set: true}
-			// An unset enum takes its schema default; "" is never a member.
-			cell.value = input.AgentAccess
-			if input.AgentAccess == "" {
-				cell.value = string("readOnly")
-			}
-			row = append(row, cell)
-		}
-		// Optional field: effectiveAudience
-		{
-			cell := batchInsertCell{column: `effective_audience`}
-			if !reflect.ValueOf(input.EffectiveAudience).IsZero() {
-				cell.value = input.EffectiveAudience
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: effectiveAgents
-		{
-			cell := batchInsertCell{column: `effective_agents`, set: true}
-			// An unset enum takes its schema default; "" is never a member.
-			cell.value = input.EffectiveAgents
-			if input.EffectiveAgents == "" {
-				cell.value = string("followRole")
-			}
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: folder (FK: folder_id)
-		{
-			cell := batchInsertCell{column: `folder_id`}
-			var zeroId types.IdentityUUID
-			if input.Folder != nil {
-				if relID, ok := documentUUIDValue(input.Folder.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement, or a read of the rows' access after the
 	// insert, runs in a transaction of its own when none is open, so a
@@ -2718,7 +2047,7 @@ func (r *DocumentRepository) createBatch(ctx context.Context, batch [][]batchIns
 	defer rows.Close()
 	results := make([]*types.Document, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2741,167 +2070,18 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 	if err := r.requireChange(ctx, id.ToUUID(), update); err != nil {
 		return nil, err
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	hasOrdinary := false
-	hasListOps := false
-	var listChangedGuards []string
-	var listMaxGuards []string
-	if update.Title != nil {
-		hasOrdinary = true
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		values = append(values, *update.Title)
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.Audience != nil {
-		hasOrdinary = true
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`audience = $%d`, paramNum))
-		values = append(values, *update.Audience)
-	}
-	var (
-		listAddAudienceNamed    []types.IdentityUUID
-		listRemoveAudienceNamed []types.IdentityUUID
-	)
-	if len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
-		if update.AudienceNamed != nil || update.AudienceNamedSetNull {
-			return nil, fmt.Errorf("audience_named cannot be updated with both replacement and Add/Remove list operations")
-		}
-		listAddAudienceNamed, listRemoveAudienceNamed = dedupeListOp(update.AudienceNamedAdd, update.AudienceNamedRemove)
-		hasListOps = true
-		var addIdx, rmIdx int
-		if len(listRemoveAudienceNamed) > 0 {
-			paramNum++
-			rmIdx = paramNum
-			values = append(values, uuidListOpArgs(listRemoveAudienceNamed))
-			listChangedGuards = append(listChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `audience_named`, rmIdx))
-		}
-		if len(listAddAudienceNamed) > 0 {
-			paramNum++
-			addIdx = paramNum
-			values = append(values, uuidListOpArgs(listAddAudienceNamed))
-			listChangedGuards = append(listChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `audience_named`))
-		}
-		switch {
-		case addIdx > 0 && rmIdx > 0:
-			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`))
-			if update.AudienceNamedMax != nil && *update.AudienceNamedMax > 0 {
-				paramNum++
-				values = append(values, *update.AudienceNamedMax)
-				listMaxGuards = append(listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`, paramNum))
-			}
-		case addIdx > 0:
-			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `audience_named`, `audience_named`, addIdx, `audience_named`))
-			if update.AudienceNamedMax != nil && *update.AudienceNamedMax > 0 {
-				paramNum++
-				values = append(values, *update.AudienceNamedMax)
-				listMaxGuards = append(listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `audience_named`, addIdx, `audience_named`, paramNum))
-			}
-		case rmIdx > 0:
-			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `audience_named`, `audience_named`, rmIdx))
-		}
-	}
-	if update.AudienceNamed != nil && update.AudienceNamedSetNull {
-		return nil, fmt.Errorf("audience_named cannot be updated with both value and null assignment")
-	}
-	if update.AudienceNamedSetNull {
-		hasOrdinary = true
-		setClauses = append(setClauses, `audience_named = NULL`)
-	} else if update.AudienceNamed != nil {
-		hasOrdinary = true
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`audience_named = $%d`, paramNum))
-		values = append(values, *update.AudienceNamed)
-	}
-	if update.AgentAccess != nil {
-		hasOrdinary = true
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`agent_access = $%d`, paramNum))
-		values = append(values, *update.AgentAccess)
-	}
-	var (
-		listAddEffectiveAudience    []types.IdentityUUID
-		listRemoveEffectiveAudience []types.IdentityUUID
-	)
-	if len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0 {
-		if update.EffectiveAudience != nil || update.EffectiveAudienceSetNull {
-			return nil, fmt.Errorf("effective_audience cannot be updated with both replacement and Add/Remove list operations")
-		}
-		listAddEffectiveAudience, listRemoveEffectiveAudience = dedupeListOp(update.EffectiveAudienceAdd, update.EffectiveAudienceRemove)
-		hasListOps = true
-		var addIdx, rmIdx int
-		if len(listRemoveEffectiveAudience) > 0 {
-			paramNum++
-			rmIdx = paramNum
-			values = append(values, uuidListOpArgs(listRemoveEffectiveAudience))
-			listChangedGuards = append(listChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `effective_audience`, rmIdx))
-		}
-		if len(listAddEffectiveAudience) > 0 {
-			paramNum++
-			addIdx = paramNum
-			values = append(values, uuidListOpArgs(listAddEffectiveAudience))
-			listChangedGuards = append(listChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `effective_audience`))
-		}
-		switch {
-		case addIdx > 0 && rmIdx > 0:
-			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`))
-			if update.EffectiveAudienceMax != nil && *update.EffectiveAudienceMax > 0 {
-				paramNum++
-				values = append(values, *update.EffectiveAudienceMax)
-				listMaxGuards = append(listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`, paramNum))
-			}
-		case addIdx > 0:
-			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `effective_audience`, `effective_audience`, addIdx, `effective_audience`))
-			if update.EffectiveAudienceMax != nil && *update.EffectiveAudienceMax > 0 {
-				paramNum++
-				values = append(values, *update.EffectiveAudienceMax)
-				listMaxGuards = append(listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `effective_audience`, addIdx, `effective_audience`, paramNum))
-			}
-		case rmIdx > 0:
-			setClauses = append(setClauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `effective_audience`, `effective_audience`, rmIdx))
-		}
-	}
-	if update.EffectiveAudience != nil && update.EffectiveAudienceSetNull {
-		return nil, fmt.Errorf("effective_audience cannot be updated with both value and null assignment")
-	}
-	if update.EffectiveAudienceSetNull {
-		hasOrdinary = true
-		setClauses = append(setClauses, `effective_audience = NULL`)
-	} else if update.EffectiveAudience != nil {
-		hasOrdinary = true
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`effective_audience = $%d`, paramNum))
-		values = append(values, *update.EffectiveAudience)
-	}
-	if update.EffectiveAgents != nil {
-		hasOrdinary = true
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`effective_agents = $%d`, paramNum))
-		values = append(values, *update.EffectiveAgents)
-	}
-	// Handle relationship foreign key: folder
-	if update.FolderID != nil && update.FolderIDSetNull {
-		return nil, fmt.Errorf("folder_id cannot be updated with both value and null assignment")
-	}
-	if update.FolderIDSetNull {
-		hasOrdinary = true
-		setClauses = append(setClauses, "folder_id = NULL")
-	} else if update.FolderID != nil {
-		hasOrdinary = true
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("folder_id = $%d", paramNum))
-		values = append(values, update.FolderID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	hasOrdinary, hasListOps := assignments.hasOrdinary, assignments.hasListOps
+	listChangedGuards, listMaxGuards := assignments.listChangedGuards, assignments.listMaxGuards
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2931,39 +2111,8 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Document{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempAudienceNamed []*types.IdentityUUID
-	var tempEffectiveAudience []*types.IdentityUUID
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelFolder *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelFolder,
-
-		&result.Title,
-
-		&result.CreatedAt,
-
-		&result.CreatedBy,
-
-		&result.Audience,
-
-		&tempAudienceNamed,
-
-		&result.AgentAccess,
-
-		&tempEffectiveAudience,
-
-		&result.EffectiveAgents,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			if hasListOps {
 				current, getErr := r.GetOne(ctx, id, nil)
@@ -2971,6 +2120,7 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 					return nil, getErr
 				}
 				anyChanged := false
+				listAddAudienceNamed, listRemoveAudienceNamed := dedupeListOp(update.AudienceNamedAdd, update.AudienceNamedRemove)
 				if len(listAddAudienceNamed) > 0 || len(listRemoveAudienceNamed) > 0 {
 					afterLen, _, changed := listOpDelta(current.AudienceNamed, listAddAudienceNamed, listRemoveAudienceNamed)
 					if len(listAddAudienceNamed) > 0 && update.AudienceNamedMax != nil && *update.AudienceNamedMax > 0 && (changed || hasOrdinary) && afterLen > *update.AudienceNamedMax {
@@ -2980,6 +2130,7 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 						anyChanged = true
 					}
 				}
+				listAddEffectiveAudience, listRemoveEffectiveAudience := dedupeListOp(update.EffectiveAudienceAdd, update.EffectiveAudienceRemove)
 				if len(listAddEffectiveAudience) > 0 || len(listRemoveEffectiveAudience) > 0 {
 					afterLen, _, changed := listOpDelta(current.EffectiveAudience, listAddEffectiveAudience, listRemoveEffectiveAudience)
 					if len(listAddEffectiveAudience) > 0 && update.EffectiveAudienceMax != nil && *update.EffectiveAudienceMax > 0 && (changed || hasOrdinary) && afterLen > *update.EffectiveAudienceMax {
@@ -2998,21 +2149,6 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
 
-	// Copy nullable fields when present
-
-	if err := copyListElements("audienceNamed", tempAudienceNamed, &result.AudienceNamed); err != nil {
-		return nil, fmt.Errorf("failed to decode field audienceNamed: %w", err)
-	}
-	if err := copyListElements("effectiveAudience", tempEffectiveAudience, &result.EffectiveAudience); err != nil {
-		return nil, fmt.Errorf("failed to decode field effectiveAudience: %w", err)
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelFolder != nil {
-		// Initialize pointer for optional relationship before setting ID
-		result.Folder = &types.Folder{Id: documentUUIDPtr(*tempRelFolder)}
-	}
-
 	return result, nil
 }
 
@@ -3025,71 +2161,12 @@ func (r *DocumentRepository) UpdateMany(ctx context.Context, filter *DocumentFil
 		return 0, err
 	}
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		values = append(values, *update.Title)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Audience != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`audience = $%d`, paramNum))
-		values = append(values, *update.Audience)
-	}
-	if len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
-		return 0, fmt.Errorf("UpdateMany does not support Add/Remove list operations on audience_named; use UpdateOne")
-	}
-	if update.AudienceNamed != nil && update.AudienceNamedSetNull {
-		return 0, fmt.Errorf("audience_named cannot be updated with both value and null assignment")
-	}
-	if update.AudienceNamedSetNull {
-		setClauses = append(setClauses, `audience_named = NULL`)
-	} else if update.AudienceNamed != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`audience_named = $%d`, paramNum))
-		values = append(values, *update.AudienceNamed)
-	}
-	if update.AgentAccess != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`agent_access = $%d`, paramNum))
-		values = append(values, *update.AgentAccess)
-	}
-	if len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0 {
-		return 0, fmt.Errorf("UpdateMany does not support Add/Remove list operations on effective_audience; use UpdateOne")
-	}
-	if update.EffectiveAudience != nil && update.EffectiveAudienceSetNull {
-		return 0, fmt.Errorf("effective_audience cannot be updated with both value and null assignment")
-	}
-	if update.EffectiveAudienceSetNull {
-		setClauses = append(setClauses, `effective_audience = NULL`)
-	} else if update.EffectiveAudience != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`effective_audience = $%d`, paramNum))
-		values = append(values, *update.EffectiveAudience)
-	}
-	if update.EffectiveAgents != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`effective_agents = $%d`, paramNum))
-		values = append(values, *update.EffectiveAgents)
-	}
-	// Handle relationship foreign key: folder
-	if update.FolderID != nil && update.FolderIDSetNull {
-		return 0, fmt.Errorf("folder_id cannot be updated with both value and null assignment")
-	}
-	if update.FolderIDSetNull {
-		setClauses = append(setClauses, "folder_id = NULL")
-	} else if update.FolderID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("folder_id = $%d", paramNum))
-		values = append(values, update.FolderID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

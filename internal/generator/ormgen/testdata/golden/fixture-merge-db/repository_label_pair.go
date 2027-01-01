@@ -317,170 +317,22 @@ func (r *LabelPairRepository) batchSecondByIDs(ctx context.Context, ids []types.
 
 // GetOne retrieves a single LabelPair by ID
 func (r *LabelPairRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *LabelPairGetOptions) (*types.LabelPair, error) {
-	// Determine if we're using partial field selection
+	var fields LabelPairFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.First || !opts.Fields.FirstNested.IsZero() {
-			fieldStrings = append(fieldStrings, "first_id")
-		}
-		if opts.Fields.Second || !opts.Fields.SecondNested.IsZero() {
-			fieldStrings = append(fieldStrings, "second_id")
-		}
-		// Validate fields
+	query := `SELECT "id", "first_id", "second_id" FROM label_pair WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = labelPairFieldStrings(fields)
 		if err := validateFields(fieldStrings, LabelPairAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "label_pair")
 		query = fmt.Sprintf(`SELECT %s FROM label_pair WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "first_id", "second_id" FROM label_pair WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.LabelPair{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelFirst *types.IdentityUUID
-	var tempRelSecond *types.IdentityUUID
-	var selectedRelFirst bool
-	var selectedRelSecond bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "first_id":
-				scanDest[i] = &tempRelFirst
-				selectedRelFirst = true
-			case "second_id":
-				scanDest[i] = &tempRelSecond
-				selectedRelSecond = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LabelPair.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelFirst = true
-		selectedRelSecond = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelFirst,
-
-			&tempRelSecond,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelFirst && tempRelFirst != nil {
-		relRequested := opts != nil && (opts.Fields.First || !opts.Fields.FirstNested.IsZero())
-		if relRequested {
-			childFields := (LabelFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.FirstNested.IsZero() {
-				childFields = opts.Fields.FirstNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchFirstByIDs(ctx, []types.IdentityUUID{*tempRelFirst}, &LabelFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.FirstIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch first: %w", err)
-			}
-			if rel, ok := relMap[*tempRelFirst]; ok {
-				result.First = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.First.Id = labelPairUUIDPtr(*tempRelFirst)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.First.Id = labelPairUUIDPtr(*tempRelFirst)
-		}
-	}
-	if selectedRelSecond && tempRelSecond != nil {
-		relRequested := opts != nil && (opts.Fields.Second || !opts.Fields.SecondNested.IsZero())
-		if relRequested {
-			childFields := (LabelFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.SecondNested.IsZero() {
-				childFields = opts.Fields.SecondNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchSecondByIDs(ctx, []types.IdentityUUID{*tempRelSecond}, &LabelFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.SecondIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch second: %w", err)
-			}
-			if rel, ok := relMap[*tempRelSecond]; ok {
-				result.Second = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Second.Id = labelPairUUIDPtr(*tempRelSecond)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Second.Id = labelPairUUIDPtr(*tempRelSecond)
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple LabelPair records by their IDs: a query
@@ -543,35 +395,9 @@ func (r *LabelPairRepository) getManyByIDs(ctx context.Context, uniqueIDs []type
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.LabelPair, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.LabelPair{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelFirst *types.IdentityUUID
-		var tempRelSecond *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&tempRelFirst,
-
-			&tempRelSecond,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		// Set relationship IDs from scanned FK values
-		if tempRelFirst != nil {
-			entity.First.Id = labelPairUUIDPtr(*tempRelFirst)
-		}
-		if tempRelSecond != nil {
-			entity.Second.Id = labelPairUUIDPtr(*tempRelSecond)
 		}
 
 		entityID, ok := labelPairUUIDValue(entity.Id)
@@ -589,33 +415,18 @@ func (r *LabelPairRepository) getManyByIDs(ctx context.Context, uniqueIDs []type
 
 // FindOne retrieves the first LabelPair matching the filter
 func (r *LabelPairRepository) FindOne(ctx context.Context, filter *LabelPairFilter, opts *LabelPairFindOptions) (*types.LabelPair, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &LabelPairFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "first_id", "second_id"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.First || !opts.Fields.FirstNested.IsZero() {
-			fieldStrings = append(fieldStrings, "first_id")
-		}
-		if opts.Fields.Second || !opts.Fields.SecondNested.IsZero() {
-			fieldStrings = append(fieldStrings, "second_id")
-		}
-		// Validate fields
+		fieldStrings = labelPairFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, LabelPairAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "label_pair")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "first_id", "second_id"`
-		if opts == nil {
-			opts = &LabelPairFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -630,149 +441,20 @@ func (r *LabelPairRepository) FindOne(ctx context.Context, filter *LabelPairFilt
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM label_pair%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.LabelPair{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelFirst *types.IdentityUUID
-	var tempRelSecond *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelFirst bool
-		var selectedRelSecond bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "first_id":
-				scanDest[i] = &tempRelFirst
-				selectedRelFirst = true
-			case "second_id":
-				scanDest[i] = &tempRelSecond
-				selectedRelSecond = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LabelPair.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelFirst && tempRelFirst != nil {
-				result.First.Id = labelPairUUIDPtr(*tempRelFirst)
-			}
-			if selectedRelSecond && tempRelSecond != nil {
-				result.Second.Id = labelPairUUIDPtr(*tempRelSecond)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelFirst,
-
-			&tempRelSecond,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *LabelPairRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields LabelPairFields) (*types.LabelPair, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelFirst != nil {
-		relRequested := opts != nil && (opts.Fields.First || !opts.Fields.FirstNested.IsZero())
-		if relRequested {
-			childFields := (LabelFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.FirstNested.IsZero() {
-				childFields = opts.Fields.FirstNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchFirstByIDs(ctx, []types.IdentityUUID{*tempRelFirst}, &LabelFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.FirstIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch first: %w", err)
-			}
-			if rel, ok := relMap[*tempRelFirst]; ok {
-				result.First = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.First.Id = labelPairUUIDPtr(*tempRelFirst)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.First.Id = labelPairUUIDPtr(*tempRelFirst)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-	if tempRelSecond != nil {
-		relRequested := opts != nil && (opts.Fields.Second || !opts.Fields.SecondNested.IsZero())
-		if relRequested {
-			childFields := (LabelFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.SecondNested.IsZero() {
-				childFields = opts.Fields.SecondNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchSecondByIDs(ctx, []types.IdentityUUID{*tempRelSecond}, &LabelFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.SecondIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch second: %w", err)
-			}
-			if rel, ok := relMap[*tempRelSecond]; ok {
-				result.Second = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Second.Id = labelPairUUIDPtr(*tempRelSecond)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Second.Id = labelPairUUIDPtr(*tempRelSecond)
-		}
-	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple LabelPair records matching the filter, and how
@@ -911,11 +593,29 @@ func labelPairFieldStrings(fields LabelPairFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *LabelPairRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields LabelPairFields) ([]*types.LabelPair, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "first_id":
+				projection[i] = 1
+			case "second_id":
+				projection[i] = 2
+			default:
+				return nil, fmt.Errorf("unexpected field %q for LabelPair.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -928,57 +628,12 @@ func (r *LabelPairRepository) findRows(ctx context.Context, method, query string
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.LabelPair{}
 	for rows.Next() {
-		result := &types.LabelPair{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelFirst *types.IdentityUUID
-		var tempRelSecond *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelFirst bool
-		var selectedRelSecond bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "first_id":
-				scanDest[i] = &tempRelFirst
-				selectedRelFirst = true
-			case "second_id":
-				scanDest[i] = &tempRelSecond
-				selectedRelSecond = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LabelPair.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelFirst && tempRelFirst != nil {
-			result.First.Id = labelPairUUIDPtr(*tempRelFirst)
-		}
-		if selectedRelSecond && tempRelSecond != nil {
-			result.Second.Id = labelPairUUIDPtr(*tempRelSecond)
-		}
-
 		results = append(results, result)
 	}
 
@@ -1255,48 +910,73 @@ func (r *LabelPairRepository) pageKeyExists(ctx context.Context, key any) error 
 	return nil
 }
 
-// CreateOne inserts a new LabelPair record
-func (r *LabelPairRepository) CreateOne(ctx context.Context, input *types.LabelPair) (*types.LabelPair, error) {
-	// Set audit fields
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *LabelPairRepository) insertColumns(input *types.LabelPair) (*types.LabelPair, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := labelPairUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
 	// Relationship: first (FK: first_id)
 	{
+		cell := batchInsertCell{column: `first_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := labelPairUUIDValue(input.First.Id); ok && relID != zeroId {
-			fields = append(fields, `first_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
 	// Relationship: second (FK: second_id)
 	{
+		cell := batchInsertCell{column: `second_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := labelPairUUIDValue(input.Second.Id); ok && relID != zeroId {
-			fields = append(fields, `second_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *LabelPairRepository) updateSets(ctx context.Context, update *LabelPairUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	// Handle relationship foreign key: first
+	if update.FirstID != nil {
+		out.set(`first_id = $%d`, `label_pair.first_id`, `$%d`, update.FirstID.ToUUID())
+	}
+	// Handle relationship foreign key: second
+	if update.SecondID != nil {
+		out.set(`second_id = $%d`, `label_pair.second_id`, `$%d`, update.SecondID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new LabelPair record
+func (r *LabelPairRepository) CreateOne(ctx context.Context, input *types.LabelPair) (*types.LabelPair, error) {
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "first_id", "second_id"`
@@ -1315,34 +995,9 @@ func (r *LabelPairRepository) CreateOne(ctx context.Context, input *types.LabelP
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.LabelPair{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelFirst *types.IdentityUUID
-	var tempRelSecond *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelFirst,
-
-		&tempRelSecond,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelFirst != nil {
-		result.First.Id = labelPairUUIDPtr(*tempRelFirst)
-	}
-	if tempRelSecond != nil {
-		result.Second.Id = labelPairUUIDPtr(*tempRelSecond)
 	}
 
 	return result, nil
@@ -1384,10 +1039,11 @@ func (r *LabelPairRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of LabelPair in LabelPairSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *LabelPairRepository) scanReturned(row pgx.Row, extra ...any) (*types.LabelPair, error) {
+// scanReturned reads a row in LabelPairSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *LabelPairRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.LabelPair, error) {
 	result := &types.LabelPair{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1404,9 +1060,14 @@ func (r *LabelPairRepository) scanReturned(row pgx.Row, extra ...any) (*types.La
 
 		&tempRelSecond,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1442,7 +1103,7 @@ func (r *LabelPairRepository) QueryRows(ctx context.Context, query string, args 
 	defer rows.Close()
 	results := []*types.LabelPair{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan LabelPair row: %w", err)
 		}
@@ -1513,78 +1174,24 @@ func labelPairUpdateSetsField(update *LabelPairUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *LabelPairRepository) upsertRow(ctx context.Context, input *types.LabelPair, on LabelPairUniqueKey, update *LabelPairUpdate, onlyIfChanged bool) (*UpsertResult[*types.LabelPair], error) {
 	key := labelPairUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := labelPairUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-
-	// Handle relationship foreign key columns
-	// Relationship: first (FK: first_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := labelPairUUIDValue(input.First.Id); ok && relID != zeroId {
-			fields = append(fields, `first_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-	// Relationship: second (FK: second_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := labelPairUUIDValue(input.Second.Id); ok && relID != zeroId {
-			fields = append(fields, `second_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	// Handle relationship foreign key: first
-	if update.FirstID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("first_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `label_pair.first_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.FirstID.ToUUID())
-	}
-	// Handle relationship foreign key: second
-	if update.SecondID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("second_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `label_pair.second_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.SecondID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -1604,7 +1211,7 @@ func (r *LabelPairRepository) upsertRow(ctx context.Context, input *types.LabelP
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.LabelPair]
 	switch {
 	case err == nil:
@@ -1624,7 +1231,7 @@ func (r *LabelPairRepository) upsertRow(ctx context.Context, input *types.LabelP
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no LabelPair row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1682,8 +1289,6 @@ func (r *LabelPairRepository) UpsertMany(ctx context.Context, inputs []*types.La
 func (r *LabelPairRepository) upsertBatches(ctx context.Context, inputs []*types.LabelPair, on LabelPairUniqueKey, update LabelPairFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.LabelPair], error) {
 	key := labelPairUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -1702,42 +1307,13 @@ func (r *LabelPairRepository) upsertBatches(ctx context.Context, inputs []*types
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := labelPairUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: first (FK: first_id)
-			{
-				cell := batchInsertCell{column: `first_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := labelPairUUIDValue(input.First.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			// Relationship: second (FK: second_id)
-			{
-				cell := batchInsertCell{column: `second_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := labelPairUUIDValue(input.Second.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -1841,7 +1417,7 @@ func (r *LabelPairRepository) upsertReturned(ctx context.Context, query string, 
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1875,7 +1451,7 @@ func (r *LabelPairRepository) rowsOfKeys(ctx context.Context, on LabelPairUnique
 	defer rows.Close()
 	found := map[string]*types.LabelPair{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1918,7 +1494,7 @@ func (r *LabelPairRepository) heldOfKey(ctx context.Context, on LabelPairUniqueK
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the LabelPair row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1935,47 +1511,13 @@ func (r *LabelPairRepository) CreateMany(ctx context.Context, inputs []*types.La
 	if len(inputs) == 0 {
 		return []*types.LabelPair{}, nil
 	}
-
-	// Set audit fields
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := labelPairUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: first (FK: first_id)
-		{
-			cell := batchInsertCell{column: `first_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := labelPairUUIDValue(input.First.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		// Relationship: second (FK: second_id)
-		{
-			cell := batchInsertCell{column: `second_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := labelPairUUIDValue(input.Second.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -2024,7 +1566,7 @@ func (r *LabelPairRepository) createBatch(ctx context.Context, batch [][]batchIn
 	defer rows.Close()
 	results := make([]*types.LabelPair, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2041,30 +1583,16 @@ func (r *LabelPairRepository) UpdateOne(ctx context.Context, id types.IdentityUU
 	if update == nil {
 		update = &LabelPairUpdate{}
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	// Handle relationship foreign key: first
-	if update.FirstID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("first_id = $%d", paramNum))
-		values = append(values, update.FirstID.ToUUID())
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Handle relationship foreign key: second
-	if update.SecondID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("second_id = $%d", paramNum))
-		values = append(values, update.SecondID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2086,37 +1614,12 @@ func (r *LabelPairRepository) UpdateOne(ctx context.Context, id types.IdentityUU
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.LabelPair{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelFirst *types.IdentityUUID
-	var tempRelSecond *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelFirst,
-
-		&tempRelSecond,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelFirst != nil {
-		result.First.Id = labelPairUUIDPtr(*tempRelFirst)
-	}
-	if tempRelSecond != nil {
-		result.Second.Id = labelPairUUIDPtr(*tempRelSecond)
 	}
 
 	return result, nil
@@ -2125,26 +1628,12 @@ func (r *LabelPairRepository) UpdateOne(ctx context.Context, id types.IdentityUU
 // UpdateMany updates multiple LabelPair records matching the filter
 func (r *LabelPairRepository) UpdateMany(ctx context.Context, filter *LabelPairFilter, update *LabelPairUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	// Handle relationship foreign key: first
-	if update.FirstID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("first_id = $%d", paramNum))
-		values = append(values, update.FirstID.ToUUID())
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	// Handle relationship foreign key: second
-	if update.SecondID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("second_id = $%d", paramNum))
-		values = append(values, update.SecondID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

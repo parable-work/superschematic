@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -37,7 +36,7 @@ type derivedField struct {
 // linked) that is Secret<T>, which never goes to a model (D74). A config
 // the configSchema refuses is reported by checkTypeBehaviors and left
 // alone here.
-func checkDerivedConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
+func (checks *behaviorChecks) checkDerivedConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 	var config struct {
 		Fields json.RawMessage `json:"fields"`
 	}
@@ -48,7 +47,7 @@ func checkDerivedConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r
 	if err != nil {
 		return
 	}
-	if why := derivedProblem(schema, td, names, fields); why != "" {
+	if why := checks.derivedProblem(td, names, fields); why != "" {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
@@ -64,8 +63,8 @@ func secretFields(td *ir.TypeDef) map[string]bool {
 }
 
 // derivedProblem is the first problem of a table's Derived config, or "".
-func derivedProblem(schema *ir.Schema, td *ir.TypeDef, names []string, fields []derivedField) string {
-	own := specFieldNames(schema, td)
+func (checks *behaviorChecks) derivedProblem(td *ir.TypeDef, names []string, fields []derivedField) string {
+	own := checks.specFieldNames(td)
 	kept := constantsFields(td)
 	secret := secretFields(td)
 	for i, name := range names {
@@ -76,7 +75,7 @@ func derivedProblem(schema *ir.Schema, td *ir.TypeDef, names []string, fields []
 			return fmt.Sprintf("fields: %s is a field Constants keeps, which no model may write after the create", name)
 		}
 		for _, input := range fields[i].From {
-			if why := derivedInputProblem(schema, td, names, own, secret, name, input); why != "" {
+			if why := checks.derivedInputProblem(td, names, own, secret, name, input); why != "" {
 				return why
 			}
 		}
@@ -102,7 +101,8 @@ func derivedProblem(schema *ir.Schema, td *ir.TypeDef, names []string, fields []
 // derivedInputProblem checks one entry of a Derived field's `from` list:
 // either an own field of td, or a dotted chain of to-one relations ending
 // at a non-secret own field of the target table.
-func derivedInputProblem(schema *ir.Schema, td *ir.TypeDef, names, own []string, secret map[string]bool, name, input string) string {
+func (checks *behaviorChecks) derivedInputProblem(td *ir.TypeDef, names, own []string, secret map[string]bool, name, input string) string {
+	schema := checks.schema
 	if !strings.Contains(input, ".") {
 		switch {
 		case input == name:
@@ -155,7 +155,7 @@ func derivedInputProblem(schema *ir.Schema, td *ir.TypeDef, names, own []string,
 			return fmt.Sprintf("fields: %s is derived from %s, which is derived too", name, input)
 		}
 	}
-	if !slices.Contains(specFieldNames(schema, cur), leaf) {
+	if !slices.Contains(checks.specFieldNames(cur), leaf) {
 		return fmt.Sprintf("fields: %s is derived from %s: %s has no field %s", name, input, cur.Name, leaf)
 	}
 	if secretFields(cur)[leaf] {
@@ -198,7 +198,7 @@ func orderedDerived(raw json.RawMessage) ([]string, []derivedField, error) {
 // table's one Workflow whose listed fields are recorded. A config the
 // configSchema refuses is reported by checkTypeBehaviors and left alone
 // here.
-func checkProvenanceConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
+func (checks *behaviorChecks) checkProvenanceConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 	var config struct {
 		Fields []string `json:"fields"`
 		Review *struct {
@@ -212,7 +212,7 @@ func checkProvenanceConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef
 	fail := func(format string, args ...any) {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
-	own := specFieldNames(schema, td)
+	own := checks.specFieldNames(td)
 	recorded := own
 	if config.Fields != nil {
 		for _, field := range config.Fields {
@@ -299,9 +299,9 @@ func orderedGates(raw json.RawMessage) ([]string, []json.RawMessage, error) {
 // specFieldNames are the names of the fields the core's spec of td lists
 // (behaviorlayout.SpecFields), what a Derived or Provenance config that
 // names a field is held to.
-func specFieldNames(schema *ir.Schema, td *ir.TypeDef) []string {
+func (checks *behaviorChecks) specFieldNames(td *ir.TypeDef) []string {
 	var names []string
-	for _, column := range behaviorlayout.SpecFields(schema, td) {
+	for _, column := range checks.specFields(td) {
 		names = append(names, column.Field)
 	}
 	return names

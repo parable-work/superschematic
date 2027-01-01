@@ -811,6 +811,7 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 // holds each, and sqlutil's statements.
 var entrySQLite = &sqliteTable{
 	typeName:   "Entry",
+	plan:       sqliteScalarPlan[types.Entry](),
 	quoted:     `entry`,
 	key:        0,
 	softDelete: true,
@@ -823,18 +824,18 @@ var entrySQLite = &sqliteTable{
 		{name: "amount_cents", quoted: `"amount_cents"`, member: "amountCents"},
 		{name: "booked_on", quoted: `"booked_on"`, member: "bookedOn"},
 		{name: "kind", quoted: `"kind"`, member: "kind", enumDefault: "debit"},
-		{name: "memo", quoted: `"memo"`, member: "memo"},
-		{name: "external_id", quoted: `"external_id"`, member: "externalId"},
+		{name: "memo", quoted: `"memo"`, member: "memo", nullZero: true},
+		{name: "external_id", quoted: `"external_id"`, member: "externalId", nullZero: true},
 		{name: "tags", quoted: `"tags"`, member: "tags", list: true},
-		{name: "metadata", quoted: `"metadata"`, member: "metadata", json: true},
-		{name: "reviewed_at", quoted: `"reviewed_at"`, member: "reviewedAt", timestamp: true},
-		{name: "settles_at", quoted: `"settles_at"`, member: "settlesAt"},
+		{name: "metadata", quoted: `"metadata"`, member: "metadata", json: true, nullZero: true},
+		{name: "reviewed_at", quoted: `"reviewed_at"`, member: "reviewedAt", timestamp: true, nullZero: true},
+		{name: "settles_at", quoted: `"settles_at"`, member: "settlesAt", nullZero: true},
 		{name: "created_at", quoted: `"created_at"`, member: "createdAt", timestamp: true, auto: true},
 		{name: "created_by", quoted: `"created_by"`, member: "createdBy", uuid: true},
 		{name: "updated_at", quoted: `"updated_at"`, member: "updatedAt", timestamp: true, auto: true},
 		{name: "updated_by", quoted: `"updated_by"`, member: "updatedBy", uuid: true},
-		{name: "deleted_at", quoted: `"deleted_at"`, member: "deletedAt", timestamp: true},
-		{name: "deleted_by", quoted: `"deleted_by"`, member: "deletedBy", uuid: true},
+		{name: "deleted_at", quoted: `"deleted_at"`, member: "deletedAt", timestamp: true, nullZero: true},
+		{name: "deleted_by", quoted: `"deleted_by"`, member: "deletedBy", uuid: true, nullZero: true},
 	},
 	st: sqliteStatements{
 		columns:             `"id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`,
@@ -963,7 +964,7 @@ func entrySQLiteMembers(fields EntryFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *EntrySQLiteRepository) decode(ctx context.Context, records []sqliteRecord, fields EntryFields, selected bool) ([]*types.Entry, error) {
+func (r *EntrySQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields EntryFields, selected bool) ([]*types.Entry, error) {
 	var keep map[string]bool
 	if selected {
 		keep = entrySQLiteMembers(fields)
@@ -1087,7 +1088,7 @@ func (r *EntrySQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUI
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -1115,7 +1116,7 @@ func (r *EntrySQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.Id
 		}
 		keys = append(keys, key)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -1173,7 +1174,7 @@ func (r *EntrySQLiteRepository) FindOne(ctx context.Context, filter *EntryFilter
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -1305,7 +1306,7 @@ func (r *EntrySQLiteRepository) FindPage(ctx context.Context, filter *EntryFilte
 	if opts.DeletedOnly {
 		conditions = append(conditions, entrySQLite.st.deletedCondition)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	var err error
 	if len(terms) == 1 {
 		records, err = entrySQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, includeDeleted, pageKeyTenant)
@@ -1413,7 +1414,7 @@ func (r *EntrySQLiteRepository) CreateOne(ctx context.Context, input *types.Entr
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
-	record, err := sqliteMembersOf(input)
+	record, err := entrySQLite.inputOf(input)
 	if err != nil {
 		return nil, fmt.Errorf("create Entry: %w", err)
 	}
@@ -1421,7 +1422,7 @@ func (r *EntrySQLiteRepository) CreateOne(ctx context.Context, input *types.Entr
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{written}, EntryFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{written}, EntryFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1437,12 +1438,12 @@ func (r *EntrySQLiteRepository) CreateMany(ctx context.Context, inputs []*types.
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]sqliteRecord, len(inputs))
+	records := make([]*sqliteRow, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
 		}
-		record, err := sqliteMembersOf(input)
+		record, err := entrySQLite.inputOf(input)
 		if err != nil {
 			return nil, fmt.Errorf("create Entry %d: %w", i, err)
 		}
@@ -1659,7 +1660,7 @@ func (r *EntrySQLiteRepository) updateOne(ctx context.Context, id types.Identity
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, EntryFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{record}, EntryFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1763,7 +1764,7 @@ func (r *EntrySQLiteRepository) restore(ctx context.Context, id types.IdentityUU
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, EntryFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{record}, EntryFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1802,7 +1803,7 @@ func (r *EntrySQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 			return err
 		}
 		plainUpdate := update
-		record, err := sqliteMembersOf(input)
+		record, err := entrySQLite.inputOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert Entry: %w", err)
 		}
@@ -1820,7 +1821,7 @@ func (r *EntrySQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []sqliteRecord{upserted.record}, EntryFields{}, false)
+		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, EntryFields{}, false)
 		if err != nil {
 			return err
 		}
@@ -1888,7 +1889,7 @@ func (r *EntrySQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]sqliteRecord, len(inputs))
+		records := make([]*sqliteRow, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
@@ -1905,7 +1906,7 @@ func (r *EntrySQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.
 		if err != nil {
 			return err
 		}
-		written := make([]sqliteRecord, len(upserted))
+		written := make([]*sqliteRow, len(upserted))
 		for i, u := range upserted {
 			written[i] = u.record
 		}

@@ -224,12 +224,67 @@ func enterRelationHydration(
 	return context.WithValue(ctx, relationHydrationPathKey{}, next), true
 }
 
-// batchInsertCell is one column of one row in a CreateMany INSERT. A cell that
-// is not set leaves its column to the database default.
+// batchInsertCell records one candidate column in schema order. Single inserts
+// omit unset cells and batches may need DEFAULT for the same cell.
 type batchInsertCell struct {
 	column string
 	value  any
 	set    bool
+}
+
+// bindInsert numbers only the columns this row sets. ON CONFLICT extends
+// values, so its first parameter follows the last bound insert value.
+func bindInsert(row []batchInsertCell) (fields, placeholders []string, values []any) {
+	for _, cell := range row {
+		if cell.set {
+			fields = append(fields, cell.column)
+			values = append(values, cell.value)
+			placeholders = append(placeholders, fmt.Sprintf("$%d", len(values)))
+		}
+	}
+	return fields, placeholders, values
+}
+
+type updateMode uint8
+
+const (
+	singleUpdate updateMode = iota
+	bulkUpdate
+	conflictUpdate
+	restoreUpdate
+)
+
+// updateAssignments keeps user assignments, comparison expressions and
+// list guards together with the values their placeholders refer to.
+type updateAssignments struct {
+	mode                             updateMode
+	clauses                          []string
+	values                           []any
+	assigned                         int
+	compareCurrent, compareNext      []string
+	hasListOps, hasOrdinary          bool
+	listChangedGuards, listMaxGuards []string
+}
+
+// Both expressions name the same parameter, after the insert values and
+// any preceding assignments. Audit stamps and blind indexes are separate.
+func (u *updateAssignments) set(assignment, current, next string, value any) {
+	u.hasOrdinary = true
+	u.values = append(u.values, value)
+	u.clauses = append(u.clauses, fmt.Sprintf(assignment, len(u.values)))
+	if u.mode == conflictUpdate {
+		u.compareCurrent = append(u.compareCurrent, current)
+		u.compareNext = append(u.compareNext, fmt.Sprintf(next, len(u.values)))
+	}
+}
+
+func (u *updateAssignments) setNull(assignment, current, null string) {
+	u.hasOrdinary = true
+	u.clauses = append(u.clauses, assignment)
+	if u.mode == conflictUpdate {
+		u.compareCurrent = append(u.compareCurrent, current)
+		u.compareNext = append(u.compareNext, null)
+	}
 }
 
 // buildBatchInsert turns CreateMany rows into the column list, one VALUES tuple

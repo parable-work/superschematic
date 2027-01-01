@@ -140,156 +140,22 @@ func ledgerLineUUIDPtr(value types.IdentityUUID) *types.IdentityUUID {
 
 // GetOne retrieves a single LedgerLine by ID
 func (r *LedgerLineRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *LedgerLineGetOptions) (*types.LedgerLine, error) {
-	// Determine if we're using partial field selection
+	var fields LedgerLineFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Amount {
-			fieldStrings = append(fieldStrings, "amount")
-		}
-		if opts.Fields.Currency {
-			fieldStrings = append(fieldStrings, "currency")
-		}
-		if opts.Fields.Rate {
-			fieldStrings = append(fieldStrings, "rate")
-		}
-		if opts.Fields.Confidence {
-			fieldStrings = append(fieldStrings, "confidence")
-		}
-		if opts.Fields.Quantity {
-			fieldStrings = append(fieldStrings, "quantity")
-		}
-		if opts.Fields.BookedAt {
-			fieldStrings = append(fieldStrings, "booked_at")
-		}
-		// Validate fields
+	query := `SELECT "id", "amount", "currency", "rate", "confidence", "quantity", "booked_at" FROM ledger_line WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = ledgerLineFieldStrings(fields)
 		if err := validateFields(fieldStrings, LedgerLineAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "ledger_line")
 		query = fmt.Sprintf(`SELECT %s FROM ledger_line WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "amount", "currency", "rate", "confidence", "quantity", "booked_at" FROM ledger_line WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.LedgerLine{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempConfidence *types.GenericDecimal
-	var tempQuantity *types.GenericDecimal
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedConfidence bool
-		var selectedQuantity bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "amount":
-				scanDest[i] = &result.Amount
-			case "currency":
-				scanDest[i] = &result.Currency
-			case "rate":
-				scanDest[i] = &result.Rate
-			case "confidence":
-				scanDest[i] = &tempConfidence
-				selectedConfidence = true
-			case "quantity":
-				scanDest[i] = &tempQuantity
-				selectedQuantity = true
-			case "booked_at":
-				scanDest[i] = &result.BookedAt
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LedgerLine.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedConfidence && tempConfidence != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Confidence = tempConfidence
-			}
-			if selectedQuantity && tempQuantity != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Quantity = tempQuantity
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Amount,
-
-			&result.Currency,
-
-			&result.Rate,
-
-			&tempConfidence,
-
-			&tempQuantity,
-
-			&result.BookedAt,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempConfidence != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Confidence = tempConfidence
-			}
-			if tempQuantity != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Quantity = tempQuantity
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple LedgerLine records by their IDs: a query
@@ -352,46 +218,10 @@ func (r *LedgerLineRepository) getManyByIDs(ctx context.Context, uniqueIDs []typ
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.LedgerLine, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.LedgerLine{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempConfidence *types.GenericDecimal
-		var tempQuantity *types.GenericDecimal
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Amount,
-
-			&entity.Currency,
-
-			&entity.Rate,
-
-			&tempConfidence,
-
-			&tempQuantity,
-
-			&entity.BookedAt,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-
-		if tempConfidence != nil {
-			entity.Confidence = tempConfidence
-		}
-		if tempQuantity != nil {
-			entity.Quantity = tempQuantity
-		}
-
-		// Set relationship IDs from scanned FK values
 
 		entityID, ok := ledgerLineUUIDValue(entity.Id)
 		if !ok {
@@ -408,45 +238,18 @@ func (r *LedgerLineRepository) getManyByIDs(ctx context.Context, uniqueIDs []typ
 
 // FindOne retrieves the first LedgerLine matching the filter
 func (r *LedgerLineRepository) FindOne(ctx context.Context, filter *LedgerLineFilter, opts *LedgerLineFindOptions) (*types.LedgerLine, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &LedgerLineFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "amount", "currency", "rate", "confidence", "quantity", "booked_at"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Amount {
-			fieldStrings = append(fieldStrings, "amount")
-		}
-		if opts.Fields.Currency {
-			fieldStrings = append(fieldStrings, "currency")
-		}
-		if opts.Fields.Rate {
-			fieldStrings = append(fieldStrings, "rate")
-		}
-		if opts.Fields.Confidence {
-			fieldStrings = append(fieldStrings, "confidence")
-		}
-		if opts.Fields.Quantity {
-			fieldStrings = append(fieldStrings, "quantity")
-		}
-		if opts.Fields.BookedAt {
-			fieldStrings = append(fieldStrings, "booked_at")
-		}
-		// Validate fields
+		fieldStrings = ledgerLineFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, LedgerLineAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "ledger_line")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "amount", "currency", "rate", "confidence", "quantity", "booked_at"`
-		if opts == nil {
-			opts = &LedgerLineFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -461,118 +264,20 @@ func (r *LedgerLineRepository) FindOne(ctx context.Context, filter *LedgerLineFi
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM ledger_line%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.LedgerLine{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempConfidence *types.GenericDecimal
-	var tempQuantity *types.GenericDecimal
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedConfidence bool
-		var selectedQuantity bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "amount":
-				scanDest[i] = &result.Amount
-			case "currency":
-				scanDest[i] = &result.Currency
-			case "rate":
-				scanDest[i] = &result.Rate
-			case "confidence":
-				scanDest[i] = &tempConfidence
-				selectedConfidence = true
-			case "quantity":
-				scanDest[i] = &tempQuantity
-				selectedQuantity = true
-			case "booked_at":
-				scanDest[i] = &result.BookedAt
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LedgerLine.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedConfidence && tempConfidence != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Confidence = tempConfidence
-			}
-			if selectedQuantity && tempQuantity != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Quantity = tempQuantity
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Amount,
-
-			&result.Currency,
-
-			&result.Rate,
-
-			&tempConfidence,
-
-			&tempQuantity,
-
-			&result.BookedAt,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempConfidence != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Confidence = tempConfidence
-			}
-			if tempQuantity != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Quantity = tempQuantity
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *LedgerLineRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields LedgerLineFields) (*types.LedgerLine, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	if len(results) == 0 {
+		return nil, ErrNotFound
+	}
+	return results[0], nil
 }
 
 // FindMany retrieves multiple LedgerLine records matching the filter, and how
@@ -723,11 +428,37 @@ func ledgerLineFieldStrings(fields LedgerLineFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *LedgerLineRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields LedgerLineFields) ([]*types.LedgerLine, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "amount":
+				projection[i] = 1
+			case "currency":
+				projection[i] = 2
+			case "rate":
+				projection[i] = 3
+			case "confidence":
+				projection[i] = 4
+			case "quantity":
+				projection[i] = 5
+			case "booked_at":
+				projection[i] = 6
+			default:
+				return nil, fmt.Errorf("unexpected field %q for LedgerLine.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -740,68 +471,12 @@ func (r *LedgerLineRepository) findRows(ctx context.Context, method, query strin
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.LedgerLine{}
 	for rows.Next() {
-		result := &types.LedgerLine{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempConfidence *types.GenericDecimal
-		var tempQuantity *types.GenericDecimal
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedConfidence bool
-		var selectedQuantity bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "amount":
-				scanDest[i] = &result.Amount
-			case "currency":
-				scanDest[i] = &result.Currency
-			case "rate":
-				scanDest[i] = &result.Rate
-			case "confidence":
-				scanDest[i] = &tempConfidence
-				selectedConfidence = true
-			case "quantity":
-				scanDest[i] = &tempQuantity
-				selectedQuantity = true
-			case "booked_at":
-				scanDest[i] = &result.BookedAt
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LedgerLine.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedConfidence && tempConfidence != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.Confidence = tempConfidence
-		}
-		if selectedQuantity && tempQuantity != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.Quantity = tempQuantity
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-
 		results = append(results, result)
 	}
 
@@ -998,68 +673,115 @@ func (r *LedgerLineRepository) pageKeyExists(ctx context.Context, key any) error
 	return nil
 }
 
-// CreateOne inserts a new LedgerLine record
-func (r *LedgerLineRepository) CreateOne(ctx context.Context, input *types.LedgerLine) (*types.LedgerLine, error) {
-	// Set audit fields
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *LedgerLineRepository) insertColumns(input *types.LedgerLine) (*types.LedgerLine, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := ledgerLineUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: amount
-	fields = append(fields, `amount`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Amount)
-	// Required field: currency
-	fields = append(fields, `currency`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Currency)
-	// Required field: rate
-	fields = append(fields, `rate`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Rate)
-	// Optional field: confidence - only add if set
 	{
+		cell := batchInsertCell{column: `amount`}
+		cell.value = input.Amount
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `currency`}
+		cell.value = input.Currency
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `rate`}
+		cell.value = input.Rate
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `confidence`}
 		if input.Confidence != nil {
-			fields = append(fields, `confidence`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.Confidence)
+			cell.value = *input.Confidence
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: quantity - only add if set
 	{
+		cell := batchInsertCell{column: `quantity`}
 		if input.Quantity != nil {
-			fields = append(fields, `quantity`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.Quantity)
+			cell.value = *input.Quantity
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Required field: bookedAt
-	fields = append(fields, `booked_at`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, time.Time(input.BookedAt))
+	{
+		cell := batchInsertCell{column: `booked_at`}
+		cell.value = time.Time(input.BookedAt)
+		cell.set = true
+		row = append(row, cell)
+	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *LedgerLineRepository) updateSets(ctx context.Context, update *LedgerLineUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Amount != nil {
+		out.set(`amount = $%d`, `ledger_line.amount`, `$%d`, *update.Amount)
+	}
+	if update.Currency != nil {
+		out.set(`currency = $%d`, `ledger_line.currency`, `$%d`, *update.Currency)
+	}
+	if update.Rate != nil {
+		out.set(`rate = $%d`, `ledger_line.rate`, `$%d`, *update.Rate)
+	}
+	if update.Confidence != nil && update.ConfidenceSetNull {
+		return nil, fmt.Errorf("confidence cannot be updated with both value and null assignment")
+	}
+	if update.ConfidenceSetNull {
+		out.setNull(`confidence = NULL`, `ledger_line.confidence`, `NULL`)
+	} else if update.Confidence != nil {
+		out.set(`confidence = $%d`, `ledger_line.confidence`, `$%d`, *update.Confidence)
+	}
+	if update.Quantity != nil && update.QuantitySetNull {
+		return nil, fmt.Errorf("quantity cannot be updated with both value and null assignment")
+	}
+	if update.QuantitySetNull {
+		out.setNull(`quantity = NULL`, `ledger_line.quantity`, `NULL`)
+	} else if update.Quantity != nil {
+		out.set(`quantity = $%d`, `ledger_line.quantity`, `$%d`, *update.Quantity)
+	}
+	if update.BookedAt != nil {
+		out.set(`booked_at = $%d`, `ledger_line.booked_at`, `$%d`, time.Time(*update.BookedAt))
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new LedgerLine record
+func (r *LedgerLineRepository) CreateOne(ctx context.Context, input *types.LedgerLine) (*types.LedgerLine, error) {
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "amount", "currency", "rate", "confidence", "quantity", "booked_at"`
@@ -1078,47 +800,10 @@ func (r *LedgerLineRepository) CreateOne(ctx context.Context, input *types.Ledge
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.LedgerLine{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempConfidence *types.GenericDecimal
-	var tempQuantity *types.GenericDecimal
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Amount,
-
-		&result.Currency,
-
-		&result.Rate,
-
-		&tempConfidence,
-
-		&tempQuantity,
-
-		&result.BookedAt,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
-
-	// Copy nullable fields when present
-
-	if tempConfidence != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.Confidence = tempConfidence
-	}
-	if tempQuantity != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.Quantity = tempQuantity
-	}
-
-	// Set relationship IDs from scanned FK values
 
 	return result, nil
 }
@@ -1156,10 +841,11 @@ func (r *LedgerLineRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of LedgerLine in LedgerLineSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *LedgerLineRepository) scanReturned(row pgx.Row, extra ...any) (*types.LedgerLine, error) {
+// scanReturned reads a row in LedgerLineSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *LedgerLineRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.LedgerLine, error) {
 	result := &types.LedgerLine{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1185,9 +871,14 @@ func (r *LedgerLineRepository) scanReturned(row pgx.Row, extra ...any) (*types.L
 
 		&result.BookedAt,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1226,7 +917,7 @@ func (r *LedgerLineRepository) QueryRows(ctx context.Context, query string, args
 	defer rows.Close()
 	results := []*types.LedgerLine{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan LedgerLine row: %w", err)
 		}
@@ -1297,138 +988,24 @@ func ledgerLineUpdateSetsField(update *LedgerLineUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *LedgerLineRepository) upsertRow(ctx context.Context, input *types.LedgerLine, on LedgerLineUniqueKey, update *LedgerLineUpdate, onlyIfChanged bool) (*UpsertResult[*types.LedgerLine], error) {
 	key := ledgerLineUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := ledgerLineUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: amount
-	fields = append(fields, `amount`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Amount)
-	// Required field: currency
-	fields = append(fields, `currency`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Currency)
-	// Required field: rate
-	fields = append(fields, `rate`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Rate)
-	// Optional field: confidence - only add if set
-	{
-		if input.Confidence != nil {
-			fields = append(fields, `confidence`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.Confidence)
-		}
-	}
-	// Optional field: quantity - only add if set
-	{
-		if input.Quantity != nil {
-			fields = append(fields, `quantity`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.Quantity)
-		}
-	}
-	// Required field: bookedAt
-	fields = append(fields, `booked_at`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, time.Time(input.BookedAt))
-
-	// Handle relationship foreign key columns
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Amount != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ledger_line.amount`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Amount)
-	}
-	if update.Currency != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`currency = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ledger_line.currency`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Currency)
-	}
-	if update.Rate != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`rate = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ledger_line.rate`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Rate)
-	}
-	if update.Confidence != nil && update.ConfidenceSetNull {
-		return nil, fmt.Errorf("confidence cannot be updated with both value and null assignment")
-	}
-	if update.ConfidenceSetNull {
-		setClauses = append(setClauses, `confidence = NULL`)
-		compareCurrent = append(compareCurrent, `ledger_line.confidence`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Confidence != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`confidence = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ledger_line.confidence`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Confidence)
-	}
-	if update.Quantity != nil && update.QuantitySetNull {
-		return nil, fmt.Errorf("quantity cannot be updated with both value and null assignment")
-	}
-	if update.QuantitySetNull {
-		setClauses = append(setClauses, `quantity = NULL`)
-		compareCurrent = append(compareCurrent, `ledger_line.quantity`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Quantity != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`quantity = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ledger_line.quantity`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Quantity)
-	}
-	if update.BookedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`booked_at = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `ledger_line.booked_at`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, time.Time(*update.BookedAt))
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -1448,7 +1025,7 @@ func (r *LedgerLineRepository) upsertRow(ctx context.Context, input *types.Ledge
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.LedgerLine]
 	switch {
 	case err == nil:
@@ -1468,7 +1045,7 @@ func (r *LedgerLineRepository) upsertRow(ctx context.Context, input *types.Ledge
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no LedgerLine row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1526,8 +1103,6 @@ func (r *LedgerLineRepository) UpsertMany(ctx context.Context, inputs []*types.L
 func (r *LedgerLineRepository) upsertBatches(ctx context.Context, inputs []*types.LedgerLine, on LedgerLineUniqueKey, update LedgerLineFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.LedgerLine], error) {
 	key := ledgerLineUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -1566,68 +1141,13 @@ func (r *LedgerLineRepository) upsertBatches(ctx context.Context, inputs []*type
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := ledgerLineUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: amount
-			{
-				cell := batchInsertCell{column: `amount`, set: true}
-				cell.value = input.Amount
-				row = append(row, cell)
-			}
-			// Required field: currency
-			{
-				cell := batchInsertCell{column: `currency`, set: true}
-				cell.value = input.Currency
-				row = append(row, cell)
-			}
-			// Required field: rate
-			{
-				cell := batchInsertCell{column: `rate`, set: true}
-				cell.value = input.Rate
-				row = append(row, cell)
-			}
-			// Optional field: confidence
-			{
-				cell := batchInsertCell{column: `confidence`}
-				if input.Confidence != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.Confidence
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: quantity
-			{
-				cell := batchInsertCell{column: `quantity`}
-				if input.Quantity != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.Quantity
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: bookedAt
-			{
-				cell := batchInsertCell{column: `booked_at`, set: true}
-				cell.value = time.Time(input.BookedAt)
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -1731,7 +1251,7 @@ func (r *LedgerLineRepository) upsertReturned(ctx context.Context, query string,
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1765,7 +1285,7 @@ func (r *LedgerLineRepository) rowsOfKeys(ctx context.Context, on LedgerLineUniq
 	defer rows.Close()
 	found := map[string]*types.LedgerLine{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1808,7 +1328,7 @@ func (r *LedgerLineRepository) heldOfKey(ctx context.Context, on LedgerLineUniqu
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the LedgerLine row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1825,73 +1345,13 @@ func (r *LedgerLineRepository) CreateMany(ctx context.Context, inputs []*types.L
 	if len(inputs) == 0 {
 		return []*types.LedgerLine{}, nil
 	}
-
-	// Set audit fields
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := ledgerLineUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Required field: amount
-		{
-			cell := batchInsertCell{column: `amount`, set: true}
-			cell.value = input.Amount
-			row = append(row, cell)
-		}
-		// Required field: currency
-		{
-			cell := batchInsertCell{column: `currency`, set: true}
-			cell.value = input.Currency
-			row = append(row, cell)
-		}
-		// Required field: rate
-		{
-			cell := batchInsertCell{column: `rate`, set: true}
-			cell.value = input.Rate
-			row = append(row, cell)
-		}
-		// Optional field: confidence
-		{
-			cell := batchInsertCell{column: `confidence`}
-			if input.Confidence != nil {
-				// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-				cell.value = *input.Confidence
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Optional field: quantity
-		{
-			cell := batchInsertCell{column: `quantity`}
-			if input.Quantity != nil {
-				// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-				cell.value = *input.Quantity
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: bookedAt
-		{
-			cell := batchInsertCell{column: `booked_at`, set: true}
-			cell.value = time.Time(input.BookedAt)
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -1940,7 +1400,7 @@ func (r *LedgerLineRepository) createBatch(ctx context.Context, batch [][]batchI
 	defer rows.Close()
 	results := make([]*types.LedgerLine, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1957,58 +1417,16 @@ func (r *LedgerLineRepository) UpdateOne(ctx context.Context, id types.IdentityU
 	if update == nil {
 		update = &LedgerLineUpdate{}
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Amount != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount = $%d`, paramNum))
-		values = append(values, *update.Amount)
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.Currency != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`currency = $%d`, paramNum))
-		values = append(values, *update.Currency)
-	}
-	if update.Rate != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`rate = $%d`, paramNum))
-		values = append(values, *update.Rate)
-	}
-	if update.Confidence != nil && update.ConfidenceSetNull {
-		return nil, fmt.Errorf("confidence cannot be updated with both value and null assignment")
-	}
-	if update.ConfidenceSetNull {
-		setClauses = append(setClauses, `confidence = NULL`)
-	} else if update.Confidence != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`confidence = $%d`, paramNum))
-		values = append(values, *update.Confidence)
-	}
-	if update.Quantity != nil && update.QuantitySetNull {
-		return nil, fmt.Errorf("quantity cannot be updated with both value and null assignment")
-	}
-	if update.QuantitySetNull {
-		setClauses = append(setClauses, `quantity = NULL`)
-	} else if update.Quantity != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`quantity = $%d`, paramNum))
-		values = append(values, *update.Quantity)
-	}
-	if update.BookedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`booked_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.BookedAt))
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2030,50 +1448,13 @@ func (r *LedgerLineRepository) UpdateOne(ctx context.Context, id types.IdentityU
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.LedgerLine{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempConfidence *types.GenericDecimal
-	var tempQuantity *types.GenericDecimal
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Amount,
-
-		&result.Currency,
-
-		&result.Rate,
-
-		&tempConfidence,
-
-		&tempQuantity,
-
-		&result.BookedAt,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
-
-	// Copy nullable fields when present
-
-	if tempConfidence != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.Confidence = tempConfidence
-	}
-	if tempQuantity != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.Quantity = tempQuantity
-	}
-
-	// Set relationship IDs from scanned FK values
 
 	return result, nil
 }
@@ -2081,54 +1462,12 @@ func (r *LedgerLineRepository) UpdateOne(ctx context.Context, id types.IdentityU
 // UpdateMany updates multiple LedgerLine records matching the filter
 func (r *LedgerLineRepository) UpdateMany(ctx context.Context, filter *LedgerLineFilter, update *LedgerLineUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Amount != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`amount = $%d`, paramNum))
-		values = append(values, *update.Amount)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Currency != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`currency = $%d`, paramNum))
-		values = append(values, *update.Currency)
-	}
-	if update.Rate != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`rate = $%d`, paramNum))
-		values = append(values, *update.Rate)
-	}
-	if update.Confidence != nil && update.ConfidenceSetNull {
-		return 0, fmt.Errorf("confidence cannot be updated with both value and null assignment")
-	}
-	if update.ConfidenceSetNull {
-		setClauses = append(setClauses, `confidence = NULL`)
-	} else if update.Confidence != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`confidence = $%d`, paramNum))
-		values = append(values, *update.Confidence)
-	}
-	if update.Quantity != nil && update.QuantitySetNull {
-		return 0, fmt.Errorf("quantity cannot be updated with both value and null assignment")
-	}
-	if update.QuantitySetNull {
-		setClauses = append(setClauses, `quantity = NULL`)
-	} else if update.Quantity != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`quantity = $%d`, paramNum))
-		values = append(values, *update.Quantity)
-	}
-	if update.BookedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`booked_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.BookedAt))
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

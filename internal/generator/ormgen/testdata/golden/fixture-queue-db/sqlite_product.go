@@ -157,6 +157,7 @@ func (f *ProductFilter) sqliteConditions(args *[]any) []string {
 // holds each, and sqlutil's statements.
 var productSQLite = &sqliteTable{
 	typeName:   "Product",
+	plan:       sqliteScalarPlan[types.Product](),
 	quoted:     `product`,
 	key:        0,
 	softDelete: false,
@@ -240,7 +241,7 @@ func productSQLiteMembers(fields ProductFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *ProductSQLiteRepository) decode(ctx context.Context, records []sqliteRecord, fields ProductFields, selected bool) ([]*types.Product, error) {
+func (r *ProductSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields ProductFields, selected bool) ([]*types.Product, error) {
 	var keep map[string]bool
 	if selected {
 		keep = productSQLiteMembers(fields)
@@ -266,7 +267,7 @@ func (r *ProductSQLiteRepository) GetOne(ctx context.Context, id types.IdentityU
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +295,7 @@ func (r *ProductSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.
 		}
 		keys = append(keys, key)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -344,7 +345,7 @@ func (r *ProductSQLiteRepository) FindOne(ctx context.Context, filter *ProductFi
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +458,7 @@ func (r *ProductSQLiteRepository) FindPage(ctx context.Context, filter *ProductF
 	var args []any
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
-	var records []sqliteRecord
+	var records []*sqliteRow
 	var err error
 	if len(terms) == 1 {
 		records, err = productSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
@@ -553,7 +554,7 @@ func (r *ProductSQLiteRepository) CreateOne(ctx context.Context, input *types.Pr
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
-	record, err := sqliteMembersOf(input)
+	record, err := productSQLite.inputOf(input)
 	if err != nil {
 		return nil, fmt.Errorf("create Product: %w", err)
 	}
@@ -561,7 +562,7 @@ func (r *ProductSQLiteRepository) CreateOne(ctx context.Context, input *types.Pr
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{written}, ProductFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{written}, ProductFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -577,12 +578,12 @@ func (r *ProductSQLiteRepository) CreateMany(ctx context.Context, inputs []*type
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]sqliteRecord, len(inputs))
+	records := make([]*sqliteRow, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
 		}
-		record, err := sqliteMembersOf(input)
+		record, err := productSQLite.inputOf(input)
 		if err != nil {
 			return nil, fmt.Errorf("create Product %d: %w", i, err)
 		}
@@ -667,7 +668,7 @@ func (r *ProductSQLiteRepository) updateOne(ctx context.Context, id types.Identi
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, ProductFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{record}, ProductFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -753,7 +754,7 @@ func (r *ProductSQLiteRepository) UpsertOneResult(ctx context.Context, input *ty
 			return err
 		}
 		plainUpdate := update
-		record, err := sqliteMembersOf(input)
+		record, err := productSQLite.inputOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert Product: %w", err)
 		}
@@ -771,7 +772,7 @@ func (r *ProductSQLiteRepository) UpsertOneResult(ctx context.Context, input *ty
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []sqliteRecord{upserted.record}, ProductFields{}, false)
+		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, ProductFields{}, false)
 		if err != nil {
 			return err
 		}
@@ -819,7 +820,7 @@ func (r *ProductSQLiteRepository) UpsertMany(ctx context.Context, inputs []*type
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]sqliteRecord, len(inputs))
+		records := make([]*sqliteRow, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
@@ -836,7 +837,7 @@ func (r *ProductSQLiteRepository) UpsertMany(ctx context.Context, inputs []*type
 		if err != nil {
 			return err
 		}
-		written := make([]sqliteRecord, len(upserted))
+		written := make([]*sqliteRow, len(upserted))
 		for i, u := range upserted {
 			written[i] = u.record
 		}

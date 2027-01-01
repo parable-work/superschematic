@@ -674,222 +674,22 @@ func (r *BookingRepository) batchDeskByIDs(ctx context.Context, ids []types.Iden
 
 // GetOne retrieves a single Booking by ID
 func (r *BookingRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *BookingGetOptions) (*types.Booking, error) {
-	// Determine if we're using partial field selection
+	var fields BookingFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.SlotStart {
-			fieldStrings = append(fieldStrings, "slot_start")
-		}
-		if opts.Fields.SlotEnd {
-			fieldStrings = append(fieldStrings, "slot_end")
-		}
-		if opts.Fields.Desk || !opts.Fields.DeskNested.IsZero() {
-			fieldStrings = append(fieldStrings, "desk_id")
-		}
-		if opts.Fields.HoldsState {
-			fieldStrings = append(fieldStrings, "holds_state")
-		}
-		if opts.Fields.HoldsTotal {
-			fieldStrings = append(fieldStrings, "holds_total")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "title", "slot_start", "slot_end", "desk_id", "holds_state", "holds_total", "status", "status_entered_at", "_version" FROM booking WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = bookingFieldStrings(fields)
 		if err := validateFields(fieldStrings, BookingAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "booking")
 		query = fmt.Sprintf(`SELECT %s FROM booking WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "title", "slot_start", "slot_end", "desk_id", "holds_state", "holds_total", "status", "status_entered_at", "_version" FROM booking WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Booking{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempHoldsState *types.BookingHoldsState
-	var tempHoldsTotal []byte
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelDesk *types.IdentityUUID
-	var selectedRelDesk bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedHoldsState bool
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "slot_start":
-				scanDest[i] = &result.SlotStart
-			case "slot_end":
-				scanDest[i] = &result.SlotEnd
-			case "holds_state":
-				scanDest[i] = &tempHoldsState
-				selectedHoldsState = true
-			case "holds_total":
-				scanDest[i] = &tempHoldsTotal
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "desk_id":
-				scanDest[i] = &tempRelDesk
-				selectedRelDesk = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Booking.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedHoldsState && tempHoldsState != nil {
-				// Complex type: nullable complex types are pointers, assign directly
-				result.HoldsState = tempHoldsState
-			}
-			if len(tempHoldsTotal) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-				}
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelDesk = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&result.SlotStart,
-
-			&result.SlotEnd,
-
-			&tempRelDesk,
-
-			&tempHoldsState,
-
-			&tempHoldsTotal,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempHoldsState != nil {
-				// Complex type: nullable complex types are pointers, assign directly
-				result.HoldsState = tempHoldsState
-			}
-			if len(tempHoldsTotal) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-				}
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelDesk && tempRelDesk != nil {
-		relRequested := opts != nil && (opts.Fields.Desk || !opts.Fields.DeskNested.IsZero())
-		if relRequested {
-			childFields := (DeskFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.DeskNested.IsZero() {
-				childFields = opts.Fields.DeskNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchDeskByIDs(ctx, []types.IdentityUUID{*tempRelDesk}, &DeskFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.DeskIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch desk: %w", err)
-			}
-			if rel, ok := relMap[*tempRelDesk]; ok {
-				result.Desk = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Desk = &types.Desk{Id: bookingUUIDPtr(*tempRelDesk)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Desk = &types.Desk{Id: bookingUUIDPtr(*tempRelDesk)}
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Booking records by their IDs: a query
@@ -952,62 +752,9 @@ func (r *BookingRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Booking, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Booking{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempHoldsState *types.BookingHoldsState
-		var tempHoldsTotal []byte
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelDesk *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Title,
-
-			&entity.SlotStart,
-
-			&entity.SlotEnd,
-
-			&tempRelDesk,
-
-			&tempHoldsState,
-
-			&tempHoldsTotal,
-
-			&entity.Status,
-
-			&tempStatusEnteredAt,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if tempHoldsState != nil {
-			entity.HoldsState = tempHoldsState
-		}
-		if len(tempHoldsTotal) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &entity.HoldsTotal); err != nil {
-				return nil, fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-			}
-		}
-		if tempStatusEnteredAt != nil {
-			entity.StatusEnteredAt = tempStatusEnteredAt
-		}
-
-		// Set relationship IDs from scanned FK values
-		if tempRelDesk != nil {
-			// Initialize pointer for optional relationship before setting ID
-			entity.Desk = &types.Desk{Id: bookingUUIDPtr(*tempRelDesk)}
 		}
 
 		entityID, ok := bookingUUIDValue(entity.Id)
@@ -1025,54 +772,18 @@ func (r *BookingRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 
 // FindOne retrieves the first Booking matching the filter
 func (r *BookingRepository) FindOne(ctx context.Context, filter *BookingFilter, opts *BookingFindOptions) (*types.Booking, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &BookingFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "title", "slot_start", "slot_end", "desk_id", "holds_state", "holds_total", "status", "status_entered_at", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.SlotStart {
-			fieldStrings = append(fieldStrings, "slot_start")
-		}
-		if opts.Fields.SlotEnd {
-			fieldStrings = append(fieldStrings, "slot_end")
-		}
-		if opts.Fields.Desk || !opts.Fields.DeskNested.IsZero() {
-			fieldStrings = append(fieldStrings, "desk_id")
-		}
-		if opts.Fields.HoldsState {
-			fieldStrings = append(fieldStrings, "holds_state")
-		}
-		if opts.Fields.HoldsTotal {
-			fieldStrings = append(fieldStrings, "holds_total")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = bookingFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, BookingAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "booking")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "title", "slot_start", "slot_end", "desk_id", "holds_state", "holds_total", "status", "status_entered_at", "_version"`
-		if opts == nil {
-			opts = &BookingFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -1087,181 +798,20 @@ func (r *BookingRepository) FindOne(ctx context.Context, filter *BookingFilter, 
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM booking%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Booking{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempHoldsState *types.BookingHoldsState
-	var tempHoldsTotal []byte
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelDesk *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedHoldsState bool
-		var selectedStatusEnteredAt bool
-		var selectedRelDesk bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "slot_start":
-				scanDest[i] = &result.SlotStart
-			case "slot_end":
-				scanDest[i] = &result.SlotEnd
-			case "holds_state":
-				scanDest[i] = &tempHoldsState
-				selectedHoldsState = true
-			case "holds_total":
-				scanDest[i] = &tempHoldsTotal
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "desk_id":
-				scanDest[i] = &tempRelDesk
-				selectedRelDesk = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Booking.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedHoldsState && tempHoldsState != nil {
-				// Complex type: nullable complex types are pointers, assign directly
-				result.HoldsState = tempHoldsState
-			}
-			if len(tempHoldsTotal) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-				}
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelDesk && tempRelDesk != nil {
-				// Initialize pointer for optional relationship before setting ID
-				if result.Desk == nil {
-					result.Desk = &types.Desk{}
-				}
-				result.Desk.Id = bookingUUIDPtr(*tempRelDesk)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&result.SlotStart,
-
-			&result.SlotEnd,
-
-			&tempRelDesk,
-
-			&tempHoldsState,
-
-			&tempHoldsTotal,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempHoldsState != nil {
-				// Complex type: nullable complex types are pointers, assign directly
-				result.HoldsState = tempHoldsState
-			}
-			if len(tempHoldsTotal) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-				}
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *BookingRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields BookingFields) (*types.Booking, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelDesk != nil {
-		relRequested := opts != nil && (opts.Fields.Desk || !opts.Fields.DeskNested.IsZero())
-		if relRequested {
-			childFields := (DeskFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.DeskNested.IsZero() {
-				childFields = opts.Fields.DeskNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchDeskByIDs(ctx, []types.IdentityUUID{*tempRelDesk}, &DeskFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.DeskIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch desk: %w", err)
-			}
-			if rel, ok := relMap[*tempRelDesk]; ok {
-				result.Desk = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Desk = &types.Desk{Id: bookingUUIDPtr(*tempRelDesk)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Desk = &types.Desk{Id: bookingUUIDPtr(*tempRelDesk)}
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Booking records matching the filter, and how
@@ -1421,11 +971,43 @@ func bookingFieldStrings(fields BookingFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *BookingRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields BookingFields) ([]*types.Booking, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "title":
+				projection[i] = 1
+			case "slot_start":
+				projection[i] = 2
+			case "slot_end":
+				projection[i] = 3
+			case "desk_id":
+				projection[i] = 4
+			case "holds_state":
+				projection[i] = 5
+			case "holds_total":
+				projection[i] = 6
+			case "status":
+				projection[i] = 7
+			case "status_entered_at":
+				projection[i] = 8
+			case "_version":
+				projection[i] = 9
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Booking.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1438,87 +1020,12 @@ func (r *BookingRepository) findRows(ctx context.Context, method, query string, 
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Booking{}
 	for rows.Next() {
-		result := &types.Booking{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempHoldsState *types.BookingHoldsState
-		var tempHoldsTotal []byte
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelDesk *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedHoldsState bool
-		var selectedStatusEnteredAt bool
-		var selectedRelDesk bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "slot_start":
-				scanDest[i] = &result.SlotStart
-			case "slot_end":
-				scanDest[i] = &result.SlotEnd
-			case "holds_state":
-				scanDest[i] = &tempHoldsState
-				selectedHoldsState = true
-			case "holds_total":
-				scanDest[i] = &tempHoldsTotal
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "desk_id":
-				scanDest[i] = &tempRelDesk
-				selectedRelDesk = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Booking.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedHoldsState && tempHoldsState != nil {
-			// Complex type: nullable complex types are pointers, assign directly
-			result.HoldsState = tempHoldsState
-		}
-		if len(tempHoldsTotal) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-			}
-		}
-		if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.StatusEnteredAt = tempStatusEnteredAt
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelDesk && tempRelDesk != nil {
-			// Initialize pointer for optional relationship before setting ID
-			result.Desk = &types.Desk{Id: bookingUUIDPtr(*tempRelDesk)}
-		}
-
 		results = append(results, result)
 	}
 
@@ -1761,6 +1268,121 @@ func (r *BookingRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *BookingRepository) insertColumns(input *types.Booking) (*types.Booking, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
+	{
+		cell := batchInsertCell{column: `id`}
+		var zeroPrimaryKey types.IdentityUUID
+		if primaryKey, ok := bookingUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
+			cell.value, cell.set = primaryKey.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `title`}
+		cell.value = input.Title
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `slot_start`}
+		cell.value = time.Time(input.SlotStart)
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `slot_end`}
+		cell.value = time.Time(input.SlotEnd)
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `holds_state`}
+		if !reflect.ValueOf(input.HoldsState).IsZero() {
+			cell.value = input.HoldsState
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `holds_total`}
+		if input.HoldsTotal != nil {
+			jsonValue, err := marshalJSONFieldValue(input.HoldsTotal)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to marshal JSON field holdsTotal: %w", err)
+			}
+			cell.value = jsonValue
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status`}
+		cell.value = input.Status
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status_entered_at`}
+		if input.StatusEnteredAt != nil {
+			cell.value = time.Time(*input.StatusEnteredAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+
+	// Relationship foreign key columns, matching CreateOne
+	// Relationship: desk (FK: desk_id)
+	{
+		cell := batchInsertCell{column: `desk_id`}
+		var zeroId types.IdentityUUID
+		if input.Desk != nil {
+			if relID, ok := bookingUUIDValue(input.Desk.Id); ok && relID != zeroId {
+				cell.value, cell.set = relID.ToUUID(), true
+			}
+		}
+		row = append(row, cell)
+	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *BookingRepository) updateSets(ctx context.Context, update *BookingUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Title != nil {
+		out.set(`title = $%d`, `booking.title`, `$%d`, *update.Title)
+	}
+	if update.SlotStart != nil {
+		out.set(`slot_start = $%d`, `booking.slot_start`, `$%d`, time.Time(*update.SlotStart))
+	}
+	if update.SlotEnd != nil {
+		out.set(`slot_end = $%d`, `booking.slot_end`, `$%d`, time.Time(*update.SlotEnd))
+	}
+	// Handle relationship foreign key: desk
+	if update.DeskID != nil && update.DeskIDSetNull {
+		return nil, fmt.Errorf("desk_id cannot be updated with both value and null assignment")
+	}
+	if update.DeskIDSetNull {
+		out.setNull(`desk_id = NULL`, `booking.desk_id`, `NULL`)
+	} else if update.DeskID != nil {
+		out.set(`desk_id = $%d`, `booking.desk_id`, `$%d`, update.DeskID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
 // CreateOne inserts a new Booking row through the behaviors' core (D103), in
 // a transaction: each behavior's create initializes the fields it owns, and
 // the row is read back. A refusal of the core's is returned as the
@@ -1804,10 +1426,11 @@ func (r *BookingRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Booking in BookingSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *BookingRepository) scanReturned(row pgx.Row, extra ...any) (*types.Booking, error) {
+// scanReturned reads a row in BookingSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *BookingRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Booking, error) {
 	result := &types.Booking{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1841,9 +1464,14 @@ func (r *BookingRepository) scanReturned(row pgx.Row, extra ...any) (*types.Book
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1891,7 +1519,7 @@ func (r *BookingRepository) QueryRows(ctx context.Context, query string, args ..
 	defer rows.Close()
 	results := []*types.Booking{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Booking row: %w", err)
 		}
@@ -1908,141 +1536,24 @@ func (r *BookingRepository) QueryRows(ctx context.Context, query string, args ..
 // only if changed, and the second statement of an encrypted field.
 func (r *BookingRepository) upsertRow(ctx context.Context, input *types.Booking, on BookingUniqueKey, update *BookingUpdate, onlyIfChanged bool) (*UpsertResult[*types.Booking], error) {
 	key := bookingUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := bookingUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: title
-	fields = append(fields, `title`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Title)
-	// Required field: slotStart
-	fields = append(fields, `slot_start`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, time.Time(input.SlotStart))
-	// Required field: slotEnd
-	fields = append(fields, `slot_end`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, time.Time(input.SlotEnd))
-	// Optional field: holdsState - only add if set
-	{
-		if !reflect.ValueOf(input.HoldsState).IsZero() {
-			fields = append(fields, `holds_state`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.HoldsState)
-		}
-	}
-	// Optional field: holdsTotal - only add if set
-	{
-		if input.HoldsTotal != nil {
-			fields = append(fields, `holds_total`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			jsonValueHoldsTotal, err := marshalJSONFieldValue(input.HoldsTotal)
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field holdsTotal: %w", err)
-			}
-			values = append(values, jsonValueHoldsTotal)
-		}
-	}
-	// Required field: status
-	fields = append(fields, `status`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Status)
-	// Optional field: statusEnteredAt - only add if set
-	{
-		if input.StatusEnteredAt != nil {
-			fields = append(fields, `status_entered_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.StatusEnteredAt))
-		}
-	}
-
-	// Handle relationship foreign key columns
-	// Relationship: desk (FK: desk_id)
-	{
-		var zeroId types.IdentityUUID
-		if input.Desk != nil {
-			if relID, ok := bookingUUIDValue(input.Desk.Id); ok && relID != zeroId {
-				fields = append(fields, `desk_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
-			}
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `booking.title`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Title)
-	}
-	if update.SlotStart != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`slot_start = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `booking.slot_start`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, time.Time(*update.SlotStart))
-	}
-	if update.SlotEnd != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`slot_end = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `booking.slot_end`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, time.Time(*update.SlotEnd))
-	}
-	// Handle relationship foreign key: desk
-	if update.DeskID != nil && update.DeskIDSetNull {
-		return nil, fmt.Errorf("desk_id cannot be updated with both value and null assignment")
-	}
-	if update.DeskIDSetNull {
-		setClauses = append(setClauses, "desk_id = NULL")
-		compareCurrent = append(compareCurrent, `booking.desk_id`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.DeskID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("desk_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `booking.desk_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.DeskID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -2062,7 +1573,7 @@ func (r *BookingRepository) upsertRow(ctx context.Context, input *types.Booking,
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Booking]
 	switch {
 	case err == nil:
@@ -2082,7 +1593,7 @@ func (r *BookingRepository) upsertRow(ctx context.Context, input *types.Booking,
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Booking row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2101,8 +1612,6 @@ func (r *BookingRepository) upsertRow(ctx context.Context, input *types.Booking,
 // of each encrypted field.
 func (r *BookingRepository) upsertBatches(ctx context.Context, inputs []*types.Booking, on BookingUniqueKey, update BookingFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Booking], error) {
 	key := bookingUniqueKeys[on]
-
-	// Set audit fields
 
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
@@ -2132,90 +1641,13 @@ func (r *BookingRepository) upsertBatches(ctx context.Context, inputs []*types.B
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := bookingUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: title
-			{
-				cell := batchInsertCell{column: `title`, set: true}
-				cell.value = input.Title
-				row = append(row, cell)
-			}
-			// Required field: slotStart
-			{
-				cell := batchInsertCell{column: `slot_start`, set: true}
-				cell.value = time.Time(input.SlotStart)
-				row = append(row, cell)
-			}
-			// Required field: slotEnd
-			{
-				cell := batchInsertCell{column: `slot_end`, set: true}
-				cell.value = time.Time(input.SlotEnd)
-				row = append(row, cell)
-			}
-			// Optional field: holdsState
-			{
-				cell := batchInsertCell{column: `holds_state`}
-				if !reflect.ValueOf(input.HoldsState).IsZero() {
-					cell.value = input.HoldsState
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: holdsTotal
-			{
-				cell := batchInsertCell{column: `holds_total`}
-				if input.HoldsTotal != nil {
-					jsonValue, err := marshalJSONFieldValue(input.HoldsTotal)
-					if err != nil {
-						return nil, fmt.Errorf("failed to marshal JSON field holdsTotal: %w", err)
-					}
-					cell.value = jsonValue
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: status
-			{
-				cell := batchInsertCell{column: `status`, set: true}
-				cell.value = input.Status
-				row = append(row, cell)
-			}
-			// Optional field: statusEnteredAt
-			{
-				cell := batchInsertCell{column: `status_entered_at`}
-				if input.StatusEnteredAt != nil {
-					cell.value = time.Time(*input.StatusEnteredAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: desk (FK: desk_id)
-			{
-				cell := batchInsertCell{column: `desk_id`}
-				var zeroId types.IdentityUUID
-				if input.Desk != nil {
-					if relID, ok := bookingUUIDValue(input.Desk.Id); ok && relID != zeroId {
-						cell.value, cell.set = relID.ToUUID(), true
-					}
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -2319,7 +1751,7 @@ func (r *BookingRepository) upsertReturned(ctx context.Context, query string, va
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2353,7 +1785,7 @@ func (r *BookingRepository) rowsOfKeys(ctx context.Context, on BookingUniqueKey,
 	defer rows.Close()
 	found := map[string]*types.Booking{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2396,7 +1828,7 @@ func (r *BookingRepository) heldOfKey(ctx context.Context, on BookingUniqueKey, 
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Booking row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2467,40 +1899,12 @@ func (r *BookingRepository) behaviorUpdateOne(ctx context.Context, id types.Iden
 // UpdateMany updates multiple Booking records matching the filter
 func (r *BookingRepository) UpdateMany(ctx context.Context, filter *BookingFilter, update *BookingUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		values = append(values, *update.Title)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.SlotStart != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`slot_start = $%d`, paramNum))
-		values = append(values, time.Time(*update.SlotStart))
-	}
-	if update.SlotEnd != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`slot_end = $%d`, paramNum))
-		values = append(values, time.Time(*update.SlotEnd))
-	}
-	// Handle relationship foreign key: desk
-	if update.DeskID != nil && update.DeskIDSetNull {
-		return 0, fmt.Errorf("desk_id cannot be updated with both value and null assignment")
-	}
-	if update.DeskIDSetNull {
-		setClauses = append(setClauses, "desk_id = NULL")
-	} else if update.DeskID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("desk_id = $%d", paramNum))
-		values = append(values, update.DeskID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

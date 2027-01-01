@@ -44,7 +44,8 @@ func subjectTypesNamed() string {
 // AuditFields), which the core's spec lists, so both name the same fields.
 // A config the configSchema refuses is reported by checkTypeBehaviors and
 // left alone here.
-func checkWorkflowConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
+func (checks *behaviorChecks) checkWorkflowConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
+	schema := checks.schema
 	if reason := workflowRulesProblem(ref.Config); reason != "" {
 		// The core's words, then where a table says what the refused
 		// outcome meant: finished is a table's alone, so the rule the
@@ -76,7 +77,7 @@ func checkWorkflowConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, 
 			continue
 		}
 		if !read {
-			fields = append(behaviorlayout.OwnFields(schema, td), behaviorlayout.AuditFields(schema, td)...)
+			fields = append(checks.models.OwnFields(td), checks.models.AuditFields(td)...)
 			read = true
 		}
 		for _, entry := range transition.By {

@@ -500,187 +500,22 @@ func (r *TaskRepository) batchProjectByIDs(ctx context.Context, ids []types.Iden
 
 // GetOne retrieves a single Task by ID
 func (r *TaskRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *TaskGetOptions) (*types.Task, error) {
-	// Determine if we're using partial field selection
+	var fields TaskFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Priority {
-			fieldStrings = append(fieldStrings, "priority")
-		}
-		if opts.Fields.Project || !opts.Fields.ProjectNested.IsZero() {
-			fieldStrings = append(fieldStrings, "project_id")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "title", "priority", "project_id", "status", "status_entered_at", "_version" FROM task WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = taskFieldStrings(fields)
 		if err := validateFields(fieldStrings, TaskAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "task")
 		query = fmt.Sprintf(`SELECT %s FROM task WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "title", "priority", "project_id", "status", "status_entered_at", "_version" FROM task WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Task{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempPriority sql.NullString
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelProject *types.IdentityUUID
-	var selectedRelProject bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedPriority bool
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "priority":
-				scanDest[i] = &tempPriority
-				selectedPriority = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "project_id":
-				scanDest[i] = &tempRelProject
-				selectedRelProject = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Task.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedPriority && tempPriority.Valid {
-				result.Priority = tempPriority.String
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelProject = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&tempPriority,
-
-			&tempRelProject,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempPriority.Valid {
-				result.Priority = tempPriority.String
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelProject && tempRelProject != nil {
-		relRequested := opts != nil && (opts.Fields.Project || !opts.Fields.ProjectNested.IsZero())
-		if relRequested {
-			childFields := (ProjectFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.ProjectNested.IsZero() {
-				childFields = opts.Fields.ProjectNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchProjectByIDs(ctx, []types.IdentityUUID{*tempRelProject}, &ProjectFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.ProjectIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch project: %w", err)
-			}
-			if rel, ok := relMap[*tempRelProject]; ok {
-				result.Project = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Project.Id = taskUUIDPtr(*tempRelProject)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Project.Id = taskUUIDPtr(*tempRelProject)
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Task records by their IDs: a query
@@ -743,49 +578,9 @@ func (r *TaskRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Ide
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Task, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Task{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempPriority sql.NullString
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelProject *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Title,
-
-			&tempPriority,
-
-			&tempRelProject,
-
-			&entity.Status,
-
-			&tempStatusEnteredAt,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if tempPriority.Valid {
-			entity.Priority = tempPriority.String
-		}
-		if tempStatusEnteredAt != nil {
-			entity.StatusEnteredAt = tempStatusEnteredAt
-		}
-
-		// Set relationship IDs from scanned FK values
-		if tempRelProject != nil {
-			entity.Project.Id = taskUUIDPtr(*tempRelProject)
 		}
 
 		entityID, ok := taskUUIDValue(entity.Id)
@@ -803,45 +598,18 @@ func (r *TaskRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Ide
 
 // FindOne retrieves the first Task matching the filter
 func (r *TaskRepository) FindOne(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) (*types.Task, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &TaskFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "title", "priority", "project_id", "status", "status_entered_at", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Priority {
-			fieldStrings = append(fieldStrings, "priority")
-		}
-		if opts.Fields.Project || !opts.Fields.ProjectNested.IsZero() {
-			fieldStrings = append(fieldStrings, "project_id")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = taskFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, TaskAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "task")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "title", "priority", "project_id", "status", "status_entered_at", "_version"`
-		if opts == nil {
-			opts = &TaskFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -856,151 +624,20 @@ func (r *TaskRepository) FindOne(ctx context.Context, filter *TaskFilter, opts *
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM task%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Task{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempPriority sql.NullString
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelProject *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedPriority bool
-		var selectedStatusEnteredAt bool
-		var selectedRelProject bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "priority":
-				scanDest[i] = &tempPriority
-				selectedPriority = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "project_id":
-				scanDest[i] = &tempRelProject
-				selectedRelProject = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Task.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedPriority && tempPriority.Valid {
-				result.Priority = tempPriority.String
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelProject && tempRelProject != nil {
-				result.Project.Id = taskUUIDPtr(*tempRelProject)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&tempPriority,
-
-			&tempRelProject,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempPriority.Valid {
-				result.Priority = tempPriority.String
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *TaskRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields TaskFields) (*types.Task, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelProject != nil {
-		relRequested := opts != nil && (opts.Fields.Project || !opts.Fields.ProjectNested.IsZero())
-		if relRequested {
-			childFields := (ProjectFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.ProjectNested.IsZero() {
-				childFields = opts.Fields.ProjectNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchProjectByIDs(ctx, []types.IdentityUUID{*tempRelProject}, &ProjectFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.ProjectIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch project: %w", err)
-			}
-			if rel, ok := relMap[*tempRelProject]; ok {
-				result.Project = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Project.Id = taskUUIDPtr(*tempRelProject)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Project.Id = taskUUIDPtr(*tempRelProject)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Task records matching the filter, and how
@@ -1151,11 +788,37 @@ func taskFieldStrings(fields TaskFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *TaskRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields TaskFields) ([]*types.Task, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "title":
+				projection[i] = 1
+			case "priority":
+				projection[i] = 2
+			case "project_id":
+				projection[i] = 3
+			case "status":
+				projection[i] = 4
+			case "status_entered_at":
+				projection[i] = 5
+			case "_version":
+				projection[i] = 6
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Task.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1168,73 +831,12 @@ func (r *TaskRepository) findRows(ctx context.Context, method, query string, arg
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Task{}
 	for rows.Next() {
-		result := &types.Task{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempPriority sql.NullString
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelProject *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedPriority bool
-		var selectedStatusEnteredAt bool
-		var selectedRelProject bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "priority":
-				scanDest[i] = &tempPriority
-				selectedPriority = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "project_id":
-				scanDest[i] = &tempRelProject
-				selectedRelProject = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Task.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedPriority && tempPriority.Valid {
-			result.Priority = tempPriority.String
-		}
-		if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.StatusEnteredAt = tempStatusEnteredAt
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelProject && tempRelProject != nil {
-			result.Project.Id = taskUUIDPtr(*tempRelProject)
-		}
-
 		results = append(results, result)
 	}
 
@@ -1471,6 +1073,92 @@ func (r *TaskRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *TaskRepository) insertColumns(input *types.Task) (*types.Task, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
+	{
+		cell := batchInsertCell{column: `id`}
+		var zeroPrimaryKey types.IdentityUUID
+		if primaryKey, ok := taskUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
+			cell.value, cell.set = primaryKey.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `title`}
+		cell.value = input.Title
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `priority`}
+		if !reflect.ValueOf(input.Priority).IsZero() {
+			cell.value = input.Priority
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status`}
+		cell.value = input.Status
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status_entered_at`}
+		if input.StatusEnteredAt != nil {
+			cell.value = time.Time(*input.StatusEnteredAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+
+	// Relationship foreign key columns, matching CreateOne
+	// Relationship: project (FK: project_id)
+	{
+		cell := batchInsertCell{column: `project_id`}
+		var zeroId types.IdentityUUID
+		if relID, ok := taskUUIDValue(input.Project.Id); ok && relID != zeroId {
+			cell.value, cell.set = relID.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *TaskRepository) updateSets(ctx context.Context, update *TaskUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Title != nil {
+		out.set(`title = $%d`, `task.title`, `$%d`, *update.Title)
+	}
+	if update.Priority != nil && update.PrioritySetNull {
+		return nil, fmt.Errorf("priority cannot be updated with both value and null assignment")
+	}
+	if update.PrioritySetNull {
+		out.setNull(`priority = NULL`, `task.priority`, `NULL`)
+	} else if update.Priority != nil {
+		out.set(`priority = $%d`, `task.priority`, `$%d`, *update.Priority)
+	}
+	// Handle relationship foreign key: project
+	if update.ProjectID != nil {
+		out.set(`project_id = $%d`, `task.project_id`, `$%d`, update.ProjectID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate {
+		return out, nil
+	}
+	return out, nil
+}
+
 // CreateOne inserts a new Task row through the behaviors' core (D103), in a
 // transaction: each behavior's create initializes the fields it owns, and the
 // row is read back. A refusal of the core's is returned as the *rules.Refusal
@@ -1514,10 +1202,11 @@ func (r *TaskRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Task in TaskSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *TaskRepository) scanReturned(row pgx.Row, extra ...any) (*types.Task, error) {
+// scanReturned reads a row in TaskSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *TaskRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Task, error) {
 	result := &types.Task{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1544,9 +1233,14 @@ func (r *TaskRepository) scanReturned(row pgx.Row, extra ...any) (*types.Task, e
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1587,7 +1281,7 @@ func (r *TaskRepository) QueryRows(ctx context.Context, query string, args ...an
 	defer rows.Close()
 	results := []*types.Task{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Task row: %w", err)
 		}
@@ -1732,7 +1426,7 @@ func (r *TaskRepository) upsertChanged(ctx context.Context, id types.IdentityUUI
 		return false, nil
 	}
 	query := `SELECT "id", "title", "priority", "project_id", "status", "status_entered_at", "_version" FROM task WHERE id = $1` + ` AND ` + fmt.Sprintf(`(%s) IS DISTINCT FROM (%s)`, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
-	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...)); {
+	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...), nil); {
 	case err == nil:
 		return true, nil
 	case err == pgx.ErrNoRows:
@@ -1748,104 +1442,24 @@ func (r *TaskRepository) upsertChanged(ctx context.Context, id types.IdentityUUI
 // (D104), unless only if changed finds it holding update's values.
 func (r *TaskRepository) upsertRow(ctx context.Context, input *types.Task, on TaskUniqueKey, update *TaskUpdate, onlyIfChanged bool) (*UpsertResult[*types.Task], error) {
 	key := taskUniqueKeys[on]
-	// Set audit fields
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := taskUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
 	}
-	// Required field: title
-	fields = append(fields, `title`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Title)
-	// Optional field: priority - only add if set
-	{
-		if !reflect.ValueOf(input.Priority).IsZero() {
-			fields = append(fields, `priority`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Priority)
-		}
-	}
-	// Required field: status
-	fields = append(fields, `status`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Status)
-	// Optional field: statusEnteredAt - only add if set
-	{
-		if input.StatusEnteredAt != nil {
-			fields = append(fields, `status_entered_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.StatusEnteredAt))
-		}
-	}
-
-	// Handle relationship foreign key columns
-	// Relationship: project (FK: project_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := taskUUIDValue(input.Project.Id); ok && relID != zeroId {
-			fields = append(fields, `project_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// inserts is how many values the insert binds, every value the
 	// statement binds when update sets a field, whose values the core's
 	// update binds.
 	inserts := len(values)
 
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `task.title`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Title)
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.Priority != nil && update.PrioritySetNull {
-		return nil, fmt.Errorf("priority cannot be updated with both value and null assignment")
-	}
-	if update.PrioritySetNull {
-		setClauses = append(setClauses, `priority = NULL`)
-		compareCurrent = append(compareCurrent, `task.priority`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Priority != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`priority = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `task.priority`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Priority)
-	}
-	// Handle relationship foreign key: project
-	if update.ProjectID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("project_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `task.project_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.ProjectID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	// sets is whether update sets a field, whose update of the row the key
 	// holds runs through the core's update, as UpdateOne's does (D104).
 	sets := assigned > 0
@@ -1880,7 +1494,7 @@ func (r *TaskRepository) upsertRow(ctx context.Context, input *types.Task, on Ta
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Task]
 	switch {
 	case err == nil:
@@ -1891,7 +1505,7 @@ func (r *TaskRepository) upsertRow(ctx context.Context, input *types.Task, on Ta
 	default:
 		// The row the key conflicts with, which the statement left as it
 		// was, read back by its key: a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Task row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2004,8 +1618,6 @@ func (r *TaskRepository) upsertUpdate(input *types.Task, fields TaskFields) *Tas
 func (r *TaskRepository) upsertBatches(ctx context.Context, inputs []*types.Task, on TaskUniqueKey, update TaskFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Task], error) {
 	key := taskUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -2040,63 +1652,13 @@ func (r *TaskRepository) upsertBatches(ctx context.Context, inputs []*types.Task
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := taskUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: title
-			{
-				cell := batchInsertCell{column: `title`, set: true}
-				cell.value = input.Title
-				row = append(row, cell)
-			}
-			// Optional field: priority
-			{
-				cell := batchInsertCell{column: `priority`}
-				if !reflect.ValueOf(input.Priority).IsZero() {
-					cell.value = input.Priority
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: status
-			{
-				cell := batchInsertCell{column: `status`, set: true}
-				cell.value = input.Status
-				row = append(row, cell)
-			}
-			// Optional field: statusEnteredAt
-			{
-				cell := batchInsertCell{column: `status_entered_at`}
-				if input.StatusEnteredAt != nil {
-					cell.value = time.Time(*input.StatusEnteredAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: project (FK: project_id)
-			{
-				cell := batchInsertCell{column: `project_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := taskUUIDValue(input.Project.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		// The statement's update of each row a key holds sets nothing.
@@ -2197,7 +1759,7 @@ func (r *TaskRepository) upsertReturned(ctx context.Context, query string, value
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2231,7 +1793,7 @@ func (r *TaskRepository) rowsOfKeys(ctx context.Context, on TaskUniqueKey, keys 
 	defer rows.Close()
 	found := map[string]*types.Task{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2274,7 +1836,7 @@ func (r *TaskRepository) heldOfKey(ctx context.Context, on TaskUniqueKey, keyVal
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Task row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2345,35 +1907,12 @@ func (r *TaskRepository) behaviorUpdateOne(ctx context.Context, id types.Identit
 // UpdateMany updates multiple Task records matching the filter
 func (r *TaskRepository) UpdateMany(ctx context.Context, filter *TaskFilter, update *TaskUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		values = append(values, *update.Title)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Priority != nil && update.PrioritySetNull {
-		return 0, fmt.Errorf("priority cannot be updated with both value and null assignment")
-	}
-	if update.PrioritySetNull {
-		setClauses = append(setClauses, `priority = NULL`)
-	} else if update.Priority != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`priority = $%d`, paramNum))
-		values = append(values, *update.Priority)
-	}
-	// Handle relationship foreign key: project
-	if update.ProjectID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("project_id = $%d", paramNum))
-		values = append(values, update.ProjectID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

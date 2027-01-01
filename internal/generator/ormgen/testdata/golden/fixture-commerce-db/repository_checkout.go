@@ -672,226 +672,22 @@ func (r *CheckoutRepository) batchWrapByIDs(ctx context.Context, ids []types.Ide
 
 // GetOne retrieves a single Checkout by ID
 func (r *CheckoutRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *CheckoutGetOptions) (*types.Checkout, error) {
-	// Determine if we're using partial field selection
+	var fields CheckoutFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Lines {
-			fieldStrings = append(fieldStrings, "lines")
-		}
-		if opts.Fields.Wrap || !opts.Fields.WrapNested.IsZero() {
-			fieldStrings = append(fieldStrings, "wrap_id")
-		}
-		if opts.Fields.HoldsState {
-			fieldStrings = append(fieldStrings, "holds_state")
-		}
-		if opts.Fields.HoldsTotal {
-			fieldStrings = append(fieldStrings, "holds_total")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "title", "lines", "wrap_id", "holds_state", "holds_total", "status", "status_entered_at", "_version" FROM checkout WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = checkoutFieldStrings(fields)
 		if err := validateFields(fieldStrings, CheckoutAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "checkout")
 		query = fmt.Sprintf(`SELECT %s FROM checkout WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "title", "lines", "wrap_id", "holds_state", "holds_total", "status", "status_entered_at", "_version" FROM checkout WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Checkout{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempLines []byte
-	var tempHoldsState *types.CheckoutHoldsState
-	var tempHoldsTotal []byte
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelWrap *types.IdentityUUID
-	var selectedRelWrap bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedHoldsState bool
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "lines":
-				scanDest[i] = &tempLines
-			case "holds_state":
-				scanDest[i] = &tempHoldsState
-				selectedHoldsState = true
-			case "holds_total":
-				scanDest[i] = &tempHoldsTotal
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "wrap_id":
-				scanDest[i] = &tempRelWrap
-				selectedRelWrap = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Checkout.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if len(tempLines) > 0 {
-				if err := unmarshalJSONListFieldValue(tempLines, &result.Lines, "lines", 1); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field lines: %w", err)
-				}
-			}
-			if selectedHoldsState && tempHoldsState != nil {
-				// Complex type: nullable complex types are pointers, assign directly
-				result.HoldsState = tempHoldsState
-			}
-			if len(tempHoldsTotal) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-				}
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelWrap = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&tempLines,
-
-			&tempRelWrap,
-
-			&tempHoldsState,
-
-			&tempHoldsTotal,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if len(tempLines) > 0 {
-				if err := unmarshalJSONListFieldValue(tempLines, &result.Lines, "lines", 1); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field lines: %w", err)
-				}
-			}
-			if tempHoldsState != nil {
-				// Complex type: nullable complex types are pointers, assign directly
-				result.HoldsState = tempHoldsState
-			}
-			if len(tempHoldsTotal) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-				}
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelWrap && tempRelWrap != nil {
-		relRequested := opts != nil && (opts.Fields.Wrap || !opts.Fields.WrapNested.IsZero())
-		if relRequested {
-			childFields := (InventoryFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.WrapNested.IsZero() {
-				childFields = opts.Fields.WrapNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchWrapByIDs(ctx, []types.IdentityUUID{*tempRelWrap}, &InventoryFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.WrapIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch wrap: %w", err)
-			}
-			if rel, ok := relMap[*tempRelWrap]; ok {
-				result.Wrap = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Wrap = &types.Inventory{Id: checkoutUUIDPtr(*tempRelWrap)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Wrap = &types.Inventory{Id: checkoutUUIDPtr(*tempRelWrap)}
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Checkout records by their IDs: a query
@@ -954,66 +750,9 @@ func (r *CheckoutRepository) getManyByIDs(ctx context.Context, uniqueIDs []types
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Checkout, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Checkout{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempLines []byte
-		var tempHoldsState *types.CheckoutHoldsState
-		var tempHoldsTotal []byte
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelWrap *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Title,
-
-			&tempLines,
-
-			&tempRelWrap,
-
-			&tempHoldsState,
-
-			&tempHoldsTotal,
-
-			&entity.Status,
-
-			&tempStatusEnteredAt,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if len(tempLines) > 0 {
-			if err := unmarshalJSONListFieldValue(tempLines, &entity.Lines, "lines", 1); err != nil {
-				return nil, fmt.Errorf("failed to decode JSON field lines: %w", err)
-			}
-		}
-		if tempHoldsState != nil {
-			entity.HoldsState = tempHoldsState
-		}
-		if len(tempHoldsTotal) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &entity.HoldsTotal); err != nil {
-				return nil, fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-			}
-		}
-		if tempStatusEnteredAt != nil {
-			entity.StatusEnteredAt = tempStatusEnteredAt
-		}
-
-		// Set relationship IDs from scanned FK values
-		if tempRelWrap != nil {
-			// Initialize pointer for optional relationship before setting ID
-			entity.Wrap = &types.Inventory{Id: checkoutUUIDPtr(*tempRelWrap)}
 		}
 
 		entityID, ok := checkoutUUIDValue(entity.Id)
@@ -1031,51 +770,18 @@ func (r *CheckoutRepository) getManyByIDs(ctx context.Context, uniqueIDs []types
 
 // FindOne retrieves the first Checkout matching the filter
 func (r *CheckoutRepository) FindOne(ctx context.Context, filter *CheckoutFilter, opts *CheckoutFindOptions) (*types.Checkout, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &CheckoutFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "title", "lines", "wrap_id", "holds_state", "holds_total", "status", "status_entered_at", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Lines {
-			fieldStrings = append(fieldStrings, "lines")
-		}
-		if opts.Fields.Wrap || !opts.Fields.WrapNested.IsZero() {
-			fieldStrings = append(fieldStrings, "wrap_id")
-		}
-		if opts.Fields.HoldsState {
-			fieldStrings = append(fieldStrings, "holds_state")
-		}
-		if opts.Fields.HoldsTotal {
-			fieldStrings = append(fieldStrings, "holds_total")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = checkoutFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, CheckoutAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "checkout")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "title", "lines", "wrap_id", "holds_state", "holds_total", "status", "status_entered_at", "_version"`
-		if opts == nil {
-			opts = &CheckoutFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -1090,188 +796,20 @@ func (r *CheckoutRepository) FindOne(ctx context.Context, filter *CheckoutFilter
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM checkout%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Checkout{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempLines []byte
-	var tempHoldsState *types.CheckoutHoldsState
-	var tempHoldsTotal []byte
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelWrap *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedHoldsState bool
-		var selectedStatusEnteredAt bool
-		var selectedRelWrap bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "lines":
-				scanDest[i] = &tempLines
-			case "holds_state":
-				scanDest[i] = &tempHoldsState
-				selectedHoldsState = true
-			case "holds_total":
-				scanDest[i] = &tempHoldsTotal
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "wrap_id":
-				scanDest[i] = &tempRelWrap
-				selectedRelWrap = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Checkout.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if len(tempLines) > 0 {
-				if err := unmarshalJSONListFieldValue(tempLines, &result.Lines, "lines", 1); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field lines: %w", err)
-				}
-			}
-			if selectedHoldsState && tempHoldsState != nil {
-				// Complex type: nullable complex types are pointers, assign directly
-				result.HoldsState = tempHoldsState
-			}
-			if len(tempHoldsTotal) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-				}
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelWrap && tempRelWrap != nil {
-				// Initialize pointer for optional relationship before setting ID
-				if result.Wrap == nil {
-					result.Wrap = &types.Inventory{}
-				}
-				result.Wrap.Id = checkoutUUIDPtr(*tempRelWrap)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&tempLines,
-
-			&tempRelWrap,
-
-			&tempHoldsState,
-
-			&tempHoldsTotal,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if len(tempLines) > 0 {
-				if err := unmarshalJSONListFieldValue(tempLines, &result.Lines, "lines", 1); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field lines: %w", err)
-				}
-			}
-			if tempHoldsState != nil {
-				// Complex type: nullable complex types are pointers, assign directly
-				result.HoldsState = tempHoldsState
-			}
-			if len(tempHoldsTotal) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-				}
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *CheckoutRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields CheckoutFields) (*types.Checkout, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelWrap != nil {
-		relRequested := opts != nil && (opts.Fields.Wrap || !opts.Fields.WrapNested.IsZero())
-		if relRequested {
-			childFields := (InventoryFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.WrapNested.IsZero() {
-				childFields = opts.Fields.WrapNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchWrapByIDs(ctx, []types.IdentityUUID{*tempRelWrap}, &InventoryFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.WrapIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch wrap: %w", err)
-			}
-			if rel, ok := relMap[*tempRelWrap]; ok {
-				result.Wrap = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Wrap = &types.Inventory{Id: checkoutUUIDPtr(*tempRelWrap)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Wrap = &types.Inventory{Id: checkoutUUIDPtr(*tempRelWrap)}
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Checkout records matching the filter, and how
@@ -1428,11 +966,41 @@ func checkoutFieldStrings(fields CheckoutFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *CheckoutRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields CheckoutFields) ([]*types.Checkout, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "title":
+				projection[i] = 1
+			case "lines":
+				projection[i] = 2
+			case "wrap_id":
+				projection[i] = 3
+			case "holds_state":
+				projection[i] = 4
+			case "holds_total":
+				projection[i] = 5
+			case "status":
+				projection[i] = 6
+			case "status_entered_at":
+				projection[i] = 7
+			case "_version":
+				projection[i] = 8
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Checkout.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1445,91 +1013,12 @@ func (r *CheckoutRepository) findRows(ctx context.Context, method, query string,
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Checkout{}
 	for rows.Next() {
-		result := &types.Checkout{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempLines []byte
-		var tempHoldsState *types.CheckoutHoldsState
-		var tempHoldsTotal []byte
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelWrap *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedHoldsState bool
-		var selectedStatusEnteredAt bool
-		var selectedRelWrap bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "lines":
-				scanDest[i] = &tempLines
-			case "holds_state":
-				scanDest[i] = &tempHoldsState
-				selectedHoldsState = true
-			case "holds_total":
-				scanDest[i] = &tempHoldsTotal
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "wrap_id":
-				scanDest[i] = &tempRelWrap
-				selectedRelWrap = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Checkout.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if len(tempLines) > 0 {
-			if err := unmarshalJSONListFieldValue(tempLines, &result.Lines, "lines", 1); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field lines: %w", err)
-			}
-		}
-		if selectedHoldsState && tempHoldsState != nil {
-			// Complex type: nullable complex types are pointers, assign directly
-			result.HoldsState = tempHoldsState
-		}
-		if len(tempHoldsTotal) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempHoldsTotal, &result.HoldsTotal); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field holdsTotal: %w", err)
-			}
-		}
-		if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.StatusEnteredAt = tempStatusEnteredAt
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelWrap && tempRelWrap != nil {
-			// Initialize pointer for optional relationship before setting ID
-			result.Wrap = &types.Inventory{Id: checkoutUUIDPtr(*tempRelWrap)}
-		}
-
 		results = append(results, result)
 	}
 
@@ -1772,6 +1261,120 @@ func (r *CheckoutRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *CheckoutRepository) insertColumns(input *types.Checkout) (*types.Checkout, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
+	{
+		cell := batchInsertCell{column: `id`}
+		var zeroPrimaryKey types.IdentityUUID
+		if primaryKey, ok := checkoutUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
+			cell.value, cell.set = primaryKey.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `title`}
+		cell.value = input.Title
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `lines`}
+		jsonValue, err := marshalJSONContainerFieldValue(input.Lines, "[]")
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
+		}
+		cell.value = jsonValue
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `holds_state`}
+		if !reflect.ValueOf(input.HoldsState).IsZero() {
+			cell.value = input.HoldsState
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `holds_total`}
+		if input.HoldsTotal != nil {
+			jsonValue, err := marshalJSONFieldValue(input.HoldsTotal)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to marshal JSON field holdsTotal: %w", err)
+			}
+			cell.value = jsonValue
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status`}
+		cell.value = input.Status
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status_entered_at`}
+		if input.StatusEnteredAt != nil {
+			cell.value = time.Time(*input.StatusEnteredAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+
+	// Relationship foreign key columns, matching CreateOne
+	// Relationship: wrap (FK: wrap_id)
+	{
+		cell := batchInsertCell{column: `wrap_id`}
+		var zeroId types.IdentityUUID
+		if input.Wrap != nil {
+			if relID, ok := checkoutUUIDValue(input.Wrap.Id); ok && relID != zeroId {
+				cell.value, cell.set = relID.ToUUID(), true
+			}
+		}
+		row = append(row, cell)
+	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *CheckoutRepository) updateSets(ctx context.Context, update *CheckoutUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Title != nil {
+		out.set(`title = $%d`, `checkout.title`, `$%d`, *update.Title)
+	}
+	if update.Lines != nil {
+		jsonValueLines, err := marshalJSONContainerFieldValue(*update.Lines, "[]")
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
+		}
+		out.set(`lines = $%d`, `checkout.lines`, `$%d`, jsonValueLines)
+	}
+	// Handle relationship foreign key: wrap
+	if update.WrapID != nil && update.WrapIDSetNull {
+		return nil, fmt.Errorf("wrap_id cannot be updated with both value and null assignment")
+	}
+	if update.WrapIDSetNull {
+		out.setNull(`wrap_id = NULL`, `checkout.wrap_id`, `NULL`)
+	} else if update.WrapID != nil {
+		out.set(`wrap_id = $%d`, `checkout.wrap_id`, `$%d`, update.WrapID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
 // CreateOne inserts a new Checkout row through the behaviors' core (D103), in
 // a transaction: each behavior's create initializes the fields it owns, and
 // the row is read back. A refusal of the core's is returned as the
@@ -1815,10 +1418,11 @@ func (r *CheckoutRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Checkout in CheckoutSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *CheckoutRepository) scanReturned(row pgx.Row, extra ...any) (*types.Checkout, error) {
+// scanReturned reads a row in CheckoutSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *CheckoutRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Checkout, error) {
 	result := &types.Checkout{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1851,9 +1455,14 @@ func (r *CheckoutRepository) scanReturned(row pgx.Row, extra ...any) (*types.Che
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1906,7 +1515,7 @@ func (r *CheckoutRepository) QueryRows(ctx context.Context, query string, args .
 	defer rows.Close()
 	results := []*types.Checkout{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Checkout row: %w", err)
 		}
@@ -1923,137 +1532,24 @@ func (r *CheckoutRepository) QueryRows(ctx context.Context, query string, args .
 // only if changed, and the second statement of an encrypted field.
 func (r *CheckoutRepository) upsertRow(ctx context.Context, input *types.Checkout, on CheckoutUniqueKey, update *CheckoutUpdate, onlyIfChanged bool) (*UpsertResult[*types.Checkout], error) {
 	key := checkoutUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := checkoutUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: title
-	fields = append(fields, `title`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Title)
-	// Required field: lines
-	fields = append(fields, `lines`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	jsonValueLines, err := marshalJSONContainerFieldValue(input.Lines, "[]")
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
-	}
-	values = append(values, jsonValueLines)
-	// Optional field: holdsState - only add if set
-	{
-		if !reflect.ValueOf(input.HoldsState).IsZero() {
-			fields = append(fields, `holds_state`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.HoldsState)
-		}
-	}
-	// Optional field: holdsTotal - only add if set
-	{
-		if input.HoldsTotal != nil {
-			fields = append(fields, `holds_total`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			jsonValueHoldsTotal, err := marshalJSONFieldValue(input.HoldsTotal)
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field holdsTotal: %w", err)
-			}
-			values = append(values, jsonValueHoldsTotal)
-		}
-	}
-	// Required field: status
-	fields = append(fields, `status`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Status)
-	// Optional field: statusEnteredAt - only add if set
-	{
-		if input.StatusEnteredAt != nil {
-			fields = append(fields, `status_entered_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.StatusEnteredAt))
-		}
-	}
-
-	// Handle relationship foreign key columns
-	// Relationship: wrap (FK: wrap_id)
-	{
-		var zeroId types.IdentityUUID
-		if input.Wrap != nil {
-			if relID, ok := checkoutUUIDValue(input.Wrap.Id); ok && relID != zeroId {
-				fields = append(fields, `wrap_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
-			}
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `checkout.title`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Title)
-	}
-	if update.Lines != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`lines = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `checkout.lines`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		jsonValueLines, err := marshalJSONContainerFieldValue(*update.Lines, "[]")
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
-		}
-		values = append(values, jsonValueLines)
-	}
-	// Handle relationship foreign key: wrap
-	if update.WrapID != nil && update.WrapIDSetNull {
-		return nil, fmt.Errorf("wrap_id cannot be updated with both value and null assignment")
-	}
-	if update.WrapIDSetNull {
-		setClauses = append(setClauses, "wrap_id = NULL")
-		compareCurrent = append(compareCurrent, `checkout.wrap_id`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.WrapID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("wrap_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `checkout.wrap_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.WrapID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -2073,7 +1569,7 @@ func (r *CheckoutRepository) upsertRow(ctx context.Context, input *types.Checkou
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Checkout]
 	switch {
 	case err == nil:
@@ -2093,7 +1589,7 @@ func (r *CheckoutRepository) upsertRow(ctx context.Context, input *types.Checkou
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Checkout row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2112,8 +1608,6 @@ func (r *CheckoutRepository) upsertRow(ctx context.Context, input *types.Checkou
 // of each encrypted field.
 func (r *CheckoutRepository) upsertBatches(ctx context.Context, inputs []*types.Checkout, on CheckoutUniqueKey, update CheckoutFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Checkout], error) {
 	key := checkoutUniqueKeys[on]
-
-	// Set audit fields
 
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
@@ -2138,88 +1632,13 @@ func (r *CheckoutRepository) upsertBatches(ctx context.Context, inputs []*types.
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := checkoutUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: title
-			{
-				cell := batchInsertCell{column: `title`, set: true}
-				cell.value = input.Title
-				row = append(row, cell)
-			}
-			// Required field: lines
-			{
-				cell := batchInsertCell{column: `lines`, set: true}
-				jsonValue, err := marshalJSONContainerFieldValue(input.Lines, "[]")
-				if err != nil {
-					return nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
-				}
-				cell.value = jsonValue
-				row = append(row, cell)
-			}
-			// Optional field: holdsState
-			{
-				cell := batchInsertCell{column: `holds_state`}
-				if !reflect.ValueOf(input.HoldsState).IsZero() {
-					cell.value = input.HoldsState
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: holdsTotal
-			{
-				cell := batchInsertCell{column: `holds_total`}
-				if input.HoldsTotal != nil {
-					jsonValue, err := marshalJSONFieldValue(input.HoldsTotal)
-					if err != nil {
-						return nil, fmt.Errorf("failed to marshal JSON field holdsTotal: %w", err)
-					}
-					cell.value = jsonValue
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: status
-			{
-				cell := batchInsertCell{column: `status`, set: true}
-				cell.value = input.Status
-				row = append(row, cell)
-			}
-			// Optional field: statusEnteredAt
-			{
-				cell := batchInsertCell{column: `status_entered_at`}
-				if input.StatusEnteredAt != nil {
-					cell.value = time.Time(*input.StatusEnteredAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: wrap (FK: wrap_id)
-			{
-				cell := batchInsertCell{column: `wrap_id`}
-				var zeroId types.IdentityUUID
-				if input.Wrap != nil {
-					if relID, ok := checkoutUUIDValue(input.Wrap.Id); ok && relID != zeroId {
-						cell.value, cell.set = relID.ToUUID(), true
-					}
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -2323,7 +1742,7 @@ func (r *CheckoutRepository) upsertReturned(ctx context.Context, query string, v
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2357,7 +1776,7 @@ func (r *CheckoutRepository) rowsOfKeys(ctx context.Context, on CheckoutUniqueKe
 	defer rows.Close()
 	found := map[string]*types.Checkout{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2400,7 +1819,7 @@ func (r *CheckoutRepository) heldOfKey(ctx context.Context, on CheckoutUniqueKey
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Checkout row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2471,39 +1890,12 @@ func (r *CheckoutRepository) behaviorUpdateOne(ctx context.Context, id types.Ide
 // UpdateMany updates multiple Checkout records matching the filter
 func (r *CheckoutRepository) UpdateMany(ctx context.Context, filter *CheckoutFilter, update *CheckoutUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		values = append(values, *update.Title)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Lines != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`lines = $%d`, paramNum))
-		jsonValueLines, err := marshalJSONContainerFieldValue(*update.Lines, "[]")
-		if err != nil {
-			return 0, fmt.Errorf("failed to marshal JSON field lines: %w", err)
-		}
-		values = append(values, jsonValueLines)
-	}
-	// Handle relationship foreign key: wrap
-	if update.WrapID != nil && update.WrapIDSetNull {
-		return 0, fmt.Errorf("wrap_id cannot be updated with both value and null assignment")
-	}
-	if update.WrapIDSetNull {
-		setClauses = append(setClauses, "wrap_id = NULL")
-	} else if update.WrapID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("wrap_id = $%d", paramNum))
-		values = append(values, update.WrapID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

@@ -786,269 +786,22 @@ func (r *StepRepository) batchRefByIDs(ctx context.Context, ids []types.Identity
 
 // GetOne retrieves a single Step by ID
 func (r *StepRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *StepGetOptions) (*types.Step, error) {
-	// Determine if we're using partial field selection
+	var fields StepFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero() {
-			fieldStrings = append(fieldStrings, "recipe_id")
-		}
-		if opts.Fields.Position {
-			fieldStrings = append(fieldStrings, "position")
-		}
-		if opts.Fields.Instruction {
-			fieldStrings = append(fieldStrings, "instruction")
-		}
-		if opts.Fields.Timings {
-			fieldStrings = append(fieldStrings, "timings")
-		}
-		if opts.Fields.Scratch {
-			fieldStrings = append(fieldStrings, "scratch")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		if opts.Fields.UpdatedAt {
-			fieldStrings = append(fieldStrings, "updated_at")
-		}
-		if opts.Fields.UpdatedBy {
-			fieldStrings = append(fieldStrings, "updated_by")
-		}
-		if opts.Fields.EntityKey {
-			fieldStrings = append(fieldStrings, "entity_key")
-		}
-		if opts.Fields.Ref || !opts.Fields.RefNested.IsZero() {
-			fieldStrings = append(fieldStrings, "ref_id")
-		}
-		if opts.Fields.DeletedOnRef {
-			fieldStrings = append(fieldStrings, "deleted_on_ref")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "recipe_id", "position", "instruction", "timings", "scratch", "created_at", "created_by", "updated_at", "updated_by", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM step WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = stepFieldStrings(fields)
 		if err := validateFields(fieldStrings, StepAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "step")
 		query = fmt.Sprintf(`SELECT %s FROM step WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "recipe_id", "position", "instruction", "timings", "scratch", "created_at", "created_by", "updated_at", "updated_by", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM step WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Step{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempTimings []byte
-	var tempScratch sql.NullString
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-	var selectedRelRecipe bool
-	var selectedRelRef bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedScratch bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "position":
-				scanDest[i] = &result.Position
-			case "instruction":
-				scanDest[i] = &result.Instruction
-			case "timings":
-				scanDest[i] = &tempTimings
-			case "scratch":
-				scanDest[i] = &tempScratch
-				selectedScratch = true
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "deleted_on_ref":
-				scanDest[i] = &result.DeletedOnRef
-			case "_version":
-				scanDest[i] = &result.Version
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Step.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if len(tempTimings) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempTimings, &result.Timings); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field timings: %w", err)
-				}
-			}
-			if selectedScratch && tempScratch.Valid {
-				result.Scratch = tempScratch.String
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelRecipe = true
-		selectedRelRef = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelRecipe,
-
-			&result.Position,
-
-			&result.Instruction,
-
-			&tempTimings,
-
-			&tempScratch,
-
-			&result.CreatedAt,
-
-			&result.CreatedBy,
-
-			&result.UpdatedAt,
-
-			&result.UpdatedBy,
-
-			&result.EntityKey,
-
-			&tempRelRef,
-
-			&result.DeletedOnRef,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if len(tempTimings) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempTimings, &result.Timings); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field timings: %w", err)
-				}
-			}
-			if tempScratch.Valid {
-				result.Scratch = tempScratch.String
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelRecipe && tempRelRecipe != nil {
-		relRequested := opts != nil && (opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero())
-		if relRequested {
-			childFields := (RecipeFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RecipeNested.IsZero() {
-				childFields = opts.Fields.RecipeNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRecipe]; ok {
-				result.Recipe = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Recipe.Id = stepUUIDPtr(*tempRelRecipe)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Recipe.Id = stepUUIDPtr(*tempRelRecipe)
-		}
-	}
-	if selectedRelRef && tempRelRef != nil {
-		relRequested := opts != nil && (opts.Fields.Ref || !opts.Fields.RefNested.IsZero())
-		if relRequested {
-			childFields := (RecipeRefFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RefNested.IsZero() {
-				childFields = opts.Fields.RefNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RefIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch ref: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRef]; ok {
-				result.Ref = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Ref.Id = stepUUIDPtr(*tempRelRef)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Ref.Id = stepUUIDPtr(*tempRelRef)
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Step records by their IDs: a query
@@ -1111,69 +864,9 @@ func (r *StepRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Ide
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Step, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Step{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempTimings []byte
-		var tempScratch sql.NullString
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelRecipe *types.IdentityUUID
-		var tempRelRef *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&tempRelRecipe,
-
-			&entity.Position,
-
-			&entity.Instruction,
-
-			&tempTimings,
-
-			&tempScratch,
-
-			&entity.CreatedAt,
-
-			&entity.CreatedBy,
-
-			&entity.UpdatedAt,
-
-			&entity.UpdatedBy,
-
-			&entity.EntityKey,
-
-			&tempRelRef,
-
-			&entity.DeletedOnRef,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if len(tempTimings) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempTimings, &entity.Timings); err != nil {
-				return nil, fmt.Errorf("failed to decode JSON field timings: %w", err)
-			}
-		}
-		if tempScratch.Valid {
-			entity.Scratch = tempScratch.String
-		}
-
-		// Set relationship IDs from scanned FK values
-		if tempRelRecipe != nil {
-			entity.Recipe.Id = stepUUIDPtr(*tempRelRecipe)
-		}
-		if tempRelRef != nil {
-			entity.Ref.Id = stepUUIDPtr(*tempRelRef)
 		}
 
 		entityID, ok := stepUUIDValue(entity.Id)
@@ -1191,66 +884,18 @@ func (r *StepRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Ide
 
 // FindOne retrieves the first Step matching the filter
 func (r *StepRepository) FindOne(ctx context.Context, filter *StepFilter, opts *StepFindOptions) (*types.Step, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &StepFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "recipe_id", "position", "instruction", "timings", "scratch", "created_at", "created_by", "updated_at", "updated_by", "entity_key", "ref_id", "deleted_on_ref", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero() {
-			fieldStrings = append(fieldStrings, "recipe_id")
-		}
-		if opts.Fields.Position {
-			fieldStrings = append(fieldStrings, "position")
-		}
-		if opts.Fields.Instruction {
-			fieldStrings = append(fieldStrings, "instruction")
-		}
-		if opts.Fields.Timings {
-			fieldStrings = append(fieldStrings, "timings")
-		}
-		if opts.Fields.Scratch {
-			fieldStrings = append(fieldStrings, "scratch")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		if opts.Fields.UpdatedAt {
-			fieldStrings = append(fieldStrings, "updated_at")
-		}
-		if opts.Fields.UpdatedBy {
-			fieldStrings = append(fieldStrings, "updated_by")
-		}
-		if opts.Fields.EntityKey {
-			fieldStrings = append(fieldStrings, "entity_key")
-		}
-		if opts.Fields.Ref || !opts.Fields.RefNested.IsZero() {
-			fieldStrings = append(fieldStrings, "ref_id")
-		}
-		if opts.Fields.DeletedOnRef {
-			fieldStrings = append(fieldStrings, "deleted_on_ref")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = stepFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, StepAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "step")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "recipe_id", "position", "instruction", "timings", "scratch", "created_at", "created_by", "updated_at", "updated_by", "entity_key", "ref_id", "deleted_on_ref", "_version"`
-		if opts == nil {
-			opts = &StepFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -1265,214 +910,20 @@ func (r *StepRepository) FindOne(ctx context.Context, filter *StepFilter, opts *
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM step%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Step{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempTimings []byte
-	var tempScratch sql.NullString
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedScratch bool
-		var selectedRelRecipe bool
-		var selectedRelRef bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "position":
-				scanDest[i] = &result.Position
-			case "instruction":
-				scanDest[i] = &result.Instruction
-			case "timings":
-				scanDest[i] = &tempTimings
-			case "scratch":
-				scanDest[i] = &tempScratch
-				selectedScratch = true
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "deleted_on_ref":
-				scanDest[i] = &result.DeletedOnRef
-			case "_version":
-				scanDest[i] = &result.Version
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Step.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if len(tempTimings) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempTimings, &result.Timings); err != nil {
-					jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field timings: %w", err)
-				}
-			}
-			if selectedScratch && tempScratch.Valid {
-				result.Scratch = tempScratch.String
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelRecipe && tempRelRecipe != nil {
-				result.Recipe.Id = stepUUIDPtr(*tempRelRecipe)
-			}
-			if selectedRelRef && tempRelRef != nil {
-				result.Ref.Id = stepUUIDPtr(*tempRelRef)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelRecipe,
-
-			&result.Position,
-
-			&result.Instruction,
-
-			&tempTimings,
-
-			&tempScratch,
-
-			&result.CreatedAt,
-
-			&result.CreatedBy,
-
-			&result.UpdatedAt,
-
-			&result.UpdatedBy,
-
-			&result.EntityKey,
-
-			&tempRelRef,
-
-			&result.DeletedOnRef,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if len(tempTimings) > 0 {
-				if err := unmarshalGenericJSONFieldValue(tempTimings, &result.Timings); err != nil {
-					return nil, fmt.Errorf("failed to decode JSON field timings: %w", err)
-				}
-			}
-			if tempScratch.Valid {
-				result.Scratch = tempScratch.String
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *StepRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields StepFields) (*types.Step, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelRecipe != nil {
-		relRequested := opts != nil && (opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero())
-		if relRequested {
-			childFields := (RecipeFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RecipeNested.IsZero() {
-				childFields = opts.Fields.RecipeNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRecipe]; ok {
-				result.Recipe = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Recipe.Id = stepUUIDPtr(*tempRelRecipe)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Recipe.Id = stepUUIDPtr(*tempRelRecipe)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-	if tempRelRef != nil {
-		relRequested := opts != nil && (opts.Fields.Ref || !opts.Fields.RefNested.IsZero())
-		if relRequested {
-			childFields := (RecipeRefFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RefNested.IsZero() {
-				childFields = opts.Fields.RefNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RefIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch ref: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRef]; ok {
-				result.Ref = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Ref.Id = stepUUIDPtr(*tempRelRef)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Ref.Id = stepUUIDPtr(*tempRelRef)
-		}
-	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Step records matching the filter, and how
@@ -1644,11 +1095,51 @@ func stepFieldStrings(fields StepFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *StepRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields StepFields) ([]*types.Step, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "recipe_id":
+				projection[i] = 1
+			case "position":
+				projection[i] = 2
+			case "instruction":
+				projection[i] = 3
+			case "timings":
+				projection[i] = 4
+			case "scratch":
+				projection[i] = 5
+			case "created_at":
+				projection[i] = 6
+			case "created_by":
+				projection[i] = 7
+			case "updated_at":
+				projection[i] = 8
+			case "updated_by":
+				projection[i] = 9
+			case "entity_key":
+				projection[i] = 10
+			case "ref_id":
+				projection[i] = 11
+			case "deleted_on_ref":
+				projection[i] = 12
+			case "_version":
+				projection[i] = 13
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Step.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1661,92 +1152,12 @@ func (r *StepRepository) findRows(ctx context.Context, method, query string, arg
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Step{}
 	for rows.Next() {
-		result := &types.Step{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempTimings []byte
-		var tempScratch sql.NullString
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelRecipe *types.IdentityUUID
-		var tempRelRef *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedScratch bool
-		var selectedRelRecipe bool
-		var selectedRelRef bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "position":
-				scanDest[i] = &result.Position
-			case "instruction":
-				scanDest[i] = &result.Instruction
-			case "timings":
-				scanDest[i] = &tempTimings
-			case "scratch":
-				scanDest[i] = &tempScratch
-				selectedScratch = true
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "deleted_on_ref":
-				scanDest[i] = &result.DeletedOnRef
-			case "_version":
-				scanDest[i] = &result.Version
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Step.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if len(tempTimings) > 0 {
-			if err := unmarshalGenericJSONFieldValue(tempTimings, &result.Timings); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode JSON field timings: %w", err)
-			}
-		}
-		if selectedScratch && tempScratch.Valid {
-			result.Scratch = tempScratch.String
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelRecipe && tempRelRecipe != nil {
-			result.Recipe.Id = stepUUIDPtr(*tempRelRecipe)
-		}
-		if selectedRelRef && tempRelRef != nil {
-			result.Ref.Id = stepUUIDPtr(*tempRelRef)
-		}
-
 		results = append(results, result)
 	}
 
@@ -2023,105 +1434,184 @@ func (r *StepRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
-// CreateOne inserts a new Step record
-func (r *StepRepository) CreateOne(ctx context.Context, input *types.Step) (*types.Step, error) {
-	// Set audit fields
+// Validate all inputs before stamping audit fields or sending the first batch.
+func (r *StepRepository) prepareInserts(ctx context.Context, inputs []*types.Step, operation string, batch bool) error {
 	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+		return ErrNoUserInContext
 	}
-	input.CreatedBy = GetUserID(ctx)
-	input.UpdatedBy = GetUserID(ctx)
+	for _, input := range inputs {
+		input.CreatedBy = GetUserID(ctx)
+	}
+	for _, input := range inputs {
+		input.UpdatedBy = GetUserID(ctx)
+	}
+	return nil
+}
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *StepRepository) insertColumns(input *types.Step) (*types.Step, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := stepUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: position
-	fields = append(fields, `position`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Position)
-	// Required field: instruction
-	fields = append(fields, `instruction`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Instruction)
-	// Required field: timings
-	fields = append(fields, `timings`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	jsonValueTimings, err := marshalJSONFieldValue(input.Timings)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal JSON field timings: %w", err)
-	}
-	values = append(values, jsonValueTimings)
-	// Optional field: scratch - only add if set
 	{
+		cell := batchInsertCell{column: `position`}
+		cell.value = input.Position
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `instruction`}
+		cell.value = input.Instruction
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `timings`}
+		jsonValue, err := marshalJSONFieldValue(input.Timings)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to marshal JSON field timings: %w", err)
+		}
+		cell.value = jsonValue
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `scratch`}
 		if !reflect.ValueOf(input.Scratch).IsZero() {
-			fields = append(fields, `scratch`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Scratch)
+			cell.value = input.Scratch
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Required field: createdBy
-	fields = append(fields, `created_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.CreatedBy.ToUUID())
-	// Required field: updatedBy
-	fields = append(fields, `updated_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.UpdatedBy.ToUUID())
-	// Auto-generated field: entityKey - only add if set
 	{
-		if !reflect.ValueOf(input.EntityKey).IsZero() {
-			fields = append(fields, `entity_key`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.EntityKey.ToUUID())
-		}
+		cell := batchInsertCell{column: `created_by`}
+		cell.value = input.CreatedBy.ToUUID()
+		cell.set = true
+		row = append(row, cell)
 	}
-	// Required field: deletedOnRef
-	fields = append(fields, `deleted_on_ref`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.DeletedOnRef)
+	{
+		cell := batchInsertCell{column: `updated_by`}
+		cell.value = input.UpdatedBy.ToUUID()
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `entity_key`}
+		if !reflect.ValueOf(input.EntityKey).IsZero() {
+			cell.value = input.EntityKey.ToUUID()
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `deleted_on_ref`}
+		cell.value = input.DeletedOnRef
+		cell.set = true
+		row = append(row, cell)
+	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
 	// Relationship: recipe (FK: recipe_id)
 	{
+		cell := batchInsertCell{column: `recipe_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := stepUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-			fields = append(fields, `recipe_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
 	// Relationship: ref (FK: ref_id)
 	{
+		cell := batchInsertCell{column: `ref_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := stepUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			fields = append(fields, `ref_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *StepRepository) updateSets(ctx context.Context, update *StepUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Position != nil {
+		out.set(`position = $%d`, `step.position`, `$%d`, *update.Position)
+	}
+	if update.Instruction != nil {
+		out.set(`instruction = $%d`, `step.instruction`, `$%d`, *update.Instruction)
+	}
+	if update.Timings != nil {
+		jsonValueTimings, err := marshalJSONFieldValue(*update.Timings)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal JSON field timings: %w", err)
+		}
+		out.set(`timings = $%d`, `step.timings`, `$%d`, jsonValueTimings)
+	}
+	if update.Scratch != nil && update.ScratchSetNull {
+		return nil, fmt.Errorf("scratch cannot be updated with both value and null assignment")
+	}
+	if update.ScratchSetNull {
+		out.setNull(`scratch = NULL`, `step.scratch`, `NULL`)
+	} else if update.Scratch != nil {
+		out.set(`scratch = $%d`, `step.scratch`, `$%d`, *update.Scratch)
+	}
+	if update.EntityKey != nil {
+		out.set(`entity_key = $%d`, `step.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
+	}
+	if update.DeletedOnRef != nil {
+		out.set(`deleted_on_ref = $%d`, `step.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
+	}
+	// Handle relationship foreign key: recipe
+	if update.RecipeID != nil {
+		out.set(`recipe_id = $%d`, `step.recipe_id`, `$%d`, update.RecipeID.ToUUID())
+	}
+	// Handle relationship foreign key: ref
+	if update.RefID != nil {
+		out.set(`ref_id = $%d`, `step.ref_id`, `$%d`, update.RefID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	// Restoring without a patch keeps the original stamps.
+	if mode != restoreUpdate || out.assigned > 0 {
+		out.clauses = append(out.clauses, "updated_at = statement_timestamp()")
+		if update.UpdatedBy != nil {
+			out.values = append(out.values, *update.UpdatedBy)
+			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+		} else if HasUserID(ctx) {
+			out.values = append(out.values, GetUserID(ctx))
+			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
 		}
 	}
+	return out, nil
+}
+
+// CreateOne inserts a new Step record
+func (r *StepRepository) CreateOne(ctx context.Context, input *types.Step) (*types.Step, error) {
+	if err := r.prepareInserts(ctx, []*types.Step{input}, "create", false); err != nil {
+		return nil, err
+	}
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "recipe_id", "position", "instruction", "timings", "scratch", "created_at", "created_by", "updated_at", "updated_by", "entity_key", "ref_id", "deleted_on_ref", "_version"`
@@ -2140,68 +1630,9 @@ func (r *StepRepository) CreateOne(ctx context.Context, input *types.Step) (*typ
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Step{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempTimings []byte
-	var tempScratch sql.NullString
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelRecipe,
-
-		&result.Position,
-
-		&result.Instruction,
-
-		&tempTimings,
-
-		&tempScratch,
-
-		&result.CreatedAt,
-
-		&result.CreatedBy,
-
-		&result.UpdatedAt,
-
-		&result.UpdatedBy,
-
-		&result.EntityKey,
-
-		&tempRelRef,
-
-		&result.DeletedOnRef,
-
-		&result.Version,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if len(tempTimings) > 0 {
-		if err := unmarshalGenericJSONFieldValue(tempTimings, &result.Timings); err != nil {
-			return nil, fmt.Errorf("failed to decode JSON field timings: %w", err)
-		}
-	}
-	if tempScratch.Valid {
-		result.Scratch = tempScratch.String
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelRecipe != nil {
-		result.Recipe.Id = stepUUIDPtr(*tempRelRecipe)
-	}
-	if tempRelRef != nil {
-		result.Ref.Id = stepUUIDPtr(*tempRelRef)
 	}
 
 	return result, nil
@@ -2243,10 +1674,11 @@ func (r *StepRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Step in StepSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *StepRepository) scanReturned(row pgx.Row, extra ...any) (*types.Step, error) {
+// scanReturned reads a row in StepSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *StepRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Step, error) {
 	result := &types.Step{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -2288,9 +1720,14 @@ func (r *StepRepository) scanReturned(row pgx.Row, extra ...any) (*types.Step, e
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -2335,7 +1772,7 @@ func (r *StepRepository) QueryRows(ctx context.Context, query string, args ...an
 	defer rows.Close()
 	results := []*types.Step{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Step row: %w", err)
 		}
@@ -2406,198 +1843,27 @@ func stepUpdateSetsField(update *StepUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *StepRepository) upsertRow(ctx context.Context, input *types.Step, on StepUniqueKey, update *StepUpdate, onlyIfChanged bool) (*UpsertResult[*types.Step], error) {
 	key := stepUniqueKeys[on]
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, []*types.Step{input}, "upsert", false); err != nil {
+		return nil, err
 	}
-	input.CreatedBy = GetUserID(ctx)
-	input.UpdatedBy = GetUserID(ctx)
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := stepUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: position
-	fields = append(fields, `position`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Position)
-	// Required field: instruction
-	fields = append(fields, `instruction`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Instruction)
-	// Required field: timings
-	fields = append(fields, `timings`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	jsonValueTimings, err := marshalJSONFieldValue(input.Timings)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal JSON field timings: %w", err)
-	}
-	values = append(values, jsonValueTimings)
-	// Optional field: scratch - only add if set
-	{
-		if !reflect.ValueOf(input.Scratch).IsZero() {
-			fields = append(fields, `scratch`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Scratch)
-		}
-	}
-	// Required field: createdBy
-	fields = append(fields, `created_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.CreatedBy.ToUUID())
-	// Required field: updatedBy
-	fields = append(fields, `updated_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.UpdatedBy.ToUUID())
-	// Auto-generated field: entityKey - only add if set
-	{
-		if !reflect.ValueOf(input.EntityKey).IsZero() {
-			fields = append(fields, `entity_key`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.EntityKey.ToUUID())
-		}
-	}
-	// Required field: deletedOnRef
-	fields = append(fields, `deleted_on_ref`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.DeletedOnRef)
-
-	// Handle relationship foreign key columns
-	// Relationship: recipe (FK: recipe_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := stepUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-			fields = append(fields, `recipe_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-	// Relationship: ref (FK: ref_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := stepUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			fields = append(fields, `ref_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Position != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`position = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `step.position`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Position)
-	}
-	if update.Instruction != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`instruction = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `step.instruction`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Instruction)
-	}
-	if update.Timings != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`timings = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `step.timings`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		jsonValueTimings, err := marshalJSONFieldValue(*update.Timings)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal JSON field timings: %w", err)
-		}
-		values = append(values, jsonValueTimings)
-	}
-	if update.Scratch != nil && update.ScratchSetNull {
-		return nil, fmt.Errorf("scratch cannot be updated with both value and null assignment")
-	}
-	if update.ScratchSetNull {
-		setClauses = append(setClauses, `scratch = NULL`)
-		compareCurrent = append(compareCurrent, `step.scratch`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Scratch != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`scratch = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `step.scratch`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Scratch)
-	}
-	if update.EntityKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`entity_key = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `step.entity_key`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, (*update.EntityKey).ToUUID())
-	}
-	if update.DeletedOnRef != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`deleted_on_ref = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `step.deleted_on_ref`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.DeletedOnRef)
-	}
-	// Handle relationship foreign key: recipe
-	if update.RecipeID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("recipe_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `step.recipe_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.RecipeID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `step.ref_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-		setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-		// Set updated_by
-		if update.UpdatedBy != nil {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-			values = append(values, *update.UpdatedBy)
-		} else if HasUserID(ctx) {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-			values = append(values, GetUserID(ctx))
-		}
-
 	}
 
 	query := fmt.Sprintf(
@@ -2617,7 +1883,7 @@ func (r *StepRepository) upsertRow(ctx context.Context, input *types.Step, on St
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Step]
 	switch {
 	case err == nil:
@@ -2637,7 +1903,7 @@ func (r *StepRepository) upsertRow(ctx context.Context, input *types.Step, on St
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Step row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2709,16 +1975,8 @@ func (r *StepRepository) UpsertMany(ctx context.Context, inputs []*types.Step, o
 // of each encrypted field.
 func (r *StepRepository) upsertBatches(ctx context.Context, inputs []*types.Step, on StepUniqueKey, update StepFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Step], error) {
 	key := stepUniqueKeys[on]
-
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
-	}
-	for _, input := range inputs {
-		input.UpdatedBy = GetUserID(ctx)
+	if err := r.prepareInserts(ctx, inputs, "upsert", true); err != nil {
+		return nil, err
 	}
 
 	// Each field update names takes the value the input would have
@@ -2769,100 +2027,13 @@ func (r *StepRepository) upsertBatches(ctx context.Context, inputs []*types.Step
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := stepUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: position
-			{
-				cell := batchInsertCell{column: `position`, set: true}
-				cell.value = input.Position
-				row = append(row, cell)
-			}
-			// Required field: instruction
-			{
-				cell := batchInsertCell{column: `instruction`, set: true}
-				cell.value = input.Instruction
-				row = append(row, cell)
-			}
-			// Required field: timings
-			{
-				cell := batchInsertCell{column: `timings`, set: true}
-				jsonValue, err := marshalJSONFieldValue(input.Timings)
-				if err != nil {
-					return nil, fmt.Errorf("failed to marshal JSON field timings: %w", err)
-				}
-				cell.value = jsonValue
-				row = append(row, cell)
-			}
-			// Optional field: scratch
-			{
-				cell := batchInsertCell{column: `scratch`}
-				if !reflect.ValueOf(input.Scratch).IsZero() {
-					cell.value = input.Scratch
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: createdBy
-			{
-				cell := batchInsertCell{column: `created_by`, set: true}
-				cell.value = input.CreatedBy.ToUUID()
-				row = append(row, cell)
-			}
-			// Required field: updatedBy
-			{
-				cell := batchInsertCell{column: `updated_by`, set: true}
-				cell.value = input.UpdatedBy.ToUUID()
-				row = append(row, cell)
-			}
-			// Auto-generated field: entityKey
-			{
-				cell := batchInsertCell{column: `entity_key`}
-				if !reflect.ValueOf(input.EntityKey).IsZero() {
-					cell.value = input.EntityKey.ToUUID()
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: deletedOnRef
-			{
-				cell := batchInsertCell{column: `deleted_on_ref`, set: true}
-				cell.value = input.DeletedOnRef
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: recipe (FK: recipe_id)
-			{
-				cell := batchInsertCell{column: `recipe_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := stepUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			// Relationship: ref (FK: ref_id)
-			{
-				cell := batchInsertCell{column: `ref_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := stepUUIDValue(input.Ref.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -2971,7 +2142,7 @@ func (r *StepRepository) upsertReturned(ctx context.Context, query string, value
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3005,7 +2176,7 @@ func (r *StepRepository) rowsOfKeys(ctx context.Context, on StepUniqueKey, keys 
 	defer rows.Close()
 	found := map[string]*types.Step{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3048,7 +2219,7 @@ func (r *StepRepository) heldOfKey(ctx context.Context, on StepUniqueKey, keyVal
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Step row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -3065,114 +2236,16 @@ func (r *StepRepository) CreateMany(ctx context.Context, inputs []*types.Step) (
 	if len(inputs) == 0 {
 		return []*types.Step{}, nil
 	}
-
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, inputs, "create", true); err != nil {
+		return nil, err
 	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
-	}
-	for _, input := range inputs {
-		input.UpdatedBy = GetUserID(ctx)
-	}
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := stepUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Required field: position
-		{
-			cell := batchInsertCell{column: `position`, set: true}
-			cell.value = input.Position
-			row = append(row, cell)
-		}
-		// Required field: instruction
-		{
-			cell := batchInsertCell{column: `instruction`, set: true}
-			cell.value = input.Instruction
-			row = append(row, cell)
-		}
-		// Required field: timings
-		{
-			cell := batchInsertCell{column: `timings`, set: true}
-			jsonValue, err := marshalJSONFieldValue(input.Timings)
-			if err != nil {
-				return nil, fmt.Errorf("failed to marshal JSON field timings: %w", err)
-			}
-			cell.value = jsonValue
-			row = append(row, cell)
-		}
-		// Optional field: scratch
-		{
-			cell := batchInsertCell{column: `scratch`}
-			if !reflect.ValueOf(input.Scratch).IsZero() {
-				cell.value = input.Scratch
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: createdBy
-		{
-			cell := batchInsertCell{column: `created_by`, set: true}
-			cell.value = input.CreatedBy.ToUUID()
-			row = append(row, cell)
-		}
-		// Required field: updatedBy
-		{
-			cell := batchInsertCell{column: `updated_by`, set: true}
-			cell.value = input.UpdatedBy.ToUUID()
-			row = append(row, cell)
-		}
-		// Auto-generated field: entityKey
-		{
-			cell := batchInsertCell{column: `entity_key`}
-			if !reflect.ValueOf(input.EntityKey).IsZero() {
-				cell.value = input.EntityKey.ToUUID()
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: deletedOnRef
-		{
-			cell := batchInsertCell{column: `deleted_on_ref`, set: true}
-			cell.value = input.DeletedOnRef
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: recipe (FK: recipe_id)
-		{
-			cell := batchInsertCell{column: `recipe_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := stepUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		// Relationship: ref (FK: ref_id)
-		{
-			cell := batchInsertCell{column: `ref_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := stepUUIDValue(input.Ref.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -3221,7 +2294,7 @@ func (r *StepRepository) createBatch(ctx context.Context, batch [][]batchInsertC
 	defer rows.Close()
 	results := make([]*types.Step, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -3271,79 +2344,16 @@ func (r *StepRepository) updateOne(ctx context.Context, id types.IdentityUUID, u
 	if update == nil {
 		update = &StepUpdate{}
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Position != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`position = $%d`, paramNum))
-		values = append(values, *update.Position)
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.Instruction != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`instruction = $%d`, paramNum))
-		values = append(values, *update.Instruction)
-	}
-	if update.Timings != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`timings = $%d`, paramNum))
-		jsonValueTimings, err := marshalJSONFieldValue(*update.Timings)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal JSON field timings: %w", err)
-		}
-		values = append(values, jsonValueTimings)
-	}
-	if update.Scratch != nil && update.ScratchSetNull {
-		return nil, fmt.Errorf("scratch cannot be updated with both value and null assignment")
-	}
-	if update.ScratchSetNull {
-		setClauses = append(setClauses, `scratch = NULL`)
-	} else if update.Scratch != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`scratch = $%d`, paramNum))
-		values = append(values, *update.Scratch)
-	}
-	if update.EntityKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`entity_key = $%d`, paramNum))
-		values = append(values, (*update.EntityKey).ToUUID())
-	}
-	if update.DeletedOnRef != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`deleted_on_ref = $%d`, paramNum))
-		values = append(values, *update.DeletedOnRef)
-	}
-	// Handle relationship foreign key: recipe
-	if update.RecipeID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("recipe_id = $%d", paramNum))
-		values = append(values, update.RecipeID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-
-	// Set updated_at
-	setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-	// Set updated_by
-	if update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, GetUserID(ctx))
-	}
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -3370,48 +2380,8 @@ func (r *StepRepository) updateOne(ctx context.Context, id types.IdentityUUID, u
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Step{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempTimings []byte
-	var tempScratch sql.NullString
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelRecipe,
-
-		&result.Position,
-
-		&result.Instruction,
-
-		&tempTimings,
-
-		&tempScratch,
-
-		&result.CreatedAt,
-
-		&result.CreatedBy,
-
-		&result.UpdatedAt,
-
-		&result.UpdatedBy,
-
-		&result.EntityKey,
-
-		&tempRelRef,
-
-		&result.DeletedOnRef,
-
-		&result.Version,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			if expectedVersion != nil {
 				return nil, r.versionMiss(ctx, id)
@@ -3421,100 +2391,18 @@ func (r *StepRepository) updateOne(ctx context.Context, id types.IdentityUUID, u
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
 
-	// Copy nullable fields when present
-
-	if len(tempTimings) > 0 {
-		if err := unmarshalGenericJSONFieldValue(tempTimings, &result.Timings); err != nil {
-			return nil, fmt.Errorf("failed to decode JSON field timings: %w", err)
-		}
-	}
-	if tempScratch.Valid {
-		result.Scratch = tempScratch.String
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelRecipe != nil {
-		result.Recipe.Id = stepUUIDPtr(*tempRelRecipe)
-	}
-	if tempRelRef != nil {
-		result.Ref.Id = stepUUIDPtr(*tempRelRef)
-	}
-
 	return result, nil
 }
 
 // UpdateMany updates multiple Step records matching the filter
 func (r *StepRepository) UpdateMany(ctx context.Context, filter *StepFilter, update *StepUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Position != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`position = $%d`, paramNum))
-		values = append(values, *update.Position)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Instruction != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`instruction = $%d`, paramNum))
-		values = append(values, *update.Instruction)
-	}
-	if update.Timings != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`timings = $%d`, paramNum))
-		jsonValueTimings, err := marshalJSONFieldValue(*update.Timings)
-		if err != nil {
-			return 0, fmt.Errorf("failed to marshal JSON field timings: %w", err)
-		}
-		values = append(values, jsonValueTimings)
-	}
-	if update.Scratch != nil && update.ScratchSetNull {
-		return 0, fmt.Errorf("scratch cannot be updated with both value and null assignment")
-	}
-	if update.ScratchSetNull {
-		setClauses = append(setClauses, `scratch = NULL`)
-	} else if update.Scratch != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`scratch = $%d`, paramNum))
-		values = append(values, *update.Scratch)
-	}
-	if update.EntityKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`entity_key = $%d`, paramNum))
-		values = append(values, (*update.EntityKey).ToUUID())
-	}
-	if update.DeletedOnRef != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`deleted_on_ref = $%d`, paramNum))
-		values = append(values, *update.DeletedOnRef)
-	}
-	// Handle relationship foreign key: recipe
-	if update.RecipeID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("recipe_id = $%d", paramNum))
-		values = append(values, update.RecipeID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-
-	// Set updated_at
-	setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-	// Set updated_by
-	if update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, GetUserID(ctx))
-	}
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

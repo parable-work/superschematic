@@ -681,198 +681,22 @@ func (r *CoverRepository) batchRefByIDs(ctx context.Context, ids []types.Identit
 
 // GetOne retrieves a single Cover by ID
 func (r *CoverRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *CoverGetOptions) (*types.Cover, error) {
-	// Determine if we're using partial field selection
+	var fields CoverFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero() {
-			fieldStrings = append(fieldStrings, "recipe_id")
-		}
-		if opts.Fields.PhotoUrl {
-			fieldStrings = append(fieldStrings, "photo_url")
-		}
-		if opts.Fields.EntityKey {
-			fieldStrings = append(fieldStrings, "entity_key")
-		}
-		if opts.Fields.Ref || !opts.Fields.RefNested.IsZero() {
-			fieldStrings = append(fieldStrings, "ref_id")
-		}
-		if opts.Fields.DeletedOnRef {
-			fieldStrings = append(fieldStrings, "deleted_on_ref")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "recipe_id", "photo_url", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM cover WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = coverFieldStrings(fields)
 		if err := validateFields(fieldStrings, CoverAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "cover")
 		query = fmt.Sprintf(`SELECT %s FROM cover WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "recipe_id", "photo_url", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM cover WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Cover{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-	var selectedRelRecipe bool
-	var selectedRelRef bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "photo_url":
-				scanDest[i] = &result.PhotoUrl
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "deleted_on_ref":
-				scanDest[i] = &result.DeletedOnRef
-			case "_version":
-				scanDest[i] = &result.Version
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Cover.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelRecipe = true
-		selectedRelRef = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelRecipe,
-
-			&result.PhotoUrl,
-
-			&result.EntityKey,
-
-			&tempRelRef,
-
-			&result.DeletedOnRef,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelRecipe && tempRelRecipe != nil {
-		relRequested := opts != nil && (opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero())
-		if relRequested {
-			childFields := (RecipeFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RecipeNested.IsZero() {
-				childFields = opts.Fields.RecipeNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRecipe]; ok {
-				result.Recipe = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Recipe.Id = coverUUIDPtr(*tempRelRecipe)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Recipe.Id = coverUUIDPtr(*tempRelRecipe)
-		}
-	}
-	if selectedRelRef && tempRelRef != nil {
-		relRequested := opts != nil && (opts.Fields.Ref || !opts.Fields.RefNested.IsZero())
-		if relRequested {
-			childFields := (RecipeRefFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RefNested.IsZero() {
-				childFields = opts.Fields.RefNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RefIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch ref: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRef]; ok {
-				result.Ref = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Ref.Id = coverUUIDPtr(*tempRelRef)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Ref.Id = coverUUIDPtr(*tempRelRef)
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Cover records by their IDs: a query
@@ -935,43 +759,9 @@ func (r *CoverRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Id
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Cover, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Cover{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelRecipe *types.IdentityUUID
-		var tempRelRef *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&tempRelRecipe,
-
-			&entity.PhotoUrl,
-
-			&entity.EntityKey,
-
-			&tempRelRef,
-
-			&entity.DeletedOnRef,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		// Set relationship IDs from scanned FK values
-		if tempRelRecipe != nil {
-			entity.Recipe.Id = coverUUIDPtr(*tempRelRecipe)
-		}
-		if tempRelRef != nil {
-			entity.Ref.Id = coverUUIDPtr(*tempRelRef)
 		}
 
 		entityID, ok := coverUUIDValue(entity.Id)
@@ -989,45 +779,18 @@ func (r *CoverRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Id
 
 // FindOne retrieves the first Cover matching the filter
 func (r *CoverRepository) FindOne(ctx context.Context, filter *CoverFilter, opts *CoverFindOptions) (*types.Cover, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &CoverFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "recipe_id", "photo_url", "entity_key", "ref_id", "deleted_on_ref", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero() {
-			fieldStrings = append(fieldStrings, "recipe_id")
-		}
-		if opts.Fields.PhotoUrl {
-			fieldStrings = append(fieldStrings, "photo_url")
-		}
-		if opts.Fields.EntityKey {
-			fieldStrings = append(fieldStrings, "entity_key")
-		}
-		if opts.Fields.Ref || !opts.Fields.RefNested.IsZero() {
-			fieldStrings = append(fieldStrings, "ref_id")
-		}
-		if opts.Fields.DeletedOnRef {
-			fieldStrings = append(fieldStrings, "deleted_on_ref")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = coverFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, CoverAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "cover")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "recipe_id", "photo_url", "entity_key", "ref_id", "deleted_on_ref", "_version"`
-		if opts == nil {
-			opts = &CoverFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -1042,165 +805,20 @@ func (r *CoverRepository) FindOne(ctx context.Context, filter *CoverFilter, opts
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM cover%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Cover{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelRecipe bool
-		var selectedRelRef bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "photo_url":
-				scanDest[i] = &result.PhotoUrl
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "deleted_on_ref":
-				scanDest[i] = &result.DeletedOnRef
-			case "_version":
-				scanDest[i] = &result.Version
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Cover.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelRecipe && tempRelRecipe != nil {
-				result.Recipe.Id = coverUUIDPtr(*tempRelRecipe)
-			}
-			if selectedRelRef && tempRelRef != nil {
-				result.Ref.Id = coverUUIDPtr(*tempRelRef)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelRecipe,
-
-			&result.PhotoUrl,
-
-			&result.EntityKey,
-
-			&tempRelRef,
-
-			&result.DeletedOnRef,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *CoverRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields CoverFields) (*types.Cover, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelRecipe != nil {
-		relRequested := opts != nil && (opts.Fields.Recipe || !opts.Fields.RecipeNested.IsZero())
-		if relRequested {
-			childFields := (RecipeFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RecipeNested.IsZero() {
-				childFields = opts.Fields.RecipeNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRecipe]; ok {
-				result.Recipe = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Recipe.Id = coverUUIDPtr(*tempRelRecipe)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Recipe.Id = coverUUIDPtr(*tempRelRecipe)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-	if tempRelRef != nil {
-		relRequested := opts != nil && (opts.Fields.Ref || !opts.Fields.RefNested.IsZero())
-		if relRequested {
-			childFields := (RecipeRefFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RefNested.IsZero() {
-				childFields = opts.Fields.RefNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RefIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch ref: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRef]; ok {
-				result.Ref = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Ref.Id = coverUUIDPtr(*tempRelRef)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Ref.Id = coverUUIDPtr(*tempRelRef)
-		}
-	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Cover records matching the filter, and how
@@ -1351,11 +969,37 @@ func coverFieldStrings(fields CoverFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *CoverRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields CoverFields) ([]*types.Cover, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "recipe_id":
+				projection[i] = 1
+			case "photo_url":
+				projection[i] = 2
+			case "entity_key":
+				projection[i] = 3
+			case "ref_id":
+				projection[i] = 4
+			case "deleted_on_ref":
+				projection[i] = 5
+			case "_version":
+				projection[i] = 6
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Cover.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1368,65 +1012,12 @@ func (r *CoverRepository) findRows(ctx context.Context, method, query string, ar
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Cover{}
 	for rows.Next() {
-		result := &types.Cover{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelRecipe *types.IdentityUUID
-		var tempRelRef *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelRecipe bool
-		var selectedRelRef bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "photo_url":
-				scanDest[i] = &result.PhotoUrl
-			case "entity_key":
-				scanDest[i] = &result.EntityKey
-			case "deleted_on_ref":
-				scanDest[i] = &result.DeletedOnRef
-			case "_version":
-				scanDest[i] = &result.Version
-			case "recipe_id":
-				scanDest[i] = &tempRelRecipe
-				selectedRelRecipe = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Cover.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelRecipe && tempRelRecipe != nil {
-			result.Recipe.Id = coverUUIDPtr(*tempRelRecipe)
-		}
-		if selectedRelRef && tempRelRef != nil {
-			result.Ref.Id = coverUUIDPtr(*tempRelRef)
-		}
-
 		results = append(results, result)
 	}
 
@@ -1703,67 +1294,102 @@ func (r *CoverRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
-// CreateOne inserts a new Cover record
-func (r *CoverRepository) CreateOne(ctx context.Context, input *types.Cover) (*types.Cover, error) {
-	// Set audit fields
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *CoverRepository) insertColumns(input *types.Cover) (*types.Cover, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := coverUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: photoUrl
-	fields = append(fields, `photo_url`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.PhotoUrl)
-	// Auto-generated field: entityKey - only add if set
 	{
-		if !reflect.ValueOf(input.EntityKey).IsZero() {
-			fields = append(fields, `entity_key`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.EntityKey.ToUUID())
-		}
+		cell := batchInsertCell{column: `photo_url`}
+		cell.value = input.PhotoUrl
+		cell.set = true
+		row = append(row, cell)
 	}
-	// Required field: deletedOnRef
-	fields = append(fields, `deleted_on_ref`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.DeletedOnRef)
+	{
+		cell := batchInsertCell{column: `entity_key`}
+		if !reflect.ValueOf(input.EntityKey).IsZero() {
+			cell.value = input.EntityKey.ToUUID()
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `deleted_on_ref`}
+		cell.value = input.DeletedOnRef
+		cell.set = true
+		row = append(row, cell)
+	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
 	// Relationship: recipe (FK: recipe_id)
 	{
+		cell := batchInsertCell{column: `recipe_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := coverUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-			fields = append(fields, `recipe_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
 	// Relationship: ref (FK: ref_id)
 	{
+		cell := batchInsertCell{column: `ref_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := coverUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			fields = append(fields, `ref_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *CoverRepository) updateSets(ctx context.Context, update *CoverUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.PhotoUrl != nil {
+		out.set(`photo_url = $%d`, `cover.photo_url`, `$%d`, *update.PhotoUrl)
+	}
+	if update.EntityKey != nil {
+		out.set(`entity_key = $%d`, `cover.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
+	}
+	if update.DeletedOnRef != nil {
+		out.set(`deleted_on_ref = $%d`, `cover.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
+	}
+	// Handle relationship foreign key: recipe
+	if update.RecipeID != nil {
+		out.set(`recipe_id = $%d`, `cover.recipe_id`, `$%d`, update.RecipeID.ToUUID())
+	}
+	// Handle relationship foreign key: ref
+	if update.RefID != nil {
+		out.set(`ref_id = $%d`, `cover.ref_id`, `$%d`, update.RefID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new Cover record
+func (r *CoverRepository) CreateOne(ctx context.Context, input *types.Cover) (*types.Cover, error) {
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "recipe_id", "photo_url", "entity_key", "ref_id", "deleted_on_ref", "_version"`
@@ -1782,42 +1408,9 @@ func (r *CoverRepository) CreateOne(ctx context.Context, input *types.Cover) (*t
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Cover{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelRecipe,
-
-		&result.PhotoUrl,
-
-		&result.EntityKey,
-
-		&tempRelRef,
-
-		&result.DeletedOnRef,
-
-		&result.Version,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelRecipe != nil {
-		result.Recipe.Id = coverUUIDPtr(*tempRelRecipe)
-	}
-	if tempRelRef != nil {
-		result.Ref.Id = coverUUIDPtr(*tempRelRef)
 	}
 
 	return result, nil
@@ -1859,10 +1452,11 @@ func (r *CoverRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Cover in CoverSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *CoverRepository) scanReturned(row pgx.Row, extra ...any) (*types.Cover, error) {
+// scanReturned reads a row in CoverSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *CoverRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Cover, error) {
 	result := &types.Cover{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1887,9 +1481,14 @@ func (r *CoverRepository) scanReturned(row pgx.Row, extra ...any) (*types.Cover,
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1925,7 +1524,7 @@ func (r *CoverRepository) QueryRows(ctx context.Context, query string, args ...a
 	defer rows.Close()
 	results := []*types.Cover{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Cover row: %w", err)
 		}
@@ -1996,118 +1595,24 @@ func coverUpdateSetsField(update *CoverUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *CoverRepository) upsertRow(ctx context.Context, input *types.Cover, on CoverUniqueKey, update *CoverUpdate, onlyIfChanged bool) (*UpsertResult[*types.Cover], error) {
 	key := coverUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := coverUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: photoUrl
-	fields = append(fields, `photo_url`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.PhotoUrl)
-	// Auto-generated field: entityKey - only add if set
-	{
-		if !reflect.ValueOf(input.EntityKey).IsZero() {
-			fields = append(fields, `entity_key`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.EntityKey.ToUUID())
-		}
-	}
-	// Required field: deletedOnRef
-	fields = append(fields, `deleted_on_ref`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.DeletedOnRef)
-
-	// Handle relationship foreign key columns
-	// Relationship: recipe (FK: recipe_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := coverUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-			fields = append(fields, `recipe_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-	// Relationship: ref (FK: ref_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := coverUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			fields = append(fields, `ref_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.PhotoUrl != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`photo_url = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `cover.photo_url`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.PhotoUrl)
-	}
-	if update.EntityKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`entity_key = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `cover.entity_key`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, (*update.EntityKey).ToUUID())
-	}
-	if update.DeletedOnRef != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`deleted_on_ref = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `cover.deleted_on_ref`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.DeletedOnRef)
-	}
-	// Handle relationship foreign key: recipe
-	if update.RecipeID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("recipe_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `cover.recipe_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.RecipeID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `cover.ref_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -2127,7 +1632,7 @@ func (r *CoverRepository) upsertRow(ctx context.Context, input *types.Cover, on 
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Cover]
 	switch {
 	case err == nil:
@@ -2147,7 +1652,7 @@ func (r *CoverRepository) upsertRow(ctx context.Context, input *types.Cover, on 
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Cover row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2208,8 +1713,6 @@ func (r *CoverRepository) UpsertMany(ctx context.Context, inputs []*types.Cover,
 func (r *CoverRepository) upsertBatches(ctx context.Context, inputs []*types.Cover, on CoverUniqueKey, update CoverFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Cover], error) {
 	key := coverUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -2243,63 +1746,13 @@ func (r *CoverRepository) upsertBatches(ctx context.Context, inputs []*types.Cov
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := coverUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: photoUrl
-			{
-				cell := batchInsertCell{column: `photo_url`, set: true}
-				cell.value = input.PhotoUrl
-				row = append(row, cell)
-			}
-			// Auto-generated field: entityKey
-			{
-				cell := batchInsertCell{column: `entity_key`}
-				if !reflect.ValueOf(input.EntityKey).IsZero() {
-					cell.value = input.EntityKey.ToUUID()
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: deletedOnRef
-			{
-				cell := batchInsertCell{column: `deleted_on_ref`, set: true}
-				cell.value = input.DeletedOnRef
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: recipe (FK: recipe_id)
-			{
-				cell := batchInsertCell{column: `recipe_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := coverUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			// Relationship: ref (FK: ref_id)
-			{
-				cell := batchInsertCell{column: `ref_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := coverUUIDValue(input.Ref.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -2403,7 +1856,7 @@ func (r *CoverRepository) upsertReturned(ctx context.Context, query string, valu
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2437,7 +1890,7 @@ func (r *CoverRepository) rowsOfKeys(ctx context.Context, on CoverUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Cover{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2480,7 +1933,7 @@ func (r *CoverRepository) heldOfKey(ctx context.Context, on CoverUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Cover row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2497,68 +1950,13 @@ func (r *CoverRepository) CreateMany(ctx context.Context, inputs []*types.Cover)
 	if len(inputs) == 0 {
 		return []*types.Cover{}, nil
 	}
-
-	// Set audit fields
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := coverUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Required field: photoUrl
-		{
-			cell := batchInsertCell{column: `photo_url`, set: true}
-			cell.value = input.PhotoUrl
-			row = append(row, cell)
-		}
-		// Auto-generated field: entityKey
-		{
-			cell := batchInsertCell{column: `entity_key`}
-			if !reflect.ValueOf(input.EntityKey).IsZero() {
-				cell.value = input.EntityKey.ToUUID()
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: deletedOnRef
-		{
-			cell := batchInsertCell{column: `deleted_on_ref`, set: true}
-			cell.value = input.DeletedOnRef
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: recipe (FK: recipe_id)
-		{
-			cell := batchInsertCell{column: `recipe_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := coverUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		// Relationship: ref (FK: ref_id)
-		{
-			cell := batchInsertCell{column: `ref_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := coverUUIDValue(input.Ref.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -2607,7 +2005,7 @@ func (r *CoverRepository) createBatch(ctx context.Context, batch [][]batchInsert
 	defer rows.Close()
 	results := make([]*types.Cover, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2657,45 +2055,16 @@ func (r *CoverRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	if update == nil {
 		update = &CoverUpdate{}
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.PhotoUrl != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`photo_url = $%d`, paramNum))
-		values = append(values, *update.PhotoUrl)
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.EntityKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`entity_key = $%d`, paramNum))
-		values = append(values, (*update.EntityKey).ToUUID())
-	}
-	if update.DeletedOnRef != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`deleted_on_ref = $%d`, paramNum))
-		values = append(values, *update.DeletedOnRef)
-	}
-	// Handle relationship foreign key: recipe
-	if update.RecipeID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("recipe_id = $%d", paramNum))
-		values = append(values, update.RecipeID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2722,31 +2091,8 @@ func (r *CoverRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Cover{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRecipe *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelRecipe,
-
-		&result.PhotoUrl,
-
-		&result.EntityKey,
-
-		&tempRelRef,
-
-		&result.DeletedOnRef,
-
-		&result.Version,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			if expectedVersion != nil {
 				return nil, r.versionMiss(ctx, id)
@@ -2756,57 +2102,18 @@ func (r *CoverRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
 
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelRecipe != nil {
-		result.Recipe.Id = coverUUIDPtr(*tempRelRecipe)
-	}
-	if tempRelRef != nil {
-		result.Ref.Id = coverUUIDPtr(*tempRelRef)
-	}
-
 	return result, nil
 }
 
 // UpdateMany updates multiple Cover records matching the filter
 func (r *CoverRepository) UpdateMany(ctx context.Context, filter *CoverFilter, update *CoverUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.PhotoUrl != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`photo_url = $%d`, paramNum))
-		values = append(values, *update.PhotoUrl)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.EntityKey != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`entity_key = $%d`, paramNum))
-		values = append(values, (*update.EntityKey).ToUUID())
-	}
-	if update.DeletedOnRef != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`deleted_on_ref = $%d`, paramNum))
-		values = append(values, *update.DeletedOnRef)
-	}
-	// Handle relationship foreign key: recipe
-	if update.RecipeID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("recipe_id = $%d", paramNum))
-		values = append(values, update.RecipeID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

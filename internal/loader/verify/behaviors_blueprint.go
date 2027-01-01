@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -44,7 +43,8 @@ type blueprintWhen struct {
 // core refuses it: a table's relation pins no revision to read its steps
 // from. A config the configSchema refuses is reported by
 // checkTypeBehaviors and left alone here.
-func checkBlueprintConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
+func (checks *behaviorChecks) checkBlueprintConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
+	schema := checks.schema
 	var config struct {
 		Schema     string          `json:"schema"`
 		ParentLink string          `json:"parentLink"`
@@ -90,7 +90,7 @@ func checkBlueprintConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 		return
 	}
 	childFields := map[string]string{}
-	for _, column := range behaviorlayout.SpecFields(schema, child) {
+	for _, column := range checks.specFields(child) {
 		childFields[column.Field] = column.Type
 	}
 	if kind, ok := childFields[config.KeyField]; !ok || kind != "string" || blueprintList(child, config.KeyField) {

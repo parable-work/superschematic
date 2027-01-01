@@ -456,6 +456,7 @@ func (f *AccountFilter) sqliteConditions(args *[]any) []string {
 // holds each, and sqlutil's statements.
 var accountSQLite = &sqliteTable{
 	typeName:   "Account",
+	plan:       sqliteScalarPlan[types.Account](),
 	quoted:     `account`,
 	key:        0,
 	softDelete: false,
@@ -465,8 +466,8 @@ var accountSQLite = &sqliteTable{
 		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
 		{name: "name", quoted: `"name"`, member: "name"},
 		{name: "code", quoted: `"code"`, member: "code"},
-		{name: "opened_on", quoted: `"opened_on"`, member: "openedOn"},
-		{name: "mailing_address", quoted: `"mailing_address"`, member: "mailingAddress", json: true},
+		{name: "opened_on", quoted: `"opened_on"`, member: "openedOn", nullZero: true},
+		{name: "mailing_address", quoted: `"mailing_address"`, member: "mailingAddress", json: true, nullZero: true},
 		{name: "created_at", quoted: `"created_at"`, member: "createdAt", timestamp: true, auto: true},
 		{name: "created_by", quoted: `"created_by"`, member: "createdBy", uuid: true},
 		{name: "updated_at", quoted: `"updated_at"`, member: "updatedAt", timestamp: true, auto: true},
@@ -570,7 +571,7 @@ func accountSQLiteMembers(fields AccountFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *AccountSQLiteRepository) decode(ctx context.Context, records []sqliteRecord, fields AccountFields, selected bool) ([]*types.Account, error) {
+func (r *AccountSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields AccountFields, selected bool) ([]*types.Account, error) {
 	var keep map[string]bool
 	if selected {
 		keep = accountSQLiteMembers(fields)
@@ -596,7 +597,7 @@ func (r *AccountSQLiteRepository) GetOne(ctx context.Context, id types.IdentityU
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -624,7 +625,7 @@ func (r *AccountSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.
 		}
 		keys = append(keys, key)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -674,7 +675,7 @@ func (r *AccountSQLiteRepository) FindOne(ctx context.Context, filter *AccountFi
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -787,7 +788,7 @@ func (r *AccountSQLiteRepository) FindPage(ctx context.Context, filter *AccountF
 	var args []any
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
-	var records []sqliteRecord
+	var records []*sqliteRow
 	var err error
 	if len(terms) == 1 {
 		records, err = accountSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
@@ -888,7 +889,7 @@ func (r *AccountSQLiteRepository) CreateOne(ctx context.Context, input *types.Ac
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
-	record, err := sqliteMembersOf(input)
+	record, err := accountSQLite.inputOf(input)
 	if err != nil {
 		return nil, fmt.Errorf("create Account: %w", err)
 	}
@@ -896,7 +897,7 @@ func (r *AccountSQLiteRepository) CreateOne(ctx context.Context, input *types.Ac
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{written}, AccountFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{written}, AccountFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -912,12 +913,12 @@ func (r *AccountSQLiteRepository) CreateMany(ctx context.Context, inputs []*type
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]sqliteRecord, len(inputs))
+	records := make([]*sqliteRow, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
 		}
-		record, err := sqliteMembersOf(input)
+		record, err := accountSQLite.inputOf(input)
 		if err != nil {
 			return nil, fmt.Errorf("create Account %d: %w", i, err)
 		}
@@ -1047,7 +1048,7 @@ func (r *AccountSQLiteRepository) updateOne(ctx context.Context, id types.Identi
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, AccountFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{record}, AccountFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1133,7 +1134,7 @@ func (r *AccountSQLiteRepository) UpsertOneResult(ctx context.Context, input *ty
 			return err
 		}
 		plainUpdate := update
-		record, err := sqliteMembersOf(input)
+		record, err := accountSQLite.inputOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert Account: %w", err)
 		}
@@ -1151,7 +1152,7 @@ func (r *AccountSQLiteRepository) UpsertOneResult(ctx context.Context, input *ty
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []sqliteRecord{upserted.record}, AccountFields{}, false)
+		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, AccountFields{}, false)
 		if err != nil {
 			return err
 		}
@@ -1211,7 +1212,7 @@ func (r *AccountSQLiteRepository) UpsertMany(ctx context.Context, inputs []*type
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]sqliteRecord, len(inputs))
+		records := make([]*sqliteRow, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
@@ -1228,7 +1229,7 @@ func (r *AccountSQLiteRepository) UpsertMany(ctx context.Context, inputs []*type
 		if err != nil {
 			return err
 		}
-		written := make([]sqliteRecord, len(upserted))
+		written := make([]*sqliteRow, len(upserted))
 		for i, u := range upserted {
 			written[i] = u.record
 		}

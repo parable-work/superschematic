@@ -133,141 +133,23 @@ func chunkUUIDPtr(value types.IdentityUUID) *types.IdentityUUID {
 
 // GetOne retrieves a single Chunk by ID
 func (r *ChunkRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *ChunkGetOptions) (*types.Chunk, error) {
-	// Determine if we're using partial field selection
+	var fields ChunkFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Text {
-			fieldStrings = append(fieldStrings, "chunkText")
-		}
-		if opts.Fields.Embedding {
-			fieldStrings = append(fieldStrings, "chunkVector")
-		}
-		if opts.Fields.Note {
-			fieldStrings = append(fieldStrings, "note")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "removedAt")
-		}
-		// An encrypted field's envelope is bound to the row's key, which
-		// opening it reads (D85).
-		if (opts.Fields.Note) && !containsString(fieldStrings, "id") {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		// Validate fields
+	query := `SELECT "id", "chunkText", "chunkVector", "note", "removedAt" FROM "NoteChunk" WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = chunkFieldStrings(fields)
 		if err := validateFields(fieldStrings, ChunkAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "NoteChunk")
 		query = fmt.Sprintf(`SELECT %s FROM "NoteChunk" WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "chunkText", "chunkVector", "note", "removedAt" FROM "NoteChunk" WHERE id = $1`
 	}
 	query += " AND \"removedAt\" IS NULL"
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Chunk{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempNote sql.NullString
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedNote bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "chunkText":
-				scanDest[i] = &result.Text
-			case "chunkVector":
-				// A vector reads as pgvector's text, [0.5,-1] (D84).
-				scanDest[i] = vectorScanner{&result.Embedding}
-			case "note":
-				scanDest[i] = &tempNote
-				selectedNote = true
-			case "removedAt":
-				scanDest[i] = &result.DeletedAt
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Chunk.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedNote && tempNote.Valid {
-				result.Note = tempNote.String
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Text,
-
-			vectorScanner{&result.Embedding},
-
-			&tempNote,
-
-			&result.DeletedAt,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempNote.Valid {
-				result.Note = tempNote.String
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
-		return nil, err
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Chunk records by their IDs: a query
@@ -331,40 +213,9 @@ func (r *ChunkRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Id
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Chunk, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Chunk{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempNote sql.NullString
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Text,
-
-			vectorScanner{&entity.Embedding},
-
-			&tempNote,
-
-			&entity.DeletedAt,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if tempNote.Valid {
-			entity.Note = tempNote.String
-		}
-
-		// Set relationship IDs from scanned FK values
-		if err := r.open(entity); err != nil {
-			return nil, err
 		}
 
 		entityID, ok := chunkUUIDValue(entity.Id)
@@ -382,44 +233,18 @@ func (r *ChunkRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Id
 
 // FindOne retrieves the first Chunk matching the filter
 func (r *ChunkRepository) FindOne(ctx context.Context, filter *ChunkFilter, opts *ChunkFindOptions) (*types.Chunk, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &ChunkFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "chunkText", "chunkVector", "note", "removedAt"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Text {
-			fieldStrings = append(fieldStrings, "chunkText")
-		}
-		if opts.Fields.Embedding {
-			fieldStrings = append(fieldStrings, "chunkVector")
-		}
-		if opts.Fields.Note {
-			fieldStrings = append(fieldStrings, "note")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "removedAt")
-		}
-		// An encrypted field's envelope is bound to the row's key, which
-		// opening it reads (D85).
-		if (opts.Fields.Note) && !containsString(fieldStrings, "id") {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		// Validate fields
+		fieldStrings = chunkFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, ChunkAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "NoteChunk")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "chunkText", "chunkVector", "note", "removedAt"`
-		if opts == nil {
-			opts = &ChunkFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -446,103 +271,20 @@ func (r *ChunkRepository) FindOne(ctx context.Context, filter *ChunkFilter, opts
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM "NoteChunk"%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Chunk{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempNote sql.NullString
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedNote bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "chunkText":
-				scanDest[i] = &result.Text
-			case "chunkVector":
-				// A vector reads as pgvector's text, [0.5,-1] (D84).
-				scanDest[i] = vectorScanner{&result.Embedding}
-			case "note":
-				scanDest[i] = &tempNote
-				selectedNote = true
-			case "removedAt":
-				scanDest[i] = &result.DeletedAt
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Chunk.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedNote && tempNote.Valid {
-				result.Note = tempNote.String
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Text,
-
-			vectorScanner{&result.Embedding},
-
-			&tempNote,
-
-			&result.DeletedAt,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempNote.Valid {
-				result.Note = tempNote.String
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *ChunkRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields ChunkFields) (*types.Chunk, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields, nil)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
 		return nil, err
 	}
-
-	return result, nil
+	if len(results) == 0 {
+		return nil, ErrNotFound
+	}
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Chunk records matching the filter, and how
@@ -710,13 +452,35 @@ func chunkFieldStrings(fields ChunkFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 // With distances, the select ends with the distance Nearest orders by,
 // which it appends, row by row (D84).
 func (r *ChunkRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields ChunkFields, distances *[]float64) ([]*types.Chunk, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "chunkText":
+				projection[i] = 1
+			case "chunkVector":
+				projection[i] = 2
+			case "note":
+				projection[i] = 3
+			case "removedAt":
+				projection[i] = 4
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Chunk.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -729,67 +493,20 @@ func (r *ChunkRepository) findRows(ctx context.Context, method, query string, ar
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Chunk{}
+	var distance float64
+	var extra []any
+	if distances != nil {
+		extra = []any{&distance}
+	}
 	for rows.Next() {
-		result := &types.Chunk{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempNote sql.NullString
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedNote bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "chunkText":
-				scanDest[i] = &result.Text
-			case "chunkVector":
-				// A vector reads as pgvector's text, [0.5,-1] (D84).
-				scanDest[i] = vectorScanner{&result.Embedding}
-			case "note":
-				scanDest[i] = &tempNote
-				selectedNote = true
-			case "removedAt":
-				scanDest[i] = &result.DeletedAt
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Chunk.%s", fieldName, method)
-			}
-		}
-		var distance float64
-		if distances != nil {
-			scanDest = append(scanDest, &distance)
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection, extra...)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
 		if distances != nil {
 			*distances = append(*distances, distance)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedNote && tempNote.Valid {
-			result.Note = tempNote.String
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-		if err := r.open(result); err != nil {
-			return nil, err
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-
 		results = append(results, result)
 	}
 
@@ -1004,64 +721,99 @@ func (r *ChunkRepository) pageKeyExists(ctx context.Context, key any, deleted bo
 	return nil
 }
 
-// CreateOne inserts a new Chunk record
-func (r *ChunkRepository) CreateOne(ctx context.Context, input *types.Chunk) (*types.Chunk, error) {
-	// Set audit fields
-
-	// The key, generated when unset, and each encrypted field sealed under
-	// it (D85).
-	sealedInput, sealErr := r.seal(input)
-	if sealErr != nil {
-		return nil, fmt.Errorf("create Chunk: %w", sealErr)
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *ChunkRepository) insertColumns(input *types.Chunk, operation string, index int) (*types.Chunk, []batchInsertCell, error) {
+	input, err := r.seal(input)
+	if err != nil {
+		if index >= 0 {
+			return nil, nil, fmt.Errorf("%s Chunk %d: %w", operation, index, err)
+		}
+		return nil, nil, fmt.Errorf("%s Chunk: %w", operation, err)
 	}
-	input = sealedInput
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := chunkUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: text
-	fields = append(fields, `"chunkText"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Text)
-	// Required field: embedding
-	fields = append(fields, `"chunkVector"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, vectorValue(input.Embedding))
-	// Optional field: note - only add if set
 	{
+		cell := batchInsertCell{column: `"chunkText"`}
+		cell.value = input.Text
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `"chunkVector"`}
+		cell.value = vectorValue(input.Embedding)
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `note`}
 		if !reflect.ValueOf(input.Note).IsZero() {
-			fields = append(fields, `note`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Note)
+			cell.value = input.Note
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: deletedAt - only add if set
 	{
+		cell := batchInsertCell{column: `"removedAt"`}
 		if input.DeletedAt != nil {
-			fields = append(fields, `"removedAt"`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.DeletedAt))
+			cell.value = time.Time(*input.DeletedAt)
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *ChunkRepository) updateSets(ctx context.Context, update *ChunkUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Text != nil {
+		out.set(`"chunkText" = $%d`, `"NoteChunk"."chunkText"`, `$%d`, *update.Text)
+	}
+	if update.Embedding != nil {
+		out.set(`"chunkVector" = $%d`, `"NoteChunk"."chunkVector"`, `$%d`, vectorValue(*update.Embedding))
+	}
+	if update.Note != nil && update.NoteSetNull {
+		return nil, fmt.Errorf("note cannot be updated with both value and null assignment")
+	}
+	if update.NoteSetNull {
+		out.setNull(`note = NULL`, `"NoteChunk".note`, `NULL`)
+	} else if update.Note != nil {
+		out.set(`note = $%d`, `"NoteChunk".note`, `$%d`, *update.Note)
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	if mode == restoreUpdate {
+		out.clauses = append(out.clauses, `"removedAt" = NULL`)
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new Chunk record
+func (r *ChunkRepository) CreateOne(ctx context.Context, input *types.Chunk) (*types.Chunk, error) {
+	_, cells, insertErr := r.insertColumns(input, "create", -1)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "chunkText", "chunkVector", "note", "removedAt"`
@@ -1080,41 +832,9 @@ func (r *ChunkRepository) CreateOne(ctx context.Context, input *types.Chunk) (*t
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Chunk{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempNote sql.NullString
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Text,
-
-		vectorScanner{&result.Embedding},
-
-		&tempNote,
-
-		&result.DeletedAt,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if tempNote.Valid {
-		result.Note = tempNote.String
-	}
-
-	// Set relationship IDs from scanned FK values
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
-		return nil, err
 	}
 
 	return result, nil
@@ -1153,10 +873,11 @@ func (r *ChunkRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Chunk in ChunkSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *ChunkRepository) scanReturned(row pgx.Row, extra ...any) (*types.Chunk, error) {
+// scanReturned reads a row in ChunkSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *ChunkRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Chunk, error) {
 	result := &types.Chunk{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1177,9 +898,14 @@ func (r *ChunkRepository) scanReturned(row pgx.Row, extra ...any) (*types.Chunk,
 
 		&result.DeletedAt,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1218,7 +944,7 @@ func (r *ChunkRepository) QueryRows(ctx context.Context, query string, args ...a
 	defer rows.Close()
 	results := []*types.Chunk{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Chunk row: %w", err)
 		}
@@ -1293,17 +1019,12 @@ func chunkUpdateSetsField(update *ChunkUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *ChunkRepository) upsertRow(ctx context.Context, input *types.Chunk, on ChunkUniqueKey, update *ChunkUpdate, onlyIfChanged bool) (*UpsertResult[*types.Chunk], error) {
 	key := chunkUniqueKeys[on]
-	// Set audit fields
-
-	// The key, generated when unset, and each encrypted field sealed under
-	// it (D85). An encrypted field the update sets is sealed under the key
-	// of the row it updates, which only the statement names, so resealed
-	// sets it after it (D89); one it sets to null goes in the statement.
-	sealedInput, sealErr := r.seal(input)
-	if sealErr != nil {
-		return nil, fmt.Errorf("upsert Chunk: %w", sealErr)
+	input, cells, insertErr := r.insertColumns(input, "upsert", -1)
+	if insertErr != nil {
+		return nil, insertErr
 	}
-	input = sealedInput
+	fields, placeholders, values := bindInsert(cells)
+	// Values set on conflict must be resealed under the existing row's key.
 	sealing := update
 	{
 		plain := *update
@@ -1311,96 +1032,18 @@ func (r *ChunkRepository) upsertRow(ctx context.Context, input *types.Chunk, on 
 		update = &plain
 	}
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := chunkUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: text
-	fields = append(fields, `"chunkText"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Text)
-	// Required field: embedding
-	fields = append(fields, `"chunkVector"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, vectorValue(input.Embedding))
-	// Optional field: note - only add if set
-	{
-		if !reflect.ValueOf(input.Note).IsZero() {
-			fields = append(fields, `note`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Note)
-		}
-	}
-	// Optional field: deletedAt - only add if set
-	{
-		if input.DeletedAt != nil {
-			fields = append(fields, `"removedAt"`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.DeletedAt))
-		}
-	}
-
-	// Handle relationship foreign key columns
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Text != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"chunkText" = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `"NoteChunk"."chunkText"`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Text)
-	}
-	if update.Embedding != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"chunkVector" = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `"NoteChunk"."chunkVector"`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, vectorValue(*update.Embedding))
-	}
-	if update.Note != nil && update.NoteSetNull {
-		return nil, fmt.Errorf("note cannot be updated with both value and null assignment")
-	}
-	if update.NoteSetNull {
-		setClauses = append(setClauses, `note = NULL`)
-		compareCurrent = append(compareCurrent, `"NoteChunk".note`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Note != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`note = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `"NoteChunk".note`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Note)
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -1420,7 +1063,7 @@ func (r *ChunkRepository) upsertRow(ctx context.Context, input *types.Chunk, on 
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Chunk]
 	switch {
 	case err == nil:
@@ -1440,7 +1083,7 @@ func (r *ChunkRepository) upsertRow(ctx context.Context, input *types.Chunk, on 
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Chunk row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1502,8 +1145,6 @@ func (r *ChunkRepository) UpsertMany(ctx context.Context, inputs []*types.Chunk,
 func (r *ChunkRepository) upsertBatches(ctx context.Context, inputs []*types.Chunk, on ChunkUniqueKey, update ChunkFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Chunk], error) {
 	key := chunkUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -1521,64 +1162,15 @@ func (r *ChunkRepository) upsertBatches(ctx context.Context, inputs []*types.Chu
 	results := make([]UpsertResult[*types.Chunk], 0, len(inputs))
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
-		// Each row's key, generated when unset, and its encrypted fields
-		// sealed under it (D85).
 		prepared := make([]*types.Chunk, len(chunk))
+		rows := make([][]batchInsertCell, len(chunk))
 		for i, input := range chunk {
-			sealed, err := r.seal(input)
+			sealed, row, err := r.insertColumns(input, "upsert", start+i)
 			if err != nil {
-				return nil, fmt.Errorf("upsert Chunk %d: %w", start+i, err)
+				return nil, err
 			}
 			prepared[i] = sealed
-		}
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := chunkUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			// Required field: text
-			{
-				cell := batchInsertCell{column: `"chunkText"`, set: true}
-				cell.value = input.Text
-				row = append(row, cell)
-			}
-			// Required field: embedding
-			{
-				cell := batchInsertCell{column: `"chunkVector"`, set: true}
-				cell.value = vectorValue(input.Embedding)
-				row = append(row, cell)
-			}
-			// Optional field: note
-			{
-				cell := batchInsertCell{column: `note`}
-				if !reflect.ValueOf(input.Note).IsZero() {
-					cell.value = input.Note
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: deletedAt
-			{
-				cell := batchInsertCell{column: `"removedAt"`}
-				if input.DeletedAt != nil {
-					cell.value = time.Time(*input.DeletedAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -1685,7 +1277,7 @@ func (r *ChunkRepository) upsertReturned(ctx context.Context, query string, valu
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1719,7 +1311,7 @@ func (r *ChunkRepository) rowsOfKeys(ctx context.Context, on ChunkUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Chunk{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1762,7 +1354,7 @@ func (r *ChunkRepository) heldOfKey(ctx context.Context, on ChunkUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the Chunk row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1914,7 +1506,7 @@ func (r *ChunkRepository) resealMany(ctx context.Context, matched []*UpsertResul
 		}
 		byID := make(map[types.IdentityUUID]*types.Chunk, len(sub))
 		for rows.Next() {
-			row, scanErr := r.scanReturned(rows)
+			row, scanErr := r.scanReturned(rows, nil)
 			if scanErr != nil {
 				rows.Close()
 				return fmt.Errorf("failed to scan resealed Chunk row: %w", scanErr)
@@ -1944,71 +1536,13 @@ func (r *ChunkRepository) CreateMany(ctx context.Context, inputs []*types.Chunk)
 	if len(inputs) == 0 {
 		return []*types.Chunk{}, nil
 	}
-
-	// Set audit fields
-
-	// Each row's key, generated when unset, and its encrypted fields sealed
-	// under it (D85).
-	sealedInputs := make([]*types.Chunk, len(inputs))
+	batch := make([][]batchInsertCell, len(inputs))
 	for i, input := range inputs {
-		sealed, err := r.seal(input)
+		_, row, err := r.insertColumns(input, "create", i)
 		if err != nil {
-			return nil, fmt.Errorf("create Chunk %d: %w", i, err)
+			return nil, err
 		}
-		sealedInputs[i] = sealed
-	}
-	inputs = sealedInputs
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := chunkUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		// Required field: text
-		{
-			cell := batchInsertCell{column: `"chunkText"`, set: true}
-			cell.value = input.Text
-			row = append(row, cell)
-		}
-		// Required field: embedding
-		{
-			cell := batchInsertCell{column: `"chunkVector"`, set: true}
-			cell.value = vectorValue(input.Embedding)
-			row = append(row, cell)
-		}
-		// Optional field: note
-		{
-			cell := batchInsertCell{column: `note`}
-			if !reflect.ValueOf(input.Note).IsZero() {
-				cell.value = input.Note
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Optional field: deletedAt
-		{
-			cell := batchInsertCell{column: `"removedAt"`}
-			if input.DeletedAt != nil {
-				cell.value = time.Time(*input.DeletedAt)
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -2057,7 +1591,7 @@ func (r *ChunkRepository) createBatch(ctx context.Context, batch [][]batchInsert
 	defer rows.Close()
 	results := make([]*types.Chunk, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2098,41 +1632,19 @@ func (r *ChunkRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 		return nil, fmt.Errorf("update Chunk: %w", sealErr)
 	}
 	update = sealedUpdate
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Text != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"chunkText" = $%d`, paramNum))
-		values = append(values, *update.Text)
-	}
-	if update.Embedding != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"chunkVector" = $%d`, paramNum))
-		values = append(values, vectorValue(*update.Embedding))
-	}
-	if update.Note != nil && update.NoteSetNull {
-		return nil, fmt.Errorf("note cannot be updated with both value and null assignment")
-	}
-	if update.NoteSetNull {
-		setClauses = append(setClauses, `note = NULL`)
-	} else if update.Note != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`note = $%d`, paramNum))
-		values = append(values, *update.Note)
-	}
-
-	// Set updated_at
-
-	// Set updated_by
+	mode := singleUpdate
 	if restore {
-		setClauses = append(setClauses, `"removedAt" = NULL`)
+		mode = restoreUpdate
 	}
-
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
+	}
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2159,44 +1671,12 @@ func (r *ChunkRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.Chunk{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempNote sql.NullString
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.Text,
-
-		vectorScanner{&result.Embedding},
-
-		&tempNote,
-
-		&result.DeletedAt,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if tempNote.Valid {
-		result.Note = tempNote.String
-	}
-
-	// Set relationship IDs from scanned FK values
-
-	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
-		return nil, err
 	}
 
 	return result, nil
@@ -2210,34 +1690,12 @@ func (r *ChunkRepository) UpdateMany(ctx context.Context, filter *ChunkFilter, u
 		return 0, fmt.Errorf("update Chunk: %w", &EncryptedWriteError{Table: "Chunk", Field: field, Write: "UpdateMany"})
 	}
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Text != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"chunkText" = $%d`, paramNum))
-		values = append(values, *update.Text)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Embedding != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"chunkVector" = $%d`, paramNum))
-		values = append(values, vectorValue(*update.Embedding))
-	}
-	if update.Note != nil && update.NoteSetNull {
-		return 0, fmt.Errorf("note cannot be updated with both value and null assignment")
-	}
-	if update.NoteSetNull {
-		setClauses = append(setClauses, `note = NULL`)
-	} else if update.Note != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`note = $%d`, paramNum))
-		values = append(values, *update.Note)
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}
