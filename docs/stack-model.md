@@ -7976,8 +7976,11 @@ stack exposes, wherever the bundle runs: under `stack dev`, from its
 Dockerfile or on Kubernetes. Any other server is reached along its edges
 alone (section 4). `entrypoint.ts` and the multi-isolate `router.ts` hold
 the same routing code (`workerd_routes.go`), so an environment answers
-alike in either `isolateMode`. Once `/healthz`, `/readyz` and the D1 admin
-hook are answered, the first of these that applies takes the request:
+alike in either `isolateMode`. The bundle answers `/healthz` itself, while
+its process runs. For `/readyz` it asks every server it holds, exposed or
+not, for that server's own, and answers 503 with the names of those that are
+not ready, one that throws among them. Once these and the D1 admin hook are
+answered, the first of these that applies takes the request:
 
 1. An API the site has on its own origin (D91), at `/api/<service>`, its
    server exposed or not.
@@ -7995,6 +7998,21 @@ hook are answered, the first of these that applies takes the request:
 
 Two exposed servers with the same route need a `routePrefix`: without one,
 the first of them answers.
+
+An OAuth or OpenID Connect discovery path (`/.well-known/oauth-*` and
+`/.well-known/openid-configuration`, #695) is at the root, with the API's
+path after the document's name, so the bundle routes it by that path:
+`/.well-known/oauth-protected-resource/shelf/api/mcp` goes to the servers
+under `/shelf`, and `/.well-known/oauth-authorization-server/api/ledger-api`
+to the API at `/api/ledger-api` of the site's origin. The server gets the
+path whole, with `X-Forwarded-Prefix` naming its prefix, as a site's Worker
+on Cloudflare forwards it (`extensions/cloudflare/site.js`). With no path
+after the name, the exposed servers without a `routePrefix` are asked first,
+since an issuer at the root has its document at no other path, then the APIs
+on the site's origin and the servers with a prefix, until one answers
+anything but a 404. A discovery path that no server answers is a file of the
+site's or a 404, never the site's fallback. A server the stack does not
+expose is asked only as an API on the site's origin.
 
 A composed bundle that reaches Postgres has a `workerd.capnp` in place of
 its `wrangler.jsonc` (`workerd_composed_capnp.go`), with the same bindings

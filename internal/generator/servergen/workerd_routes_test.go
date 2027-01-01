@@ -1,6 +1,7 @@
 package servergen
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -49,15 +50,20 @@ func TestWorkerdMounts(t *testing.T) {
 // isolateMode under a real workerd, with a site and without one, and wants
 // the same answers: each exposed server takes the requests of its routes,
 // under its routePrefix when it has one, and no request reaches the other
-// server but on the site's origin.
+// server but on the site's origin. An API's discovery documents are at the
+// root, with its path after the document's name, and the bundle is ready when
+// each of its servers is.
 func TestWorkerdRoutesRequests(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short: it runs Bun and workerd")
 	}
 	page := func(name string) string { return "<p>" + name + "</p>" }
-	files := map[string]string{"index.html": page("home"), "about/index.html": page("about"), "app.js": "app()", "200.html": page("fallback")}
+	files := map[string]string{"index.html": page("home"), "about/index.html": page("about"), "app.js": "app()", "200.html": page("fallback"), ".well-known/oauth-client": "client()"}
 	body := strings.Repeat("x", 1<<20)
 	const nothing = "404 no route"
+	// What the OAuth routes of a server at the root answer for a document it
+	// does not have, which is no problem.
+	const undocumented = "404 "
 	cases := []struct {
 		name, request, body string
 		// site is the answer of the environment with a site, and alone of
@@ -87,6 +93,32 @@ func TestWorkerdRoutesRequests(t *testing.T) {
 		{name: "a file of the site", request: "GET /app.js", site: "200 app()", alone: nothing},
 		{name: "a page the site's own router shows", request: "GET /orders/42", site: "200 " + page("fallback"), alone: nothing},
 		{name: "the site's config", request: "GET /__superschematic/config.json", site: `200 {"apis":{}}`, alone: nothing},
+
+		{name: "discovery of a server", request: "GET /.well-known/oauth-protected-resource/api/mcp", site: "200 notes-api oauth-protected-resource https"},
+		{name: "discovery of a server under a prefix", request: "GET /.well-known/oauth-protected-resource/shelf/api/mcp", site: "200 memos-api oauth-protected-resource https /shelf"},
+		{name: "discovery of the issuer under a prefix", request: "GET /.well-known/oauth-authorization-server/shelf", site: "200 memos-api oauth-authorization-server https /shelf"},
+		{name: "discovery with OpenID Connect under a prefix", request: "GET /.well-known/openid-configuration/shelf", site: "200 memos-api openid-configuration https /shelf"},
+		{name: "discovery with OpenID Connect after the prefix", request: "GET /shelf/.well-known/openid-configuration", site: "200 memos-api openid-configuration https /shelf"},
+		{name: "discovery of a server under a prefix, its head alone", request: "HEAD /.well-known/oauth-authorization-server/shelf", site: "200 "},
+		{name: "discovery of a server with the longer prefix, which has none", request: "GET /.well-known/oauth-authorization-server/shelf/old", site: nothing},
+		{name: "discovery of an API on the site's origin", request: "GET /.well-known/oauth-protected-resource/api/ledger-api/api/mcp", site: "200 ledger-api oauth-protected-resource https /api/ledger-api", alone: undocumented},
+		{name: "discovery of an issuer on the site's origin", request: "GET /.well-known/oauth-authorization-server/api/ledger-api", site: "200 ledger-api oauth-authorization-server https /api/ledger-api", alone: nothing},
+		{name: "discovery of an API on the site's origin that runs elsewhere", request: "GET /.well-known/oauth-authorization-server/api/far-api", site: "404 not found", alone: nothing},
+		{name: "discovery of a server that is not exposed, under its prefix", request: "GET /.well-known/oauth-authorization-server/ledger", site: nothing},
+		{name: "discovery of no server", request: "GET /.well-known/oauth-authorization-server/api/no-api", site: nothing},
+		{name: "discovery without a path, of the server at the root", request: "GET /.well-known/oauth-protected-resource", site: "200 notes-api oauth-protected-resource https"},
+		{name: "discovery without a path, which the server at the root has none of", request: "GET /.well-known/oauth-authorization-server", site: "200 ledger-api oauth-authorization-server https /api/ledger-api", alone: "200 memos-api oauth-authorization-server https /shelf"},
+		{name: "discovery without a path, which one server alone has", request: "GET /.well-known/openid-configuration", site: "200 memos-api openid-configuration https /shelf"},
+		{name: "a discovery path that is a file of the site", request: "GET /.well-known/oauth-client", site: "200 client()", alone: undocumented},
+		{name: "a path that only starts as a discovery path does", request: "POST /.well-known/openid-configurations/shelf", site: nothing},
+
+		{name: "the process", request: "GET /healthz", site: `200 {"status":"ok"}`},
+		{name: "every server ready", request: "GET /readyz", site: `200 {"status":"ready"}`},
+		{name: "the second server, no longer ready", request: "POST /api/notes/unready", site: "200 unready"},
+		{name: "a server not ready", request: "GET /readyz", site: `503 {"status":"unavailable","unavailable":["notes-api"]}`},
+		{name: "a server under a prefix, which now throws", request: "POST /shelf/api/memos/broken", site: "200 broken"},
+		{name: "a server not ready and one that throws", request: "GET /readyz", site: `503 {"status":"unavailable","unavailable":["memos-api","notes-api"]}`},
+		{name: "the process, its servers not ready", request: "GET /healthz", site: `200 {"status":"ok"}`},
 	}
 	for _, mode := range []string{"composed", "multi-isolate"} {
 		for _, site := range []bool{false, true} {
@@ -123,10 +155,22 @@ func TestWorkerdRoutesRequests(t *testing.T) {
 	}
 }
 
+// workerdRoutesDiscovery are the discovery documents each workerdRoutesServer
+// has: notes-api names another authorization server than itself, and
+// orders-api and archive-api take no tokens.
+var workerdRoutesDiscovery = map[string]string{
+	"ledger-api": `['oauth-protected-resource', 'oauth-authorization-server']`,
+	"memos-api":  `['oauth-protected-resource', 'oauth-authorization-server', 'openid-configuration']`,
+	"notes-api":  `['oauth-protected-resource']`,
+}
+
 // workerdRoutesServer stands in for the generated fetch.ts of the server
 // $name, whose one route is /api/$row and which answers what it was sent. A
 // path it has no route for gets the 404 problem the runtime's
-// notFoundHandler writes.
+// notFoundHandler writes. It answers a discovery document of $documents at the
+// paths the runtime's OAuth routes do (discoveryPaths in oauth-protocol.ts),
+// and those routes' own 404 at any other, and it is ready until a request to
+// /api/$row/unready or /api/$row/broken.
 const workerdRoutesServer = `declare const WebSocketPair: new () => { 0: WebSocket; 1: WebSocket & { accept(): void } };
 const problem = (detail: string) =>
   new Response(JSON.stringify({ type: 'about:blank', title: 'Not Found', status: 404, detail, code: 'not_found' }), {
@@ -134,10 +178,28 @@ const problem = (detail: string) =>
     headers: { 'content-type': 'application/problem+json' },
   });
 
+const documents: readonly string[] = $documents;
+let state = 'ready';
+
 export default {
   async fetch(request: Request): Promise<Response> {
     const { pathname, search } = new URL(request.url);
-    if (pathname === '/readyz') return new Response('ready');
+    const prefix = request.headers.get('x-forwarded-prefix');
+    if (pathname === '/healthz') return Response.json({ status: 'ok' });
+    if (pathname === '/readyz') {
+      if (state === 'broken') throw new Error('$name is broken');
+      return Response.json({ status: state }, { status: state === 'ready' ? 200 : 503 });
+    }
+    if (pathname === '/api/$row/unready' || pathname === '/api/$row/broken') {
+      state = pathname.slice('/api/$row/'.length);
+      return new Response(state);
+    }
+    const [, document = '', path = ''] = /^\/\.well-known\/(oauth-[^/]+|openid-configuration)(\/.*)?$/u.exec(pathname) ?? [];
+    if (documents.includes(document) || (document === 'oauth-client' && documents.length > 0)) {
+      const own = (prefix ?? '') + (document === 'oauth-protected-resource' ? '/api/mcp' : '');
+      if (!documents.includes(document) || (path !== '' && path !== own)) return Response.json({ error: 'not_found' }, { status: 404 });
+      return new Response(['$name', document, request.headers.get('x-forwarded-proto'), prefix ?? ''].join(' '));
+    }
     if (pathname === '/api/$row/missing') return problem('$name has no such row');
     if (pathname !== '/api/$row') return problem('Not Found');
     if (request.headers.get('upgrade') === 'websocket') {
@@ -146,7 +208,6 @@ export default {
       return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
     }
     const sent = await request.text();
-    const prefix = request.headers.get('x-forwarded-prefix');
     const mounted = prefix === null ? '' : ' ' + request.headers.get('x-forwarded-proto') + ' ' + prefix;
     return new Response('$name ' + request.method + ' ' + pathname + search + ' ' + sent.length + mounted);
   },
@@ -189,7 +250,7 @@ func serveWorkerdRoutes(t *testing.T, in WorkerdInput, files map[string]string) 
 		server := &in.Servers[i]
 		server.ModuleRel = "../../../server/shop/" + server.Deployable + "/fetch.ts"
 		row := strings.TrimSuffix(server.Deployable, "-api")
-		write(filepath.Join(in.Dir, filepath.FromSlash(server.ModuleRel)), strings.NewReplacer("$name", server.Deployable, "$row", row).Replace(workerdRoutesServer))
+		write(filepath.Join(in.Dir, filepath.FromSlash(server.ModuleRel)), strings.NewReplacer("$name", server.Deployable, "$row", row, "$documents", cmp.Or(workerdRoutesDiscovery[server.Deployable], "[]")).Replace(workerdRoutesServer))
 	}
 	bundle, err := PlanWorkerd(in)
 	if err != nil {

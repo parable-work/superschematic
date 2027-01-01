@@ -180,6 +180,7 @@ func TestWorkerdMultiIsolateCapnpSmoke(t *testing.T) {
 	pricingTS := `export default {
   async fetch(request: Request, env: Record<string, any>) {
     const url = new URL(request.url);
+    if (url.pathname === '/readyz') return new Response('ready');
     if (url.pathname === '/quote') {
       const pricingSecret = await env.PRICING_KEY.get();
       const hasNotesSecret = Boolean(env.NOTES_KEY);

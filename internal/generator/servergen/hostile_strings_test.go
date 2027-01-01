@@ -57,7 +57,7 @@ func TestWorkerdRouterQuotesItsPaths(t *testing.T) {
 	for file, code := range map[string]string{"router.ts": renderWorkerdCapnpRouter(in, nil), "entrypoint.ts": renderWorkerdEntrypoint(in)} {
 		for _, want := range []string{
 			"{ prefix: " + tsutil.Quote("/"+hostile) + ", servers: ['api'] }",
-			"{ path: " + tsutil.Quote("/o"+hostile) + ", server: 'api' }",
+			"{ prefix: " + tsutil.Quote("/o"+hostile) + ", servers: ['api'] }",
 		} {
 			if !strings.Contains(code, want) {
 				t.Errorf("%s lacks %s:\n%s", file, want, code)

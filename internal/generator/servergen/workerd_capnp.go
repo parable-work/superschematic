@@ -446,19 +446,15 @@ func renderWorkerdCapnpRouter(in WorkerdInput, d1ByBinding map[string]WorkerdD1I
 		b.WriteString("      return handleD1AdminMigrate(request, env);\n")
 		b.WriteString("    }\n")
 	}
-	b.WriteString("    if (url.pathname === '/healthz' || url.pathname === '/readyz') {\n")
-	if len(in.Servers) > 0 {
-		b.WriteString("      return env.SVC_0.fetch(request);\n")
-	} else {
-		b.WriteString("      return new Response(JSON.stringify({ status: 'ok' }), { status: 200, headers: { 'content-type': 'application/json' } });\n")
-	}
-	b.WriteString("    }\n")
+	b.WriteString("    const server = (name: string): Fetch => forwarded => env[SERVICES[name]!].fetch(forwarded);\n")
+	b.WriteString("    if (url.pathname === '/healthz') return healthy();\n")
+	b.WriteString("    if (url.pathname === '/readyz') return ready(request, Object.keys(SERVICES), server);\n")
 
 	siteEnv := ""
 	if in.Site != nil {
 		siteEnv = ", env"
 	}
-	fmt.Fprintf(&b, "    const server = (name: string): Fetch => forwarded => env[SERVICES[name]!].fetch(forwarded);\n    return route(request, server%s);\n", siteEnv)
+	fmt.Fprintf(&b, "    return route(request, server%s);\n", siteEnv)
 	b.WriteString("  },\n")
 	b.WriteString("};\n")
 	return b.String()
