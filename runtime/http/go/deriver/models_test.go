@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,6 +141,38 @@ func TestRunStopsAtItsDailyCostCap(t *testing.T) {
 	fields := capped[0].ContextMap()
 	if fields["spentMicros"] != int64(1200) || fields["dailyCostCapMicros"] != int64(1000) || !fields["resumesAt"].(time.Time).Equal(time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)) {
 		t.Errorf("cap log fields = %v", fields)
+	}
+}
+
+// A clock tick between checking the budget and logging the cap must not
+// attribute yesterday's spend to today.
+func TestDailyCostCapAcrossMidnight(t *testing.T) {
+	tickets := newTable("Ticket", "t1", "t2", "t3")
+	core, logs := observer.New(zapcore.InfoLevel)
+	first := time.Date(2026, 12, 5, 23, 59, 59, 0, time.UTC)
+	var lastRead atomic.Bool
+	var asked []Item
+	opts := Options{
+		Tables:             []Table{tickets.of()},
+		Answer:             costs(400, &sync.Mutex{}, &asked),
+		Concurrency:        1,
+		DailyCostCapMicros: 600,
+		Idle:               time.Millisecond,
+		Logger:             zap.New(core),
+		Now: func() time.Time {
+			// Leave exactly one clock reading in the old day after the
+			// first cap warning, for the next check of the budget.
+			if logs.FilterMessageSnippet("daily cost cap").Len() > 0 && lastRead.Swap(true) {
+				return first.Add(time.Second)
+			}
+			return first
+		},
+	}
+	if err := run(t, opts, func() bool { return tickets.settled() == 3 }); err != nil {
+		t.Fatal(err)
+	}
+	if n := logs.FilterMessageSnippet("daily cost cap").Len(); n != 1 {
+		t.Fatalf("got %d cap warnings, want one for the first day's two answers", n)
 	}
 }
 
