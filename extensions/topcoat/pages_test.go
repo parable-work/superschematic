@@ -103,9 +103,16 @@ func TestPagesServeAnAPIWithoutCallers(t *testing.T) {
 // files of its Topcoat crate, by name under src, with its build log.
 func readCrate(t *testing.T, names registry.Naming, service string, outputs map[string]any) (map[string]string, string) {
 	t.Helper()
+	return readCrateWithDependencies(t, names, service, outputs, nil)
+}
+
+func readCrateWithDependencies(t *testing.T, names registry.Naming, service string, outputs map[string]any, deps map[string]map[string]any) (map[string]string, string) {
+	t.Helper()
 	root := testpaths.TempDir(t)
 	var log strings.Builder
-	if _, err := buildWithNaming(t, names, service, root, outputs, &log); err != nil {
+	if _, err := buildIn(t, buildSpec{
+		names: names, dir: serviceDir(service), root: root, outputs: outputs, log: &log, depOutputs: deps,
+	}); err != nil {
 		t.Fatalf("build %s: %v", service, err)
 	}
 	files := map[string]string{}

@@ -34,7 +34,7 @@ func triageDBOutputs() map[string]map[string]any {
 // listContacts lists and its trust a select; the nav offers the list to a
 // caller the list's guard admits, the triage permission's holder.
 func TestTheTriageIsAConsolePage(t *testing.T) {
-	files, log := readCrate(t, registry.DefaultNaming(), triageService, pagesOutputs())
+	files, log := readCrateWithDependencies(t, registry.DefaultNaming(), triageService, pagesOutputs(), triageDBOutputs())
 	pages := files["pages.rs"]
 	for _, want := range []string{
 		`pub const RESOURCES: &[&str] = &[`,
