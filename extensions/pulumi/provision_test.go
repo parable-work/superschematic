@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -113,6 +114,12 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // TestProvisionRandom runs every operation against a file:// backend with
@@ -244,6 +251,194 @@ func TestProvisionRandom(t *testing.T) {
 	}
 	if err := p.Destroy(ctx, shared); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestProvisionHandOver covers a node that becomes Inherited after the
+// member was deployed with the node as its own. The random provider runs
+// each operation, and the CLI's progress says what it deletes: where the
+// parent's stack holds the same resource, a deploy and a destroy of the
+// member delete it from neither stack, and where the resource is the
+// member's alone, both delete it.
+func TestProvisionHandOver(t *testing.T) {
+	requirePulumi(t)
+	const grant = "shared.grant"
+	owning := func() *ir.ResolvedEnvironment { return withGrant(previewEnvironment(8, false), false) }
+	inheriting := func() *ir.ResolvedEnvironment { return withGrant(previewEnvironment(8, false), true) }
+	parent := func() *ir.ResolvedEnvironment { return withGrant(sharedEnvironment(), false) }
+
+	t.Run("a deploy leaves the parent's node", func(t *testing.T) {
+		t.Parallel()
+		h := newHandOver(t)
+		// The member makes the grant before its parent does.
+		h.apply(sharedEnvironment())
+		h.apply(owning())
+		h.apply(parent())
+		id := outputs(t, h.p, h.request(parent()))[grant]["id"]
+		member := h.request(inheriting())
+		before := outputs(t, h.p, member)
+		if id == nil || id == "" || before["api.suffix"]["result"] == nil {
+			t.Fatalf("the parent's grant is %v, and the member holds %v", id, before)
+		}
+
+		// In the member's state, api.suffix depends on the grant that leaves.
+		// The plan writes no state, and says the same before and after.
+		expectPlan(t, h.p, member)
+		if got := h.deleted(func() { h.apply(inheriting()) }); len(got) > 0 {
+			t.Errorf("the deploy deleted %v", got)
+		}
+		if line := "preview.pr-7 no longer holds shared.grant, which stack shared holds"; strings.Count(h.progress.String(), line) != 1 {
+			t.Errorf("the progress does not say once that %q", line)
+		}
+		expectPlan(t, h.p, member)
+		after := outputs(t, h.p, member)
+		if got, want := after["api.suffix"]["result"], before["api.suffix"]["result"]; got != want {
+			t.Errorf("the deploy replaced api.suffix: %v, was %v", got, want)
+		}
+		if got := after[grant]["id"]; got != id {
+			t.Errorf("the member reads the grant as %v, want the parent's %v", got, id)
+		}
+		h.expectDestroy(inheriting(), "api.id", "api.suffix")
+		h.expectHeld(parent(), grant, id)
+	})
+
+	t.Run("a destroy leaves the parent's node", func(t *testing.T) {
+		t.Parallel()
+		h := newHandOver(t)
+		h.apply(parent())
+		id := outputs(t, h.p, h.request(parent()))[grant]["id"]
+		h.apply(owning())
+		h.expectDestroy(inheriting(), "api.id", "api.suffix")
+		h.expectHeld(parent(), grant, id)
+	})
+
+	t.Run("a parent that lacks the node", func(t *testing.T) {
+		t.Parallel()
+		h := newHandOver(t)
+		h.apply(sharedEnvironment())
+		h.apply(owning())
+		member := h.request(inheriting())
+		if _, err := h.p.Plan(h.ctx, member); err == nil || !strings.Contains(err.Error(), "apply Shared first") {
+			t.Errorf("plan: got %v", err)
+		}
+		if err := h.p.Apply(h.ctx, member, *member.Environment.DeployOrder[0]); err == nil || !strings.Contains(err.Error(), "apply Shared first") {
+			t.Errorf("apply: got %v", err)
+		}
+		h.expectDestroy(inheriting(), "api.id", "api.suffix", grant)
+	})
+
+	t.Run("a parent with no stack", func(t *testing.T) {
+		t.Parallel()
+		h := newHandOver(t)
+		h.apply(sharedEnvironment())
+		h.apply(owning())
+		h.expectDestroy(sharedEnvironment(), "shared.pet")
+		h.expectDestroy(inheriting(), "api.id", "api.suffix", grant)
+	})
+
+	// A resource the member made for itself under a node it now inherits is
+	// not the parent's, and the deploy deletes it as the plan says.
+	t.Run("a resource of the member's own", func(t *testing.T) {
+		t.Parallel()
+		h := newHandOver(t)
+		h.apply(sharedEnvironment())
+		id := outputs(t, h.p, h.request(sharedEnvironment()))["shared.pet"]["id"]
+		h.apply(withOwnPet(previewEnvironment(8, false)))
+		member := previewEnvironment(8, false)
+		if changes := plan(t, h.p, h.request(member)); !strings.Contains(changes, "shared.pet:delete") {
+			t.Errorf("the plan does not delete the member's own pet:\n%s", changes)
+		}
+		if got := h.deleted(func() { h.apply(member) }); !slices.Contains(got, "shared.pet") {
+			t.Errorf("the deploy deleted %v, want the member's own shared.pet", got)
+		}
+		expectPlan(t, h.p, h.request(member))
+		h.expectHeld(sharedEnvironment(), "shared.pet", id)
+	})
+}
+
+// handOver runs a parent and its member 7 in a backend of their own, and
+// reads what the CLI says it deletes.
+type handOver struct {
+	t        *testing.T
+	ctx      context.Context
+	p        *pulumi.Provisioner
+	progress *syncBuffer
+	backend  registry.StateBackend
+}
+
+func newHandOver(t *testing.T) *handOver {
+	h := &handOver{t: t, ctx: context.Background(), progress: &syncBuffer{}, backend: passphraseBackend(t)}
+	h.p = pulumi.Extension{
+		ProviderVersions: map[string]string{"random": randomVersion},
+		Env:              map[string]string{"PULUMI_CONFIG_PASSPHRASE": "superschematic-test"},
+		Progress:         h.progress,
+	}.Provisioner()
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("pulumi progress:\n%s", h.progress.String())
+		}
+	})
+	return h
+}
+
+// request renders env in a new directory: the parent, or member 7.
+func (h *handOver) request(env *ir.ResolvedEnvironment) registry.ProvisionRequest {
+	h.t.Helper()
+	var params map[string]string
+	if len(env.Parameters) > 0 {
+		params = map[string]string{"pr": "7"}
+	}
+	return renderRequest(h.t, h.p, env, params, h.backend)
+}
+
+// apply deploys every step of env.
+func (h *handOver) apply(env *ir.ResolvedEnvironment) {
+	h.t.Helper()
+	req := h.request(env)
+	for _, step := range env.DeployOrder {
+		if err := h.p.Apply(h.ctx, req, *step); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
+// deletedLine is the CLI's progress line of a deleted node.
+var deletedLine = regexp.MustCompile(`(?m)^ *- +random:\S+ (\S+) deleted`)
+
+// deleted runs f and returns the nodes it deleted, sorted.
+func (h *handOver) deleted(f func()) []string {
+	h.t.Helper()
+	from := len(h.progress.String())
+	f()
+	var nodes []string
+	for _, match := range deletedLine.FindAllStringSubmatch(h.progress.String()[from:], -1) {
+		nodes = append(nodes, match[1])
+	}
+	slices.Sort(nodes)
+	return nodes
+}
+
+// expectDestroy destroys env and checks the nodes that deletes.
+func (h *handOver) expectDestroy(env *ir.ResolvedEnvironment, want ...string) {
+	h.t.Helper()
+	got := h.deleted(func() {
+		if err := h.p.Destroy(h.ctx, h.request(env)); err != nil {
+			h.t.Fatal(err)
+		}
+	})
+	if !slices.Equal(got, want) {
+		h.t.Errorf("destroy of %s deleted %v, want %v", env.Environment, got, want)
+	}
+}
+
+// expectHeld checks that env's stack plans no change and holds a node of an
+// ID.
+func (h *handOver) expectHeld(env *ir.ResolvedEnvironment, node string, id any) {
+	h.t.Helper()
+	req := h.request(env)
+	expectPlan(h.t, h.p, req)
+	if got := outputs(h.t, h.p, req)[node]["id"]; got != id {
+		h.t.Errorf("%s of %s is %v, was %v", node, env.Environment, got, id)
 	}
 }
 

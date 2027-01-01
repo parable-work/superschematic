@@ -3853,6 +3853,14 @@ provisioner moves the stack state's resources from an old pinned default
 provider to the one the program now pins, as when pulumi-cloudflare went
 from 6.22.0 to 6.25.0, so the step does not fail on a provider the
 program no longer registers (#1147).
+
+A member may hold a node in its own state that it now inherits, as when it
+made a grant to an account before its parent did. Its next deploy or destroy
+takes the node out of the member's state and leaves the resource, where the
+parent's stack holds the same one, by its ID. `stack plan` lists no change
+for it. A resource of another ID is the member's own: the plan lists it as a
+delete, and the deploy deletes it.
+
 The release pins the `pulumi` CLI at the Go SDK's version,
 `PULUMI_VERSION` in `tools.env`.
 
