@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -272,6 +273,12 @@ type MediaAttachments interface {
 	FinishProcessing(ctx context.Context, in rowrefs.FinishProcessingInput) (rowrefs.Attachment, error)
 }
 
+// The generated ORM supports ObjectRefs. Leave the source in place when
+// an attachments implementation cannot confirm it is safe to delete.
+type mediaObjectRefs interface {
+	ObjectRefs(ctx context.Context, objectKey string) (int64, error)
+}
+
 // ProcessAttachmentOptions configures ProcessAttachment (#933).
 type ProcessAttachmentOptions struct {
 	Attachments MediaAttachments
@@ -283,10 +290,9 @@ type ProcessAttachmentOptions struct {
 }
 
 // ProcessAttachment handles one message from an @attachments
-// derivatives.queue (#933): sanitizes the raw upload (deleting the raw object
-// immediately after writing the sanitized replacement), computes BlurHash and
-// dimensions, generates declarative thumbnails, and transitions the
-// attachment from processing to ready (or failed on error).
+// derivatives.queue (#933): sanitizes the raw upload, computes BlurHash and
+// dimensions, generates declarative thumbnails, and transitions the attachment
+// from processing to ready or failed. It then releases an unused raw object.
 func ProcessAttachment(ctx context.Context, msg ProcessAttachmentMessage, opts ProcessAttachmentOptions) (rowrefs.Attachment, error) {
 	if opts.Attachments == nil {
 		return rowrefs.Attachment{}, errors.New("fileprocessing: ProcessAttachment needs attachments")
@@ -322,12 +328,27 @@ func ProcessAttachment(ctx context.Context, msg ProcessAttachmentMessage, opts P
 		}
 	}
 
+	stripExif := hasHolder && holder.Sanitize != nil && holder.Sanitize.StripExif
+	finish := func(in rowrefs.FinishProcessingInput) (rowrefs.Attachment, error) {
+		file, err := opts.Attachments.FinishProcessing(ctx, in)
+		if err != nil || !stripExif || (in.ObjectKey != nil && *in.ObjectKey == msg.ObjectKey) {
+			return file, err
+		}
+		if refs, ok := opts.Attachments.(mediaObjectRefs); ok {
+			held, err := refs.ObjectRefs(ctx, msg.ObjectKey)
+			if err == nil && held == 0 {
+				err = opts.Bucket.Delete(ctx, msg.ObjectKey)
+			}
+			if err != nil && !errors.Is(err, bucket.ErrNotFound) {
+				log.Warn("attachment source cleanup failed", zap.String("objectKey", msg.ObjectKey), zap.Error(err))
+			}
+		}
+		return file, nil
+	}
+
 	fail := func(reason error) (rowrefs.Attachment, error) {
 		log.Warn("attachment processing failed", zap.String("tableName", msg.TableName), zap.String("attachmentId", msg.AttachmentID), zap.String("objectKey", msg.ObjectKey), zap.String("reason", reason.Error()))
-		if hasHolder && holder.Sanitize != nil && holder.Sanitize.StripExif {
-			_ = opts.Bucket.Delete(ctx, msg.ObjectKey)
-		}
-		return opts.Attachments.FinishProcessing(ctx, rowrefs.FinishProcessingInput{
+		return finish(rowrefs.FinishProcessingInput{
 			Table: msg.TableName,
 			ID:    msg.AttachmentID,
 			State: rowrefs.StateFailed,
@@ -362,7 +383,7 @@ func ProcessAttachment(ctx context.Context, msg ProcessAttachmentMessage, opts P
 	var blurhashPtr *string
 	sanitized := false
 
-	if hasHolder && holder.Sanitize != nil && holder.Sanitize.StripExif {
+	if stripExif {
 		maxPixels := holder.Sanitize.MaxImagePixels
 		if maxPixels == 0 {
 			maxPixels = rowrefs.DefaultMaxImagePixels
@@ -381,7 +402,7 @@ func ProcessAttachment(ctx context.Context, msg ProcessAttachmentMessage, opts P
 			if err != nil {
 				return fail(err)
 			}
-			if res != nil {
+			if res != nil && res.StrippedMetadata {
 				san = res
 				break
 			}
@@ -390,10 +411,19 @@ func ProcessAttachment(ctx context.Context, msg ProcessAttachmentMessage, opts P
 			return fail(refuse("no file processor sanitizes %s", finalMediaType))
 		}
 		newKey := "attachments/" + uuid.NewString()
-		if _, err := opts.Bucket.Put(ctx, newKey, bytes.NewReader(san.Bytes), bucket.PutOptions{ContentType: san.MediaType}); err != nil {
-			return fail(err)
+		// ProcessAttachment receives the raw bucket even for a content
+		// bucket. Begin named that upload sha256/<hash>.
+		if strings.HasPrefix(msg.ObjectKey, bucket.ContentPrefix) {
+			newKey, err = bucket.ContentName(san.SHA256)
+			if err != nil {
+				return fail(err)
+			}
 		}
-		oldKey := finalKey
+		if newKey != msg.ObjectKey {
+			if _, err := opts.Bucket.Put(ctx, newKey, bytes.NewReader(san.Bytes), bucket.PutOptions{ContentType: san.MediaType, IfAbsent: true}); err != nil {
+				return fail(err)
+			}
+		}
 		finalKey = newKey
 		finalMediaType = san.MediaType
 		finalSize = int64(len(san.Bytes))
@@ -412,11 +442,6 @@ func ProcessAttachment(ctx context.Context, msg ProcessAttachmentMessage, opts P
 		if san.Metadata.Blurhash != "" {
 			bh := san.Metadata.Blurhash
 			blurhashPtr = &bh
-		}
-		if oldKey != newKey {
-			if err := opts.Bucket.Delete(ctx, oldKey); err != nil && !errors.Is(err, bucket.ErrNotFound) {
-				return fail(err)
-			}
 		}
 	}
 
@@ -482,7 +507,7 @@ func ProcessAttachment(ctx context.Context, msg ProcessAttachmentMessage, opts P
 		}
 	}
 
-	return opts.Attachments.FinishProcessing(ctx, rowrefs.FinishProcessingInput{
+	return finish(rowrefs.FinishProcessingInput{
 		Table:            msg.TableName,
 		ID:               msg.AttachmentID,
 		State:            rowrefs.StateReady,

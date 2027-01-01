@@ -767,7 +767,11 @@ impl<C: Client> Runner<'_, C> {
         filter: Option<&Values>,
         options: &FindOptions,
     ) -> Result<Option<Values>, Error> {
-        let rows = self.query(&self.plan.find_one(filter, options)?).await?;
+        self.read_one(&self.plan.find_one(filter, options)?).await
+    }
+
+    pub(crate) async fn read_one(&self, statement: &Statement) -> Result<Option<Values>, Error> {
+        let rows = self.query(statement).await?;
         self.record_conformance_read(&rows);
         Ok(rows.into_iter().next())
     }

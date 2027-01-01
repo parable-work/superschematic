@@ -8,9 +8,8 @@
 use std::time::{Duration, SystemTime};
 
 use super::shared::{
-    capture_limit_for, check_uploaded_bytes, delete_object_keys, read_upload, resolve_variant_key,
-    run_media_completion, sign_download_key, sign_upload, upload, AttachmentsIn, BeginFile,
-    RowHost, Uploaded,
+    capture_limit_for, delete_object_keys, read_upload, resolve_variant_key, run_media_completion,
+    sign_download_key, sign_upload, upload, AttachmentsIn, BeginFile, RowHost, Uploaded,
 };
 use super::{Attachment, AttachmentBucketRef, Download, FileRef, Upload};
 use crate::bucket::Bucket;
@@ -100,12 +99,15 @@ impl<H: RowHost> AttachmentsIn<'_, H> {
                 read.object_key, found.id, found.object_key
             )));
         }
-        if let Err(refused) = check_uploaded_bytes(file, holder, &found, &read.uploaded) {
-            self.delete_pending_row(file, holder, &found).await?;
-            return Ok(Err(refused));
-        }
         let bucket = AttachmentBucketRef::Plain(bucket);
-        let outcome = run_media_completion(holder, &found, &read.uploaded, bucket, None).await?;
+        let outcome =
+            match run_media_completion(file, holder, &found, &read.uploaded, bucket, None).await {
+                Err(refused @ Error::Refused(_)) => {
+                    self.delete_pending_row(file, holder, &found).await?;
+                    return Ok(Err(refused));
+                }
+                result => result?,
+            };
         self.apply_completion(file, holder, &found, &outcome)
             .await
             .map(Ok)

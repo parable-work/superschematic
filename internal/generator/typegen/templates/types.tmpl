@@ -1628,6 +1628,16 @@ func validate{{.Symbol}}Value(value {{.Symbol}}, required bool) (bool, []Validat
 	var ruleErrs []ValidationError
 {{- end}}
 {{- range .Rules}}
+{{- if eq .Validator "reservedWord"}}
+{{- $fold := $check.Field.ScalarInfo.ReservedWordsCaseInsensitive}}
+	candidate := {{if $fold}}strings.ToLower({{end}}{{validationStringExpr $check.Field "value"}}{{if $fold}}){{end}}
+	for _, word := range []string{ {{range .Value}}{{if $fold}}{{printf "%q" (lower .)}}{{else}}{{printf "%q" .}}{{end}}, {{end}}} {
+		if {{if $check.Field.ScalarInfo.ReservedWordsMatchPartial}}strings.Contains(candidate, word){{else}}candidate == word{{end}} {
+			ruleErrs = append(ruleErrs, ValidationError{Validator: "reservedWord", Message: "{{escapeString .Message}}"})
+			break
+		}
+	}
+{{- else}}
 {{- if eq .Validator "minLength"}}
 	if utf8.RuneCountInString({{validationStringExpr $check.Field "value"}}) < {{printf "%v" .Value}} {
 {{- else if eq .Validator "maxLength"}}
@@ -1641,6 +1651,7 @@ func validate{{.Symbol}}Value(value {{.Symbol}}, required bool) (bool, []Validat
 {{- end}}
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "{{.Validator}}", Message: "{{escapeString .Message}}"})
 	}
+{{- end}}
 {{- end}}
 	if len(ruleErrs) > 0 {
 		return false, ruleErrs

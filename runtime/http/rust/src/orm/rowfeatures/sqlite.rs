@@ -25,10 +25,9 @@ use rusqlite::types::{Value as SqlValue, ValueRef};
 use serde_json::{json, Value};
 
 use super::shared::{
-    capture_limit_for, check_uploaded_bytes, content_held, delete_object_keys, holder_needs_media,
-    key_batches, key_field, keys_of, read_upload, resolve_variant_key, run_media_completion,
-    scoped_by_tenant, sign_download_key, sign_upload, upload, wake_files_search, AttachmentsIn,
-    BeginFile, FileOnto, ReferencesIn, RowHost, Sql,
+    content_held, delete_object_keys, holder_needs_media, key_batches, key_field, keys_of,
+    resolve_variant_key, scoped_by_tenant, sign_download_key, sign_upload, upload,
+    wake_files_search, AttachmentsIn, BeginFile, FileOnto, ReferencesIn, RowHost, Sql,
 };
 use super::{
     Attachment, AttachmentBucketRef, AttachmentsHolder, Backlinks, Download, FileRef,
@@ -320,32 +319,16 @@ impl<'r, 'a> Attachments<'r, 'a> {
         bucket: impl Into<AttachmentBucketRef<'b>>,
         processor: Option<&dyn FileProcessor>,
     ) -> Result<Attachment, Error> {
-        let bucket = bucket.into();
-        let (holder, found) = now(self.0.pending_upload(file))?;
-        let capture = capture_limit_for(holder, &found, processor.is_some());
-        let uploaded = read_upload(bucket.raw(), &found, capture).await?;
-        if let Err(err) = check_uploaded_bytes(file, holder, &found, &uploaded) {
-            now(self.0.delete_pending_row(file, holder, &found))?;
-            if matches!(&err, Error::Refused(r) if r.code == "media_type_mismatch" || r.code == "image_too_large")
-                && now(self.0.object_refs(&found.object_key))? == 0
-            {
-                let _ = bucket.raw().delete(&found.object_key).await;
-            }
-            return Err(err);
-        }
-        let outcome = run_media_completion(holder, &found, &uploaded, bucket, processor).await?;
-        let completed = now(self.0.apply_completion(file, holder, &found, &outcome))?;
-        if let Some(old_key) = &outcome.replaced_object_key {
-            if now(self.0.object_refs(old_key))? == 0 {
-                let _ = bucket.raw().delete(old_key).await;
-            }
-        }
-        Ok(completed)
+        self.0.complete(file, bucket.into(), processor).await
     }
 
     /// Transitions a `processing` attachment to `ready` or `failed` (#933).
     pub fn finish_processing(&self, input: &FinishProcessingInput) -> Result<Attachment, Error> {
         now(self.0.finish_processing(input))
+    }
+
+    pub(in crate::orm) fn object_refs(&self, object_key: &str) -> Result<u64, Error> {
+        now(self.0.object_refs(object_key))
     }
 
     /// The ready files of `row`, oldest first.

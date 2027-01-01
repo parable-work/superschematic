@@ -1,7 +1,7 @@
 import { contentObjectName, ObjectNotFoundError, type Bucket, type ContentBucket } from './bucket.js';
 import { createLogger, type Logger } from './logger.js';
 import { DEFAULT_MAX_IMAGE_PIXELS, readImageDimensions, sniffMediaType } from './media-sniff.js';
-import { readsMediaType, type FileProcessor, type PreviewOptions } from './providers/files.js';
+import { readsMediaType, stripMetadata, type FileProcessor, type PreviewOptions } from './providers/files.js';
 import type { Providers } from './providers/registry.js';
 import { readCapped } from './read-capped.js';
 import {
@@ -11,6 +11,7 @@ import {
   type AttachmentDerivative,
   type Attachments,
   type AttachmentsBucket,
+  type FinishProcessingInput,
   type PendingFile,
 } from './rowfeatures.js';
 import { currentTenant, isSystemBypass, restoreWorkerTenantContext, withSystemBypass, withTenant } from './tenancy.js';
@@ -174,8 +175,7 @@ function isContentBucketLike(bucket: AttachmentsBucket): bucket is ContentBucket
 
 /**
  * Processes one message from an @attachments derivatives.queue (#933):
- * runs sanitization (deleting the unsanitized raw object immediately after
- * writing the sanitized replacement), computes BlurHash/dimensions, generates
+ * runs sanitization, computes BlurHash/dimensions, generates
  * declarative thumbnail derivatives, and transitions the attachment from
  * processing to ready (or failed on unrecoverable error).
  */
@@ -200,6 +200,7 @@ export async function processAttachment(message: ProcessAttachmentMessage, optio
   }
   const readers = processorsList.filter(p => readsMediaType(p.mediaTypes, message.mediaType));
 
+  let outcome: FinishProcessingInput;
   try {
     const bytes = await readObject(rawBucket, message.objectKey, maxBytes);
     const sniffed = sniffMediaType(bytes);
@@ -220,28 +221,18 @@ export async function processAttachment(message: ProcessAttachmentMessage, optio
     let sanitized = false;
 
     if (holder?.sanitize?.stripExif) {
-      let sanResult;
-      for (const p of readers) {
-        if (!p.sanitize) continue;
-        const res = await p.sanitize(
-          { mediaType: finalMediaType, bytes: workingBytes },
-          {
-            stripExif: holder.sanitize.stripExif,
-            canonicalizeMp4: holder.sanitize.canonicalizeMp4,
-            maxImagePixels: maxPixels,
-          }
-        );
-        if (res) {
-          sanResult = res;
-          break;
-        }
-      }
+      const sanResult = await stripMetadata(
+        readers,
+        { mediaType: finalMediaType, bytes: workingBytes },
+        { canonicalizeMp4: holder.sanitize.canonicalizeMp4, maxImagePixels: maxPixels },
+      );
       if (!sanResult) {
         throw new Unprocessable(`no file processor sanitizes ${finalMediaType}`);
       }
       const newKey = content ? contentObjectName(sanResult.sha256) : `attachments/${crypto.randomUUID()}`;
-      await rawBucket.put(newKey, sanResult.bytes, { contentType: sanResult.mediaType });
-      const oldKey = finalObjectKey;
+      if (finalObjectKey !== newKey) {
+        await rawBucket.put(newKey, sanResult.bytes, { contentType: sanResult.mediaType, ifAbsent: true });
+      }
       finalObjectKey = newKey;
       finalMediaType = sanResult.mediaType;
       finalSize = sanResult.bytes.byteLength;
@@ -251,11 +242,6 @@ export async function processAttachment(message: ProcessAttachmentMessage, optio
       if (sanResult.metadata.width !== undefined) width = sanResult.metadata.width;
       if (sanResult.metadata.height !== undefined) height = sanResult.metadata.height;
       if (sanResult.metadata.blurhash !== undefined) blurhash = sanResult.metadata.blurhash;
-      if (oldKey !== newKey) {
-        await rawBucket.delete(oldKey).catch(err => {
-          if (!(err instanceof ObjectNotFoundError)) throw err;
-        });
-      }
     }
 
     if (holder?.derivatives?.blurhash && blurhash === undefined) {
@@ -297,7 +283,7 @@ export async function processAttachment(message: ProcessAttachmentMessage, optio
       if (Object.keys(made).length > 0) derivatives = made;
     }
 
-    return await finish({
+    outcome = {
       table: message.tableName,
       id: message.attachmentId,
       state: 'ready',
@@ -311,15 +297,27 @@ export async function processAttachment(message: ProcessAttachmentMessage, optio
       ...(blurhash !== undefined ? { blurhash } : {}),
       sanitized,
       ...(derivatives ? { derivatives } : {}),
-    });
+    };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     log.warn('attachment processing failed', { tableName: message.tableName, attachmentId: message.attachmentId, objectKey: message.objectKey, reason });
-    if (holder?.sanitize?.stripExif) {
-      await rawBucket.delete(message.objectKey).catch(() => undefined);
-    }
-    return await finish({ table: message.tableName, id: message.attachmentId, state: 'failed' });
+    outcome = { table: message.tableName, id: message.attachmentId, state: 'failed' };
   }
+  // A stale message must never delete a newer upload. Only release bytes
+  // after the row transition succeeds and the last live reference is gone.
+  const file = await finish(outcome);
+  if (holder?.sanitize?.stripExif && outcome.objectKey !== message.objectKey) {
+    try {
+      if (await options.orm.attachments.objectRefs?.(message.objectKey) === 0) {
+        await rawBucket.delete(message.objectKey);
+      }
+    } catch (error) {
+      if (!(error instanceof ObjectNotFoundError)) {
+        log.warn('attachment source cleanup failed', { objectKey: message.objectKey, reason: String(error) });
+      }
+    }
+  }
+  return file;
 }
 
 /** The bytes of the object name, refused past maxBytes or when it is gone. */

@@ -174,11 +174,12 @@ function validateStringConstraints(
   }
 
   if (scalar.reservedWords.length > 0) {
-    const isReserved = scalar.caseInsensitive
-      ? scalar.reservedWords.some(
-          reservedWord => reservedWord.toLowerCase() === value.toLowerCase()
-        )
-      : scalar.reservedWords.includes(value);
+    const fold = scalar.reservedWordsCaseInsensitive;
+    const candidate = fold ? value.toLowerCase() : value;
+    const isReserved = scalar.reservedWords.some(reservedWord => {
+      const word = fold ? reservedWord.toLowerCase() : reservedWord;
+      return scalar.reservedWordsMatchPartial ? candidate.includes(word) : candidate === word;
+    });
     if (isReserved) {
       errors.push({
         validator: 'reservedWord',

@@ -14,7 +14,7 @@ use super::super::parties::{same_uuid, PartyRef};
 use super::super::rowfeatures::RowRef;
 use super::super::search_tables::search_mcp_tool;
 use super::super::store::in_task_tenant;
-use super::super::{AccessCaller, Error, FindOptions, Values, WriteOptions};
+use super::super::{AccessCaller, Error, Values};
 use super::actions::ActionSpec;
 use super::dispatcher::{
     as_number, at_text, millis, millis_of, number, obj, opt, string, targets_of, AgentRunRequest,
@@ -420,59 +420,46 @@ impl Agents {
     ) -> Result<(), AgentsError> {
         let call_id = call_id.filter(|c| !c.is_empty());
         let untrusted_call = untrusted_call.then_some(call_id).flatten();
-        if !counts.is_empty() || untrusted_call.is_some() {
-            let mut client = self.store().client().await?;
-            let tx = client.transaction().await?;
-            {
-                let repositories = self.sys_tx(tx.db(), None)?;
-                let runs = repositories.table(&self.parts().runs)?;
-                let current = runs
-                    .find_one(
-                        Some(&obj(json!({ "id": { "eq": run } }))),
-                        &FindOptions::default(),
-                    )
-                    .await?
-                    .unwrap_or_default();
-                let mut update = Values::new();
+        let changed = self
+            .modify_run(run, |current, update| {
                 for (field, by) in counts {
-                    update.insert((*field).to_owned(), json!(number(&current, field) + by));
+                    update.insert((*field).to_owned(), json!(number(current, field) + by));
                 }
                 if let Some(call) = untrusted_call {
-                    let mut calls = untrusted_calls_of(&current);
+                    let mut calls = untrusted_calls_of(current);
                     if calls.insert(call.to_owned()) {
                         update.insert("untrustedCalls".to_owned(), json!(calls));
                     }
                 }
-                if !update.is_empty() {
-                    runs.update_one(&json!(run), &update, &WriteOptions::default())
-                        .await?;
-                }
-            }
-            tx.commit().await?;
-        }
-        if outcome == "approval_required" {
-            if let Ok(Some(row)) = self.run_row(run).await {
-                if let Some(last) = row
-                    .get("transcript")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.last())
-                {
-                    if last.get("kind").and_then(Value::as_str) == Some("call")
-                        && last.get("tool").and_then(Value::as_str) == Some(name)
-                        && last.get("outcome").and_then(Value::as_str) == Some("approval_required")
-                        && canonical_json(last.get("args").unwrap_or(&Value::Null))
-                            == canonical_json(&Value::Object(args.clone()))
+                if outcome == "approval_required" {
+                    if let Some(last) = current
+                        .get("transcript")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.last())
                     {
-                        return Ok(());
+                        if last.get("kind").and_then(Value::as_str) == Some("call")
+                            && last.get("tool").and_then(Value::as_str) == Some(name)
+                            && last.get("outcome").and_then(Value::as_str)
+                                == Some("approval_required")
+                            && canonical_json(last.get("args").unwrap_or(&Value::Null))
+                                == canonical_json(&Value::Object(args.clone()))
+                        {
+                            return;
+                        }
                     }
                 }
-            }
+                let mut entry =
+                    json!({ "kind": "call", "tool": name, "args": args, "outcome": outcome });
+                if let Some(call) = call_id {
+                    entry["ref"] = json!(call);
+                }
+                self.append_entries(current, update, vec![entry]);
+            })
+            .await?;
+        if changed.is_none() && (!counts.is_empty() || untrusted_call.is_some()) {
+            return Err(AgentsError::new(404, "not_found", "no such run"));
         }
-        let mut entry = json!({ "kind": "call", "tool": name, "args": args, "outcome": outcome });
-        if let Some(call) = call_id {
-            entry["ref"] = json!(call);
-        }
-        self.append(run, vec![entry]).await
+        Ok(())
     }
 
     /// The tools offered to the model from `set` plus the sandbox's own,
@@ -528,35 +515,12 @@ impl Agents {
         run_id: &str,
         updates: &[(&str, Value)],
     ) -> Result<(), AgentsError> {
-        let mut client = self.store().client().await?;
-        let tx = client.transaction().await?;
-        {
-            let repositories = self.sys_tx(tx.db(), None)?;
-            let runs = repositories.table(&self.parts().runs)?;
-            let current = runs
-                .find_one(
-                    Some(&obj(json!({ "id": { "eq": run_id } }))),
-                    &FindOptions::default(),
-                )
-                .await?
-                .unwrap_or_default();
-            let mut next_input = current
-                .get("input")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+        self.modify_run_input(run_id, |input| {
             for (k, v) in updates {
-                next_input.insert((*k).to_owned(), v.clone());
+                input.insert((*k).to_owned(), v.clone());
             }
-            runs.update_one(
-                &json!(run_id),
-                &obj(json!({ "input": Value::Object(next_input) })),
-                &WriteOptions::default(),
-            )
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        })
+        .await
     }
 
     async fn hydrate_run_core_memory(&self, run_id: &str, run: &Values) -> Option<ModelMessage> {
@@ -1152,19 +1116,8 @@ impl Agents {
         let runs_table = self.inner.definition.table(&self.parts().runs).ok();
         let has_col =
             |name: &str| runs_table.is_some_and(|t| t.columns.iter().any(|c| c.name == name));
-        let mut client = self.store().client().await?;
-        let tx = client.transaction().await?;
-        {
-            let repositories = self.sys_tx(tx.db(), None)?;
-            let runs = repositories.table(&self.parts().runs)?;
-            let current = runs
-                .find_one(
-                    Some(&obj(json!({ "id": { "eq": run_id } }))),
-                    &FindOptions::default(),
-                )
-                .await?
-                .unwrap_or_default();
-            let prev = read_stored_tri_state_usage(&current);
+        self.modify_run(run_id, |current, update| {
+            let prev = read_stored_tri_state_usage(current);
             let is_usage_bearing = usage.input_tokens > 0
                 || usage.output_tokens > 0
                 || usage.cache_read_tokens.is_some()
@@ -1202,15 +1155,17 @@ impl Agents {
                 "_usageTriState".to_owned(),
                 serde_json::to_value(&next_tri).unwrap_or(Value::Null),
             );
-            let mut update = obj(json!({
-                "turns": number(&current, "turns") + 1,
-                "inputTokens": number(&current, "inputTokens") + i64::try_from(usage.input_tokens).unwrap_or(0),
-                "outputTokens": number(&current, "outputTokens") + i64::try_from(usage.output_tokens).unwrap_or(0),
-                "cost": number(&current, "cost") + spent,
-                "untrustedCalls": untrusted_calls.iter().collect::<Vec<_>>(),
+            let mut all_calls = untrusted_calls_of(current);
+            all_calls.extend(untrusted_calls.iter().cloned());
+            update.extend(obj(json!({
+                "turns": number(current, "turns") + 1,
+                "inputTokens": number(current, "inputTokens") + i64::try_from(usage.input_tokens).unwrap_or(0),
+                "outputTokens": number(current, "outputTokens") + i64::try_from(usage.output_tokens).unwrap_or(0),
+                "cost": number(current, "cost") + spent,
+                "untrustedCalls": all_calls,
                 "modelSlot": slot,
                 "input": Value::Object(next_input),
-            }));
+            })));
             if has_col("cacheReadTokens") {
                 update.insert(
                     "cacheReadTokens".to_owned(),
@@ -1232,11 +1187,9 @@ impl Agents {
                     serde_json::to_value(&next_pricing).unwrap_or(Value::Null),
                 );
             }
-            runs.update_one(&json!(run_id), &update, &WriteOptions::default())
-                .await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        })
+        .await?
+        .ok_or_else(|| AgentsError::new(404, "not_found", "no such run"))
     }
 
     async fn finalize_turn_completion(

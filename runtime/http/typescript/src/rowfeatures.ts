@@ -8,7 +8,7 @@ import {
   readImageDimensions,
   sniffMediaType,
 } from './media-sniff.js';
-import { readsMediaType, type FileProcessor } from './providers/files.js';
+import { readsMediaType, stripMetadata, type FileProcessor } from './providers/files.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import { sha256Stream } from './sha256.js';
 import { MEMBERS_PRINCIPAL } from './share.js';
@@ -337,6 +337,8 @@ export interface Attachments {
   complete(file: FileRef, options: CompleteUploadOptions): Promise<Attachment>;
   /** Transitions a processing attachment to ready or failed after async sanitization/derivative generation (#933). */
   finishProcessing?(input: FinishProcessingInput): Promise<Attachment>;
+  /** Count live references across holders before discarding a worker's source object. */
+  objectRefs?(objectKey: string): Promise<number>;
   /** The ready files of row, oldest first. */
   list(row: RowRef): Promise<Attachment[]>;
   /** One file of a table's row. */
@@ -421,6 +423,7 @@ export class RowFeatureError extends Error {
       | 'mismatch'
       | 'media_type_mismatch'
       | 'image_too_large'
+      | 'sanitize_failed'
       | 'attachment_processing'
       | 'not_ready',
     message: string,
@@ -1173,13 +1176,21 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     return { attachment: created, upload: { url, method: 'PUT', headers: { 'content-type': input.mediaType }, expiresAt } };
   }) as Attachments['begin'];
 
-  /** Deletes objectKey from bucket if no attachment row in any holder still references it. */
-  const deleteIfUnreferenced = async (raw: Bucket, objectKey: string): Promise<void> => {
+  // A failed file records the source key but no longer needs the bytes.
+  const objectRefs = async (objectKey: string): Promise<number> => {
     let held = 0;
     for (const h of Object.values(definition.holders)) {
-      held += Number((await host.query(`SELECT ${sql.int('count(*)')} AS n FROM ${h.table} WHERE "object_key" = $1`, [objectKey])).rows[0]?.n ?? 0);
+      const { rows } = await host.query(
+        `SELECT ${sql.int('count(*)')} AS n FROM ${h.table} WHERE "object_key" = $1 AND "state" <> 'failed'`,
+        [objectKey],
+      );
+      held += Number(rows[0]!.n);
     }
-    if (held > 0) return;
+    return held;
+  };
+
+  const deleteIfUnreferenced = async (raw: Bucket, objectKey: string): Promise<void> => {
+    if (await objectRefs(objectKey) !== 0) return;
     try {
       await raw.delete(objectKey);
     } catch (error) {
@@ -1211,6 +1222,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     },
 
     begin,
+    objectRefs,
 
     async complete(ref, options) {
       const { holder, file } = await readToWrite(host, ref);
@@ -1318,38 +1330,30 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         if (canInline && readers.length > 0) {
           let workingBytes = head;
           if (needsSanitize) {
-            let sanResult;
-            for (const p of readers) {
-              if (!p.sanitize) continue;
-              const res = await p.sanitize(
-                { mediaType: finalMediaType, bytes: workingBytes, name: file.name },
-                {
-                  stripExif: holder.sanitize?.stripExif,
-                  canonicalizeMp4: holder.sanitize?.canonicalizeMp4,
-                  maxImagePixels: maxPixels,
-                }
-              );
-              if (res) {
-                sanResult = res;
-                break;
-              }
+            const sanResult = await stripMetadata(
+              readers,
+              { mediaType: finalMediaType, bytes: workingBytes, name: file.name },
+              { canonicalizeMp4: holder.sanitize?.canonicalizeMp4, maxImagePixels: maxPixels },
+            );
+            if (!sanResult) {
+              await host.query(`DELETE FROM ${holder.table} WHERE ${idWhere}`, idArgs);
+              await deleteIfUnreferenced(raw, file.objectKey);
+              throw new RowFeatureError('sanitize_failed', `no file processor sanitizes ${finalMediaType}`);
             }
-            if (sanResult) {
-              const newKey = content ? contentObjectName(sanResult.sha256) : `attachments/${crypto.randomUUID()}`;
-              await raw.put(newKey, sanResult.bytes, { contentType: sanResult.mediaType });
-              const oldKey = finalObjectKey;
-              finalObjectKey = newKey;
-              finalMediaType = sanResult.mediaType;
-              finalSize = sanResult.bytes.byteLength;
-              finalHash = sanResult.sha256;
-              workingBytes = sanResult.bytes;
-              sanitized = true;
-              if (sanResult.metadata.width !== undefined) width = sanResult.metadata.width;
-              if (sanResult.metadata.height !== undefined) height = sanResult.metadata.height;
-              if (sanResult.metadata.blurhash !== undefined) blurhash = sanResult.metadata.blurhash;
-              if (oldKey !== newKey) {
-                replacedObjectKey = oldKey;
-              }
+            const newKey = content ? contentObjectName(sanResult.sha256) : `attachments/${crypto.randomUUID()}`;
+            await raw.put(newKey, sanResult.bytes, { contentType: sanResult.mediaType });
+            const oldKey = finalObjectKey;
+            finalObjectKey = newKey;
+            finalMediaType = sanResult.mediaType;
+            finalSize = sanResult.bytes.byteLength;
+            finalHash = sanResult.sha256;
+            workingBytes = sanResult.bytes;
+            sanitized = true;
+            if (sanResult.metadata.width !== undefined) width = sanResult.metadata.width;
+            if (sanResult.metadata.height !== undefined) height = sanResult.metadata.height;
+            if (sanResult.metadata.blurhash !== undefined) blurhash = sanResult.metadata.blurhash;
+            if (oldKey !== newKey) {
+              replacedObjectKey = oldKey;
             }
           }
           if (holder.derivatives?.blurhash && blurhash === undefined) {
@@ -1679,9 +1683,9 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
           const tenantCond = holderTenant ? (args.push(holderTenant.tenantId), ` AND ${tenantColQuoted(holder)} = $${args.length}`) : '';
           // An upload never completed goes once its URL has expired.
           await h.query(`DELETE FROM ${holder.table} WHERE "object_key" = $1 AND "state" = 'pending' AND "expires_at" <= ${sql.now}${tenantCond}`, args);
-          held += Number((await h.query(`SELECT ${sql.int('count(*)')} AS n FROM ${holder.table} WHERE "object_key" = $1${tenantCond}`, args)).rows[0]?.n ?? 0);
+          held += Number((await h.query(`SELECT ${sql.int('count(*)')} AS n FROM ${holder.table} WHERE "object_key" = $1 AND "state" <> 'failed'${tenantCond}`, args)).rows[0]!.n);
         }
-        if (held > 0) return { deleted: false };
+        if (held !== 0) return { deleted: false };
         const raw = rawBucketOf(options.bucket);
         for (const name of derivativeKeysOf(objectKey, message.derivativeKeys)) {
           try {

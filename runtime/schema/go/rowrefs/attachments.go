@@ -792,21 +792,36 @@ func hashAndCapture(body io.Reader, limit, captureBytes int64) (string, int64, [
 	return hex.EncodeToString(sum.Sum(nil)), total, head, nil
 }
 
-func (a *Attachments) deleteIfUnreferenced(ctx context.Context, b Bucket, objectKey string) {
+func liveObjectCountSQL(w sqlWords, table string) string {
+	return fmt.Sprintf(`SELECT %s AS n FROM %s WHERE "object_key" = $1 AND "state" <> 'failed'`, w.int("count(*)"), table)
+}
+
+// ObjectRefs counts uploads and files that still need objectKey across all
+// holders. A failed upload keeps its key for diagnostics but needs no bytes.
+func (a *Attachments) ObjectRefs(ctx context.Context, objectKey string) (int64, error) {
+	if a == nil {
+		return 0, ErrNoDatabase
+	}
 	var held int64
 	w := wordsOf(a.host)
 	for _, table := range slices.Sorted(maps.Keys(a.def.Holders)) {
 		holder := a.def.Holders[table]
-		rows, err := a.host.Query(ctx, fmt.Sprintf(`SELECT %s AS n FROM %s WHERE "object_key" = $1`, w.int("count(*)"), holder.Table), objectKey)
-		if err != nil || len(rows) == 0 {
-			return
+		rows, err := a.host.Query(ctx, liveObjectCountSQL(w, holder.Table), objectKey)
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 || rows[0]["n"] == nil {
+			return 0, errors.New("rowrefs: missing attachment object count")
 		}
 		held += integer(rows[0], "n")
 	}
-	if held > 0 {
-		return
+	return held, nil
+}
+
+func (a *Attachments) deleteIfUnreferenced(ctx context.Context, b Bucket, objectKey string) {
+	if held, err := a.ObjectRefs(ctx, objectKey); err == nil && held == 0 {
+		_ = b.Delete(ctx, objectKey)
 	}
-	_ = b.Delete(ctx, objectKey)
 }
 
 // Complete checks an upload's bytes against the size, SHA-256, magic bytes,
@@ -1607,7 +1622,7 @@ func (a *Attachments) Release(ctx context.Context, objectKey string, bucket Buck
 			if _, err := h.Exec(ctx, delSQL, delArgs...); err != nil {
 				return err
 			}
-			cntSQL := fmt.Sprintf(`SELECT %s AS n FROM %s WHERE "object_key" = $1`, w.int("count(*)"), holder.Table)
+			cntSQL := liveObjectCountSQL(w, holder.Table)
 			cntArgs := []any{objectKey}
 			if filterTenant {
 				cntSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())

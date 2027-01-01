@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import type { Principal } from './auth.js';
 import {
   ObjectNotFoundError,
+  contentBucket,
+  contentObjectName,
   checkObjectName,
   checkSignedUrlOptions,
   type Bucket,
@@ -161,6 +163,7 @@ function testImageProcessor(decodedCounter: { count: number }) {
             bytes,
             mediaType: 'image/jpeg',
             sha256: sha256Hex(bytes),
+            strippedMetadata: true,
             metadata: { width: 8, height: 16, blurhash: 'LEHV6nWB2yk8pyo0adR*.7kCMdnj' },
           };
         },
@@ -307,6 +310,104 @@ describe('media sanitization, magic-byte verification, and derivative pipeline (
       }
       expect(decoded.count).toBe(0);
       expect(bucket.objects.has(b3.attachment.objectKey)).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  for (const inline of [true, false]) {
+    test(`${inline ? 'inline' : 'queued'} processing refuses a sanitizer that did not strip metadata`, async () => {
+      const { db, attachments } = await createMediaHost({
+        Photo: {
+          member: 'photos', table: '"photo_attachments"', row: '"photo"', released: '"released"',
+          maxFileBytes: 1024, maxRowBytes: 1024, maxFiles: 1, mediaTypes: ['image/*'], mediaColumns: true,
+          sanitize: { stripExif: true },
+        },
+      }, new Set(['photos:p1']));
+      try {
+        await db.prepare('INSERT INTO "photo" ("id") VALUES (?1)').bind('p1').run();
+        const bucket = memoryBucket();
+        const bytes = jpegWithGpsExif(16, 8);
+        const mediaType = 'image/jpeg';
+        const processor: FileProcessor = {
+          mediaTypes: ['image/*'],
+          async extractText() { return null; },
+          async preview() { return null; },
+          async sanitize() {
+            return { bytes, mediaType, sha256: sha256Hex(bytes), metadata: {}, strippedMetadata: false };
+          },
+        };
+        const { attachment: file } = await attachments.begin(
+          { to: { table: 'Photo', key: 'p1' }, name: 'gps.jpg', mediaType, size: bytes.byteLength, sha256: sha256Hex(bytes) },
+          { bucket },
+        );
+        await bucket.put(file.objectKey, bytes, { contentType: mediaType });
+        const ref = { table: 'Photo', id: file.id };
+        if (inline) {
+          await expect(attachments.complete(ref, { bucket, processor })).rejects.toMatchObject({ code: 'sanitize_failed' });
+        } else {
+          expect((await attachments.complete(ref, { bucket })).state).toBe('processing');
+          const result = await processAttachment(
+            { tableName: ref.table, attachmentId: ref.id, objectKey: file.objectKey, mediaType },
+            { orm: { attachments }, bucket, processor },
+          );
+          expect(result.state).toBe('failed');
+        }
+        expect(bucket.objects.size).toBe(0);
+        expect(await attachments.list({ table: 'Photo', key: 'p1' })).toHaveLength(0);
+      } finally {
+        db.close();
+      }
+    });
+  }
+
+  test('queued sanitization keeps shared bytes until the last upload finishes', async () => {
+    const { db, attachments } = await createMediaHost({
+      Photo: {
+        member: 'photos', table: '"photo_attachments"', row: '"photo"', released: '"released"',
+        maxFileBytes: 1024, maxRowBytes: 8192, maxFiles: 4, mediaTypes: ['image/*'], mediaColumns: true,
+        sanitize: { stripExif: true },
+      },
+    }, new Set(['photos:p1']));
+    try {
+      await db.prepare('INSERT INTO "photo" ("id") VALUES (?1)').bind('p1').run();
+      const raw = memoryBucket();
+      const bucket = contentBucket(raw);
+      const bytes = jpegWithGpsExif(16, 8);
+      const mediaType = 'image/jpeg';
+      const sha256 = sha256Hex(bytes);
+      const objectKey = contentObjectName(sha256);
+      const enqueue = async (name: string) => {
+        const { attachment } = await attachments.begin(
+          { to: { table: 'Photo', key: 'p1' }, name, mediaType, size: bytes.byteLength, sha256 },
+          { bucket },
+        );
+        expect(attachment.objectKey).toBe(objectKey);
+        await raw.put(objectKey, bytes, { contentType: mediaType });
+        await attachments.complete({ table: 'Photo', id: attachment.id }, { bucket });
+        return { tableName: 'Photo', attachmentId: attachment.id, objectKey, mediaType };
+      };
+      const first = await enqueue('one.jpg');
+      const second = await enqueue('two.jpg');
+      const third = await enqueue('three.jpg');
+      const decline: FileProcessor = {
+        mediaTypes: ['image/*'],
+        async extractText() { return null; },
+        async preview() { return null; },
+        async sanitize() { return { mediaType, bytes, sha256, metadata: {}, strippedMetadata: false }; },
+      };
+      const opts = { orm: { attachments }, bucket, processor: decline };
+      expect((await processAttachment(first, opts)).state).toBe('failed');
+      expect(raw.objects.has(objectKey)).toBe(true);
+      const providers = providersFrom({
+        slots: { FILES: 'files' }, config: { FILES: 'test-image-media' }, definitions: [testImageProcessor({ count: 0 })],
+      });
+      const clean = contentObjectName(sha256Hex(cleanJpeg(8, 16)));
+      expect((await processAttachment(second, { ...opts, providers })).objectKey).toBe(clean);
+      expect(raw.objects.has(objectKey)).toBe(true);
+      expect((await processAttachment(third, { ...opts, providers })).objectKey).toBe(clean);
+      expect(raw.objects.has(objectKey)).toBe(false);
+      expect(raw.objects.has(clean)).toBe(true);
     } finally {
       db.close();
     }

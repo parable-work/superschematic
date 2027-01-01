@@ -206,6 +206,9 @@ func (h *mediaAttachHost) Query(_ context.Context, sql string, args ...any) ([]R
 		table := tableInSQL(sql, "FROM ")
 		var count int64
 		for _, r := range h.files[table] {
+			if strings.Contains(sql, `"state" <> 'failed'`) && r["state"] == StateFailed {
+				continue
+			}
 			if r["object_key"] == args[0] {
 				count++
 			}
@@ -285,6 +288,26 @@ func jpegWithGPSExifBytes() []byte {
 	out = append(out, exif...)
 	out = append(out, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x08, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9)
 	return out
+}
+
+func TestObjectRefsCountsLiveFilesAcrossHolders(t *testing.T) {
+	host := newMediaAttachHost()
+	att := NewAttachments(host, &AttachmentsDefinition{Holders: map[string]AttachmentsHolder{
+		"Photo": {RowTable: RowTable{Table: "photos"}},
+		"Album": {RowTable: RowTable{Table: "albums"}},
+	}}, nil)
+	host.files["photos"] = []Row{
+		{"object_key": "raw", "state": StateProcessing},
+		{"object_key": "raw", "state": StateFailed},
+		{"object_key": "other", "state": StateReady},
+	}
+	host.files["albums"] = []Row{
+		{"object_key": "raw", "state": StatePending},
+		{"object_key": "raw", "state": StateReady},
+	}
+	if held, err := att.ObjectRefs(context.Background(), "raw"); err != nil || held != 3 {
+		t.Fatalf("ObjectRefs = %d, %v, want 3 live references", held, err)
+	}
 }
 
 func TestMediaSecurityAndDerivativeLifecycle(t *testing.T) {

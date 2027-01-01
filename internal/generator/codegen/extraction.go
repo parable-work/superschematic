@@ -517,6 +517,15 @@ func buildValidations(scalar *ScalarInfo, field *ir.FieldDef, required bool) []V
 			})
 		}
 
+		if scalar.Primitive == ir.LanguageString && len(scalar.ReservedWords) > 0 {
+			rules = append(rules, ValidationRule{
+				Validator:  "reservedWord",
+				Message:    "contains reserved word",
+				Value:      scalar.ReservedWords,
+				FromScalar: true,
+			})
+		}
+
 		if scalar.Minimum != nil {
 			rules = append(rules, ValidationRule{
 				Validator:  "min",

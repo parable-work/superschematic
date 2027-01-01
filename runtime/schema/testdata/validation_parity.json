@@ -149,6 +149,24 @@
         },
         "hasCustomParse": true
       },
+      "Generic.Text": {
+        "name": "Generic.Text",
+        "description": "Text with no further shape",
+        "languagePrimitive": "string",
+        "primitive": "String",
+        "typeMappings": {
+          "go": "GenericText",
+          "json_schema": "string",
+          "python": "str",
+          "rust": "String",
+          "sql": "TEXT",
+          "typescript": "string"
+        },
+        "caseInsensitive": true,
+        "reservedWords": [
+          "Admin"
+        ]
+      },
       "Geo.Location": {
         "name": "Geo.Location",
         "description": "Geographic location with latitude and longitude",
@@ -195,6 +213,28 @@
         },
         "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
         "hasCustomParse": true
+      },
+      "Network.DnsLabel": {
+        "name": "Network.DnsLabel",
+        "description": "Single DNS label (RFC 1035): one hostname segment, no dots",
+        "languagePrimitive": "string",
+        "primitive": "String",
+        "typeMappings": {
+          "go": "NetworkDnsLabel",
+          "json_schema": "string",
+          "python": "str",
+          "rust": "String",
+          "sql": "CITEXT",
+          "typescript": "string"
+        },
+        "maxLength": 63,
+        "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
+        "caseInsensitive": true,
+        "reservedWords": [
+          "admin",
+          "root"
+        ],
+        "reservedWordsMatchPartial": true
       },
       "Network.Url": {
         "name": "Network.Url",
@@ -261,6 +301,46 @@
         "hasCustomNormalize": true,
         "hasCustomValidate": true,
         "hasCustomParse": true
+      },
+      "Text.Markdown": {
+        "name": "Text.Markdown",
+        "description": "Markdown text",
+        "languagePrimitive": "string",
+        "primitive": "String",
+        "typeMappings": {
+          "go": "TextMarkdown",
+          "json_schema": "string",
+          "python": "str",
+          "rust": "String",
+          "sql": "TEXT",
+          "typescript": "string"
+        },
+        "pattern": "^[\\s\\S]*$",
+        "reservedWords": [
+          "Admin"
+        ],
+        "reservedWordsCaseInsensitive": true,
+        "reservedWordsMatchPartial": true
+      },
+      "Text.Sql": {
+        "name": "Text.Sql",
+        "description": "SQL text",
+        "languagePrimitive": "string",
+        "primitive": "String",
+        "typeMappings": {
+          "go": "TextSql",
+          "json_schema": "string",
+          "python": "str",
+          "rust": "String",
+          "sql": "TEXT",
+          "typescript": "string"
+        },
+        "minLength": 1,
+        "pattern": "^[\\s\\S]*$",
+        "reservedWords": [
+          "Admin"
+        ],
+        "reservedWordsCaseInsensitive": true
       }
     },
     "types": {
@@ -1085,6 +1165,31 @@
               "isArrayOfArrays": true
             },
             "validateMax": 10
+          },
+          {
+            "name": "exactName",
+            "typeRef": {
+              "name": "Generic.Text"
+            }
+          },
+          {
+            "name": "partialName",
+            "typeRef": {
+              "name": "Network.DnsLabel"
+            }
+          },
+          {
+            "name": "foldedName",
+            "typeRef": {
+              "name": "Text.Sql"
+            }
+          },
+          {
+            "name": "foldedParts",
+            "typeRef": {
+              "name": "Text.Markdown",
+              "isArray": true
+            }
           }
         ],
         "jsonField": true
@@ -4399,6 +4504,60 @@
         ],
         "reqAmount": [
           "type"
+        ]
+      }
+    },
+    {
+      "name": "reserved_words_nonmatches",
+      "type": "ScalarRuleMatrix",
+      "payload": {
+        "exactName": "ADMIN",
+        "foldedName": "superadmin",
+        "foldedParts": [
+          "guest"
+        ],
+        "partialName": "superAdmin",
+        "reqAmount": 0,
+        "reqRanks": []
+      },
+      "want": {}
+    },
+    {
+      "name": "reserved_words_exact",
+      "type": "ScalarRuleMatrix",
+      "payload": {
+        "exactName": "Admin",
+        "foldedName": "ADMIN",
+        "reqAmount": 0,
+        "reqRanks": []
+      },
+      "want": {
+        "exactName": [
+          "reservedWord"
+        ],
+        "foldedName": [
+          "reservedWord"
+        ]
+      }
+    },
+    {
+      "name": "reserved_words_partial",
+      "type": "ScalarRuleMatrix",
+      "payload": {
+        "foldedParts": [
+          "guest",
+          "superADMIN"
+        ],
+        "partialName": "superadmin-root",
+        "reqAmount": 0,
+        "reqRanks": []
+      },
+      "want": {
+        "foldedParts[1]": [
+          "reservedWord"
+        ],
+        "partialName": [
+          "reservedWord"
         ]
       }
     },

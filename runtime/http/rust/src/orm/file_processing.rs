@@ -45,11 +45,12 @@ use super::rowfeatures::media_sniff::{
     read_image_dimensions, sniff_media_type, DEFAULT_MAX_IMAGE_PIXELS,
 };
 use super::rowfeatures::{
-    derivative_object_of, preview_object_of, Attachment, AttachmentDerivative, AttachmentsHolder,
-    FileState, FinishProcessingInput, PendingFile, Processed, ProcessingKind, ProcessingState,
+    derivative_object_of, preview_object_of, Attachment, AttachmentBucketRef, AttachmentDerivative,
+    AttachmentsHolder, FileState, FinishProcessingInput, PendingFile, Processed, ProcessingKind,
+    ProcessingState, ROW_FEATURE_STATUS,
 };
 use super::Error;
-use crate::bucket::{Body, Bucket, BucketError, PutOptions};
+use crate::bucket::{content_name, Body, Bucket, BucketError, PutOptions, CONTENT_PREFIX};
 use crate::providers::{
     reads_media_type, FileInput, FileProcessor, InspectOptions, PreviewOptions, Providers,
     RuntimeInterface, SanitizeOptions,
@@ -106,6 +107,11 @@ pub trait PendingFiles {
 pub trait MediaAttachments {
     fn holder(&self, table: &str) -> Option<&AttachmentsHolder>;
     async fn finish_processing(&self, input: &FinishProcessingInput) -> Result<Attachment, Error>;
+    /// Counts pending, processing and ready files on all holders that need
+    /// these bytes. Keep the object if a custom repository cannot count.
+    async fn object_refs(&self, _object_key: &str) -> Result<u64, Error> {
+        Ok(1)
+    }
 }
 
 #[cfg(feature = "postgres")]
@@ -119,6 +125,10 @@ impl<C: super::postgres::CoreClient> MediaAttachments
     async fn finish_processing(&self, input: &FinishProcessingInput) -> Result<Attachment, Error> {
         super::rowfeatures::Attachments::finish_processing(self, input).await
     }
+
+    async fn object_refs(&self, object_key: &str) -> Result<u64, Error> {
+        super::rowfeatures::Attachments::object_refs(self, object_key).await
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -129,6 +139,10 @@ impl MediaAttachments for super::rowfeatures::sqlite::Attachments<'_, '_> {
 
     async fn finish_processing(&self, input: &FinishProcessingInput) -> Result<Attachment, Error> {
         super::rowfeatures::sqlite::Attachments::finish_processing(self, input)
+    }
+
+    async fn object_refs(&self, object_key: &str) -> Result<u64, Error> {
+        super::rowfeatures::sqlite::Attachments::object_refs(self, object_key)
     }
 }
 
@@ -446,206 +460,274 @@ pub struct ProcessAttachmentMessage {
     pub media_type: String,
 }
 
-/// Processes one message from an `@attachments` `derivatives.queue` (#933):
-/// runs sanitization (writing a new object key and deleting the raw unsanitized
-/// object immediately), computes BlurHash/dimensions, generates declarative
-/// thumbnails, and transitions `processing -> ready` (or `failed` on error).
-pub async fn process_attachment<A: MediaAttachments + ?Sized>(
-    attachments: &A,
-    message: &ProcessAttachmentMessage,
-    bucket: &dyn Bucket,
-    processors: &[std::sync::Arc<dyn FileProcessor>],
-    max_bytes: Option<u64>,
-) -> Result<Attachment, Error> {
-    let max_bytes = max_bytes.unwrap_or(DEFAULT_PROCESS_MAX_BYTES);
-    let holder = attachments.holder(&message.table_name);
-    let readers: Vec<&std::sync::Arc<dyn FileProcessor>> = processors
-        .iter()
-        .filter(|p| reads_media_type(&p.media_types(), &message.media_type))
-        .collect();
+/// The bytes and metadata to publish after an upload, or its next state
+/// if a worker needs to process it first.
+pub(super) struct CompletionOutcome {
+    pub state: FileState,
+    pub object_key: String,
+    pub replaced_object_key: Option<String>,
+    pub media_type: String,
+    pub size: u64,
+    pub content_hash: Option<String>,
+    pub sniffed_media_type: Option<String>,
+    pub width: Option<u64>,
+    pub height: Option<u64>,
+    pub blurhash: Option<String>,
+    pub sanitized: bool,
+    pub derivatives: Option<BTreeMap<String, AttachmentDerivative>>,
+}
 
-    let work: Result<FinishProcessingInput, String> = async {
-        let bytes = read_object(bucket, &message.object_key, max_bytes).await?;
-        let sniffed = sniff_media_type(&bytes).to_owned();
-        let dims = read_image_dimensions(&bytes);
-        let mut width = dims.map(|d| u64::from(d.width));
-        let mut height = dims.map(|d| u64::from(d.height));
-
-        if let (Some(d), Some(san)) = (dims, holder.and_then(|h| h.sanitize.as_ref())) {
-            let cap = if san.max_image_pixels > 0 {
-                san.max_image_pixels
-            } else {
-                DEFAULT_MAX_IMAGE_PIXELS
-            };
-            if u64::from(d.width).saturating_mul(u64::from(d.height)) > cap {
-                return Err(format!(
-                    "image dimensions {}x{} exceed maxImagePixels {cap}",
-                    d.width, d.height
+impl CompletionOutcome {
+    /// Check dimensions before handing any bytes to a decoder.
+    pub(super) fn new(
+        holder: &AttachmentsHolder,
+        object_key: &str,
+        media_type: &str,
+        size: u64,
+        head: &[u8],
+    ) -> Result<Self, Error> {
+        let dims = read_image_dimensions(head);
+        if let (Some(d), Some(san)) = (dims, &holder.sanitize) {
+            let cap = pixel_limit(san.max_image_pixels);
+            let pixels = u64::from(d.width) * u64::from(d.height);
+            if pixels > cap {
+                return Err(Error::refused(
+                    "image_too_large",
+                    ROW_FEATURE_STATUS,
+                    format!(
+                        "image dimensions {}x{} exceed maxImagePixels limit of {cap}",
+                        d.width, d.height
+                    ),
+                    Some(super::Values::from_iter([
+                        ("width".into(), d.width.into()),
+                        ("height".into(), d.height.into()),
+                        ("pixels".into(), pixels.into()),
+                        ("maxImagePixels".into(), cap.into()),
+                    ])),
                 ));
             }
         }
+        Ok(Self {
+            state: FileState::Ready,
+            object_key: object_key.to_owned(),
+            replaced_object_key: None,
+            media_type: media_type.to_owned(),
+            size,
+            content_hash: None,
+            sniffed_media_type: (holder.verify_magic_bytes
+                || holder.sanitize.is_some()
+                || holder.media_columns)
+                .then(|| sniff_media_type(head).to_owned()),
+            width: dims.map(|d| u64::from(d.width)),
+            height: dims.map(|d| u64::from(d.height)),
+            blurhash: None,
+            sanitized: false,
+            derivatives: None,
+        })
+    }
 
-        let mut final_key = message.object_key.clone();
-        let mut final_media_type = message.media_type.clone();
-        let mut final_size = bytes.len() as u64;
-        let mut final_hash = None;
-        let mut working = bytes;
-        let mut blurhash = None;
-        let mut sanitized = false;
+    fn metadata(&mut self, meta: crate::providers::MediaMetadata) {
+        self.width = meta.width.map(u64::from).or(self.width);
+        self.height = meta.height.map(u64::from).or(self.height);
+        self.blurhash = meta.blurhash;
+    }
+}
 
-        if let Some(san) = holder
-            .and_then(|h| h.sanitize.as_ref())
-            .filter(|s| s.strip_exif)
-        {
-            let cap = if san.max_image_pixels > 0 {
-                san.max_image_pixels
-            } else {
-                DEFAULT_MAX_IMAGE_PIXELS
-            };
-            let input = FileInput {
-                media_type: final_media_type.clone(),
-                bytes: working.clone(),
-                name: None,
-            };
-            let opts = SanitizeOptions {
-                strip_exif: san.strip_exif,
-                canonicalize_mp4: san.canonicalize_mp4,
-                max_image_pixels: Some(cap),
-            };
-            let mut result = None;
-            for p in &readers {
-                if let Some(res) = p.sanitize(&input, &opts).await.map_err(|e| e.to_string())? {
-                    result = Some(res);
-                    break;
-                }
-            }
-            let Some(res) = result else {
-                return Err(format!("no file processor sanitizes {final_media_type}"));
-            };
-            let new_key = format!("attachments/{}", uuid::Uuid::new_v4());
-            bucket
-                .put(
-                    &new_key,
-                    Body::full(res.bytes.clone()),
-                    PutOptions::content_type(res.media_type.clone()),
-                )
+fn pixel_limit(configured: u64) -> u64 {
+    if configured == 0 {
+        DEFAULT_MAX_IMAGE_PIXELS
+    } else {
+        configured
+    }
+}
+
+/// Inline completion and queued processing publish the same sanitized
+/// bytes, dimensions, BlurHash and thumbnails. Only the caller knows when
+/// the old object is no longer referenced (#1484).
+pub(super) async fn media_pipeline(
+    holder: &AttachmentsHolder,
+    mut outcome: CompletionOutcome,
+    mut input: FileInput,
+    readers: &[&dyn FileProcessor],
+    bucket: AttachmentBucketRef<'_>,
+) -> Result<CompletionOutcome, Error> {
+    if let Some(san) = holder.sanitize.as_ref().filter(|s| s.strip_exif) {
+        let opts = SanitizeOptions {
+            strip_exif: true,
+            canonicalize_mp4: san.canonicalize_mp4,
+            max_image_pixels: Some(pixel_limit(san.max_image_pixels)),
+        };
+        let mut result = None;
+        for processor in readers {
+            let answer = processor
+                .sanitize(&input, &opts)
                 .await
-                .map_err(|e| e.to_string())?;
-            let old_key = final_key;
-            final_key = new_key;
-            final_media_type = res.media_type;
-            final_size = res.bytes.len() as u64;
-            final_hash = Some(res.sha256);
-            working = res.bytes;
-            sanitized = true;
-            if let Some(w) = res.metadata.width {
-                width = Some(u64::from(w));
-            }
-            if let Some(h) = res.metadata.height {
-                height = Some(u64::from(h));
-            }
-            if res.metadata.blurhash.is_some() {
-                blurhash = res.metadata.blurhash;
-            }
-            if old_key != final_key {
-                match bucket.delete(&old_key).await {
-                    Ok(()) | Err(BucketError::NotFound { .. }) => {}
-                    Err(e) => return Err(e.to_string()),
-                }
+                .map_err(|e| Error::Database(format!("sanitize file: {e}")))?;
+            if let Some(safe) = answer.filter(|r| r.stripped_metadata) {
+                result = Some(safe);
+                break;
             }
         }
+        let Some(safe) = result else {
+            return Err(Error::refused(
+                "sanitize_failed",
+                ROW_FEATURE_STATUS,
+                format!("no file processor sanitizes {}", input.media_type),
+                None,
+            ));
+        };
+        // A worker may receive only the raw bucket. In that case begin's
+        // canonical sha256/<hex> name distinguishes it from attachments/<uuid>.
+        let content = bucket.content().is_some()
+            || outcome
+                .object_key
+                .strip_prefix(CONTENT_PREFIX)
+                .is_some_and(|hash| content_name(hash).is_ok());
+        let key = if content {
+            content_name(&safe.sha256).map_err(|e| Error::Database(e.to_string()))?
+        } else {
+            format!("attachments/{}", uuid::Uuid::new_v4())
+        };
+        if key != outcome.object_key {
+            bucket
+                .raw()
+                .put(
+                    &key,
+                    Body::full(safe.bytes.clone()),
+                    PutOptions::content_type(safe.media_type.clone()).if_absent(),
+                )
+                .await
+                .map_err(|e| Error::Database(format!("put sanitized file: {e}")))?;
+            outcome.replaced_object_key = Some(outcome.object_key);
+            outcome.object_key = key;
+        }
+        outcome.media_type = safe.media_type.clone();
+        outcome.size = safe.bytes.len() as u64;
+        outcome.content_hash = Some(safe.sha256);
+        outcome.sanitized = true;
+        outcome.metadata(safe.metadata);
+        input.media_type = safe.media_type;
+        input.bytes = safe.bytes;
+    }
 
-        if holder
-            .and_then(|h| h.derivatives.as_ref())
-            .is_some_and(|d| d.blurhash)
-            && blurhash.is_none()
-        {
-            let input = FileInput {
-                media_type: final_media_type.clone(),
-                bytes: working.clone(),
-                name: None,
-            };
-            for p in &readers {
-                if let Some(meta) = p
+    if let Some(derivs) = &holder.derivatives {
+        if derivs.blurhash && outcome.blurhash.is_none() {
+            for processor in readers {
+                if let Some(meta) = processor
                     .inspect(&input, &InspectOptions { blurhash: true })
                     .await
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| Error::Database(format!("inspect file: {e}")))?
                 {
-                    if let Some(w) = meta.width {
-                        width = Some(u64::from(w));
-                    }
-                    if let Some(h) = meta.height {
-                        height = Some(u64::from(h));
-                    }
-                    if meta.blurhash.is_some() {
-                        blurhash = meta.blurhash;
-                    }
+                    outcome.metadata(meta);
                     break;
                 }
             }
         }
 
         let mut derivatives = BTreeMap::new();
-        if let Some(derivs) = holder.and_then(|h| h.derivatives.as_ref()) {
-            let input = FileInput {
-                media_type: final_media_type.clone(),
-                bytes: working,
-                name: None,
+        for thumb in &derivs.thumbnails {
+            let opts = PreviewOptions {
+                max_width: Some(thumb.max_width),
+                max_height: Some(thumb.max_height),
+                format: Some(thumb.format.clone()),
             };
-            for thumb in &derivs.thumbnails {
-                let opts = PreviewOptions {
-                    max_width: Some(thumb.max_width),
-                    max_height: Some(thumb.max_height),
-                    format: Some(thumb.format.clone()),
+            for processor in readers {
+                let Some(prev) = processor
+                    .preview(&input, &opts)
+                    .await
+                    .map_err(|e| Error::Database(format!("thumbnail {}: {e}", thumb.name)))?
+                else {
+                    continue;
                 };
-                for p in &readers {
-                    if let Some(prev) = p.preview(&input, &opts).await.map_err(|e| e.to_string())? {
-                        let key = derivative_object_of(&final_key, &thumb.name, &thumb.format);
-                        let size = prev.bytes.len() as u64;
-                        bucket
-                            .put(
-                                &key,
-                                Body::full(prev.bytes),
-                                PutOptions::content_type(prev.media_type.clone()),
-                            )
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        derivatives.insert(
-                            thumb.name.clone(),
-                            AttachmentDerivative {
-                                key,
-                                width: u64::from(prev.width),
-                                height: u64::from(prev.height),
-                                media_type: prev.media_type,
-                                size,
-                            },
-                        );
-                        break;
-                    }
-                }
+                let key = derivative_object_of(&outcome.object_key, &thumb.name, &thumb.format);
+                let size = prev.bytes.len() as u64;
+                bucket
+                    .raw()
+                    .put(
+                        &key,
+                        Body::full(prev.bytes),
+                        PutOptions::content_type(prev.media_type.clone()),
+                    )
+                    .await
+                    .map_err(|e| Error::Database(format!("put derivative {key}: {e}")))?;
+                derivatives.insert(
+                    thumb.name.clone(),
+                    AttachmentDerivative {
+                        key,
+                        width: u64::from(prev.width),
+                        height: u64::from(prev.height),
+                        media_type: prev.media_type,
+                        size,
+                    },
+                );
+                break;
             }
         }
+        outcome.derivatives = (!derivatives.is_empty()).then_some(derivatives);
+    }
+    Ok(outcome)
+}
 
-        Ok(FinishProcessingInput {
-            table: message.table_name.clone(),
-            id: message.attachment_id.clone(),
-            state: FileState::Ready,
-            object_key: Some(final_key),
-            media_type: Some(final_media_type),
-            size: Some(final_size),
-            content_hash: final_hash,
-            sniffed_media_type: Some(sniffed),
-            width,
-            height,
-            blurhash,
-            sanitized: Some(sanitized),
-            derivatives: (!derivatives.is_empty()).then_some(derivatives),
-        })
+/// Processes one message from an `@attachments` `derivatives.queue` (#933).
+/// A replaced or rejected upload can be removed only after the row changes
+/// state and no other file needs the raw bytes.
+pub async fn process_attachment<'b, A: MediaAttachments + ?Sized>(
+    attachments: &A,
+    message: &ProcessAttachmentMessage,
+    bucket: impl Into<AttachmentBucketRef<'b>>,
+    processors: &[std::sync::Arc<dyn FileProcessor>],
+    max_bytes: Option<u64>,
+) -> Result<Attachment, Error> {
+    let bucket = bucket.into();
+    let max_bytes = max_bytes.unwrap_or(DEFAULT_PROCESS_MAX_BYTES);
+    let holder = attachments
+        .holder(&message.table_name)
+        .ok_or_else(|| Error::NotFound(format!("{} holds no attachments", message.table_name)))?;
+    let readers: Vec<&dyn FileProcessor> = processors
+        .iter()
+        .filter(|p| reads_media_type(&p.media_types(), &message.media_type))
+        .map(|p| p.as_ref())
+        .collect();
+
+    let work = async {
+        let bytes = read_object(bucket.raw(), &message.object_key, max_bytes)
+            .await
+            .map_err(Error::Database)?;
+        let outcome = CompletionOutcome::new(
+            holder,
+            &message.object_key,
+            &message.media_type,
+            bytes.len() as u64,
+            &bytes,
+        )?;
+        let input = FileInput {
+            media_type: message.media_type.clone(),
+            bytes,
+            name: None,
+        };
+        media_pipeline(holder, outcome, input, &readers, bucket).await
     }
     .await;
 
-    match work {
-        Ok(done) => attachments.finish_processing(&done).await,
+    let (finish, discard) = match work {
+        Ok(done) => (
+            FinishProcessingInput {
+                table: message.table_name.clone(),
+                id: message.attachment_id.clone(),
+                state: done.state,
+                object_key: Some(done.object_key),
+                media_type: Some(done.media_type),
+                size: Some(done.size),
+                content_hash: done.content_hash,
+                sniffed_media_type: done.sniffed_media_type,
+                width: done.width,
+                height: done.height,
+                blurhash: done.blurhash,
+                sanitized: Some(done.sanitized),
+                derivatives: done.derivatives,
+            },
+            done.replaced_object_key,
+        ),
         Err(reason) => {
             tracing::warn!(
                 tableName = %message.table_name,
@@ -654,14 +736,9 @@ pub async fn process_attachment<A: MediaAttachments + ?Sized>(
                 reason = %reason,
                 "attachment processing failed"
             );
-            if holder
-                .and_then(|h| h.sanitize.as_ref())
-                .is_some_and(|s| s.strip_exif)
-            {
-                let _ = bucket.delete(&message.object_key).await;
-            }
-            attachments
-                .finish_processing(&FinishProcessingInput {
+            let discard = holder.sanitize.as_ref().is_some_and(|s| s.strip_exif);
+            (
+                FinishProcessingInput {
                     table: message.table_name.clone(),
                     id: message.attachment_id.clone(),
                     state: FileState::Failed,
@@ -675,10 +752,18 @@ pub async fn process_attachment<A: MediaAttachments + ?Sized>(
                     blurhash: None,
                     sanitized: None,
                     derivatives: None,
-                })
-                .await
+                },
+                discard.then(|| message.object_key.clone()),
+            )
+        }
+    };
+    let attachment = attachments.finish_processing(&finish).await?;
+    if let Some(key) = discard {
+        if attachments.object_refs(&key).await? == 0 {
+            let _ = bucket.raw().delete(&key).await;
         }
     }
+    Ok(attachment)
 }
 
 /// The bytes of the object `name`, refused past `max_bytes` or when it is

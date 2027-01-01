@@ -30,7 +30,8 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError 
 {{if gt (len .Scalars) 0 -}}
 from .scalars import (
     {{range $i, $scalar := .Scalars}}{{if $i}},
-    {{end}}{{pythonScalarSymbol $scalar}}{{end}}
+    {{end}}{{pythonScalarSymbol $scalar}}{{if $scalar.ReservedWords}},
+    _is_reserved_{{pythonScalarModule $scalar}}{{end}}{{end}}
 )
 {{end}}
 {{if gt (len .Enums) 0 -}}
@@ -343,6 +344,25 @@ class HistoryRecord(BaseModel, Generic[_HistoryValue]):
 {{- else}}
             if re.search({{pythonRegex (pythonPattern .Value)}}, {{ruleText $field (printf "self.%s" $fieldAttr)}}) is None:
                 errors.add_field_error("{{$fieldName}}", "pattern", "{{pythonString .Message}}")
+{{- end}}
+{{- else if eq .Validator "reservedWord"}}
+{{- $module := pythonScalarModule $field.ScalarInfo}}
+{{- if $field.IsArrayOfArrays}}
+            if isinstance(self.{{$fieldAttr}}, list):
+                for index, row in enumerate(self.{{$fieldAttr}}):
+                    if not isinstance(row, list):
+                        continue
+                    for inner_index, item in enumerate(row):
+                        if _is_reserved_{{$module}}(item):
+                            errors.add_field_error(f"{{$fieldName}}[{index}][{inner_index}]", "reservedWord", "{{pythonString .Message}}")
+{{- else if $field.IsArray}}
+            if isinstance(self.{{$fieldAttr}}, list):
+                for index, item in enumerate(self.{{$fieldAttr}}):
+                    if _is_reserved_{{$module}}(item):
+                        errors.add_field_error(f"{{$fieldName}}[{index}]", "reservedWord", "{{pythonString .Message}}")
+{{- else}}
+            if _is_reserved_{{$module}}(self.{{$fieldAttr}}):
+                errors.add_field_error("{{$fieldName}}", "reservedWord", "{{pythonString .Message}}")
 {{- end}}
 {{- else if eq .Validator "min"}}
 {{- if $field.IsArrayOfArrays}}

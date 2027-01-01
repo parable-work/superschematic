@@ -108,29 +108,24 @@ export function readJpegExifOrientation(bytes: Uint8Array): number {
 
 /** Strips all APP1 (EXIF/GPS/XMP), APP12, APP13 (IPTC), and COM markers from a JPEG. */
 export function stripJpegMetadataSegments(bytes: Uint8Array): { bytes: Uint8Array; stripped: boolean } {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
-    return { bytes, stripped: false };
-  }
+  return cleanJpeg(bytes) ?? { bytes, stripped: false };
+}
+
+// Only confirm a strip after walking the complete stream through EOI.
+function cleanJpeg(bytes: Uint8Array): { bytes: Uint8Array; stripped: boolean } | null {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
   const chunks: Uint8Array[] = [bytes.subarray(0, 2)];
   let i = 2;
   let stripped = false;
   while (i < bytes.length) {
-    if (bytes[i] !== 0xff) {
-      chunks.push(bytes.subarray(i));
-      break;
-    }
+    if (bytes[i] !== 0xff) return null;
     const markerStart = i;
     while (i < bytes.length && bytes[i] === 0xff) i++;
     if (i >= bytes.length) break;
     const marker = bytes[i++]!;
-    if (marker === 0xda) {
-      // SOS + entropy-coded scan through EOI.
-      chunks.push(bytes.subarray(markerStart));
-      break;
-    }
     if (marker === 0xd9) {
       chunks.push(bytes.subarray(markerStart, i));
-      break;
+      return { bytes: concatBytes(chunks), stripped };
     }
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
       chunks.push(bytes.subarray(markerStart, i));
@@ -146,8 +141,23 @@ export function stripJpegMetadataSegments(bytes: Uint8Array): { bytes: Uint8Arra
       chunks.push(bytes.subarray(markerStart, i + segLen));
     }
     i += segLen;
+    if (marker === 0xda) {
+      // A scan can be followed by more metadata before the next scan
+      // or EOI. Stuffed FF bytes and restart markers are part of the scan.
+      const start = i;
+      while (i + 1 < bytes.length) {
+        if (bytes[i] !== 0xff) {
+          i++;
+          continue;
+        }
+        const next = bytes[i + 1]!;
+        if (next !== 0 && (next < 0xd0 || next > 0xd7)) break;
+        i += 2;
+      }
+      chunks.push(bytes.subarray(start, i));
+    }
   }
-  return { bytes: concatBytes(chunks), stripped };
+  return null;
 }
 
 function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
@@ -299,23 +309,20 @@ export function decodePng(bytes: Uint8Array): RgbaImage | null {
 }
 
 /** Strips ancillary metadata chunks (eXIf, tEXt, zTXt, iTXt) from a PNG. */
-function stripPngMetadataChunks(bytes: Uint8Array): { bytes: Uint8Array; stripped: boolean } {
+function stripPngMetadataChunks(bytes: Uint8Array): Uint8Array | null {
   const chunks: Uint8Array[] = [bytes.subarray(0, 8)];
   let off = 8;
-  let stripped = false;
   while (off + 12 <= bytes.length) {
     const len = readU32BE(bytes, off);
     if (off + 12 + len > bytes.length) break;
     const type = String.fromCharCode(bytes[off + 4]!, bytes[off + 5]!, bytes[off + 6]!, bytes[off + 7]!);
-    if (type === 'eXIf' || type === 'tEXt' || type === 'zTXt' || type === 'iTXt') {
-      stripped = true;
-    } else {
+    if (type !== 'eXIf' && type !== 'tEXt' && type !== 'zTXt' && type !== 'iTXt') {
       chunks.push(bytes.subarray(off, off + 12 + len));
     }
     off += 12 + len;
-    if (type === 'IEND') break;
+    if (type === 'IEND') return concatBytes(chunks);
   }
-  return { bytes: concatBytes(chunks), stripped };
+  return null;
 }
 
 // ---- Minimal baseline JPEG decoder & encoder (for EXIF orientation baking + thumbnails) ----
@@ -978,24 +985,26 @@ export const imageMediaProcessor = defineProvider({
           const orientation = readJpegExifOrientation(file.bytes);
           if (orientation !== 1) {
             const decoded = decodeBaselineJpeg(file.bytes);
-            if (decoded) {
-              const oriented = applyExifOrientation(decoded, orientation);
-              const outBytes = encodeBaselineJpeg(oriented);
-              return {
-                bytes: outBytes,
-                mediaType: 'image/jpeg',
-                sha256: sha256Hex(outBytes),
-                metadata: {
-                  sniffedMediaType: 'image/jpeg',
-                  width: oriented.width,
-                  height: oriented.height,
-                  blurhash: encodeBlurhash(oriented),
-                },
-                strippedMetadata: true,
-              };
-            }
+            // Removing the orientation tag without rotating the pixels
+            // would change the displayed image.
+            if (!decoded) return null;
+            const oriented = applyExifOrientation(decoded, orientation);
+            const outBytes = encodeBaselineJpeg(oriented);
+            return {
+              bytes: outBytes,
+              mediaType: 'image/jpeg',
+              sha256: sha256Hex(outBytes),
+              metadata: {
+                sniffedMediaType: 'image/jpeg',
+                width: oriented.width,
+                height: oriented.height,
+                blurhash: encodeBlurhash(oriented),
+              },
+              strippedMetadata: true,
+            };
           }
-          const stripped = stripJpegMetadataSegments(file.bytes);
+          const stripped = cleanJpeg(file.bytes);
+          if (!stripped) return null;
           const decoded = decodeBaselineJpeg(stripped.bytes);
           return {
             bytes: stripped.bytes,
@@ -1006,34 +1015,27 @@ export const imageMediaProcessor = defineProvider({
               ...(dims ? { width: dims.width, height: dims.height } : {}),
               ...(decoded ? { blurhash: encodeBlurhash(decoded) } : {}),
             },
-            strippedMetadata: stripped.stripped,
+            strippedMetadata: true,
           };
         }
         if (sniffed === 'image/png') {
           const stripped = stripPngMetadataChunks(file.bytes);
-          const decoded = decodePng(stripped.bytes);
+          if (!stripped) return null;
+          const decoded = decodePng(stripped);
           return {
-            bytes: stripped.bytes,
+            bytes: stripped,
             mediaType: 'image/png',
-            sha256: sha256Hex(stripped.bytes),
+            sha256: sha256Hex(stripped),
             metadata: {
               sniffedMediaType: 'image/png',
               ...(dims ? { width: dims.width, height: dims.height } : {}),
               ...(decoded ? { blurhash: encodeBlurhash(decoded) } : {}),
             },
-            strippedMetadata: stripped.stripped,
+            strippedMetadata: true,
           };
         }
-        return {
-          bytes: file.bytes,
-          mediaType: sniffed,
-          sha256: sha256Hex(file.bytes),
-          metadata: {
-            sniffedMediaType: sniffed,
-            ...(dims ? { width: dims.width, height: dims.height } : {}),
-          },
-          strippedMetadata: false,
-        };
+        // The next processor may be able to rewrite GIF or WebP.
+        return null;
       },
 
       async inspect(file: FileInput, options: InspectOptions = {}): Promise<MediaMetadata | null> {

@@ -672,7 +672,7 @@ async fn serve_suspend(agents: &Agents, principal: &Principal, body: &Value) -> 
         session_entries,
         pending_tool_calls,
     };
-    if let Err(err) = agents.write_checkpoint(&run_id, &run, cp).await {
+    if let Err(err) = agents.write_checkpoint(&run_id, cp).await {
         return refusal(err.status, &err.code, &err.message);
     }
     if string(&run, "status") == "running" {

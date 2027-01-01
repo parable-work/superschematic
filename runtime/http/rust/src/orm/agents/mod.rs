@@ -78,6 +78,8 @@
 
 pub mod actions;
 pub use crate::agent_activity as activity;
+#[cfg(all(test, feature = "postgres", feature = "server"))]
+mod concurrency;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod dispatcher;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]

@@ -1610,46 +1610,83 @@ impl Agents {
         }
     }
 
-    /// Appends `entries` to the run's transcript, each redacted as it is
-    /// written but a completion's `providerState`, which the turns after it
-    /// pass back as it was.
-    pub(super) async fn append(&self, run: &str, entries: Vec<Value>) -> Result<()> {
+    /// Compute a patch from the latest run while holding its row lock.
+    /// Each external hook can arrive on a different pool connection. Keep
+    /// its counters and transcript entry together in a single update.
+    pub(super) async fn modify_run<T>(
+        &self,
+        run: &str,
+        change: impl FnOnce(&Values, &mut Values) -> T,
+    ) -> Result<Option<T>> {
         let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
-        {
+        let result = {
             let repositories = self.sys_tx(tx.db(), None)?;
             let runs = repositories.table(&self.inner.parts.runs)?;
-            let mut by_id = Values::new();
-            by_id.insert("id".to_owned(), eq(run));
-            let Some(row) = runs.find_one(Some(&by_id), &FindOptions::default()).await? else {
-                return Ok(());
+            let by_id = obj(json!({"id": eq(run)}));
+            let Some(row) = runs.find_one_for_update(&by_id).await? else {
+                return Ok(None);
             };
-            let mut next: Vec<Value> = row
-                .get("transcript")
-                .and_then(Value::as_array)
+            let mut update = Values::new();
+            let result = change(&row, &mut update);
+            if !update.is_empty() {
+                runs.update_one(&key(run), &update, &WriteOptions::default())
+                    .await?;
+            }
+            result
+        };
+        tx.commit().await?;
+        Ok(Some(result))
+    }
+
+    /// Checkpoints and turn metadata share the input object with steering.
+    /// Always merge them into the locked row, even if the caller read a
+    /// snapshot earlier in the turn.
+    pub(super) async fn modify_run_input(
+        &self,
+        run: &str,
+        change: impl FnOnce(&mut Values),
+    ) -> Result<()> {
+        self.modify_run(run, |row, update| {
+            let mut input = row
+                .get("input")
+                .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-            let at = rfc3339_millis(self.now());
-            for entry in entries {
-                let mut entry = obj(entry);
-                let state = entry.remove("providerState");
-                let mut written = Values::new();
-                written.insert("at".to_owned(), json!(at));
-                written.extend(entry);
-                let mut written = obj(self.redact(&Value::Object(written)));
-                if let Some(state) = state.filter(|s| !s.is_null()) {
-                    written.insert("providerState".to_owned(), state);
-                }
-                next.push(Value::Object(written));
+            change(&mut input);
+            update.insert("input".to_owned(), Value::Object(input));
+        })
+        .await?
+        .ok_or_else(|| AgentsError::new(404, "not_found", "no such run"))
+    }
+
+    /// Append entries to a locked run's patch. Redact each entry except
+    /// for a completion's providerState, which later turns pass back as is.
+    pub(super) fn append_entries(&self, row: &Values, update: &mut Values, entries: Vec<Value>) {
+        let mut next: Vec<Value> = row
+            .get("transcript")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let at = rfc3339_millis(self.now());
+        for entry in entries {
+            let mut entry = obj(entry);
+            let state = entry.remove("providerState");
+            let mut written = Values::new();
+            written.insert("at".to_owned(), json!(at));
+            written.extend(entry);
+            let mut written = obj(self.redact(&Value::Object(written)));
+            if let Some(state) = state.filter(|s| !s.is_null()) {
+                written.insert("providerState".to_owned(), state);
             }
-            runs.update_one(
-                &key(run),
-                &obj(json!({ "transcript": next })),
-                &WriteOptions::default(),
-            )
-            .await?;
+            next.push(Value::Object(written));
         }
-        tx.commit().await?;
+        update.insert("transcript".to_owned(), Value::Array(next));
+    }
+
+    pub(super) async fn append(&self, run: &str, entries: Vec<Value>) -> Result<()> {
+        self.modify_run(run, |row, update| self.append_entries(row, update, entries))
+            .await?;
         Ok(())
     }
 
@@ -4142,7 +4179,6 @@ impl Agents {
     pub(super) async fn write_checkpoint(
         &self,
         run_id: &str,
-        row: &Values,
         mut cp: RunCheckpoint,
     ) -> Result<RunCheckpoint> {
         cp.version = 1;
@@ -4169,14 +4205,10 @@ impl Agents {
                 stored.pending_tool_calls = redacted;
             }
         }
-        let mut input = row
-            .get("input")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        input.insert("_checkpoint".to_owned(), json!(stored));
-        self.update(&self.inner.parts.runs, run_id, json!({ "input": input }))
-            .await?;
+        self.modify_run_input(run_id, |input| {
+            input.insert("_checkpoint".to_owned(), json!(stored));
+        })
+        .await?;
         Ok(stored)
     }
 
@@ -4187,15 +4219,10 @@ impl Agents {
         if let (Some(object), Some(store)) = (cp.object, &self.inner.transcripts) {
             let _ = store.delete(&object).await;
         }
-        let mut input = row
-            .get("input")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        input.remove("_checkpoint");
-        self.update(&self.inner.parts.runs, run_id, json!({ "input": input }))
-            .await?;
-        Ok(())
+        self.modify_run_input(run_id, |input| {
+            input.remove("_checkpoint");
+        })
+        .await
     }
 
     pub(super) fn steering_of(row: &Values) -> Vec<SteeringMessage> {
@@ -4211,19 +4238,8 @@ impl Agents {
         run_id: &str,
         msg: SteeringMessage,
     ) -> Result<SteeringMessage> {
-        let mut client = self.store().client().await?;
-        let tx = client.transaction().await?;
-        let saved = {
-            let repositories = self.sys_tx(tx.db(), None)?;
-            let runs = repositories.table(&self.inner.parts.runs)?;
-            let row = runs
-                .find_one(
-                    Some(&obj(json!({ "id": { "eq": run_id } }))),
-                    &FindOptions::default(),
-                )
-                .await?
-                .ok_or_else(|| AgentsError::new(404, "not_found", "no such run"))?;
-            let mut list = Self::steering_of(&row);
+        self.modify_run(run_id, |row, update| {
+            let mut list = Self::steering_of(row);
             let next_seq = list.iter().map(|m| m.seq).max().unwrap_or(0) + 1;
             let saved = SteeringMessage {
                 seq: next_seq,
@@ -4240,26 +4256,20 @@ impl Agents {
                 .cloned()
                 .unwrap_or_default();
             input.insert("_steering".to_owned(), json!(list));
-            runs.update_one(
-                &key(run_id),
-                &obj(json!({ "input": input })),
-                &WriteOptions::default(),
-            )
-            .await?;
-            saved
-        };
-        tx.commit().await?;
-        let _ = self
-            .append(
-                run_id,
+            update.insert("input".to_owned(), Value::Object(input));
+            self.append_entries(
+                row,
+                update,
                 vec![json!({
                     "kind": "note",
                     "role": "user",
                     "content": format!("[steer from {}]: {}", saved.from, saved.message),
                 })],
-            )
-            .await;
-        Ok(saved)
+            );
+            saved
+        })
+        .await?
+        .ok_or_else(|| AgentsError::new(404, "not_found", "no such run"))
     }
 
     /// Appends a live steering directive to an active (`queued`/`running`/`waiting`) run.
