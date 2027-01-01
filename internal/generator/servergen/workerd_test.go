@@ -338,6 +338,7 @@ func TestWorkerdComposedBundleSingleNodeSmoke(t *testing.T) {
 	if migResp.StatusCode != 200 {
 		t.Fatalf("authenticated d1-migrate status=%d body=%s", migResp.StatusCode, string(migBody))
 	}
+	checkD1MigrateRunsOneBatch(t, baseURL, "mig-secret", "NOTES_DB")
 
 	// 4. Verify same-origin API route (/api/notes-api/verify) exercises D1 + R2 + MemoryStoreObject + Secrets Store!
 	apiResp, err := http.Get(baseURL + "/api/notes-api/verify")

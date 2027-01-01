@@ -417,8 +417,9 @@ type MigrationPlan struct {
 	// Plan is the plan document.
 	Plan json.RawMessage
 
-	// Steps is the number of the plan's steps in the request's phase. It
-	// is zero for a plan the deploy hands the runner only for what the
+	// Steps is the number of the plan's steps in the request's phase. A
+	// step may hold no statements, and the runner records it all the same.
+	// Steps is zero for a plan the deploy hands the runner only for what the
 	// runner owns besides the steps: the privileges of the servers that
 	// connect (Servers), which changed since the runner last ran.
 	Steps int
@@ -431,6 +432,14 @@ type MigrationPlan struct {
 	Servers []string
 }
 
+// MigrationAll is the phase of a MigrationRequest that runs every step of
+// its plans, as superschematic-migrate's `--phase all` does. The deploy
+// asks for it after the rollout, for the plans that have no expand steps:
+// the runner started none of them in the expand phase, and it refuses the
+// contract phase of a plan that is not in progress. No step of a plan and
+// no step of a deploy order has it.
+const MigrationAll ir.MigrationPhase = "all"
+
 // MigrationRequest runs one phase of the migration plans of one database:
 // the plan of each DB service it hosts that has steps in the phase, and
 // in the expand phase also each plan whose connecting servers changed.
@@ -441,7 +450,9 @@ type MigrationRequest struct {
 	Database string
 
 	// Phase is the phase to run: expand before the rollout, contract
-	// after it (section 5.3).
+	// after it (section 5.3), or MigrationAll in contract's place for
+	// plans with no expand steps. A runner that reads a plan's steps
+	// itself runs them all for MigrationAll.
 	Phase ir.MigrationPhase
 
 	// Plans are the plans to run, in service order.

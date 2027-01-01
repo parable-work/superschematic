@@ -35,10 +35,6 @@ const (
 	// requests against `POST /__superschematic/admin/d1-migrate`.
 	EnvMigrateToken = "WORKERD_MIGRATE_TOKEN"
 
-	// EnvDataDir optionally names a local single-node workerd `--data-dir`
-	// for direct SQLite file migrations when no admin URL is used.
-	EnvDataDir = "WORKERD_DATA_DIR"
-
 	// AdminD1MigratePath is the authenticated internal route handled by the
 	// generated workerd entrypoint/router to apply D1 SQLite migration batches.
 	AdminD1MigratePath = "/__superschematic/admin/d1-migrate"
@@ -81,7 +77,7 @@ func (e Extension) httpClient() *http.Client {
 }
 
 func (e Extension) migrateBinary() (string, error) {
-	p, err := migraterunner.FindWith(e.getenv, nil, "the workerd target migrates its Postgres databases, and single-node SQLite offline, with it")
+	p, err := migraterunner.FindWith(e.getenv, nil, "the workerd target migrates its Postgres databases with it")
 	if err != nil {
 		return "", fmt.Errorf("workerd migrations: %w", err)
 	}
@@ -90,10 +86,9 @@ func (e Extension) migrateBinary() (string, error) {
 
 // PrepareMigrations checks prerequisites before `stack deploy` mutates any
 // infrastructure or runs rollout waves:
-//   - For `workerd.d1` databases: requires `WORKERD_MIGRATE_TOKEN` (and
-//     `WORKERD_ADMIN_URL` or an environment domain) for cluster D1 admin hooks,
-//     or `WORKERD_DATA_DIR` + `superschematic-migrate` for offline single-node
-//     SQLite migrations.
+//   - For `workerd.d1` databases: requires `WORKERD_MIGRATE_TOKEN` and an
+//     address of the bundle's admin hook (`WORKERD_ADMIN_URL`, an environment
+//     domain, or the port of a single-mode environment without `kubernetes`).
 //   - For `workerd.postgres` databases: requires `superschematic-migrate` and
 //     `WORKERD_POSTGRES_URL_<SERVICE>` (or `DATABASE_URL`).
 func (r migrationRunner) PrepareMigrations(_ context.Context, run registry.Run, log io.Writer) error {
@@ -121,24 +116,14 @@ func (r migrationRunner) PrepareMigrations(_ context.Context, run registry.Run, 
 	if hasD1 {
 		token := strings.TrimSpace(r.ext.getenv(EnvMigrateToken))
 		adminURL := r.resolveAdminURL(run.Environment, v)
-		dataDir := strings.TrimSpace(r.ext.getenv(EnvDataDir))
-		if v.mode == ModeCluster || token != "" || dataDir == "" {
-			if token == "" {
-				return fmt.Errorf("workerd D1 migrations require %s to authenticate %s", EnvMigrateToken, AdminD1MigratePath)
-			}
-			if adminURL == "" {
-				return fmt.Errorf("workerd D1 migrations require %s (or an environment domain) to reach %s", EnvAdminURL, AdminD1MigratePath)
-			}
-			if log != nil {
-				_, _ = fmt.Fprintf(log, "  D1 migrations will run via %s%s\n", strings.TrimRight(adminURL, "/"), AdminD1MigratePath)
-			}
-		} else {
-			if _, err := r.ext.migrateBinary(); err != nil {
-				return err
-			}
-			if log != nil {
-				_, _ = fmt.Fprintf(log, "  D1 migrations will run locally against %s\n", dataDir)
-			}
+		if token == "" {
+			return fmt.Errorf("workerd D1 migrations require %s to authenticate %s", EnvMigrateToken, AdminD1MigratePath)
+		}
+		if adminURL == "" {
+			return fmt.Errorf("workerd D1 migrations require %s (or an environment domain) to reach %s", EnvAdminURL, AdminD1MigratePath)
+		}
+		if log != nil {
+			_, _ = fmt.Fprintf(log, "  D1 migrations will run via %s%s\n", strings.TrimRight(adminURL, "/"), AdminD1MigratePath)
 		}
 	}
 
@@ -155,11 +140,17 @@ func (r migrationRunner) PrepareMigrations(_ context.Context, run registry.Run, 
 	return nil
 }
 
-// Migrate applies one migration phase (`expand` or `contract`) for a database
+// Migrate applies one migration phase (`expand`, `contract`, or
+// registry.MigrationAll for plans with no expand steps) for a database
 // deployable on the `workerd` target.
 func (r migrationRunner) Migrate(ctx context.Context, req registry.MigrationRequest) error {
 	if err := req.Run.Check(); err != nil {
 		return err
+	}
+	switch req.Phase {
+	case ir.MigrationExpand, ir.MigrationContract, registry.MigrationAll:
+	default:
+		return fmt.Errorf("workerd migrations: unknown phase %q of %s", req.Phase, req.Database)
 	}
 	dep := req.Run.Environment.Deployable(req.Database)
 	if dep == nil {
@@ -186,6 +177,8 @@ type planStep struct {
 	Statements []string          `json:"statements"`
 }
 
+// statementsForPhase returns the statements of the plan's steps in phase, in
+// order, or of every step for registry.MigrationAll.
 func statementsForPhase(doc json.RawMessage, phase ir.MigrationPhase) ([]string, error) {
 	if len(doc) == 0 {
 		return nil, nil
@@ -200,7 +193,7 @@ func statementsForPhase(doc json.RawMessage, phase ir.MigrationPhase) ([]string,
 		if stepPhase == "" {
 			stepPhase = ir.MigrationExpand
 		}
-		if stepPhase != phase {
+		if phase != registry.MigrationAll && stepPhase != phase {
 			continue
 		}
 		for _, sql := range s.Statements {
@@ -319,12 +312,15 @@ func (r migrationRunner) migratePostgres(ctx context.Context, req registry.Migra
 	}
 
 	for _, plan := range req.Plans {
-		stmts, err := statementsForPhase(plan.Plan, req.Phase)
-		if err != nil {
-			return fmt.Errorf("workerd Postgres migration %s (%s): %w", plan.Service, req.Phase, err)
-		}
-		if len(stmts) == 0 {
+		// A plan with no steps in the phase is here for its servers'
+		// privileges alone, which this target does not manage. One with
+		// steps runs even when they hold no statements: the runner records
+		// the schema the plan leaves, which the next plan starts from.
+		if plan.Steps == 0 {
 			continue
+		}
+		if len(plan.Plan) == 0 {
+			return fmt.Errorf("workerd Postgres migration %s (%s): the plan has steps and no document", plan.Service, req.Phase)
 		}
 
 		dbURL := strings.TrimSpace(r.ext.getenv(PostgresOriginEnv(plan.Service)))

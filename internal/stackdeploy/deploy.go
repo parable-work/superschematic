@@ -597,20 +597,17 @@ func connecting(env *ir.ResolvedEnvironment, database, service string) []string 
 	return out
 }
 
-// migrationPhaseAll is the runner phase ("all") used when running the
-// contract phase of a plan that has no expand steps (ExpandSteps == 0 &&
-// ContractSteps > 0). Because the deploy did not start the plan in the
-// expand phase (or a target runner skipped a 0-step expand), running
-// --phase contract would be refused as not in progress; --phase all
-// starts the plan (or supersedes an already-expanded plan) and runs every
-// contract step in one invocation.
-const migrationPhaseAll ir.MigrationPhase = "all"
-
 // runnerPhase returns the phase passed to the migration runner for plan
-// during deploy phase.
+// during deploy phase. It is registry.MigrationAll for the contract phase
+// of a plan that has no expand steps (ExpandSteps == 0 && ContractSteps >
+// 0). Because the deploy did not start the plan in the expand phase (or a
+// target runner skipped a 0-step expand), running --phase contract would
+// be refused as not in progress; --phase all starts the plan (or
+// supersedes an already-expanded plan) and runs every contract step in one
+// invocation.
 func runnerPhase(phase ir.MigrationPhase, plan *DatabasePlan) ir.MigrationPhase {
 	if phase == ir.MigrationContract && plan.ExpandSteps == 0 && plan.ContractSteps > 0 {
-		return migrationPhaseAll
+		return registry.MigrationAll
 	}
 	return phase
 }
@@ -627,7 +624,7 @@ func runnerPhase(phase ir.MigrationPhase, plan *DatabasePlan) ir.MigrationPhase 
 func (d *deploy) runPhase(ctx context.Context, database string, phase ir.MigrationPhase, plans []*DatabasePlan) error {
 	var same, all []*DatabasePlan
 	for _, plan := range plans {
-		if runnerPhase(phase, plan) == migrationPhaseAll {
+		if runnerPhase(phase, plan) == registry.MigrationAll {
 			all = append(all, plan)
 		} else {
 			same = append(same, plan)
@@ -639,7 +636,7 @@ func (d *deploy) runPhase(ctx context.Context, database string, phase ir.Migrati
 		}
 	}
 	if len(all) > 0 {
-		if err := d.runPhaseBatch(ctx, database, phase, migrationPhaseAll, all); err != nil {
+		if err := d.runPhaseBatch(ctx, database, phase, registry.MigrationAll, all); err != nil {
 			return err
 		}
 	}
