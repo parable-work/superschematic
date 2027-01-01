@@ -44,12 +44,16 @@ on:
     branches: [main]
     paths:
       - superscalar.pin
+      - prebuilt-rules.sources
       - tools.env
       - runtime/versiongraph/rust/Cargo.toml
       - runtime/versiongraph/rust/Cargo.lock
       - runtime/versiongraph/rust/src/**
       - runtime/engine/rust/Cargo.toml
       - runtime/engine/rust/Cargo.lock
+      - runtime/engine/rust/ifc/Cargo.toml
+      - runtime/engine/rust/ifc/src/**
+      - runtime/engine/rust/patches/loro-internal/**
       - runtime/engine/rust/rules/Cargo.toml
       - runtime/engine/rust/rules/src/**
       - runtime/engine/rust/rules-behaviors/Cargo.toml

@@ -6,8 +6,7 @@ TypeScript and Rust runtimes have the same, and
 ``runtime/schema/testdata/richtext`` holds the cases all four run.
 
 This file imports the standard library alone: pygen copies it into each
-generated types package whose schema has a RichText field
-(``internal/generator/pygen/runtime/richtext.py``, which a test holds to it).
+generated types package whose schema has a RichText field.
 """
 
 from __future__ import annotations

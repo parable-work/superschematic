@@ -12,20 +12,6 @@ import (
 	"github.com/parable-work/superschematic/registry"
 )
 
-// TestRichTypeModuleIsTheRuntimes keeps the module a package carries the
-// schema runtime's (#1348). Copy the runtime's over it when this fails:
-//
-//	cp runtime/schema/python/superschematic_schema_runtime/richtext.py internal/generator/pygen/runtime/
-func TestRichTypeModuleIsTheRuntimes(t *testing.T) {
-	runtime, err := os.ReadFile("../../../runtime/schema/python/superschematic_schema_runtime/richtext.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(runtime) != richTextModule {
-		t.Error("internal/generator/pygen/runtime/richtext.py is not runtime/schema/python/superschematic_schema_runtime/richtext.py")
-	}
-}
-
 // TestRichTypeModel: a model reads a document as its dict and writes it
 // back the same, and validate_all reports each problem of one its field may
 // not hold.

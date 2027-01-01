@@ -38,23 +38,28 @@ const PrebuiltRepository = "parable-work/superschematic"
 // of the WebAssembly module, scripts/prebuilt_deps.py's rules-wasm artifact.
 const RulesPrebuiltArchive = "rules-wasm.tar.gz"
 
-// rulesPrebuiltSources are the paths, under the engine's Cargo workspace,
-// whose files key the rules family: scripts/prebuilt_deps.py's
-// RULES_SOURCES, which TestRulesPrebuiltKeyMatchesTheScript holds this to.
-var rulesPrebuiltSources = []string{
-	"Cargo.toml",
-	"Cargo.lock",
-	"ifc/Cargo.toml",
-	"ifc/src",
-	"rules/Cargo.toml",
-	"rules/src",
-	"rules-behaviors/Cargo.toml",
-	"rules-behaviors/declarations",
-	"rules-behaviors/src",
-	"rules-document/Cargo.toml",
-	"rules-document/src",
-	"rules-wasm/Cargo.toml",
-	"rules-wasm/src",
+const rulesSourcesFile = "prebuilt-rules.sources"
+
+// rulesPrebuiltSources reads the checkout's engine workspace paths, shared
+// with rules_sources in scripts/prebuilt_deps.py. Each is a literal path
+// relative to the workspace, in both git and directory-walk mode.
+func rulesPrebuiltSources(checkout string) ([]string, bool) {
+	data, err := os.ReadFile(filepath.Join(checkout, rulesSourcesFile))
+	if err != nil {
+		return nil, false
+	}
+	var members []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		member := strings.TrimSpace(line)
+		if member == "" || strings.HasPrefix(member, "#") {
+			continue
+		}
+		if member == "." || !fs.ValidPath(member) || strings.ContainsAny(member, "\\:*?[]\x00") {
+			return nil, false
+		}
+		members = append(members, member)
+	}
+	return members, len(members) > 0
 }
 
 // tsRulesPrebuilt is the prerelease a checkout pins for the rules family,
@@ -104,14 +109,18 @@ func pinnedRulesPrebuilt(checkout string) *tsRulesPrebuilt {
 // as `scripts/prebuilt_deps.py key rules` prints it: the digest of the
 // engine workspace's sources that build superschematic-rules-wasm, with
 // tools.env's RUST_VERSION. It is false when the checkout has no
-// RUST_VERSION or a source cannot be read.
+// RUST_VERSION or its source list or a source cannot be read.
 func rulesPrebuiltKey(checkout string) (string, bool) {
 	pins, _ := toolsenv.ReadFile(filepath.Join(checkout, "tools.env"))
 	rust := pins["RUST_VERSION"]
 	if rust == "" {
 		return "", false
 	}
-	sources, err := prebuiltTreeDigest(filepath.Join(checkout, "runtime", "engine", "rust"), rulesPrebuiltSources)
+	members, ok := rulesPrebuiltSources(checkout)
+	if !ok {
+		return "", false
+	}
+	sources, err := prebuiltTreeDigest(filepath.Join(checkout, "runtime", "engine", "rust"), members)
 	if err != nil {
 		return "", false
 	}

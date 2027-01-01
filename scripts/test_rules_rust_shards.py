@@ -117,9 +117,13 @@ class TestCIGoBuildCache(unittest.TestCase):
     """The jobs that read the Go build cache must name one key, or each reads nothing."""
 
     def test_one_key(self):
-        keys = re.findall(r"\n          key: (go-build-.*)\n", CI.read_text())
-        self.assertEqual(len(keys), 3)
-        self.assertEqual(len(set(keys)), 1)
+        jobs = re.split(r"\n(?=  [a-z][a-z0-9-]*:\n)", CI.read_text().split("\njobs:", 1)[1])
+        readers = [job.split(":", 1)[0].strip() for job in jobs if "uses: ./.github/actions/restore-go-cache" in job]
+        self.assertCountEqual(readers, ["go", "go-lint", "rules-rust"])
+        restore = (ROOT / ".github/actions/restore-go-cache/action.yml").read_text()
+        self.assertIn("scripts/go-modules.txt", restore)
+        self.assertIn('"$module/go.sum"', restore)
+        self.assertIn("key: go-build-", restore)
 
 
 class TestCISuperscalarCache(unittest.TestCase):
@@ -128,6 +132,7 @@ class TestCISuperscalarCache(unittest.TestCase):
     def test_only_a_job_that_builds_all_of_it_saves_it(self):
         text = CI.read_text()
         jobs = re.split(r"\n(?=  [a-z][a-z0-9-]*:\n)", text[text.index("\njobs:\n"):])
+        jobs.append((ROOT / ".github/actions/setup-toolchains/action.yml").read_text())
         saving = [job for job in jobs if re.search(r"uses: actions/cache@[^\n]*\n(?:[^\n]*\n){1,6}?[^\n]*key: superscalar-", job)]
         self.assertTrue(saving)
         for job in saving:

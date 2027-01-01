@@ -369,7 +369,7 @@ func cargoBinaryName(tomlText string) (string, error) {
 	if pkgName != "" {
 		return pkgName, nil
 	}
-	return "", fmt.Errorf("Cargo.toml declares no [package] or [[bin]] name")
+	return "", fmt.Errorf("no [package] or [[bin]] name declared in Cargo.toml")
 }
 
 func fileExists(p string) bool {

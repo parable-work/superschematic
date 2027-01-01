@@ -21,6 +21,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "prebuilt_deps.py"
+RULES_SOURCES = SCRIPT.parent.parent / "prebuilt-rules.sources"
 RULES_ARCHIVE = Path(__file__).resolve().parent / "rules-archive.sh"
 ARCHIVE_LIB = Path(__file__).resolve().parent / "lib" / "archive.sh"
 RULES_BUILD_WASM = Path(__file__).resolve().parent.parent / "runtime/rules/typescript/scripts/build-wasm.mjs"
@@ -61,6 +62,7 @@ SOURCES = {
     "runtime/engine/rust/Cargo.lock": "version = 4\n",
     "runtime/engine/rust/ifc/Cargo.toml": "[package]\nname = \"superschematic-ifc\"\n",
     "runtime/engine/rust/ifc/src/lib.rs": "pub fn check() {}\n",
+    "runtime/engine/rust/patches/loro-internal/src/lib.rs": "pub fn patch() {}\n",
     "runtime/engine/rust/rules/Cargo.toml": "[package]\nname = \"superschematic-rules\"\n",
     "runtime/engine/rust/rules/src/lib.rs": "pub fn run() {}\n",
     "runtime/engine/rust/rules-behaviors/Cargo.toml": "[package]\nname = \"superschematic-rules-behaviors\"\n",
@@ -82,6 +84,7 @@ class PrebuiltDepsTest(unittest.TestCase):
         self.repo = self.tmp / "checkout"
         (self.repo / "scripts").mkdir(parents=True)
         shutil.copy(SCRIPT, self.repo / "scripts" / "prebuilt_deps.py")
+        shutil.copy(RULES_SOURCES, self.repo)
         for files in (SOURCES, BUILT):
             for name, content in files.items():
                 path = self.repo / name
@@ -180,6 +183,28 @@ class PrebuiltDepsTest(unittest.TestCase):
         result = self.run_script("fetch", "versiongraph", check=False)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("not the pinned", result.stderr)
+
+    def test_rules_key_tracks_ifc_and_patched_crate(self):
+        before = self.run_script("key", "rules").stdout
+        for member in ("ifc/Cargo.toml", "ifc/src/lib.rs", "patches/loro-internal/src/lib.rs"):
+            with self.subTest(member=member):
+                path = self.repo / "runtime/engine/rust" / member
+                original = path.read_bytes()
+                path.write_bytes(original + b"\n")
+                self.assertNotEqual(before, self.run_script("key", "rules").stdout)
+                path.write_bytes(original)
+
+    def test_rules_key_requires_a_valid_source_list(self):
+        path = self.repo / RULES_SOURCES.name
+        path.unlink()
+        for text in (None, "# empty\n", "../outside\n", "/absolute\n", "rules/*\n"):
+            with self.subTest(text=text):
+                if text is not None:
+                    path.write_text(text)
+                result = self.run_script("key", "rules", check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(path.name, result.stderr)
+        self.run_script("key", "versiongraph")
 
     def test_the_pin_must_name_this_checkouts_key(self):
         self.publish()

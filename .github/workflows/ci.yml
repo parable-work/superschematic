@@ -1,10 +1,7 @@
 name: ci
 
-# Gates for the superschematic repository: DCO sign-off, twenty-four Go
-# modules (Makefile's GO_MODULES: the compiler, the IR, the schema, http,
-# rules, rules-handler, formulas and version graph runtimes, the migration
-# runner, the thirteen official extensions, the installed binary, cmd/superschematic, and
-# cmd/superschematic-net-tailscale: build, vet, test
+# Gates for the superschematic repository: DCO sign-off, the Go modules
+# (scripts/go-modules.txt) built, vetted and tested
 # with the database tests against a Postgres container and the provisioner's
 # against the pulumi CLI,
 # gofmt, golangci-lint, scalar catalog, schema-file types and core behavior
@@ -203,90 +200,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Load pinned tool versions
-        # Emit only real KEY=VALUE pins; $GITHUB_ENV rejects '#' comments/blanks.
-        run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' tools.env >> "$GITHUB_ENV"
-
-      - name: Setup Go
-        # The build cache is the next step's, not setup-go's. setup-go keys
-        # its cache on go.sum alone, never saves over a key that exists, and
-        # saves from every pull request that misses. Jobs that shared its
-        # default key left an empty cache under it, which every run then
-        # restored; a key to each job had every pull request save more than
-        # a gigabyte of its own, against the ten the repository may keep.
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
+      - uses: ./.github/actions/setup-toolchains
 
       - name: Restore the Go build cache
-        # One cache for the jobs that compile the root module and the
-        # modules over it: this job's shards, go-lint and rules-rust. The
-        # rest shard saves it, since it builds every module, and only
-        # outside a pull request: on main those are a merge's run and the
-        # release candidate's, whose caches every pull request reads. A
-        # go.sum that moved starts from the cache before it.
         id: go-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/formulas/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/lake/go.sum', 'extensions/oidc/go.sum', 'extensions/kubernetes/go.sum', 'extensions/workerd/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
-          restore-keys: |
-            go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-
-
-      - name: Setup Bun
-        # The superscalar TypeScript binding is built alongside the Go
-        # archive; the loader tests resolve fixture imports against it.
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Cache the superscalar checkout
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            third_party/superscalar
-            !third_party/superscalar/target
-          key: superscalar-${{ runner.os }}-${{ hashFiles('superscalar.pin', 'scripts/superscalar-dep.sh', 'scripts/lib/archive.sh', 'tools.env') }}
-
-      - name: Install Rust toolchain
-        # Builds the superscalar ffi archive from source, with this toolchain
-        # rather than the one the checkout's rust-toolchain.toml pins, as the
-        # version-graph archive is (tools.env says why). The wasm32 target
-        # builds the version-graph and rules TypeScript packages and
-        # superscalar's browser and workerd builds, and
-        # rustsdkgen compile tests run cargo clippy on the generated SDK
-        # crates, so this toolchain carries clippy; the Rust server and
-        # behaviors tests (rustrestgen, the Rust jobs and workers on SQLite)
-        # hold the files they write to rustfmt's layout, so it carries
-        # rustfmt too.
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-unknown-unknown --component clippy --component rustfmt
-          rustup default "$RUST_VERSION"
-
-      - name: Cache wasm-pack
-        id: wasm-pack
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/wasm-pack
-          key: wasm-pack-${{ runner.os }}-${{ runner.arch }}-${{ env.WASM_PACK_VERSION }}
-
-      - name: Install wasm-pack
-        # scripts/superscalar-dep.sh builds superscalar's browser and workerd
-        # builds over its WebAssembly core with it, for the wasm32 target
-        # the toolchain above carries (D55, amended; D64).
-        if: steps.wasm-pack.outputs.cache-hit != 'true'
-        run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
-
-      - name: Build the superscalar dependency
-        run: scripts/superscalar-dep.sh
+        uses: ./.github/actions/restore-go-cache
 
       - name: Build the version-graph archive
         # A generated ORM whose schema declares a version graph links the
@@ -659,18 +577,7 @@ jobs:
           out="$(gofmt -l $(git ls-files '*.go'))"
           if [ -n "$out" ]; then echo "gofmt: files need formatting:"; echo "$out"; exit 1; fi
 
-      - name: Restore the Go build cache
-        # The go job's, which its rest shard saves (that job's Setup Go
-        # says why); this job only reads it.
-        id: go-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/formulas/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/lake/go.sum', 'extensions/oidc/go.sum', 'extensions/kubernetes/go.sum', 'extensions/workerd/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
-          restore-keys: |
-            go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-
+      - uses: ./.github/actions/restore-go-cache
 
       - name: Restore the superscalar checkout
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -767,158 +674,17 @@ jobs:
           version: v${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: .
 
-      - name: golangci-lint (ir)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+      - name: golangci-lint (modules shard)
+        # The root step installs the pinned binary. The rules-go and
+        # versiongraph jobs lint the modules that need their archives.
         env:
           GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: ir
-          install-mode: none
-
-      - name: golangci-lint (runtime/schema/go)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: runtime/schema/go
-          install-mode: none
-
-      - name: golangci-lint (runtime/http/go)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: runtime/http/go
-          install-mode: none
-
-      - name: golangci-lint (runtime/formulas/go)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: runtime/formulas/go
-          install-mode: none
-
-      - name: golangci-lint (runtime/migrate/go)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: runtime/migrate/go
-          install-mode: none
-
-      - name: golangci-lint (extensions/gcp)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: extensions/gcp
-          install-mode: none
-
-      - name: golangci-lint (extensions/cloudflare)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: extensions/cloudflare
-          install-mode: none
-
-      - name: golangci-lint (extensions/embedded)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: extensions/embedded
-          install-mode: none
-
-      - name: golangci-lint (extensions/resolvers)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: extensions/resolvers
-          install-mode: none
-
-      - name: golangci-lint (extensions/keyauth)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: extensions/keyauth
-          install-mode: none
-
-      - name: golangci-lint (extensions/lake)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: extensions/lake
-          install-mode: none
-
-      - name: golangci-lint (extensions/oidc)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: extensions/oidc
-          install-mode: none
-
-      - name: golangci-lint (extensions/kubernetes)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: extensions/kubernetes
-          install-mode: none
-
-      - name: golangci-lint (extensions/workerd)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: extensions/workerd
-          install-mode: none
-
-      - name: golangci-lint (extensions/pulumi)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: extensions/pulumi
-          install-mode: none
-
-      - name: golangci-lint (extensions/topcoat)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: extensions/topcoat
-          install-mode: none
-
-      - name: golangci-lint (cmd/superschematic)
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        env:
-          GOTOOLCHAIN: go${{ env.GO_VERSION }}
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          working-directory: cmd/superschematic
-          install-mode: none
+        run: |
+          modules="$(scripts/go-test-shard.sh --modules)"
+          for module in $modules; do
+            echo "==> golangci-lint $module"
+            (cd "$module" && golangci-lint run ./...)
+          done
 
   acme:
     name: acme (example extension builds without core edits)
@@ -931,30 +697,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Load pinned tool versions
-        # Emit only real KEY=VALUE pins; $GITHUB_ENV rejects '#' comments/blanks.
-        run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' tools.env >> "$GITHUB_ENV"
-
-      - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: ./.github/actions/setup-toolchains
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: |
+          go-cache-paths: |
             go.sum
             examples/acme-schematic/go.sum
             examples/acme-shop/go/go.sum
-
-      - name: Setup Bun
-        # The superscalar TypeScript binding is built alongside the Go
-        # archive; the TypeScript frontend resolves schema imports against it.
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
 
       # examples/acme-shop's Python client and type tests import the generated
       # Python packages from the schema runtime's uv environment.
@@ -967,40 +715,6 @@ jobs:
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: ${{ env.UV_VERSION }}
-
-      - name: Cache the superscalar checkout
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            third_party/superscalar
-            !third_party/superscalar/target
-          key: superscalar-${{ runner.os }}-${{ hashFiles('superscalar.pin', 'scripts/superscalar-dep.sh', 'scripts/lib/archive.sh', 'tools.env') }}
-
-      - name: Install Rust toolchain
-        # The superscalar dependency, the version-graph archive and
-        # acme-shop's Rust client, server and Topcoat app build with it. The
-        # wasm32 target builds superscalar's browser and workerd builds
-        # (D64).
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown
-          rustup default "$RUST_VERSION"
-
-      - name: Cache wasm-pack
-        id: wasm-pack
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/wasm-pack
-          key: wasm-pack-${{ runner.os }}-${{ runner.arch }}-${{ env.WASM_PACK_VERSION }}
-
-      - name: Install wasm-pack
-        # scripts/superscalar-dep.sh builds superscalar's browser and workerd
-        # builds over its WebAssembly core with it, for the wasm32 target
-        # the toolchain above carries (D55, amended; D64).
-        if: steps.wasm-pack.outputs.cache-hit != 'true'
-        run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
-
-      - name: Build the superscalar dependency
-        run: scripts/superscalar-dep.sh
 
       - name: Python schema runtime environment
         working-directory: runtime/schema/python
@@ -1042,19 +756,7 @@ jobs:
         # the variable it skips the Postgres pass (#587). A role with a
         # password: the runner's Postgres refuses a passwordless one off its
         # loopback.
-        run: |
-          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
-          docker run --detach --name superschematic-pg \
-            --env POSTGRES_PASSWORD=superschematic \
-            --publish 5432:5432 \
-            "$image" \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
-          for _ in $(seq 1 60); do
-            if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
-            sleep 1
-          done
-          docker logs superschematic-pg
-          exit 1
+        uses: ./.github/actions/start-postgres
 
       # The docs site's start-here, first-project and guide pages quote
       # examples/acme-shop. This builds it with the installed binary, since
@@ -1103,43 +805,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Load pinned tool versions
-        run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' tools.env >> "$GITHUB_ENV"
-
-      - name: Setup Go
-        # scripts/superscalar-dep.sh reads go env for the archive directory.
-        # Nothing here compiles Go, so there is no build cache to keep (the
-        # go job's Setup Go says why an empty one must not be saved).
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Cache the superscalar checkout
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            third_party/superscalar
-            !third_party/superscalar/target
-          key: superscalar-${{ runner.os }}-${{ hashFiles('superscalar.pin', 'scripts/superscalar-dep.sh', 'scripts/lib/archive.sh', 'tools.env') }}
-
-      - name: Install Rust toolchain
-        # The wasm32 target builds superscalar's browser and workerd builds
-        # (D64), the behaviors' core the rules package ships, and the
-        # handler the rules-handler package ships (D103, D117).
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-unknown-unknown
-          rustup default "$RUST_VERSION"
+      - uses: ./.github/actions/setup-toolchains
 
       - name: Cache the rules crates' Rust build
         # The rules and rules-handler packages build their wasm32 modules
@@ -1150,56 +816,17 @@ jobs:
           # Outside a pull request alone (rules-rust says why).
           save-if: ${{ github.event_name != 'pull_request' }}
 
-      - name: Cache wasm-pack
-        id: wasm-pack
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/wasm-pack
-          key: wasm-pack-${{ runner.os }}-${{ runner.arch }}-${{ env.WASM_PACK_VERSION }}
-
-      - name: Install wasm-pack
-        # scripts/superscalar-dep.sh builds superscalar's browser and workerd
-        # builds over its WebAssembly core with it, for the wasm32 target
-        # the toolchain above carries (D55, amended; D64).
-        if: steps.wasm-pack.outputs.cache-hit != 'true'
-        run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
-
-      - name: Build the superscalar dependency
-        run: scripts/superscalar-dep.sh
-
       - name: Start Postgres
         # The Postgres tests of the http runtime and of the rules handler,
         # each in a schema, a table or a database of its own. A role with a
         # password: the runner's Postgres refuses a passwordless one off its
         # loopback.
-        run: |
-          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
-          docker run --detach --name superschematic-pg \
-            --env POSTGRES_PASSWORD=superschematic \
-            --publish 5432:5432 \
-            "$image" \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
-          for _ in $(seq 1 60); do
-            if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
-            sleep 1
-          done
-          docker logs superschematic-pg
-          exit 1
+        uses: ./.github/actions/start-postgres
 
       - name: Start Valkey
         # The memory store tests that read SUPERSCHEMATIC_TEST_MEMORY_STORE
         # (D75) run against it, in database 1, and skip without it.
-        run: |
-          image="$(scripts/ci-pull-image.sh "valkey/valkey:${VALKEY_VERSION}-alpine")"
-          docker run --detach --name superschematic-valkey \
-            --publish 6379:6379 \
-            "$image"
-          for _ in $(seq 1 30); do
-            if docker exec superschematic-valkey valkey-cli ping >/dev/null 2>&1; then exit 0; fi
-            sleep 1
-          done
-          docker logs superschematic-valkey
-          exit 1
+        uses: ./.github/actions/start-valkey
 
       - name: packages/ typecheck + test
         working-directory: packages
@@ -1327,27 +954,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Load pinned tool versions
-        run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' tools.env >> "$GITHUB_ENV"
-
-      - name: Setup Go
-        # scripts/superscalar-dep.sh reads go env for the archive directory.
-        # Nothing here compiles Go, so there is no build cache to keep (the
-        # go job's Setup Go says why an empty one must not be saved).
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
+      - uses: ./.github/actions/setup-toolchains
 
       - name: Setup Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -1358,40 +965,6 @@ jobs:
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: ${{ env.UV_VERSION }}
-
-      - name: Cache the superscalar checkout
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            third_party/superscalar
-            !third_party/superscalar/target
-          key: superscalar-${{ runner.os }}-${{ hashFiles('superscalar.pin', 'scripts/superscalar-dep.sh', 'scripts/lib/archive.sh', 'tools.env') }}
-
-      - name: Install Rust toolchain
-        # The superscalar Python package is built from the checkout by
-        # maturin when uv syncs the runtime's dependencies, and so is the
-        # version-graph core's binding. The wasm32 target builds
-        # superscalar's WebAssembly core for its browser and workerd builds.
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown
-          rustup default "$RUST_VERSION"
-
-      - name: Cache wasm-pack
-        id: wasm-pack
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/wasm-pack
-          key: wasm-pack-${{ runner.os }}-${{ runner.arch }}-${{ env.WASM_PACK_VERSION }}
-
-      - name: Install wasm-pack
-        # scripts/superscalar-dep.sh builds superscalar's browser and workerd
-        # builds over its WebAssembly core with it, for the wasm32 target
-        # the toolchain above carries (D55, amended; D64).
-        if: steps.wasm-pack.outputs.cache-hit != 'true'
-        run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
-
-      - name: Build the superscalar dependency
-        run: scripts/superscalar-dep.sh
 
       - name: pytest (also on Python 3.9, the floor its pyproject.toml declares)
         working-directory: runtime/schema/python
@@ -1463,35 +1036,13 @@ jobs:
         # The http runtime's Postgres tests, each in a schema of its own, and
         # its identity stores' run on it. A test here that finds no database
         # returns early, and cargo reports it as passed.
-        run: |
-          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
-          docker run --detach --name superschematic-pg \
-            --env POSTGRES_PASSWORD=superschematic \
-            --publish 5432:5432 \
-            "$image" \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
-          for _ in $(seq 1 60); do
-            if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
-            sleep 1
-          done
-          docker logs superschematic-pg
-          exit 1
+        uses: ./.github/actions/start-postgres
 
       - name: Start Valkey
         if: matrix.part != 'dataplane'
         # The memory store tests that read SUPERSCHEMATIC_TEST_MEMORY_STORE
         # (D75) run against it, in database 1, and skip without it.
-        run: |
-          image="$(scripts/ci-pull-image.sh "valkey/valkey:${VALKEY_VERSION}-alpine")"
-          docker run --detach --name superschematic-valkey \
-            --publish 6379:6379 \
-            "$image"
-          for _ in $(seq 1 30); do
-            if docker exec superschematic-valkey valkey-cli ping >/dev/null 2>&1; then exit 0; fi
-            sleep 1
-          done
-          docker logs superschematic-valkey
-          exit 1
+        uses: ./.github/actions/start-valkey
 
       # superscalar's default lossless-json feature turns on serde_json's
       # arbitrary_precision and preserve_order, and Cargo unifies them into
@@ -1691,19 +1242,7 @@ jobs:
         # SUPERSCHEMATIC_RULES_TEST_DATABASE_URL, each in a schema of its
         # own; without the variable they skip the Postgres pass. pg's
         # connection test reads SUPERSCHEMATIC_ENGINE_TEST_DATABASE_URL.
-        run: |
-          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
-          docker run --detach --name superschematic-pg \
-            --env POSTGRES_PASSWORD=superschematic \
-            --publish 5432:5432 \
-            "$image" \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
-          for _ in $(seq 1 60); do
-            if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
-            sleep 1
-          done
-          docker logs superschematic-pg
-          exit 1
+        uses: ./.github/actions/start-postgres
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -1711,19 +1250,8 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
 
-      - name: Restore the Go build cache
-        # The go job's, which its rest shard saves (that job's Setup Go
-        # says why); this job only reads it, for the two binaries below.
+      - uses: ./.github/actions/restore-go-cache
         if: matrix.shard == 'rest'
-        id: go-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/formulas/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/lake/go.sum', 'extensions/oidc/go.sum', 'extensions/kubernetes/go.sum', 'extensions/workerd/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
-          restore-keys: |
-            go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-
 
       # Runtime mode's scenarios (rules-runtime, D117) run the two binaries
       # a runtime environment carries: the compiler's planner, here the
@@ -1887,19 +1415,7 @@ jobs:
         # SQLite, and on this Postgres too through
         # SUPERSCHEMATIC_RULES_TEST_DATABASE_URL, each in a schema of its
         # own; without the variable they skip the Postgres pass.
-        run: |
-          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
-          docker run --detach --name superschematic-pg \
-            --env POSTGRES_PASSWORD=superschematic \
-            --publish 5432:5432 \
-            "$image" \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
-          for _ in $(seq 1 60); do
-            if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
-            sleep 1
-          done
-          docker logs superschematic-pg
-          exit 1
+        uses: ./.github/actions/start-postgres
 
       - name: Build the rules archive
         # superschematic-rules-wasm's staticlib (D103), staged under
@@ -2018,19 +1534,7 @@ jobs:
         # Package canonical checks its vectors' Postgres renderings against
         # it, and the scenarios and the Postgres adapter's tests run on it;
         # each skips without SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL.
-        run: |
-          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
-          docker run --detach --name superschematic-pg \
-            --env POSTGRES_PASSWORD=superschematic \
-            --publish 5432:5432 \
-            "$image" \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
-          for _ in $(seq 1 60); do
-            if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
-            sleep 1
-          done
-          docker logs superschematic-pg
-          exit 1
+        uses: ./.github/actions/start-postgres
 
       - name: Go binding, engine, Postgres adapter and SQLite adapter (build / vet / test over the static archive)
         env:

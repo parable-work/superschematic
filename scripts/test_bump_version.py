@@ -101,6 +101,32 @@ class BumpVersionTest(unittest.TestCase):
         )
         self.assertEqual(sorted(bump_version.GO_MODULES), modules)
 
+        # Make expands its list from the same file as the release tags.
+        # Skip the link flags here, since the archives need not exist.
+        make = subprocess.check_output(
+            ["make", "-n", "go-lint", "CGO_LDFLAGS="], cwd=CHECKOUT, text=True
+        )
+        directories = [module or "." for module in modules]
+        self.assertCountEqual(re.search(r"for m in (.*?); do", make).group(1).split(), directories)
+
+        # The root and the three modules with native archives have their
+        # own lint steps. The remaining modules run in the modules shard.
+        shard = subprocess.check_output(
+            ["scripts/go-test-shard.sh", "--modules"], cwd=CHECKOUT, text=True
+        ).split()
+        self.assertCountEqual(
+            shard + [".", "runtime/versiongraph/go", "runtime/rules/go", "runtime/rules-handler/go"],
+            directories,
+        )
+        ci = (CHECKOUT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        individual = re.findall(
+            r"uses: golangci/golangci-lint-action@[^\n]+\n(?:        .+\n)*?          working-directory: (\S+)",
+            ci,
+        )
+        self.assertIn('modules="$(scripts/go-test-shard.sh --modules)"', ci)
+        self.assertIn('(cd "$module" && golangci-lint run ./...)', ci)
+        self.assertCountEqual(individual + shard, directories)
+
         patterns = {}
         for path, site_patterns, _ in bump_version.sites():
             patterns.setdefault(path.relative_to(self.root), set()).update(p for p, _ in site_patterns)

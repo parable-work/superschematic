@@ -106,7 +106,7 @@ func (c *httpClient) accessToken(ctx context.Context, creds OAuthCredentials) (s
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := c.client().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("Tailscale OAuth token request: %w", err)
+		return "", fmt.Errorf("request Tailscale OAuth token: %w", err)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
@@ -114,13 +114,13 @@ func (c *httpClient) accessToken(ctx context.Context, creds OAuthCredentials) (s
 		return "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("Tailscale OAuth token failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("request for Tailscale OAuth token failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil || out.AccessToken == "" {
-		return "", fmt.Errorf("Tailscale OAuth token response held no access_token")
+		return "", fmt.Errorf("response from Tailscale OAuth token endpoint held no access_token")
 	}
 	return out.AccessToken, nil
 }
@@ -144,7 +144,7 @@ func (c *httpClient) doJSON(ctx context.Context, token, method, path string, in,
 	}
 	resp, err := c.client().Do(req)
 	if err != nil {
-		return fmt.Errorf("Tailscale API %s %s: %w", method, path, err)
+		return fmt.Errorf("request to Tailscale API %s %s: %w", method, path, err)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	_ = resp.Body.Close()
@@ -152,7 +152,7 @@ func (c *httpClient) doJSON(ctx context.Context, token, method, path string, in,
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Tailscale API %s %s returned %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return fmt.Errorf("request to Tailscale API %s %s returned %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -183,7 +183,7 @@ func (c *httpClient) CreateTailnet(ctx context.Context, org OAuthCredentials, di
 		return CreatedTailnet{}, err
 	}
 	if resp.ID == "" || resp.OAuthClient.ID == "" || resp.OAuthClient.Secret == "" {
-		return CreatedTailnet{}, fmt.Errorf("Tailscale CreateTailnet returned incomplete response (id=%q)", resp.ID)
+		return CreatedTailnet{}, fmt.Errorf("call to Tailscale CreateTailnet returned incomplete response (id=%q)", resp.ID)
 	}
 	return CreatedTailnet{
 		ID:                resp.ID,
@@ -226,7 +226,7 @@ func (c *httpClient) CreateAuthKey(ctx context.Context, creds OAuthCredentials, 
 		return CreatedAuthKey{}, err
 	}
 	if resp.Key == "" {
-		return CreatedAuthKey{}, fmt.Errorf("Tailscale CreateAuthKey returned no key")
+		return CreatedAuthKey{}, fmt.Errorf("call to Tailscale CreateAuthKey returned no key")
 	}
 	return CreatedAuthKey{ID: resp.ID, Key: resp.Key, ExpiresAt: resp.Expires}, nil
 }

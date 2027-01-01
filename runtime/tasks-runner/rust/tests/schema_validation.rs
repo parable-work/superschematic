@@ -13,8 +13,9 @@ use superschematic_tasks_forge_api_types::{
 use superschematic_tasks_runner::{LocalFileStore, OutputStore};
 use superschematic_tasks_sandbox_api_types::validators::{
     validate_complete_transfer_input, validate_create_pod_input, validate_create_transfer_input,
-    validate_write_file_input,
+    validate_service_container_spec, validate_write_file_input,
 };
+use superschematic_tasks_sandbox_api_types::ServiceContainerSpec;
 
 #[test]
 fn secret_lease_tokens_are_redacted_in_debug() {
@@ -80,12 +81,47 @@ fn strict_json_rejects_unknown_fields_on_inputs() {
         !validate_service_spec(&svc_payload).is_empty(),
         "ServiceSpec is @strictJSON and validator must catch snake_case typo `run_as_user`"
     );
+    assert!(!validate_service_container_spec(&svc_payload).is_empty());
+    serde_json::from_value::<ServiceContainerSpec>(svc_payload.clone())
+        .expect_err("ServiceContainerSpec serde must reject unknown keys");
     let err = serde_json::from_value::<ServiceSpec>(svc_payload)
         .expect_err("ServiceSpec serde must reject unknown keys");
     assert!(
         err.to_string().contains("run_as_user") || err.to_string().contains("unknown"),
         "unexpected error: {err}"
     );
+}
+
+#[test]
+fn both_service_specs_validate_the_shared_fields() {
+    let valid = json!({
+        "name": "db",
+        "image": "postgres:16",
+        "ports": [5432],
+        "tmpfsMount": "/var/lib/data",
+        "ephemeralMounts": [{"mountPath": "/run/db"}],
+        "resources": {"memoryMib": 512}
+    });
+    assert!(validate_service_spec(&valid).is_empty());
+    assert!(validate_service_container_spec(&valid).is_empty());
+
+    for (field, value) in [
+        ("ports", json!([0])),
+        ("ports", json!([70000])),
+        ("runAsUser", json!(4_294_967_296_i64)),
+        ("tmpfsMount", json!("/")),
+        ("tmpfsMount", json!("/var/../etc")),
+        ("env", json!({"NESTED": {"bad": 1}})),
+        ("command", json!([])),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[field] = value;
+        assert!(!validate_service_spec(&invalid).is_empty(), "{invalid}");
+        assert!(
+            !validate_service_container_spec(&invalid).is_empty(),
+            "{invalid}"
+        );
+    }
 }
 
 #[test]
@@ -130,46 +166,6 @@ fn scalar_and_security_rules_reject_malicious_inputs() {
         "direction": "upload",
         "workspacePath": "/absolute/not/allowed",
         "sizeBytes": 10
-    }))
-    .is_empty());
-
-    // Invalid port (0 / > 65535), UID overflow, and root/traversal tmpfs rejected on ServiceSpec.
-    assert!(!validate_service_spec(&json!({
-        "name": "db",
-        "image": "postgres:16",
-        "ports": [0]
-    }))
-    .is_empty());
-    assert!(!validate_service_spec(&json!({
-        "name": "db",
-        "image": "postgres:16",
-        "ports": [70000]
-    }))
-    .is_empty());
-    assert!(!validate_service_spec(&json!({
-        "name": "db",
-        "image": "postgres:16",
-        "runAsUser": 4_294_967_296_i64
-    }))
-    .is_empty());
-    assert!(!validate_service_spec(&json!({
-        "name": "db",
-        "image": "postgres:16",
-        "tmpfsMount": "/"
-    }))
-    .is_empty());
-    assert!(!validate_service_spec(&json!({
-        "name": "db",
-        "image": "postgres:16",
-        "tmpfsMount": "/var/../etc"
-    }))
-    .is_empty());
-
-    // Non-string env value rejected by Generic.StringMap.
-    assert!(!validate_service_spec(&json!({
-        "name": "db",
-        "image": "postgres:16",
-        "env": { "NESTED": { "bad": 1 } }
     }))
     .is_empty());
 

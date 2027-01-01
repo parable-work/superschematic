@@ -220,23 +220,28 @@ class Family:
         raise PrebuiltError(f"{self.name} has no artifact {name}; it has {', '.join(a.name for a in self.artifacts)}")
 
 
+def rules_sources() -> List[str]:
+    """Read the same checkout-relative list as servergen's rulesPrebuiltKey."""
+    path = ROOT / "prebuilt-rules.sources"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as error:
+        raise PrebuiltError(f"cannot read {path.name}: {error}") from error
+    members = []
+    for line in lines:
+        member = line.strip()
+        if not member or member.startswith("#"):
+            continue
+        if any(part in ("", ".", "..") for part in member.split("/")) or any(c in member for c in "\\:*?[]\0"):
+            raise PrebuiltError(f"invalid source path in {path.name}: {member!r}")
+        members.append(member)
+    if not members:
+        raise PrebuiltError(f"{path.name} lists no sources")
+    return members
+
+
 VERSIONGRAPH_SOURCES = ["Cargo.toml", "Cargo.lock", "src"]
 WASM = "superschematic_versiongraph.wasm"
-RULES_SOURCES = [
-    "Cargo.toml",
-    "Cargo.lock",
-    "ifc/Cargo.toml",
-    "ifc/src",
-    "rules/Cargo.toml",
-    "rules/src",
-    "rules-behaviors/Cargo.toml",
-    "rules-behaviors/declarations",
-    "rules-behaviors/src",
-    "rules-document/Cargo.toml",
-    "rules-document/src",
-    "rules-wasm/Cargo.toml",
-    "rules-wasm/src",
-]
 RULES_WASM = "superschematic_rules_wasm.wasm"
 
 FAMILIES = {
@@ -297,7 +302,7 @@ FAMILIES = {
     "rules": Family(
         "rules",
         lambda: {
-            "sources": tree_digest(ROOT / "runtime/engine/rust", RULES_SOURCES),
+            "sources": tree_digest(ROOT / "runtime/engine/rust", rules_sources()),
             "rust": tools_env("RUST_VERSION"),
         },
         [

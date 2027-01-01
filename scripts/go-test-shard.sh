@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The Go modules' build, vet and tests in shards, for CI's go job.
 #
-# One job that built, vetted and tested the eleven modules in turn took
+# One job that built, vetted and tested the modules in turn took
 # most of an hour, the root module's tests most of that: go test runs a
 # module's packages a few at a time, and one package, internal/sqlmigrate,
 # ran on alone for a quarter of an hour after the rest. The go job runs
@@ -12,6 +12,7 @@
 # Usage:
 #   scripts/go-test-shard.sh <shard>          # run the shard
 #   scripts/go-test-shard.sh --print <shard>  # print the packages it tests
+#   scripts/go-test-shard.sh --modules        # print the modules shard directories
 #   scripts/go-test-shard.sh --shards         # print the shards' names
 #
 # The shards:
@@ -27,7 +28,7 @@
 #             the tests of the one package internal/generator/servergen,
 #             shared among SERVERGEN_PARTS shards by how long they take
 #             (SERVERGEN_SECONDS);
-#   modules   the tests of the ten other modules;
+#   modules   the tests of the other modules;
 #   rest      go build and go vet of every module, then the tests of every
 #             root package no other shard names. A new package lands here,
 #             and none is left out. It builds every module, so its build
@@ -44,11 +45,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-# The modules beside the root one, as the Makefile's GO_MODULES has them
-# less the three that link an archive of their own, which have jobs of
-# their own (versiongraph; rules-go runs runtime/rules/go and
-# runtime/rules-handler/go).
-MODULES="ir runtime/schema/go runtime/http/go runtime/formulas/go runtime/migrate/go extensions/gcp extensions/gke extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/keyauth extensions/lake extensions/oidc extensions/kubernetes extensions/workerd extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale"
+# The root has its own package shards. The versiongraph and rules-go
+# jobs build and test the three bindings that link their own archives.
+MODULES="$(grep -vxE '\.|runtime/(versiongraph|rules|rules-handler)/go' scripts/go-modules.txt)"
+if [ "${1:-}" = "--modules" ]; then
+  printf '%s\n' "$MODULES"
+  exit 0
+fi
 
 # The full tier's generator tests compile and run generated Go, Rust and
 # TypeScript modules, and one shard of them all outgrew its job: on a

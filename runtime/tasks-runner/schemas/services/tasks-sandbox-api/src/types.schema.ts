@@ -1,6 +1,6 @@
 import { Crypto, File, Finance, Generic, Identity, Network, Temporal } from "superscalar";
 import { Nullable, Validate, strictJSON } from "@superschematic/schema";
-import { EphemeralMountSpec, ServiceResourcesSpec } from "@superschematic/tasks-common";
+import { TaskServiceSpec } from "@superschematic/tasks-common";
 
 export abstract class ProfileCapabilityView {
   profileId: string;
@@ -87,32 +87,7 @@ export abstract class CacheMountSpec {
 }
 
 @strictJSON
-export abstract class ServiceContainerSpec {
-  name: Validate<Identity.Slug, { maxLength: 128 }>;
-  image: Validate<
-    string,
-    { minLength: 1; maxLength: 512; pattern: "^[a-z0-9][A-Za-z0-9._/:@-]{0,511}$" }
-  >;
-  command: Nullable<Validate<string[], { listMin: 1; listMax: 64; maxLength: 4096 }>>;
-  env: Nullable<Generic.StringMap>;
-  ports: Nullable<Validate<Network.Port[], { listMax: 64 }>>;
-  tmpfsMount: Nullable<
-    Validate<
-      string,
-      {
-        minLength: 2;
-        maxLength: 512;
-        pattern: "^/(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.[^/\\x00\\r\\n]+))(?:/(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.(?:[^./\\x00\\r\\n][^/\\x00\\r\\n]*|\\.[^/\\x00\\r\\n]+)))*$";
-      }
-    >
-  >;
-  rootlessBuilder: Nullable<boolean>;
-  privileged: Nullable<boolean>;
-  runAsUser: Nullable<Validate<Generic.Int64, { min: 1; max: 2147483647 }>>;
-  runAsGroup: Nullable<Validate<Generic.Int64, { min: 1; max: 2147483647 }>>;
-  ephemeralMounts: Nullable<Validate<EphemeralMountSpec[], { listMax: 32 }>>;
-  resources: Nullable<ServiceResourcesSpec>;
-}
+export abstract class ServiceContainerSpec extends TaskServiceSpec {}
 
 @strictJSON
 export abstract class PodResourcesInput {

@@ -1,8 +1,7 @@
 // Package schemaruntime holds the sources of the schema runtimes that the
-// generators write into a generated package as they are. A generated
-// TypeScript or Python package links no schema runtime, so it carries the
-// one file that judges its @check declarations, and answers as the runtime
-// does.
+// generators write into a generated package as they are. TypeScript and
+// Python packages carry the files they need for @check declarations and
+// RichText fields without linking a schema runtime.
 package schemaruntime
 
 import _ "embed"

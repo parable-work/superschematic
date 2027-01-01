@@ -53,7 +53,7 @@ TEST_COMMAND = r"\b(?:bun (?:run )?test|cargo test|go test|pytest)\b"
 
 # What runs a suite's tests besides a test command in its directory.
 RUNNERS = {
-    GO: r"scripts/go-test-shard\.sh",
+    GO: r"scripts/go-test-shard\.sh(?! --modules)",
     "runtime/engine/rust": r"scripts/rules_rust_shards\.py run",
     "runtime/versiongraph/go": r"\bmake versiongraph-scenarios(?![\w-])",
     "runtime/versiongraph/python": r"\bmake versiongraph-scenarios-python\b",
@@ -112,9 +112,9 @@ def parse_steps(text: str) -> list[Step]:
     return found
 
 
-def go_modules(shards: str) -> list[str]:
-    """The modules beside the root one that SHARDS tests."""
-    return re.search(r'^MODULES="([^"]*)"', shards, re.MULTILINE).group(1).split()
+def go_modules() -> list[str]:
+    """Ask the shard script which modules it tests alongside the root."""
+    return subprocess.check_output([str(ROOT / SHARDS), "--modules"], text=True).split()
 
 
 def suite_of(path: str, modules: list[str]) -> str:
@@ -151,10 +151,10 @@ def read_variables(files: dict[str, str], modules: list[str]) -> dict[tuple[str,
     return found
 
 
-def problems(files: dict[str, str], workflow: str, shards: str) -> list[str]:
+def problems(files: dict[str, str], workflow: str, modules: list[str]) -> list[str]:
     steps = parse_steps(workflow)
     found = []
-    for (suite, name), path in sorted(read_variables(files, go_modules(shards)).items()):
+    for (suite, name), path in sorted(read_variables(files, modules).items()):
         reads = f"{path} reads {name}"
         running = [step for step in steps if runs(step, suite)]
         if not running:
@@ -185,7 +185,7 @@ def tracked_sources() -> dict[str, str]:
 
 
 def main() -> int:
-    found = problems(tracked_sources(), (ROOT / WORKFLOW).read_text(), (ROOT / SHARDS).read_text())
+    found = problems(tracked_sources(), (ROOT / WORKFLOW).read_text(), go_modules())
     for problem in found:
         print(problem, file=sys.stderr)
     if found:
