@@ -14,7 +14,7 @@ import (
 
 // TestToolDispatchSDKCrateBuildsAndRuns generates the Rust types crate and
 // the Rust SDK crate of fixture-mcp with the tool dispatch
-// (outputs.sdk.rust.mcpDispatch), OrderUpdate's revision given a default,
+// (outputs.sdk.rust.mcpDispatch), a list export and a default revision,
 // checks the SDK crate with cargo clippy, warnings denied, and runs
 // toolDispatchSDKTest on it against a local server.
 func TestToolDispatchSDKCrateBuildsAndRuns(t *testing.T) {
@@ -26,7 +26,7 @@ func TestToolDispatchSDKCrateBuildsAndRuns(t *testing.T) {
 		t.Skip("cargo not available; skipping the Rust SDK build")
 	}
 	paths := testpaths.Local(t)
-	schema, apiOutput := loadDispatchAPI(t, mcpFixture, func(schema *ir.Schema) {
+	schema, apiOutput := loadDispatchAPI(t, mcpFixture, withOrderExport, func(schema *ir.Schema) {
 		for _, field := range schema.Types["OrderUpdate"].Fields {
 			if field.Name == "revision" {
 				one := "1"
@@ -115,7 +115,6 @@ fn every_tool_of_the_documents_is_dispatched() {
         DISPATCHED_TOOLS,
         [
             "order.deleteOrder",
-            "order.exportOrders",
             "order.getOrder",
             "order.listOrders",
             "order.openReturn",

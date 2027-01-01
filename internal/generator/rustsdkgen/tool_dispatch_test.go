@@ -14,6 +14,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen/sdktest"
 	"github.com/parable-work/superschematic/internal/goldentest"
+	"github.com/parable-work/superschematic/internal/loader/batchops"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -22,6 +23,18 @@ import (
 // a read by a path value, a read with query parameters, two writes with a
 // JSON body, a hidden tool and an operation with no @mcp.
 const mcpFixture = "fixture-mcp"
+
+// withOrderExport turns the fixture's ordinary string-returning exportOrders
+// into a list export (#820), whose SDK method returns ExportRows<Order>.
+func withOrderExport(schema *ir.Schema) {
+	for _, set := range schema.OperationSets {
+		if op := set.Operation("exportOrders"); op != nil {
+			op.TypeRef = set.Operation("listOrders").TypeRef
+			op.ExportOperation = &ir.ExportOperation{Operation: "listOrders"}
+			op.HTTPBinaryStream = &ir.HTTPBinaryStreamDef{ContentType: batchops.ExportContentType}
+		}
+	}
+}
 
 // loadDispatchAPI loads fixture with its edits applied and generates its
 // API.
@@ -62,7 +75,7 @@ func writeDispatchSDK(t *testing.T, fixture string, apiOutput *apigen.APIOutput,
 // for src/lib.rs, src/client.rs and src/sdk.rs, which carry the module and
 // the shaper, and README.md, which describes the dispatch.
 func TestToolDispatchIsWrittenOnlyWhenAsked(t *testing.T) {
-	_, apiOutput := loadDispatchAPI(t, mcpFixture)
+	_, apiOutput := loadDispatchAPI(t, mcpFixture, withOrderExport)
 	root := t.TempDir()
 	plain, with := filepath.Join(root, "plain"), filepath.Join(root, "with")
 	writeDispatchSDK(t, mcpFixture, apiOutput, plain, filepath.Join(root, "types"), false)
@@ -78,6 +91,15 @@ func TestToolDispatchIsWrittenOnlyWhenAsked(t *testing.T) {
 			t.Fatal(err)
 		}
 		return string(source)
+	}
+	if !strings.Contains(read(plain, "src/namespaces/order.rs"), "runtime::ExportRows<types::Order>") {
+		t.Error("the SDK lost its typed export method")
+	}
+	for _, file := range []string{"tools/schema.json", "src/tool_dispatch.rs"} {
+		source := read(with, file)
+		if strings.Contains(source, "order.exportOrders") || !strings.Contains(source, "order.listOrders") {
+			t.Errorf("%s must offer the list alone as a tool", file)
+		}
 	}
 	for _, file := range goldentest.ListFiles(t, with) {
 		differs := map[string]bool{"src/lib.rs": true, "src/client.rs": true, "src/sdk.rs": true, "README.md": true}

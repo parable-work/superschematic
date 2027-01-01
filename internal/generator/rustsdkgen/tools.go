@@ -104,11 +104,7 @@ func GenerateTools(sdkOutput *SDKOutput, apiOutput *apigen.APIOutput, clock code
 
 	endpointsByNamespace := make(map[string][]apigen.EndpointInfo)
 	for _, endpoint := range apiOutput.Endpoints {
-		// A webhook has no SDK method, so no tool, as in the TypeScript
-		// and Go SDKs, whose tools come from the TypeScript SDK's methods.
-		// A @requireService operation has a method, which a service calls,
-		// but no tool: no end user's agent can call it.
-		if endpoint.IsWebhook || endpoint.ServiceOnly() {
+		if !endpoint.IsTool() {
 			continue
 		}
 		nsName := endpoint.Namespace

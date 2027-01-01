@@ -24,6 +24,35 @@ func shopWeb() *ir.Schema {
 	}
 }
 
+func TestScaffoldOutputDirectory(t *testing.T) {
+	schema := shopWeb()
+	for _, output := range []string{"my dist", "dist\n!src", "./-f"} {
+		schema.Site = &ir.SiteConfig{Output: output}
+		if _, err := sitegen.Of(schema, naming.Default(), nil, nil, nil); err == nil || !strings.Contains(err.Error(), "site.output") {
+			t.Errorf("sitegen.Of with output %q: got %v, want a site.output error", output, err)
+		}
+	}
+
+	schema.Site = &ir.SiteConfig{Output: `./build\web-v2/`}
+	site, err := sitegen.Of(schema, naming.Default(), nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), schema.Name)
+	if _, err := site.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(dir, "package.json")); !strings.Contains(got, "rm -rf build/web-v2 && bun build ./index.html --outdir=build/web-v2 ") {
+		t.Errorf("unexpected build script in %s", got)
+	}
+	if got := readFile(t, filepath.Join(dir, ".gitignore")); got != "build/web-v2/\n" {
+		t.Errorf("unexpected .gitignore %q", got)
+	}
+	if got := readFile(t, filepath.Join(dir, "tsconfig.json")); !strings.Contains(got, `"exclude": ["node_modules", "build/web-v2"]`) {
+		t.Errorf("unexpected tsconfig.json %s", got)
+	}
+}
+
 // liveReads names shop-api's live reads alone: getOrder, which takes the
 // order's id, and listProducts, which takes no argument.
 func liveReads(service string) []sdkgen.LiveReadSignature {

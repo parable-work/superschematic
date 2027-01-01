@@ -710,18 +710,6 @@ func (r run) checkJobs(stackName string, jobs []*ir.ResolvedDeployable, services
 		if scaffolding[api] || job.Language != APILanguageGo {
 			continue
 		}
-		impl, _, err := r.implementation(api)
-		if err != nil {
-			return err
-		}
-		exists, err := apigen.ImplementationExists(impl.Dir)
-		if err != nil || !exists {
-			return err
-		}
-		declares, err := apigen.DeclaresFunc(impl.Dir, apigen.JobsFunc)
-		if err != nil || declares {
-			return err
-		}
 		var methods []string
 		for _, svc := range services {
 			if svc.Name != api {
@@ -731,11 +719,9 @@ func (r run) checkJobs(stackName string, jobs []*ir.ResolvedDeployable, services
 				methods = append(methods, fmt.Sprintf("\t%s(ctx context.Context) error", goutil.GoPublicIdentifier(j.Name)))
 			}
 		}
-		return fmt.Errorf("stack %s: %s declares jobs, and its implementation at %s, which the build no longer writes into, declares no %s; add\n\n"+
-			"\tfunc %s(deps api.Deps) (api.Jobs, error)\n\n"+
-			"returning a value with a method per job:\n\n%s\n\n"+
-			"where api is %s, whose api.JobsConstructor is %s's signature (docs/stack-model.md, section 8.7)",
-			stackName, api, impl.Dir, apigen.JobsFunc, apigen.JobsFunc, strings.Join(methods, "\n"), r.Options.Naming.GoAPIModule(api), apigen.JobsFunc)
+		if err := r.checkGoFunc(stackName, api, apigen.JobsFunc, methods, ""); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -900,18 +886,6 @@ func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, se
 		if len(goWorkers) == 0 {
 			continue
 		}
-		impl, _, err := r.implementation(api)
-		if err != nil {
-			return err
-		}
-		exists, err := apigen.ImplementationExists(impl.Dir)
-		if err != nil || !exists {
-			return err
-		}
-		declares, err := apigen.DeclaresFunc(impl.Dir, apigen.WorkersFunc)
-		if err != nil || declares {
-			return err
-		}
 		db := w.Worker.Database
 		var methods []string
 		for _, svc := range services {
@@ -944,12 +918,10 @@ func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, se
 		if events {
 			eventPackages = fmt.Sprintf(", orm is %s, the ORM of that database, and types is %s, the API's Go types", r.Options.Naming.GoORMModule(db), r.Options.Naming.GoTypesModule(api))
 		}
-		return fmt.Errorf("stack %s: %s declares workers, and its implementation at %s, which the build no longer writes into, declares no %s; add\n\n"+
-			"\tfunc %s(deps api.Deps) (api.Workers, error)\n\n"+
-			"returning a value with a method per worker:\n\n%s\n\n"+
-			"where api is %s, whose api.WorkersConstructor is %s's signature, and %s is %s, the Go types of the database that declares each queue%s (docs/stack-model.md, section 8.8)",
-			stackName, api, impl.Dir, apigen.WorkersFunc, apigen.WorkersFunc, strings.Join(methods, "\n"), r.Options.Naming.GoAPIModule(api), apigen.WorkersFunc,
-			toGoPackageName(db), r.Options.Naming.GoTypesModule(db), eventPackages)
+		packages := fmt.Sprintf(", and %s is %s, the Go types of the database that declares each queue%s", toGoPackageName(db), r.Options.Naming.GoTypesModule(db), eventPackages)
+		if err := r.checkGoFunc(stackName, api, apigen.WorkersFunc, methods, packages); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -982,28 +954,13 @@ func (r run) checkDerivers(stackName string, derivers []*ir.ResolvedDeployable, 
 			if scaffolding[api] {
 				continue
 			}
-			impl, _, err := r.implementation(api)
-			if err != nil {
-				return err
-			}
-			exists, err := apigen.ImplementationExists(impl.Dir)
-			if err != nil || !exists {
-				return err
-			}
-			declares, err := apigen.DeclaresFunc(impl.Dir, apigen.DeriversFunc)
-			if err != nil || declares {
-				return err
-			}
 			var fields []string
 			for _, name := range names {
 				fields = append(fields, fmt.Sprintf("\t\t%s: ..., // implements api.%sDeriver", goutil.GoPublicIdentifier(name), goutil.GoPublicIdentifier(name)))
 			}
-			return fmt.Errorf("stack %s: %s declares derivers, and its implementation at %s, which the build no longer writes into, declares no %s; add\n\n"+
-				"\tfunc %s(deps api.Deps) (api.Derivers, error)\n\n"+
-				"returning the derivers, each a value with a method per derived field it fills:\n\n"+
-				"\treturn api.Derivers{\n%s\n\t}, nil\n\n"+
-				"where api is %s, whose api.DeriversConstructor is %s's signature (D146)",
-				stackName, api, impl.Dir, apigen.DeriversFunc, apigen.DeriversFunc, strings.Join(fields, "\n"), r.Options.Naming.GoAPIModule(api), apigen.DeriversFunc)
+			if err := r.checkGoFunc(stackName, api, apigen.DeriversFunc, fields, ""); err != nil {
+				return err
+			}
 		case APILanguageTypeScript:
 			if tsScaffolding[api] {
 				continue
@@ -1019,26 +976,9 @@ func (r run) checkDerivers(stackName string, derivers []*ir.ResolvedDeployable, 
 			if rustScaffolding[api] {
 				continue
 			}
-			dir := r.Options.Naming.RustImplementationDir(r.Options.RepositoryRoot, api)
-			exists, err := rustrestgen.ImplementationExists(dir)
-			if err != nil || !exists {
+			if err := r.checkRustDerivers(stackName, api, names); err != nil {
 				return err
 			}
-			declares, err := rustrestgen.DeclaresFunc(dir, rustrestgen.DeriversFunc)
-			if err != nil || declares {
-				return err
-			}
-			var fields []string
-			for _, name := range names {
-				fields = append(fields, fmt.Sprintf("          %s: Arc::new(...), // implements %sDeriver", rustutil.ToSnakeCase(name), rustutil.ToPascalCase(name)))
-			}
-			crate := strings.ReplaceAll(r.Options.Naming.RustAPICrate(api), "-", "_")
-			return fmt.Errorf("stack %s: %s declares derivers, and its implementation at %s, which the build no longer writes into, declares no %s in %s; add\n\n"+
-				"  pub async fn %s(deps: Deps) -> Result<Derivers, BoxError>\n\n"+
-				"returning the derivers, each a value that implements its trait, with a method per derived field it fills:\n\n"+
-				"  Ok(Derivers {\n%s\n  })\n\n"+
-				"where Deps, Derivers, each deriver's trait and BoxError are %s's (D74)",
-				stackName, api, dir, rustrestgen.DeriversFunc, rustrestgen.ImplementationLib, rustrestgen.DeriversFunc, strings.Join(fields, "\n"), crate)
 		}
 	}
 	return nil
@@ -1156,6 +1096,41 @@ func (r run) checkTypeScriptEventSinks(stackName, api string, workers []ir.Worke
 		stackName, api, dir, tsrestgen.EventSinksFunc, tsrestgen.EventSinksFunc, strings.Join(handlers, "\n"), pkg, r.Options.Naming.HTTPRuntimeNpmPackage)
 }
 
+// checkGoFunc checks one implementation. A missing implementation will be
+// scaffolded, so the caller can proceed to the next API in either case.
+func (r run) checkGoFunc(stackName, api, fn string, members []string, packages string) error {
+	impl, _, err := r.implementation(api)
+	if err != nil {
+		return err
+	}
+	exists, err := apigen.ImplementationExists(impl.Dir)
+	if err != nil || !exists {
+		return err
+	}
+	declares, err := apigen.DeclaresFunc(impl.Dir, fn)
+	if err != nil || declares {
+		return err
+	}
+	var typ, example, reference string
+	body := strings.Join(members, "\n")
+	switch fn {
+	case apigen.JobsFunc:
+		typ, reference = "Jobs", "docs/stack-model.md, section 8.7"
+		example = "returning a value with a method per job:\n\n" + body
+	case apigen.WorkersFunc:
+		typ, reference = "Workers", "docs/stack-model.md, section 8.8"
+		example = "returning a value with a method per worker:\n\n" + body
+	case apigen.DeriversFunc:
+		typ, reference = "Derivers", "D146"
+		example = "returning the derivers, each a value with a method per derived field it fills:\n\n" +
+			"\treturn api.Derivers{\n" + body + "\n\t}, nil"
+	}
+	return fmt.Errorf("stack %s: %s declares %s, and its implementation at %s, which the build no longer writes into, declares no %s; add\n\n"+
+		"\tfunc %s(deps api.Deps) (api.%s, error)\n\n%s\n\n"+
+		"where api is %s, whose api.%sConstructor is %s's signature%s (%s)",
+		stackName, api, strings.ToLower(typ), impl.Dir, fn, fn, typ, example, r.Options.Naming.GoAPIModule(api), typ, fn, packages, reference)
+}
+
 // checkTypeScriptExport refuses a TypeScript API whose implementation
 // exists and exports no fn, of the API package's type typ, while the API
 // declares what, its jobs or its workers, each a method of methods: the
@@ -1240,6 +1215,31 @@ func (r run) checkRustFunc(stackName, api, what, fn, typ string, methods []strin
 		"where %s (docs/stack-model.md, section %s)",
 		stackName, api, what, dir, fn, rustrestgen.ImplementationLib, fn, typ, typ, strings.TrimSuffix(what, "s"), typ, strings.Join(methods, "\n"),
 		fmt.Sprintf(names, crate), section)
+}
+
+// checkRustDerivers checks one API whose constructor returns a struct
+// of derivers, each with its own trait (D74).
+func (r run) checkRustDerivers(stackName, api string, names []string) error {
+	dir := r.Options.Naming.RustImplementationDir(r.Options.RepositoryRoot, api)
+	exists, err := rustrestgen.ImplementationExists(dir)
+	if err != nil || !exists {
+		return err
+	}
+	declares, err := rustrestgen.DeclaresFunc(dir, rustrestgen.DeriversFunc)
+	if err != nil || declares {
+		return err
+	}
+	var fields []string
+	for _, name := range names {
+		fields = append(fields, fmt.Sprintf("          %s: Arc::new(...), // implements %sDeriver", rustutil.ToSnakeCase(name), rustutil.ToPascalCase(name)))
+	}
+	crate := strings.ReplaceAll(r.Options.Naming.RustAPICrate(api), "-", "_")
+	return fmt.Errorf("stack %s: %s declares derivers, and its implementation at %s, which the build no longer writes into, declares no %s in %s; add\n\n"+
+		"  pub async fn %s(deps: Deps) -> Result<Derivers, BoxError>\n\n"+
+		"returning the derivers, each a value that implements its trait, with a method per derived field it fills:\n\n"+
+		"  Ok(Derivers {\n%s\n  })\n\n"+
+		"where Deps, Derivers, each deriver's trait and BoxError are %s's (D74)",
+		stackName, api, dir, rustrestgen.DeriversFunc, rustrestgen.ImplementationLib, rustrestgen.DeriversFunc, strings.Join(fields, "\n"), crate)
 }
 
 // checkRustManualRoutes refuses a Rust API with a @manualRouteRegistration

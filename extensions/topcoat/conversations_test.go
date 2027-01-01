@@ -82,7 +82,7 @@ func TestConversationUIGeneratesForCommentsAndD157(t *testing.T) {
 	}
 
 	// 3. Triage detail page receives a held-message conversation card.
-	files, _ = readCrate(t, registry.DefaultNaming(), triageService, pagesOutputs())
+	files, _ = readCrateWithDependencies(t, registry.DefaultNaming(), triageService, pagesOutputs(), triageDBOutputs())
 	if !strings.Contains(files["pages.rs"], `conversations::triage_triage_card(record: record.clone())`) {
 		t.Errorf("fixture-triage-api pages.rs lacks triage_triage_card call")
 	}
