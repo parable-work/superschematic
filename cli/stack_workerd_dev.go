@@ -12,10 +12,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -96,7 +94,7 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible(cmd)
 	defer stop()
 
 	// The build rewrote the servers' packages, and with them the links to
@@ -184,20 +182,9 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	run.Env = append(os.Environ(), tokenEnv+"="+migrateToken)
 	run.Stdout = workerdOut
 	run.Stderr = workerdErr
-	// In a process group of its own, as the local target starts a server:
-	// a Ctrl-C reaches this command, which stops workerd and whatever it
-	// started.
-	procexec.SetGroup(run)
-	if err := run.Start(); err != nil {
-		return fmt.Errorf("start %s: %w", workerdBin, err)
-	}
-
-	done := make(chan error, 1)
-	go func() { done <- run.Wait() }()
-
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
-	if err := waitForWorkerdDevReady(ctx, done, baseURL); err != nil {
-		_ = procexec.TerminateGroup(run.Process.Pid)
+	process, err := startWorkerdDev(ctx, run, baseURL)
+	if err != nil {
 		return err
 	}
 
@@ -206,14 +193,7 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	modelsDir := workerdModels(stateDir, isMultiIsolate)
 	hosted, err := migrateWorkerdDevD1Databases(ctx, out, p, env, modelsDir, baseURL, migrateToken)
 	if err != nil {
-		_ = procexec.TerminateGroup(run.Process.Pid)
-		if waitErr := <-done; waitErr != nil {
-			var exitErr *exec.ExitError
-			if !errors.As(waitErr, &exitErr) {
-				err = errors.Join(err, waitErr)
-			}
-		}
-		return err
+		return errors.Join(err, stopWorkerdDev(process))
 	}
 
 	_, _ = fmt.Fprintf(out, "\nStack %s environment %s running on workerd (%s):\n  url     %s\n  data    %s\n",
@@ -239,18 +219,15 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 
 	var runErr error
 	select {
-	case runErr = <-done:
+	case <-process.Done():
+		runErr = process.Err()
 		if runErr == nil {
 			runErr = fmt.Errorf("workerd stopped before Ctrl-C")
 		}
 	case <-ctx.Done():
 		_, _ = fmt.Fprintf(out, "\nStopping stack %s environment %s\n", env.Stack, env.Environment)
-		_ = procexec.TerminateGroup(run.Process.Pid)
-		if err := <-done; err != nil {
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
-				runErr = fmt.Errorf("workerd: %w", err)
-			}
+		if err := stopWorkerdDev(process); err != nil {
+			runErr = fmt.Errorf("workerd: %w", err)
 		}
 	}
 
@@ -370,7 +347,30 @@ func findWorkerdDevBinary(dirs ...string) (string, error) {
 	return "", fmt.Errorf("workerd binary not found on PATH or node_modules/.bin (install workerd or set %s)", workerdBinaryEnvVar)
 }
 
-func waitForWorkerdDevReady(ctx context.Context, done <-chan error, baseURL string) error {
+func startWorkerdDev(ctx context.Context, run *exec.Cmd, baseURL string) (*procexec.Process, error) {
+	process, err := procexec.StartGroup(run)
+	if err != nil {
+		return nil, fmt.Errorf("start %s: %w", run.Path, err)
+	}
+	if err := waitForWorkerdDevReady(ctx, process, baseURL); err != nil {
+		return nil, errors.Join(err, stopWorkerdDev(process))
+	}
+	return process, nil
+}
+
+func stopWorkerdDev(process *procexec.Process) error {
+	if err := process.Stop(devStopTimeout); err != nil {
+		return err
+	}
+	// A workerd stopped by a signal normally exits with a nonzero status.
+	err := process.Err()
+	if _, ok := errors.AsType[*exec.ExitError](err); ok {
+		return nil
+	}
+	return err
+}
+
+func waitForWorkerdDevReady(ctx context.Context, process *procexec.Process, baseURL string) error {
 	client := &http.Client{Timeout: 2 * time.Second}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -378,15 +378,22 @@ func waitForWorkerdDevReady(ctx context.Context, done <-chan error, baseURL stri
 	defer deadline.Stop()
 	for {
 		select {
-		case err := <-done:
-			return fmt.Errorf("workerd exited before becoming ready: %w", err)
+		case <-process.Done():
+			if err := process.Err(); err != nil {
+				return fmt.Errorf("workerd exited before becoming ready: %w", err)
+			}
+			return errors.New("workerd exited before becoming ready")
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
 			return fmt.Errorf("workerd did not become ready at %s within 15s", baseURL)
 		case <-ticker.C:
 			for _, path := range []string{"/readyz", "/healthz"} {
-				resp, err := client.Get(baseURL + path)
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
+				if err != nil {
+					return err
+				}
+				resp, err := client.Do(req)
 				if err == nil {
 					_ = resp.Body.Close()
 					if resp.StatusCode >= 200 && resp.StatusCode < 500 {

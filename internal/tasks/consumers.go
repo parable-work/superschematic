@@ -320,9 +320,12 @@ func (t *consumerTrace) imports(tree registry.TaskTree, file string) []ConsumerR
 				specs = append(specs, value)
 			}
 		}
+	} else if len(t.names) > 0 {
+		tokens, refs := tokenizeJS(data)
+		specs, _ = extractJSRefTokens(tokens, refs)
+		t.calls(file, tokens)
 	} else {
 		specs, _ = schemaJSRefs(tree, file, data)
-		t.calls(file, data)
 	}
 	var refs []ConsumerRead
 	for _, spec := range specs {
@@ -344,11 +347,7 @@ func (t *consumerTrace) imports(tree registry.TaskTree, file string) []ConsumerR
 
 // A literal method name locates candidate call sites even when a context
 // supplies the client. It cannot establish the receiver type or test coverage.
-func (t *consumerTrace) calls(file string, data []byte) {
-	if len(t.names) == 0 {
-		return
-	}
-	tokens, _ := tokenizeJS(stripJSComments(data))
+func (t *consumerTrace) calls(file string, tokens []jsToken) {
 	for i := 1; i+1 < len(tokens); i++ {
 		tok := tokens[i]
 		if tok.kind != jsTokIdent || tokens[i-1] != (jsToken{jsTokPunct, "."}) || tokens[i+1] != (jsToken{jsTokPunct, "("}) {

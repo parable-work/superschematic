@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"bytes"
 	"path"
 	"strings"
 )
@@ -67,6 +68,9 @@ const (
 	jsTokIdent jsTokKind = iota
 	jsTokString
 	jsTokPunct
+	jsLineComment
+	jsBlockComment
+	jsDirective
 )
 
 type jsToken struct {
@@ -74,8 +78,7 @@ type jsToken struct {
 	val  string
 }
 
-// extractJSRefs parses comment-stripped TypeScript/JavaScript source and
-// returns:
+// extractJSRefs parses TypeScript/JavaScript source and returns:
 //   - specifiers: module specifiers from ES import/export-from statements,
 //     dynamic import(...), require(...)/require.resolve(...), and TypeScript
 //     triple-slash /// <reference path/types="..." /> directives.
@@ -264,221 +267,84 @@ func scanServiceHandleName(tokens []jsToken, start int) (string, int) {
 	return "", start
 }
 
-// tokenizeJS lexes comment-stripped TypeScript/JavaScript source into tokens
-// while respecting string literals, template literals (including nested ${...}
-// expressions), regular expression literals, and /// <reference ... /> lines.
+// tokenizeJS reads the identifiers, punctuation and closed string literals
+// used by the dependency scanner, plus triple-slash module references.
 func tokenizeJS(data []byte) ([]jsToken, []string) {
-	n := len(data)
-	var tokens []jsToken
-	var tripleSlash []string
-	i := 0
-	if n >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
-		i = 3
-	}
+	stream := readJS(data)
+	return stream.tokens, stream.refs
+}
 
-	lineStart := true
-	regexAllowed := true
-	afterDot := false
-	inTemplate := false
-	var braceStack []int
+type jsTokens struct {
+	tokens         []jsToken
+	refs           []string
+	privateImports map[int]bool
+	comments       []jsSpan
+}
 
-	for i < n {
-		if inTemplate {
-			c := data[i]
-			switch {
-			case c == '\\':
-				i += 2
-			case c == '`':
-				i++
-				inTemplate = false
-				lineStart = false
-				regexAllowed = false
-				afterDot = false
-			case c == '$' && i+1 < n && data[i+1] == '{':
-				i += 2
-				braceStack = append(braceStack, 0)
-				inTemplate = false
-				lineStart = false
-				regexAllowed = true
-				afterDot = false
-			default:
-				i++
-			}
-			continue
+// readJS gets tokens and comment boundaries in one scan. Only ambiguous
+// slash or string boundaries need the historical token interpretation of
+// the stripped bytes: a JSX closing tag can otherwise hide the start of a
+// line comment and expose a commented-out import.
+func readJS(data []byte) jsTokens {
+	var source jsTokens
+	different := scanJS(data, jsForComments, func(span jsSpan) {
+		if span.kind == jsLineComment || span.kind == jsBlockComment {
+			source.comments = append(source.comments, span)
+			return
 		}
+		source.add(data, span)
+	})
+	if different {
+		stripped := source.stripped(data)
+		source = jsTokens{comments: source.comments}
+		scanJS(stripped, jsForTokens, func(span jsSpan) { source.add(stripped, span) })
+	}
+	return source
+}
 
-		c := data[i]
-		switch {
-		case c == '\n' || c == '\r':
-			i++
-			lineStart = true
+func (s *jsTokens) stripped(data []byte) []byte {
+	var comments jsComments
+	for _, span := range s.comments {
+		comments.skip(data, span)
+	}
+	return comments.finish(data)
+}
 
-		case c == ' ' || c == '\t':
-			i++
-
-		case c == '\f' || c == '\v':
-			i++
-			lineStart = false
-
-		case c == '"' || c == '\'':
-			quote := c
-			i++
-			var sb strings.Builder
-			closed := false
-			for i < n {
-				b := data[i]
-				if b == '\\' {
-					i++
-					if i < n {
-						sb.WriteByte(data[i])
-						i++
-					}
-				} else if b == quote {
-					i++
-					closed = true
-					break
-				} else if b == '\n' || b == '\r' {
-					break
-				} else {
-					sb.WriteByte(b)
-					i++
-				}
+func (s *jsTokens) add(data []byte, span jsSpan) {
+	text := data[span.start:span.end]
+	switch span.kind {
+	case jsTokIdent, jsTokPunct:
+		// Keep #import in the module tokens, but let Vitest distinguish
+		// a private method from a computed load.
+		if span.start > 0 && data[span.start-1] == '#' && string(text) == "import" {
+			if s.privateImports == nil {
+				s.privateImports = make(map[int]bool)
 			}
-			if closed {
-				tokens = append(tokens, jsToken{kind: jsTokString, val: sb.String()})
-			}
-			lineStart = false
-			regexAllowed = false
-			afterDot = false
-
-		case c == '`':
-			i++
-			inTemplate = true
-			lineStart = false
-			regexAllowed = false
-			afterDot = false
-
-		case c == '/':
-			switch {
-			case lineStart && i+2 < n && data[i+1] == '/' && data[i+2] == '/':
-				start := i
-				for i < n && data[i] != '\n' && data[i] != '\r' {
-					i++
-				}
-				if ref := parseTripleSlashRef(string(data[start:i])); ref != "" {
-					tripleSlash = append(tripleSlash, ref)
-				}
-				lineStart = false
-
-			case i+1 < n && data[i+1] == '/':
-				i += 2
-				for i < n && data[i] != '\n' && data[i] != '\r' {
-					i++
-				}
-				lineStart = false
-
-			case i+1 < n && data[i+1] == '*':
-				i += 2
-				for i < n {
-					if data[i] == '*' && i+1 < n && data[i+1] == '/' {
-						i += 2
-						break
-					}
-					i++
-				}
-				lineStart = false
-
-			case regexAllowed:
-				i++
-				inClass := false
-				for i < n {
-					b := data[i]
-					if b == '\\' {
-						i++
-						if i < n && data[i] != '\n' && data[i] != '\r' {
-							i++
-						}
-					} else if b == '[' {
-						inClass = true
-						i++
-					} else if b == ']' && inClass {
-						inClass = false
-						i++
-					} else if b == '/' && !inClass {
-						i++
-						break
-					} else if b == '\n' || b == '\r' {
-						break
-					} else {
-						i++
-					}
-				}
-				lineStart = false
-				regexAllowed = false
-				afterDot = false
-
-			default:
-				i++
-				lineStart = false
-				regexAllowed = true
-				afterDot = false
-			}
-
-		case c == '{':
-			if len(braceStack) > 0 {
-				braceStack[len(braceStack)-1]++
-			}
-			tokens = append(tokens, jsToken{kind: jsTokPunct, val: "{"})
-			i++
-			lineStart = false
-			regexAllowed = true
-			afterDot = false
-
-		case c == '}':
-			i++
-			lineStart = false
-			afterDot = false
-			if len(braceStack) > 0 {
-				top := len(braceStack) - 1
-				if braceStack[top] == 0 {
-					braceStack = braceStack[:top]
-					inTemplate = true
-					continue
-				}
-				braceStack[top]--
-				regexAllowed = false
-			} else {
-				regexAllowed = true
-			}
-			tokens = append(tokens, jsToken{kind: jsTokPunct, val: "}"})
-
-		case isJSIdentStart(c):
-			start := i
-			i++
-			for i < n && isJSIdentPart(data[i]) {
-				i++
-			}
-			word := data[start:i]
-			tokens = append(tokens, jsToken{kind: jsTokIdent, val: string(word)})
-			lineStart = false
-			regexAllowed = !afterDot && isJSRegexKeyword(word)
-			afterDot = false
-
-		case c == '(' || c == ')' || c == '[' || c == ']' || c == ';' || c == ',' || c == '.' || c == ':' || c == '=' || c == '*':
-			tokens = append(tokens, jsToken{kind: jsTokPunct, val: string(c)})
-			i++
-			lineStart = false
-			afterDot = c == '.'
-			regexAllowed = c != ')' && c != ']'
-
-		default:
-			i++
-			lineStart = false
-			afterDot = false
-			regexAllowed = c < '0' || c > '9'
+			s.privateImports[len(s.tokens)] = true
+		}
+		s.tokens = append(s.tokens, jsToken{span.kind, string(text)})
+	case jsTokString:
+		s.tokens = append(s.tokens, jsToken{jsTokString, jsStringValue(text[1 : len(text)-1])})
+	case jsDirective:
+		if ref := parseTripleSlashRef(string(text)); ref != "" {
+			s.refs = append(s.refs, ref)
 		}
 	}
-	return tokens, tripleSlash
+}
+
+// jsStringValue keeps the byte after each backslash literally.
+func jsStringValue(raw []byte) string {
+	if bytes.IndexByte(raw, '\\') < 0 {
+		return string(raw)
+	}
+	var value strings.Builder
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '\\' {
+			i++
+		}
+		value.WriteByte(raw[i])
+	}
+	return value.String()
 }
 
 // parseTripleSlashRef extracts the path or types attribute value from a

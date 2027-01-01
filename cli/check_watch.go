@@ -4,11 +4,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -57,7 +55,7 @@ func (c *checker) runSettled(changed []string) checkReport {
 // check it starts, needs no file-notification dependency and sees edits a
 // container's or a network file system's events miss (D72).
 func (c *checker) watch(cmd *cobra.Command, flags *checkFlags) error {
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible(cmd)
 	defer stop()
 	w := cmd.OutOrStdout()
 

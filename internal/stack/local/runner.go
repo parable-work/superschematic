@@ -133,18 +133,10 @@ func (execRunner) Start(c Command) (Process, error) {
 	cmd.Env = environ(c)
 	cmd.Stdout = c.Stdout
 	cmd.Stderr = c.Stderr
-	// A child that keeps the output pipes open after the process exits
-	// does not hold Wait up for long.
-	cmd.WaitDelay = 2 * time.Second
-	procexec.SetGroup(cmd)
-	if err := cmd.Start(); err != nil {
+	p, err := procexec.StartGroup(cmd)
+	if err != nil {
 		return nil, &RunError{Command: c.String(), Err: err}
 	}
-	p := &execProcess{cmd: cmd, done: make(chan struct{})}
-	go func() {
-		p.err = cmd.Wait()
-		close(p.done)
-	}()
 	return p, nil
 }
 
@@ -225,22 +217,4 @@ func (execRunner) Listens(port int) bool {
 	}
 	_ = conn.Close()
 	return true
-}
-
-// execProcess is a process execRunner started.
-type execProcess struct {
-	cmd  *exec.Cmd
-	done chan struct{}
-	err  error
-}
-
-func (p *execProcess) Done() <-chan struct{} { return p.done }
-
-func (p *execProcess) Err() error {
-	<-p.done
-	return p.err
-}
-
-func (p *execProcess) Stop(timeout time.Duration) error {
-	return procexec.StopGroup(p.cmd.Process.Pid, p.done, timeout)
 }

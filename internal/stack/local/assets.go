@@ -98,8 +98,13 @@ func (p *Provisioner) bundleAppAssets(ctx context.Context, req registry.Provisio
 	}
 	name := filepath.Base(binary)
 	p.printf("bundle %s: topcoat asset bundle --release --bin %s in %s", s.Deployable, name, s.Module)
-	env := setEnvVar(append([]string(nil), os.Environ()...), "CARGO_TARGET_DIR", target)
-	if _, err := p.runner().Run(ctx, Command{Path: cli, Args: []string{"asset", "bundle", "--release", "--bin", name, "--out", assets}, Dir: module, Env: env}); err != nil {
+	if err := p.runBuild(ctx, Command{
+		Path: cli,
+		Args: []string{"asset", "bundle", "--release", "--bin", name, "--out", assets},
+		Dir:  module,
+	}, func(env []string) []string {
+		return setEnvVar(env, "CARGO_TARGET_DIR", target)
+	}); err != nil {
 		return "", fmt.Errorf("local: bundle the assets of app %s: %w", s.Deployable, err)
 	}
 	run := filepath.Join(dir, name)

@@ -56,6 +56,14 @@ const MAX_CAPTURED_LOG_BYTES: usize = 256 * 1024;
 /// Grace period between SIGTERM and SIGKILL when terminating a timed-out process group.
 const PROCESS_KILL_GRACE: Duration = Duration::from_secs(2);
 
+/// Bound the final pipe drain and live log flush even when a detached
+/// writer inherited the pipe or the forge stops responding (#1502).
+const LOG_DRAIN_GRACE: Duration = Duration::from_secs(2);
+// Leave time to drain the last pipe bytes even when the live queue stalls.
+const LIVE_LOG_SEND_TIMEOUT: Duration = Duration::from_secs(1);
+const LOG_CHUNK_BYTES: usize = 8192;
+const LIVE_LOG_QUEUE_CHUNKS: usize = MAX_CAPTURED_LOG_BYTES / LOG_CHUNK_BYTES;
+
 /// Safe host environment variables inherited by native host task processes.
 ///
 /// Runner secrets (such as `TASKS_RUNNER_*` tokens) and ambient workspace
@@ -1501,27 +1509,27 @@ async fn run_host_command_capture_stdout(
     let mut child = build_tokio_command(argv, cwd, env)
         .spawn()
         .map_err(|err| Error::Execution(format!("spawning host command {:?}: {err}", argv[0])))?;
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-
-    let stdout_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(ref mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf).await;
-        }
-        buf
-    });
-    let stderr_task = tokio::spawn(async move {
-        match stderr_pipe.take() {
-            Some(pipe) => read_bounded_tail(pipe, MAX_CAPTURED_LOG_BYTES).await,
-            None => Vec::new(),
-        }
-    });
-
-    let (state, exit_code) = wait_with_timeout(&mut child, timeout).await?;
-    let stdout = stdout_task.await.unwrap_or_default();
-    let stderr_bytes = stderr_task.await.unwrap_or_default();
-    let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    // stdout is the plan document, while stderr is a bounded diagnostic tail.
+    let mut stdout = Vec::new();
+    let mut stderr_bytes = VecDeque::new();
+    let drain = async {
+        tokio::join!(
+            async {
+                if let Some(mut pipe) = stdout_pipe {
+                    let _ = pipe.read_to_end(&mut stdout).await;
+                }
+            },
+            async {
+                if let Some(pipe) = stderr_pipe {
+                    read_bounded_tail(pipe, &mut stderr_bytes, None).await;
+                }
+            }
+        );
+    };
+    let (state, exit_code) = run_host_child(&mut child, timeout, drain).await?;
+    let stderr = String::from_utf8_lossy(stderr_bytes.make_contiguous()).into_owned();
 
     Ok(PlanCommandResult {
         state,
@@ -1538,43 +1546,46 @@ async fn run_host_command_combined_logs(
     timeout: Duration,
     live_log: Option<(CheckLogStreamer, Duration)>,
 ) -> Result<TaskCommandResult, Error> {
-    // Route both stdout and stderr into one shared OS pipe so lines are
+    // On Unix route stdout and stderr into one shared OS pipe so lines are
     // captured in exact chronological write order (matching `2>&1` and
     // container log streams). Otherwise noisy early stderr progress lines
     // appended after stdout can push late stdout failure output out of the
     // check summary tail.
-    let (reader, writer) = std::io::pipe()?;
-    let stderr_writer = writer.try_clone()?;
-
     let mut cmd = build_tokio_command(argv, cwd, env);
-    cmd.stdout(Stdio::from(writer))
-        .stderr(Stdio::from(stderr_writer));
+    #[cfg(unix)]
+    let reader = {
+        let (reader, writer) = std::io::pipe()?;
+        cmd.stderr(Stdio::from(writer.try_clone()?))
+            .stdout(Stdio::from(writer));
+        // A blocking read would survive cancellation of the drain.
+        tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into())?
+    };
     let mut child = cmd
         .spawn()
         .map_err(|err| Error::Execution(format!("spawning host command {:?}: {err}", argv[0])))?;
-    // Drop the Command (and its cloned write ends) in the parent so `reader`
-    // observes EOF as soon as the child process group exits.
+    // Close the parent's copies of the write ends.
     drop(cmd);
+    #[cfg(not(unix))]
+    let reader = child.stdout.take().expect("piped host stdout");
+    #[cfg(not(unix))]
+    let stderr = child.stderr.take().expect("piped host stderr");
 
-    let (live_tx, flusher_task) = match live_log {
-        Some((streamer, flush_interval)) => {
-            let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
-            let handle = tokio::spawn(run_host_log_flusher(rx, streamer, flush_interval));
-            (Some(tx), Some(handle))
-        }
-        None => (None, None),
+    let mut log_bytes = VecDeque::new();
+    let drain = async {
+        let (tx, rx) = mpsc::channel(LIVE_LOG_QUEUE_CHUNKS);
+        let live_tx = live_log.as_ref().map(|_| tx);
+        #[cfg(unix)]
+        let read = read_bounded_tail(reader, &mut log_bytes, live_tx);
+        #[cfg(not(unix))]
+        let read = read_split_logs(reader, stderr, &mut log_bytes, live_tx);
+        tokio::join!(read, async {
+            if let Some((streamer, interval)) = live_log {
+                run_host_log_flusher(rx, streamer, interval).await;
+            }
+        });
     };
-
-    let log_task = tokio::task::spawn_blocking(move || {
-        read_bounded_tail_and_forward_sync(reader, MAX_CAPTURED_LOG_BYTES, live_tx)
-    });
-
-    let (state, exit_code) = wait_with_timeout(&mut child, timeout).await?;
-    let log_bytes = log_task.await.unwrap_or_default();
-    if let Some(handle) = flusher_task {
-        let _ = handle.await;
-    }
-    let logs = String::from_utf8_lossy(&log_bytes).into_owned();
+    let (state, exit_code) = run_host_child(&mut child, timeout, drain).await?;
+    let logs = String::from_utf8_lossy(log_bytes.make_contiguous()).into_owned();
 
     Ok(TaskCommandResult {
         state,
@@ -1584,7 +1595,7 @@ async fn run_host_command_combined_logs(
 }
 
 async fn run_host_log_flusher(
-    mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut rx: mpsc::Receiver<Vec<u8>>,
     mut streamer: CheckLogStreamer,
     flush_interval: Duration,
 ) {
@@ -1596,7 +1607,9 @@ async fn run_host_log_flusher(
 
     loop {
         tokio::select! {
-            maybe_bytes = rx.recv() => {
+            // A failed flush retains its bytes. Retry on the ticker before
+            // pulling more from the bounded channel.
+            maybe_bytes = rx.recv(), if streamer.pending_len() < LIVE_LOG_FLUSH_THRESHOLD_BYTES => {
                 match maybe_bytes {
                     Some(bytes) => {
                         if streamer.is_supported() {
@@ -1625,69 +1638,136 @@ async fn run_host_log_flusher(
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn read_bounded_tail_sync<R: std::io::Read>(reader: R, max_bytes: usize) -> Vec<u8> {
-    read_bounded_tail_and_forward_sync(reader, max_bytes, None)
-}
-
-fn read_bounded_tail_and_forward_sync<R: std::io::Read>(
-    mut reader: R,
-    max_bytes: usize,
-    live_tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
-) -> Vec<u8> {
-    let mut buf = VecDeque::with_capacity(max_bytes.min(8192));
-    let mut chunk = [0u8; 8192];
-    loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                if let Some(ref tx) = live_tx {
-                    let _ = tx.send(chunk[..n].to_vec());
-                }
-                if n >= max_bytes {
-                    buf.clear();
-                    buf.extend(&chunk[n - max_bytes..n]);
-                } else {
-                    let overflow = (buf.len() + n).saturating_sub(max_bytes);
-                    if overflow > 0 {
-                        buf.drain(..overflow);
-                    }
-                    buf.extend(&chunk[..n]);
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
-    }
-    buf.into_iter().collect()
-}
-
 async fn read_bounded_tail<R: tokio::io::AsyncRead + Unpin>(
     mut reader: R,
-    max_bytes: usize,
-) -> Vec<u8> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
+    tail: &mut VecDeque<u8>,
+    mut live_tx: Option<mpsc::Sender<Vec<u8>>>,
+) {
+    let mut chunk = [0u8; LOG_CHUNK_BYTES];
+    while let Ok(n) = reader.read(&mut chunk).await {
+        if n == 0 {
+            break;
+        }
+        capture_chunk(tail, &chunk[..n], &mut live_tx).await;
+    }
+}
+
+// Without Unix pipe registration, use the child's cancellable async pipes
+// and merge their bytes as they become available.
+#[cfg(not(unix))]
+async fn read_split_logs(
+    mut stdout: tokio::process::ChildStdout,
+    mut stderr: tokio::process::ChildStderr,
+    tail: &mut VecDeque<u8>,
+    mut live_tx: Option<mpsc::Sender<Vec<u8>>>,
+) {
+    let mut out = [0u8; LOG_CHUNK_BYTES];
+    let mut err = [0u8; LOG_CHUNK_BYTES];
     loop {
-        match reader.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if buf.len() > max_bytes {
-                    let excess = buf.len() - max_bytes;
-                    buf.drain(..excess);
-                }
+        tokio::select! {
+            result = stdout.read(&mut out) => match result {
+                Ok(0) | Err(_) => return read_bounded_tail(stderr, tail, live_tx).await,
+                Ok(n) => capture_chunk(tail, &out[..n], &mut live_tx).await,
+            },
+            result = stderr.read(&mut err) => match result {
+                Ok(0) | Err(_) => return read_bounded_tail(stdout, tail, live_tx).await,
+                Ok(n) => capture_chunk(tail, &err[..n], &mut live_tx).await,
+            },
+        }
+    }
+}
+
+async fn capture_chunk(
+    tail: &mut VecDeque<u8>,
+    chunk: &[u8],
+    live_tx: &mut Option<mpsc::Sender<Vec<u8>>>,
+) {
+    let excess = (tail.len() + chunk.len()).saturating_sub(MAX_CAPTURED_LOG_BYTES);
+    tail.drain(..excess);
+    tail.extend(chunk);
+    if let Some(tx) = live_tx {
+        // Allow backpressure, but keep collecting the check summary even
+        // if the forge stops reading live output.
+        match tx.send_timeout(chunk.to_vec(), LIVE_LOG_SEND_TIMEOUT).await {
+            Ok(()) => (),
+            Err(mpsc::error::SendTimeoutError::Closed(_)) => *live_tx = None,
+            Err(mpsc::error::SendTimeoutError::Timeout(_)) => {
+                eprintln!("warning: live log queue stalled, retaining only the host log tail");
+                *live_tx = None;
             }
         }
     }
-    buf
+}
+
+/// Poll the pipes while the child runs. Once it exits, bound the entire
+/// drain (including any HTTP flush) and keep the bytes already collected.
+/// Dropping the drain closes its pipes and channel without detached tasks.
+async fn run_host_child(
+    child: &mut tokio::process::Child,
+    timeout: Duration,
+    drain: impl std::future::Future<Output = ()>,
+) -> Result<(String, Option<i64>), Error> {
+    let wait = wait_with_timeout(child, timeout);
+    tokio::pin!(wait, drain);
+    tokio::select! {
+        result = &mut wait => {
+            let _ = tokio::time::timeout(LOG_DRAIN_GRACE, drain).await;
+            result
+        }
+        () = &mut drain => wait.await,
+    }
+}
+
+/// Only the private group created by build_tokio_command's process_group(0).
+/// Capture the leader's PID before wait reaps it and clears Child::id.
+#[cfg(unix)]
+struct HostProcessGroup(libc::pid_t);
+
+#[cfg(unix)]
+impl HostProcessGroup {
+    fn of(child: &tokio::process::Child) -> Option<Self> {
+        let pid = libc::pid_t::try_from(child.id()?).ok()?;
+        // Safety: both calls query process group IDs without modifying them.
+        let isolated = pid > 1 && unsafe { libc::getpgid(pid) == pid && libc::getpgrp() != pid };
+        isolated.then_some(Self(pid))
+    }
+
+    fn signal(&self, signal: libc::c_int) {
+        // Safety: the captured ID is the isolated child's group, never 0,
+        // 1, or the runner's own group.
+        unsafe {
+            libc::kill(-self.0, signal);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for HostProcessGroup {
+    fn drop(&mut self) {
+        // Even a successful command may leave a daemon holding our pipes.
+        self.signal(libc::SIGKILL);
+    }
 }
 
 async fn wait_with_timeout(
     child: &mut tokio::process::Child,
     timeout: Duration,
 ) -> Result<(String, Option<i64>), Error> {
-    match tokio::time::timeout(timeout, child.wait()).await {
+    #[cfg(unix)]
+    let group = HostProcessGroup::of(child);
+    let result = tokio::time::timeout(timeout, child.wait()).await;
+    #[cfg(unix)]
+    {
+        if result.is_err() {
+            if let Some(group) = &group {
+                group.signal(libc::SIGTERM);
+                let _ = tokio::time::timeout(PROCESS_KILL_GRACE, child.wait()).await;
+            }
+        }
+        // SIGKILL the group even if the leader exited during the grace.
+        drop(group);
+    }
+    match result {
         Ok(Ok(status)) => {
             if let Some(code) = status.code() {
                 Ok((String::from("exited"), Some(i64::from(code))))
@@ -1697,41 +1777,12 @@ async fn wait_with_timeout(
         }
         Ok(Err(err)) => Err(Error::Io(err)),
         Err(_) => {
-            terminate_process_group(child).await;
+            if child.id().is_some() {
+                let _ = tokio::time::timeout(PROCESS_KILL_GRACE, child.kill()).await;
+            }
             Ok((String::from("timed_out"), None))
         }
     }
-}
-
-async fn terminate_process_group(child: &mut tokio::process::Child) {
-    #[cfg(unix)]
-    {
-        if let Some(pid) = child.id() {
-            if let Ok(pgid) = i32::try_from(pid) {
-                if pgid > 0 {
-                    // Safety: sending SIGTERM to the isolated process group we created via
-                    // `Command::process_group(0)`.
-                    unsafe {
-                        let _ = libc::kill(-pgid, libc::SIGTERM);
-                    }
-                    if tokio::time::timeout(PROCESS_KILL_GRACE, child.wait())
-                        .await
-                        .is_ok()
-                    {
-                        return;
-                    }
-                    // Safety: escalating to SIGKILL on the same isolated process group.
-                    unsafe {
-                        let _ = libc::kill(-pgid, libc::SIGKILL);
-                    }
-                    let _ = child.wait().await;
-                    return;
-                }
-            }
-        }
-    }
-    let _ = child.kill().await;
-    let _ = child.wait().await;
 }
 
 fn format_host_summary(state: &str, exit_code: Option<i64>, logs: &str) -> String {
@@ -1756,21 +1807,116 @@ fn elapsed_seconds(start: Instant) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::read_bounded_tail_sync;
-    use std::io::Cursor;
+    use super::*;
 
-    #[test]
-    fn read_bounded_tail_sync_retains_latest_bytes() {
-        assert_eq!(read_bounded_tail_sync(Cursor::new(b""), 16), b"");
-        assert_eq!(read_bounded_tail_sync(Cursor::new(b"hello"), 16), b"hello");
-        assert_eq!(
-            read_bounded_tail_sync(Cursor::new(b"0123456789abcdef"), 6),
-            b"abcdef"
-        );
-        assert_eq!(read_bounded_tail_sync(Cursor::new(b"abcdef"), 0), b"");
+    #[tokio::test]
+    async fn read_bounded_tail_retains_latest_bytes() {
+        let mut tail = VecDeque::new();
+        let large: Vec<u8> = (0..MAX_CAPTURED_LOG_BYTES + 10_000)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        read_bounded_tail(large.as_slice(), &mut tail, None).await;
+        assert_eq!(tail.make_contiguous(), &large[10_000..]);
+    }
 
-        let large: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
-        let tail = read_bounded_tail_sync(Cursor::new(large.as_slice()), 1024);
-        assert_eq!(tail, &large[large.len() - 1024..]);
+    #[tokio::test]
+    async fn stalled_live_log_queue_does_not_stop_tail_capture() {
+        let (tx, rx) = mpsc::channel(LIVE_LOG_QUEUE_CHUNKS);
+        let mut output = vec![b'x'; MAX_CAPTURED_LOG_BYTES + LOG_CHUNK_BYTES];
+        output.extend_from_slice(b"last line");
+        let mut tail = VecDeque::new();
+        // Simulate an unresponsive forge by keeping the receiver open
+        // without consuming any chunks.
+        tokio::time::timeout(
+            LOG_DRAIN_GRACE,
+            read_bounded_tail(output.as_slice(), &mut tail, Some(tx)),
+        )
+        .await
+        .expect("live logging stalled the command");
+        assert_eq!(rx.len(), LIVE_LOG_QUEUE_CHUNKS);
+        assert_eq!(tail.len(), MAX_CAPTURED_LOG_BYTES);
+        assert!(tail.make_contiguous().ends_with(b"last line"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_exit_and_timeout_stop_background_writers_on_both_paths() {
+        // The child inherits both pipes, ignores TERM and leaves a marker
+        // if it outlives the command. Even on regression it exits by itself.
+        let mut dirs = Vec::new();
+        for timed_out in [false, true] {
+            for combined in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let end = if timed_out { "wait" } else { "exit 0" };
+                let script = format!(
+                    "(trap '' TERM; : > started; /bin/sleep 2; : > survived) & \
+                     while [ ! -f started ]; do :; done; \
+                     printf out; printf err >&2; {end}"
+                );
+                let argv = ["/bin/sh".into(), "-c".into(), script];
+                let env = BTreeMap::new();
+                let timeout = if timed_out {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::from_secs(5)
+                };
+                let (state, exit) = if combined {
+                    let result =
+                        run_host_command_combined_logs(&argv, dir.path(), &env, timeout, None)
+                            .await
+                            .unwrap();
+                    assert_eq!(result.logs, "outerr");
+                    (result.state, result.exit_code)
+                } else {
+                    let result = run_host_command_capture_stdout(&argv, dir.path(), &env, timeout)
+                        .await
+                        .unwrap();
+                    assert_eq!(result.stdout, b"out");
+                    assert_eq!(result.stderr, "err");
+                    (result.state, result.exit_code)
+                };
+                if timed_out {
+                    assert_eq!((state.as_str(), exit), ("timed_out", None));
+                } else {
+                    assert_eq!((state.as_str(), exit), ("exited", Some(0)));
+                }
+                dirs.push(dir);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        for dir in dirs {
+            assert!(dir.path().join("started").exists());
+            assert!(!dir.path().join("survived").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn host_drain_keeps_the_tail_when_a_writer_stays_open() {
+        use tokio::io::AsyncWriteExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = build_tokio_command(
+            &["/bin/sh".into(), "-c".into(), "exit 0".into()],
+            dir.path(),
+            &BTreeMap::new(),
+        )
+        .spawn()
+        .unwrap();
+        // Keep our own write end alive to simulate an inherited pipe
+        // without actually creating a process outside the child's group.
+        let (reader, mut writer) = tokio::io::duplex(128);
+        writer.write_all(b"last line").await.unwrap();
+        let mut tail = VecDeque::new();
+        let drain = read_bounded_tail(reader, &mut tail, None);
+        let (state, exit) = tokio::time::timeout(
+            LOG_DRAIN_GRACE + Duration::from_secs(2),
+            run_host_child(&mut child, Duration::from_secs(1), drain),
+        )
+        .await
+        .expect("pipe drain exceeded its deadline")
+        .unwrap();
+        assert_eq!((state.as_str(), exit), ("exited", Some(0)));
+        assert_eq!(tail.make_contiguous(), b"last line");
+        assert!(writer.write_all(b"closed").await.is_err());
     }
 }

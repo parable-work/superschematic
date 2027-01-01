@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -523,6 +521,10 @@ type (
 // cleanupTimeout bounds stopping an environment after Ctrl-C or a failure.
 const cleanupTimeout = 2 * time.Minute
 
+// Allow the embedded server's ten-second request drain before forcing
+// either dev process group to exit.
+const devStopTimeout = 15 * time.Second
+
 // resolveStackDevRustCodegen picks the Rust codegen backend for `stack dev` in
 // precedence order: --rust-codegen flag > SUPERSCHEMATIC_RUST_CODEGEN env >
 // superschematic.toml [rust] dev_codegen_backend > default ("llvm").
@@ -665,7 +667,7 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	_, _ = fmt.Fprintf(out, "\nRunning stack %s environment %s (program %s)\n", env.Stack, env.Environment, program)
 
 	// From here on Ctrl-C stops what runs, rather than the command.
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible(cmd)
 	defer stop()
 	cleanup := func() error {
 		cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)

@@ -7,11 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/signal"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -349,7 +346,7 @@ func runStackQueue(cmd *cobra.Command, a *app, flags *queueFlags, environment, r
 		_, err := io.WriteString(cmd.OutOrStdout(), queueCheckText(environment, ref, database, req))
 		return err
 	}
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible(cmd)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, flags.timeout)
 	defer cancel()

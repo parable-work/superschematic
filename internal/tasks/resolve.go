@@ -953,7 +953,7 @@ func schemaJSRefs(tree registry.TaskTree, file string, data []byte) ([]string, [
 			return refs.specifiers, refs.services
 		}
 	}
-	specifiers, services := extractJSRefs(stripComments(file, data))
+	specifiers, services := extractJSRefs(data)
 	if plan != nil {
 		plan.imports[file] = jsReferences{specifiers, services}
 	}

@@ -67,17 +67,15 @@ func (g *testGraph) vitest(tree registry.TaskTree, s TestScope, generated testOu
 		if err != nil {
 			return err
 		}
-		src := stripJSComments(data)
-		tokens, refs := tokenizeJS(src)
-		pattern, unknown := vitestLoads(file, data, src, tokens)
+		source, pattern, unknown := vitestLoads(file, data)
 		if pattern != "" && !g.readAssetGlob(tree, file, pattern, generated, s.Inputs) {
 			unknown = true
 		}
 		if unknown {
 			g.gaps[file] = "computed import"
 		}
-		specs, _ := extractJSRefTokens(tokens, refs)
-		types := vitestTypeImports(file, tokens, refs)
+		specs, _ := extractJSRefTokens(source.tokens, source.refs)
+		types := vitestTypeImports(file, source.tokens, source.refs)
 		for _, spec := range specs {
 			// Vite can import the contents of a tracked file as text.
 			typeOnly := types[spec]
@@ -213,20 +211,16 @@ var vitestAssetGlob = regexp.MustCompile(`import\.meta\.glob(?:<string>)?\(\s*["
 	`(?:eager\s*:\s*(?:true|false)\s*,\s*)?query\s*:\s*["']\?(?:raw|url(?:&no-inline)?)["']\s*` +
 	`(?:,\s*import\s*:\s*["']default["']\s*)?(?:,\s*eager\s*:\s*(?:true|false)\s*)?,?\s*\}\s*\)`)
 
-func vitestLoads(file string, data, src []byte, tokens []jsToken) (string, bool) {
-	// The shared lexer drops the # in private method names. Distinguish
-	// #import from the loader for this check only. Module specifiers
-	// still come from the original tokens.
-	if bytes.Contains(src, []byte("#import")) {
-		tokens, _ = tokenizeJS(bytes.ReplaceAll(src, []byte("#import"), []byte("_import")))
-	}
+func vitestLoads(file string, data []byte) (jsTokens, string, bool) {
+	source := readJS(data)
+	tokens := source.tokens
 	var pattern string
 	var members bool
 	for i, t := range tokens {
 		if t.kind != jsTokIdent || (t.val != "import" && t.val != "require") || i+2 >= len(tokens) {
 			continue
 		}
-		if i > 0 && tokens[i-1].val == "." {
+		if source.privateImports[i] || (i > 0 && tokens[i-1].val == ".") {
 			continue
 		}
 		if tokens[i+1].val == "(" {
@@ -235,18 +229,19 @@ func vitestLoads(file string, data, src []byte, tokens []jsToken) (string, bool)
 					members = true
 					continue
 				}
-				return "", true
+				return source, "", true
 			}
 		}
 		if t.val == "import" && tokens[i+1].val == "." && tokens[i+2].val == "meta" && i+4 < len(tokens) && strings.HasPrefix(tokens[i+4].val, "glob") {
+			src := source.stripped(data)
 			m := vitestAssetGlob.FindSubmatch(src)
 			if m == nil || bytes.Count(src, []byte("glob")) != 1 {
-				return "", true
+				return source, "", true
 			}
 			pattern = string(m[1])
 		}
 	}
-	return pattern, false
+	return source, pattern, false
 }
 
 // Include all build tags and both regular and external test packages.

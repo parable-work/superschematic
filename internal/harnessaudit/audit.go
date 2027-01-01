@@ -14,10 +14,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/parable-work/superschematic/internal/prompthygiene"
 )
 
 const (
@@ -1008,32 +1009,8 @@ func intLimit(limits map[string]any, key string) (int64, bool) {
 	}
 }
 
-var (
-	boosterEmphaticRe = regexp.MustCompile(`\b(?:IMPORTANT|CRITICAL|MANDATORY|ALWAYS|NEVER|MUST)\s*[:!]|\b(?:YOU MUST|DO NOT EVER)\b`)
-	boosterTokenRe    = regexp.MustCompile(`\b(?:IMPORTANT|CRITICAL|MANDATORY|MUST|ALWAYS|NEVER)\b`)
-)
-
-type scaffoldPattern struct {
-	label string
-	re    *regexp.Regexp
-}
-
-var legacyScaffoldPatterns = []scaffoldPattern{
-	{label: "think step by step", re: regexp.MustCompile(`(?i)\bthink\s+step[\s-]+by[\s-]+step\b`)},
-	{label: "step-by-step reasoning", re: regexp.MustCompile(`(?i)\bstep[\s-]+by[\s-]+step\s+(?:reasoning|thinking)\b`)},
-	{label: "show your work", re: regexp.MustCompile(`(?i)\bshow\s+your\s+work\b`)},
-	{label: "use a scratchpad", re: regexp.MustCompile(`(?i)\buse\s+a\s+scratchpad\b`)},
-	{label: "write your thoughts in <thinking>", re: regexp.MustCompile(`(?i)\bwrite\s+your\s+thoughts\s+in\s+<thinking>`)},
-	{label: "before answering, think", re: regexp.MustCompile(`(?i)\bbefore\s+answering,?\s+think\b`)},
-	{label: "always double-check", re: regexp.MustCompile(`(?i)\balways\s+double[\s-]+check\b`)},
-	{label: "always verify your work", re: regexp.MustCompile(`(?i)\balways\s+verify\s+your\s+work\b`)},
-	{label: "double-check every", re: regexp.MustCompile(`(?i)\bdouble[\s-]+check\s+every\b`)},
-	{label: "verify twice", re: regexp.MustCompile(`(?i)\bverify\s+twice\b`)},
-	{label: "re-read every", re: regexp.MustCompile(`(?i)\bre[\s-]?read\s+every\b`)},
-}
-
 func checkTextFindings(scope, field, text, code string, addFinding func(code, severity, scope, msg, rec string)) {
-	if boosters := detectBoosters(text); len(boosters) > 0 {
+	if boosters := prompthygiene.DetectPromptBoosters(text); len(boosters) > 0 {
 		addFinding(
 			code,
 			SeverityWarn,
@@ -1042,7 +1019,7 @@ func checkTextFindings(scope, field, text, code string, addFinding func(code, se
 			"Replace ALL-CAPS urgency shouting with plain statements of the domain constraint and its consequence.",
 		)
 	}
-	if scaffolds := detectScaffolds(text); len(scaffolds) > 0 {
+	if scaffolds := prompthygiene.DetectLegacyScaffolds(text); len(scaffolds) > 0 {
 		addFinding(
 			code,
 			SeverityWarn,
@@ -1051,45 +1028,4 @@ func checkTextFindings(scope, field, text, code string, addFinding func(code, se
 			"Remove legacy thinking/verification rituals and use agent effort/pacing alongside concrete schema invariants instead.",
 		)
 	}
-}
-
-func detectBoosters(text string) []string {
-	if strings.TrimSpace(text) == "" {
-		return nil
-	}
-	seen := map[string]bool{}
-	var out []string
-	for _, m := range boosterEmphaticRe.FindAllString(text, -1) {
-		cue := strings.TrimSpace(m)
-		if !seen[cue] {
-			seen[cue] = true
-			out = append(out, cue)
-		}
-	}
-	if len(out) == 0 {
-		tokens := boosterTokenRe.FindAllString(text, -1)
-		if len(tokens) >= 2 {
-			for _, tok := range tokens {
-				if !seen[tok] {
-					seen[tok] = true
-					out = append(out, tok)
-				}
-			}
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-func detectScaffolds(text string) []string {
-	if strings.TrimSpace(text) == "" {
-		return nil
-	}
-	var out []string
-	for _, p := range legacyScaffoldPatterns {
-		if p.re.MatchString(text) {
-			out = append(out, p.label)
-		}
-	}
-	return out
 }

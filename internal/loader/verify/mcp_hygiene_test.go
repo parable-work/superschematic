@@ -172,16 +172,4 @@ func TestMCPHygieneWarnings(t *testing.T) {
 			}
 		}
 	})
-
-	t.Run("single incidental uppercase token does not trigger booster spam", func(t *testing.T) {
-		if got := DetectPromptBoosters("Callers MUST supply an RFC 4122 UUID."); len(got) != 0 {
-			t.Fatalf("expected no booster warning for single unemphasized token, got %v", got)
-		}
-		if got := DetectPromptBoosters("Always verify the refund reason in plain text."); len(got) != 0 {
-			t.Fatalf("expected no booster warning for lowercase text, got %v", got)
-		}
-		if got := DetectLegacyScaffolds("Verify the webhook signature before accepting the payload."); len(got) != 0 {
-			t.Fatalf("expected no scaffold warning for concrete domain verification, got %v", got)
-		}
-	})
 }

@@ -17,7 +17,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -34,6 +33,7 @@ import (
 	"github.com/parable-work/superschematic/internal/stack/local"
 	"github.com/parable-work/superschematic/internal/stackdeploy"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/ir/secretinput"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -1673,70 +1673,11 @@ func gitHeadSHA(ctx context.Context, dir string) string {
 // newPrompter makes the prompter a command asks for secret values with;
 // a test replaces it.
 var newPrompter = func(cmd *cobra.Command) stackdeploy.Prompter {
-	in, ok := cmd.InOrStdin().(*os.File)
-	if !ok || !isTerminal(in) {
-		return nil
-	}
-	return &ttyPrompter{in: in, reader: bufio.NewReader(in), out: cmd.ErrOrStderr()}
+	return secretinput.New(cmd.InOrStdin(), cmd.ErrOrStderr())
 }
 
 // terminalPrompter returns the prompter over the command's terminal, or
 // nil when stdin is not one.
 func terminalPrompter(cmd *cobra.Command) stackdeploy.Prompter { return newPrompter(cmd) }
 
-// isTerminal reports whether r is a terminal: a character device stty
-// can read the settings of, which /dev/null is not.
-func isTerminal(r io.Reader) bool {
-	f, ok := r.(*os.File)
-	if !ok || runtime.GOOS == "windows" {
-		return false
-	}
-	info, err := f.Stat()
-	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
-		return false
-	}
-	cmd := exec.Command("stty", "-g")
-	cmd.Stdin = f
-	return cmd.Run() == nil
-}
-
-// ttyPrompter reads a line from the terminal with its echo turned off.
-type ttyPrompter struct {
-	in     *os.File
-	reader *bufio.Reader
-	out    io.Writer
-}
-
-func (p *ttyPrompter) Secret(prompt string) ([]byte, error) {
-	if _, err := io.WriteString(p.out, prompt); err != nil {
-		return nil, err
-	}
-	restore, err := hideInput(p.in)
-	if err != nil {
-		return nil, err
-	}
-	line, err := p.reader.ReadString('\n')
-	restore()
-	_, _ = io.WriteString(p.out, "\n")
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
-	}
-	return []byte(strings.TrimRight(line, "\r\n")), nil
-}
-
-// hideInput turns the terminal's echo off with stty, and returns what
-// turns it back on.
-func hideInput(in *os.File) (restore func(), err error) {
-	if runtime.GOOS == "windows" {
-		return nil, errors.New("hidden input needs stty, which Windows lacks: enter secrets from a Unix terminal")
-	}
-	stty := func(arg string) error {
-		cmd := exec.Command("stty", arg)
-		cmd.Stdin = in
-		return cmd.Run()
-	}
-	if err := stty("-echo"); err != nil {
-		return nil, fmt.Errorf("turn the terminal's echo off: %w", err)
-	}
-	return func() { _ = stty("echo") }, nil
-}
+func isTerminal(r io.Reader) bool { return secretinput.IsTerminal(r) }
