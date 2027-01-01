@@ -486,6 +486,30 @@ a runtime database through it, to write the compiled project a build
 takes the database over with (D117). The table stays after that move: no
 compiled server reads it, and no plan of a build drops it.
 
+### Runtime event cursors
+
+The Rust runtime reads events in the order the database accepted their
+queue inserts. The `superschematic_event_log` table pairs a sequence
+number with each message's queue and id, including messages created by
+reference triggers. The queue owns the payload. Deleting a message removes
+its index entry and leaves the remaining cursor numbers alone. Treat
+cursors as opaque within a namespace. Gaps are expected, and the caller's
+current row access still determines which events it can see.
+
+For an existing PostgreSQL database, deploy the updated migration runner
+and publish the current schema again before serving event reads on the
+new release. A publish with no model changes runs the migration when the
+index is missing. This gives the migrator responsibility for creating the
+index and triggers even when the serving role has only DML grants. SQLite
+upgrades a file on the first load of its runtime record.
+
+Allow time for a one-time sort of the retained messages during this
+upgrade. Schedule a cutover with producers paused and reconnect streams
+afterward. The initial sort follows the previous timestamp ordering with
+a deterministic tie break. If messages were pruned or had identical
+timestamps, resume from an earlier checkpoint and deduplicate on replay
+where necessary. Subsequent cursors survive clock changes and pruning.
+
 ### Beside a build's tables
 
 A runtime environment may publish its service into the database of a

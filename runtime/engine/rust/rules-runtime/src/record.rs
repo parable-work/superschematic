@@ -6,6 +6,7 @@
 //! and the record again when that hash has moved.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use superschematic_rules::formulas::FormulaRunner;
@@ -15,7 +16,8 @@ use superschematic_rules::{
 use superschematic_rules_adapter::{Column, Layout, Table};
 use superschematic_rules_handler::document::{self, Field, Model};
 use superschematic_rules_handler::{
-    not_published, Context, Declarations, Handler, HandlerStep, Reading, Request,
+    not_published, Context, Declarations, Handler, HandlerStep, LiveCache, Reading, Request,
+    Version,
 };
 
 use crate::beside::Beside;
@@ -78,8 +80,6 @@ pub(crate) struct Served {
     pub table: Table,
     /// Each own field of the model with its column, in the model's order.
     pub own: Vec<(Field, Column)>,
-    /// The type's document as the handler reads it.
-    pub document: Value,
     pub version: i64,
     /// The compiled service the type is of, for one the published types
     /// point at ([`crate::beside`]).
@@ -99,6 +99,11 @@ pub(crate) struct Types {
     pub published: String,
     pub types: BTreeMap<String, Served>,
     pub models: BTreeMap<String, Model>,
+    /// The complete live read, including borrowed types and audience
+    /// changes, and its resolution. Both follow the lifetime of this
+    /// snapshot, replaced together whenever the store follows a publish.
+    pub live: Arc<[Version]>,
+    pub live_cache: Arc<LiveCache>,
     /// The features of the tables that are no behavior's.
     pub features: Features,
     /// What the record borrows of a compiled service, whose types are among
@@ -278,7 +283,6 @@ pub(crate) fn serve(
                 model,
                 table: table.clone(),
                 own,
-                document,
                 version: record.versions.get(type_name).copied().unwrap_or(1),
                 borrowed: None,
             },
@@ -297,7 +301,23 @@ pub(crate) fn serve(
         .iter()
         .map(|(name, served)| (name.clone(), served.model.clone()))
         .collect();
+    let live = types
+        .iter()
+        .map(|(type_name, served)| Version {
+            type_name: type_name.clone(),
+            version: served.version,
+            document: served.model.document.clone(),
+            borrowed: served.borrowed.clone(),
+            audience: served
+                .model
+                .audience
+                .as_ref()
+                .and_then(|audience| audience.moved()),
+        })
+        .collect();
     Ok(Types {
+        live,
+        live_cache: Arc::default(),
         model_hash: record.model_hash.clone(),
         versions: record.versions.clone(),
         published: String::new(),

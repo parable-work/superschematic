@@ -33,6 +33,7 @@
 //! SQLite.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::{ToSqlOutput, ValueRef};
@@ -41,14 +42,14 @@ use serde_json::Value;
 use superschematic_rules::formulas::FormulaRunner;
 use superschematic_rules::{Caller, Code, Core, Refusal, SharedRow, SubRow};
 use superschematic_rules_handler::{
-    recalculate_page, run_due, Declarations, DueDeadline, Handler, Policy, QueuedChange,
+    recalculate_page, run_due, Declarations, DueDeadline, Handler, LiveCache, Policy, QueuedChange,
     QueuedEvent, RanDue, Recalculated, Request, Store, StoreAnswer, StoreRead, Unit,
 };
 
 use layout::{Arg, Cell, Cells, Db, Layout};
 
 mod http;
-pub mod hub;
+pub use superschematic_rules_handler::hub;
 mod layout;
 #[cfg(feature = "postgres")]
 mod pg;
@@ -329,8 +330,9 @@ pub enum Drain {
 /// core, the behaviors' declarations, a clock, and the caller the runner
 /// runs the queues as.
 pub struct Dev<S = SqliteStore> {
-    core: Core,
-    declarations: Declarations,
+    core: Arc<Core>,
+    declarations: Arc<Declarations>,
+    live: LiveCache,
     store: S,
     clock: Box<dyn Fn() -> i64 + Send>,
     runner: Caller,
@@ -365,7 +367,8 @@ fn fresh() -> (String, u128) {
 /// it borrows the fields it reads and leaves the store free.
 macro_rules! handler_of {
     ($host:expr) => {{
-        let handler = Handler::new(&$host.core, &$host.declarations).with_policy(&$host.policy);
+        let handler = Handler::cached(&$host.core, &$host.declarations, &$host.live)
+            .with_policy(&$host.policy);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         let handler = match &$host.jit {
             Some(jit) => handler.with_jit_cache(jit.clone()),
@@ -424,8 +427,9 @@ impl<S: Store> Dev<S> {
     /// opened with them.
     pub fn over(core: Core, declarations: Declarations, store: S) -> Self {
         Dev {
-            core,
-            declarations,
+            core: Arc::new(core),
+            declarations: Arc::new(declarations),
+            live: LiveCache::default(),
             store,
             clock: Box::new(system_millis),
             runner: superschematic_rules_handler::access::system_caller(),

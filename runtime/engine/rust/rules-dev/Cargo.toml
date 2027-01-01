@@ -25,7 +25,7 @@ postgres = ["dep:postgres", "dep:superschematic-engine-pg", "superschematic-rule
 # serves them. The handler's router is transport-free; this is its binding.
 # The binary's move subcommand publishes a store to runtime mode (D117)
 # through superschematic-rules-runtime.
-server = ["dep:axum", "dep:tokio", "dep:futures-util", "dep:bytes", "dep:http", "dep:async-trait", "dep:superschematic-http-runtime", "dep:aws-lc-rs", "dep:superschematic-rules-runtime"]
+server = ["dep:axum", "dep:tokio", "dep:async-trait", "dep:http", "dep:superschematic-http-runtime", "dep:superschematic-rules-runtime", "superschematic-rules-runtime/server"]
 
 [[bin]]
 name = "superschematic-dev"
@@ -54,18 +54,10 @@ uuid = { version = "1.28.0", features = ["v4"] }
 # axum feature and the generated Rust servers pin.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "original-uri"], optional = true }
 tokio = { version = "1.52.2", default-features = false, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"], optional = true }
-# The event stream's body, an unfold over the queue's reads. Already in
-# axum's tree, as are bytes and http.
-futures-util = { version = "0.3.34", default-features = false, optional = true }
-bytes = { version = "1.12.1", optional = true }
-http = { version = "1", optional = true }
 async-trait = { version = "0.1.89", optional = true }
-# The MCP endpoint's transport (D81, D116): the stateless streamable HTTP
-# transport over a tool set, which the generated Rust servers serve with.
+# Tests of the server feature send HTTP requests and supply MCP confirmations.
+http = { version = "1", optional = true }
 superschematic-http-runtime = { path = "../../../http/rust", optional = true }
-# The MCP endpoint's confirmation key when the host names none (D93): 32
-# random bytes at start. Already in the HTTP runtime's tree.
-aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"], optional = true }
 # Runtime mode, which superschematic-dev move publishes a development store
 # to, its rows replayed when asked (D117).
 superschematic-rules-runtime = { path = "../rules-runtime", optional = true }

@@ -398,6 +398,49 @@ async fn a_stream_opened_with_signals_sends_a_drafts_chunks_and_a_callers_typing
     assert_eq!(read["data"]["commentsMessages"], 1, "{read}");
 }
 
+#[tokio::test]
+async fn a_custom_mcp_name_does_not_change_the_hosts_tool_errors() {
+    use superschematic_http_runtime::mcp::ServerInfo;
+    use superschematic_rules_runtime::{server as runtime, Runtime};
+
+    let authenticate = dev_callers(Some(Caller::new("developer", ["Task"])));
+    let server_info = ServerInfo::new("custom", "1");
+    let development = router(
+        Arc::new(Mutex::new(Dev::memory().expect("development store"))),
+        Options {
+            server_info: server_info.clone(),
+            ..Options::new(authenticate.clone())
+        },
+    );
+    let runtime = runtime::router(
+        Arc::new(Mutex::new(
+            Runtime::open(":memory:").expect("runtime store"),
+        )),
+        runtime::Options {
+            server_info,
+            ..runtime::Options::new(authenticate)
+        },
+    );
+    for (app, mode) in [(development, "development"), (runtime, "runtime")] {
+        let (status, answer, _) = send(
+            &app,
+            "POST",
+            "/namespaces/default/mcp",
+            &[("accept", "application/json, text/event-stream")],
+            Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "missing", "arguments": {}}})),
+        )
+        .await;
+        assert_eq!(status, 200, "{answer}");
+        let message = mcp_message(&answer);
+        assert_eq!(message["error"]["code"], -32602, "{message}");
+        assert_eq!(
+            message["error"]["message"],
+            format!("{mode} mode has no tool \"missing\"")
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mcp_endpoint_lists_and_calls_the_callers_tools() {
     let (app, _) = app();

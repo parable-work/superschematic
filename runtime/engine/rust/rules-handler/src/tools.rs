@@ -730,6 +730,12 @@ fn object_argument(
     }
 }
 
+/// The entry a caller was offered under this handle, including its call
+/// and invocation policy. A tool omitted by policy has no such entry.
+pub fn offered<'a>(entries: &'a [Value], name: &str) -> Option<&'a Value> {
+    entries.iter().find(|entry| entry["tool"]["name"] == name)
+}
+
 /// The request a call of a tool makes with its arguments, from the call
 /// [`Request::Tools`] gave the tool.
 pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Request, Refusal> {

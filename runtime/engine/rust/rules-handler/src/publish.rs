@@ -81,7 +81,7 @@ pub(crate) fn publish(
     let old = live.models.get(type_name).cloned();
     let renamed = field_renames(type_name, renames, old.as_ref(), &model)?;
     let version = live.versions.get(type_name).copied().unwrap_or(0) + 1;
-    live.install(handler.core(), model);
+    std::sync::Arc::make_mut(&mut live).install(handler.core(), model);
     let model = live.published(type_name)?.clone();
 
     // The rows the version is held to, and the rows its relations and the

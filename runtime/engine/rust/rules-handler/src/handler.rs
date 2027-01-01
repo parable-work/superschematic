@@ -13,7 +13,6 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +31,7 @@ use crate::bridge::{self, row_of, rows_of, Bridge, Held, Holds, Ran};
 use crate::declarations::Declarations;
 use crate::document::{self, document_refusal, Kind, Model, OnDelete};
 use crate::filter::{self, Sort};
+use crate::live::{LiveCache, PreparedLive};
 use crate::store::{
     Draft, Fresh, Reading, StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow, Unit,
     Version,
@@ -397,7 +397,11 @@ pub struct Done {
 /// declarations, the access policy it asks before each request a caller
 /// makes ([`crate::access`]), and how it asks its store for what a list, a
 /// unique field and a relation's delete read ([`Reading`]).
+#[derive(Clone)]
 pub struct Handler<'a> {
+    // Set only on a transaction-local copy, after the store answers Live.
+    pub(crate) prepared: Option<PreparedLive>,
+    cache: Option<(&'a LiveCache, &'a Arc<Core>, &'a Arc<Declarations>)>,
     core: &'a Core,
     declarations: &'a Declarations,
     policy: &'a Policy,
@@ -431,13 +435,6 @@ impl<'a> Reads<'a> {
             self.need.push(read);
         }
         answer
-    }
-
-    pub fn live(&mut self) -> Option<&'a [Version]> {
-        match self.ask(StoreRead::Live)? {
-            StoreAnswer::Live(versions) => Some(versions),
-            _ => None,
-        }
     }
 
     pub fn draft(&mut self, type_name: &str) -> Option<Option<&'a Draft>> {
@@ -788,6 +785,8 @@ impl<'a> Handler<'a> {
     /// runs, which allows every caller everything (`"allowAll"`).
     pub fn new(core: &'a Core, declarations: &'a Declarations) -> Self {
         Handler {
+            prepared: None,
+            cache: None,
             core,
             declarations,
             policy: &ALLOW_ALL,
@@ -796,6 +795,33 @@ impl<'a> Handler<'a> {
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: None,
         }
+    }
+
+    /// Like [`Self::new`], with a host cache for the versions the store
+    /// reads each transaction. [`Self::run`] remains a pure function and
+    /// never consults the cache.
+    pub fn cached(
+        core: &'a Arc<Core>,
+        declarations: &'a Arc<Declarations>,
+        cache: &'a LiveCache,
+    ) -> Self {
+        let mut handler = Self::new(core, declarations);
+        handler.cache = Some((cache, core, declarations));
+        handler
+    }
+
+    pub(crate) fn prepare_versions(&self, namespace: &str, versions: Vec<Version>) -> PreparedLive {
+        if let Some((cache, core, declarations)) = self.cache {
+            // These are the exact core and declarations supplied to cached.
+            let versions: Arc<[Version]> = versions.into();
+            if let Some(prepared) =
+                cache.prepare(self, core, declarations, namespace, versions.clone())
+            {
+                return prepared;
+            }
+            return self.prepare_live(&versions);
+        }
+        self.prepare_live(&versions)
     }
 
     /// Enables Cranelift JIT acceleration with a fresh per-handler cache.
@@ -979,6 +1005,25 @@ impl<'a> Handler<'a> {
     /// inputs, so a host resumes a request by running it again with more
     /// answers.
     pub fn run(&self, request: &Request, context: &Context, answers: &StoreAnswers) -> HandlerStep {
+        // A host driving the pure interface gives us the versions on the
+        // wire. Resolve them once for the whole run, including UUID lookup
+        // and every item of a batch.
+        let Some(StoreAnswer::Live(versions)) = answers.get(&StoreRead::Live) else {
+            return self.resume(request, context, answers);
+        };
+        let mut handler = self.clone();
+        handler.prepared = Some(self.prepare_live(versions));
+        handler.resume(request, context, answers)
+    }
+
+    /// Resume with the live answer, if given, already resolved. The
+    /// in-process host loop carries it across read rounds and batch items.
+    pub(crate) fn resume(
+        &self,
+        request: &Request,
+        context: &Context,
+        answers: &StoreAnswers,
+    ) -> HandlerStep {
         if let Request::Batch {
             items,
             offset,
@@ -1005,7 +1050,7 @@ impl<'a> Handler<'a> {
         if let Err(refusal) = self.admit(request, context) {
             return refused(refusal);
         }
-        let named = self.named_as_stored(request, answers);
+        let named = self.named_as_stored(request);
         let outcome = match named.as_ref().unwrap_or(request) {
             Request::Define { document } => self.define(document, context),
             Request::Publish {
@@ -1181,14 +1226,10 @@ impl<'a> Handler<'a> {
     /// them and has a row name another by its text. None for any other, a
     /// text key that looks like a UUID among them, and while the store has
     /// not answered what the key is, for which the request waits itself.
-    fn named_as_stored(&self, request: &Request, answers: &StoreAnswers) -> Option<Request> {
+    fn named_as_stored(&self, request: &Request) -> Option<Request> {
         let (type_name, id) = request.row()?;
         let id = uuid_of(id).filter(|_| id.len() == 36).map(base62)?;
-        let mut reads = Reads {
-            answers,
-            need: Vec::new(),
-        };
-        let live = self.live(&mut reads).ok()??;
+        let live = self.prepared.as_ref()?.0.as_ref().ok()?;
         if live.models.get(type_name)?.key.kind != Kind::Uuid {
             return None;
         }
@@ -1199,14 +1240,23 @@ impl<'a> Handler<'a> {
 
     /// Every type's live version, read; `Ok(None)` while the store has not
     /// answered.
-    pub(crate) fn live(&self, reads: &mut Reads<'_>) -> Result<Option<Live>, Refusal> {
-        let Some(versions) = reads.live() else {
-            return Ok(None);
-        };
+    pub(crate) fn live(&self, reads: &mut Reads<'_>) -> Result<Option<Arc<Live>>, Refusal> {
+        if let Some(prepared) = &self.prepared {
+            return prepared.0.clone().map(Some);
+        }
+        reads.ask(StoreRead::Live);
+        Ok(None)
+    }
+
+    pub(crate) fn prepare_live(&self, versions: &[Version]) -> PreparedLive {
+        PreparedLive(self.resolve_live(versions).map(Arc::new))
+    }
+
+    fn resolve_live(&self, versions: &[Version]) -> Result<Live, Refusal> {
         let mut live = Live::default();
         for version in versions {
             if let Some(service) = &version.borrowed {
-                let mut model = document::read_borrowed(&version.document, self.declarations)
+                let mut model = document::read_live(&version.document, self.declarations, true)
                     .map_err(|refusal| {
                         Refusal::internal(format!(
                             "{service}'s {} does not read: {}",
@@ -1222,16 +1272,17 @@ impl<'a> Handler<'a> {
             // A store that holds no row to an audience reads the version as
             // it reads its rows, and says so (Live::held).
             let stripped = match self.reading {
-                Reading::Rows => document::without_audience(&version.document),
+                Reading::Rows => document::without_audience(&version.document).map(Arc::new),
                 Reading::Queries => None,
             };
             let document = stripped.as_ref().unwrap_or(&version.document);
-            let mut model = document::read(document, self.declarations).map_err(|refusal| {
-                Refusal::internal(format!(
-                    "the stored version {} of {} no longer reads: {}",
-                    version.version, version.type_name, refusal.message
-                ))
-            })?;
+            let mut model =
+                document::read_live(document, self.declarations, false).map_err(|refusal| {
+                    Refusal::internal(format!(
+                        "the stored version {} of {} no longer reads: {}",
+                        version.version, version.type_name, refusal.message
+                    ))
+                })?;
             follow(&mut model, version);
             if stripped.is_some()
                 && version
@@ -1253,7 +1304,7 @@ impl<'a> Handler<'a> {
                 .map(|(name, _)| name.clone())
                 .collect();
         }
-        Ok(Some(live))
+        Ok(live)
     }
 
     /// The core's define check of a type's uses and configs.

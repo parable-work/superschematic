@@ -19,6 +19,7 @@ pub mod beside_samples;
 pub mod bucket;
 #[cfg(feature = "postgres")]
 pub mod database;
+pub mod events;
 pub mod formulas;
 pub mod moves;
 pub mod parity;

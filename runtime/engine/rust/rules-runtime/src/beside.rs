@@ -870,7 +870,6 @@ fn lend(
         model,
         table,
         own,
-        document,
         version: 0,
         borrowed: Some(borrowed.service.clone()),
     }))

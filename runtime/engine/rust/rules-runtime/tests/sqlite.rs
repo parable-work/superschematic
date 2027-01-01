@@ -131,6 +131,14 @@ fn an_audience_holds_table_operations_and_not_the_background() {
 }
 
 #[test]
+fn event_cursors_survive_clock_skew_and_pruning() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::events::cursors(&opener(file("event-cursors")), &binaries);
+}
+
+#[test]
 fn an_audience_holds_events_signals_and_tools() {
     let Some(binaries) = binaries() else {
         return skipped();

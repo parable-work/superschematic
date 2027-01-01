@@ -33,8 +33,8 @@ use superschematic_rules_adapter::{SharedTable, SubTable};
 use superschematic_rules_handler::document::{Field, Kind};
 use superschematic_rules_handler::values::uuid_of;
 use superschematic_rules_handler::{
-    Armed, Declarations, DueDeadline, HeldSubRow, QueuedChange, QueuedEvent, Store, StoreAnswer,
-    StoreRead, StoreWrite, StoredRow, Unit, Version, WalkedRow,
+    Armed, Declarations, DueDeadline, Handler, HeldSubRow, PreparedLive, QueuedChange, QueuedEvent,
+    Store, StoreAnswer, StoreRead, StoreWrite, StoredRow, Unit, WalkedRow,
 };
 
 use crate::conn::Conn;
@@ -42,7 +42,6 @@ use crate::db::{
     delete_rows, insert_row, json_param, placeholder, quote, select_live, select_rows, timestamp,
     update_live, update_rows, Db,
 };
-use crate::orm::Asking;
 use crate::query;
 use crate::record::{self, Record, Served, Types, RECORD_TABLE};
 use crate::values::{
@@ -419,6 +418,7 @@ impl<C: Db> RuntimeStore<C> {
             self.sources(),
             beside,
         )?;
+        crate::events::follow(&mut self.db, &record)?;
         types.published = state.published;
         self.types = Arc::new(types);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -497,6 +497,7 @@ impl<C: Db> RuntimeStore<C> {
             return Ok(false);
         };
         if state.plan_hash.is_some()
+            || crate::events::needs_runner(&mut self.db, record)?
             || state.recorded != record.model_hash
             || state.model_hash.as_deref() != Some(record.model_hash.as_str())
         {
@@ -1053,24 +1054,6 @@ impl<C: Db> RuntimeStore<C> {
             at: row.get("at").and_then(Value::as_i64).unwrap_or_default(),
             payload: json_value(dialect, row.get("payload")),
         }))
-    }
-
-    fn live(&self, types: &Types) -> Vec<Version> {
-        types
-            .types
-            .iter()
-            .map(|(type_name, served)| Version {
-                type_name: type_name.clone(),
-                version: served.version,
-                document: served.document.clone(),
-                borrowed: served.borrowed.clone(),
-                audience: served
-                    .model
-                    .audience
-                    .as_ref()
-                    .and_then(|audience| audience.moved()),
-            })
-            .collect()
     }
 
     // drop_row clears a row's deadlines and its sub-table rows.
@@ -1723,7 +1706,7 @@ fn stamp_actor(
 
 /// A JSON column's value as the dialect read it: SQLite's text parsed, a
 /// NULL null.
-fn json_value(dialect: Dialect, value: Option<&Value>) -> Value {
+pub(crate) fn json_value(dialect: Dialect, value: Option<&Value>) -> Value {
     match (dialect, value) {
         (_, None | Some(Value::Null)) => Value::Null,
         (Dialect::Sqlite, Some(Value::String(text))) => {
@@ -1814,96 +1797,6 @@ impl<C: Db> RuntimeStore<C> {
             .models
             .values()
             .any(|model| model.audience.is_some())
-    }
-
-    /// The events after a cursor, about the rows a reader's audience admits
-    /// it to: every one for `None`. Each event's cursor is its place among
-    /// all of them, so a reader's cursor stays its own as audiences change.
-    /// An event of a row that is gone is no reader's, for no audience is
-    /// left to say whose it was. The references a target's delete cleared
-    /// are events of the rows that held them ([`RuntimeStore::cleared`]).
-    pub(crate) fn events_for(
-        &mut self,
-        after: i64,
-        asking: Option<&Asking<'_>>,
-    ) -> Result<Vec<QueuedEvent>, Refusal> {
-        let reader = asking.and_then(|asking| asking.reader.as_ref());
-        let types = self.types.clone();
-        let dialect = self.dialect();
-        let mut found: Vec<(i64, i64, bool, QueuedEvent)> = Vec::new();
-        for (type_name, served) in &types.types {
-            let Some(queue) = &served.table.events else {
-                continue;
-            };
-            let row_key = format!("q.{}", quote(&queue.row_key));
-            let (readable, params) = match reader {
-                Some(reader) => query::readable(served, dialect, &row_key, reader)?,
-                None => None,
-            }
-            .unwrap_or_else(|| ("(1 = 1)".to_owned(), Vec::new()));
-            let rows = self.db.query(
-                &format!(
-                    "SELECT {} AS row_key, {} AS use_id, {} AS kind, {} AS at, {} AS payload, \"created_at\" AS created_at, CASE WHEN {readable} THEN 1 ELSE 0 END AS readable FROM {} AS q",
-                    quote(&queue.row_key),
-                    quote(&queue.use_id),
-                    quote(&queue.kind),
-                    quote(&queue.at),
-                    quote(&queue.payload),
-                    quote(&queue.table)
-                ),
-                &params,
-            )?;
-            for row in rows {
-                let key = row.get("row_key").unwrap_or(&Value::Null);
-                let text = |name: &str| {
-                    row.get(name)
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned()
-                };
-                let at = row.get("at").and_then(Value::as_i64).unwrap_or_default();
-                found.push((
-                    at,
-                    millis(row.get("created_at")),
-                    row.get("readable").and_then(Value::as_i64) == Some(1),
-                    QueuedEvent {
-                        seq: 0,
-                        type_name: type_name.clone(),
-                        id: key_of(&served.model.key.kind, key, &queue.table)?,
-                        use_id: text("use_id"),
-                        kind: text("kind"),
-                        at,
-                        payload: json_value(dialect, row.get("payload")),
-                    },
-                ));
-            }
-        }
-        // The queues hold no number of their own across tables: each
-        // event's is its place in the order written.
-        found.sort_by_key(|a| (a.0, a.1));
-        let mut events: Vec<(i64, bool, QueuedEvent)> = found
-            .into_iter()
-            .map(|(_, written, readable, event)| (written, readable, event))
-            .collect();
-        // A cleared reference's message holds the database's time alone, so
-        // it comes after the events the database had taken by then.
-        for cleared in self.cleared(asking)? {
-            let place = events
-                .iter()
-                .rposition(|(written, _, _)| *written <= cleared.written)
-                .map_or(0, |last| last + 1);
-            events.insert(place, (cleared.written, cleared.readable, cleared.event));
-        }
-        Ok(events
-            .into_iter()
-            .enumerate()
-            .map(|(i, (_, readable, mut event))| {
-                event.seq = i as i64 + 1;
-                (readable, event)
-            })
-            .filter(|(readable, event)| *readable && event.seq > after)
-            .map(|(_, event)| event)
-            .collect())
     }
 }
 
@@ -2061,7 +1954,13 @@ impl<C: Db> Store for RuntimeStore<C> {
     }
 
     fn events(&mut self, after: i64) -> Result<Vec<QueuedEvent>, Refusal> {
-        self.events_for(after, None)
+        self.read_events(
+            superschematic_rules_handler::events::After::Cursor(after),
+            None,
+            None,
+            usize::MAX,
+        )
+        .map(|page| page.events)
     }
 
     fn begin(&mut self) -> Result<(), Refusal> {
@@ -2087,10 +1986,20 @@ impl<C: Db> Store for RuntimeStore<C> {
         self.db.rollback()
     }
 
+    fn prepared_live(&self, handler: &Handler<'_>) -> Option<PreparedLive> {
+        self.types.live_cache.prepare(
+            handler,
+            &self.core,
+            &self.declarations,
+            self.namespace(),
+            self.types.live.clone(),
+        )
+    }
+
     fn read(&mut self, read: &StoreRead) -> Result<StoreAnswer, Refusal> {
         let types = self.types.clone();
         Ok(match read {
-            StoreRead::Live => StoreAnswer::Live(self.live(&types)),
+            StoreRead::Live => StoreAnswer::Live(types.live.to_vec()),
             StoreRead::Draft { .. } => StoreAnswer::Draft(None),
             StoreRead::Row { type_name, id } => match types.types.get(type_name) {
                 Some(served) => StoreAnswer::Row(self.row_of(served, id)?),
@@ -2426,7 +2335,7 @@ pub(crate) fn write_sqlite_record(
         ],
     )
     .map_err(failed)?;
-    Ok(())
+    crate::events::publish(conn, record)
 }
 
 /// A value's JSON text, for the record's columns.

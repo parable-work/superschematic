@@ -1,0 +1,518 @@
+{
+  "database": "Database",
+  "types": {
+    "Type": {
+      "type": "Type",
+      "table": "Table",
+      "key": {
+        "field": "Field",
+        "column": "Column",
+        "type": "Type",
+        "convert": "epochMillis",
+        "list": true,
+        "uuidVersion": 7
+      },
+      "version": "Version",
+      "live": {
+        "column": "Column"
+      },
+      "own": [
+        {
+          "field": "Field",
+          "column": "Column",
+          "type": "Type",
+          "convert": "epochMillis",
+          "list": true,
+          "uuidVersion": 7
+        }
+      ],
+      "audit": [
+        {
+          "field": "Field",
+          "column": "Column",
+          "type": "Type",
+          "convert": "epochMillis",
+          "list": true,
+          "uuidVersion": 7
+        }
+      ],
+      "updatedAt": "UpdatedAt",
+      "uses": [
+        {
+          "id": "ID",
+          "behavior": "Behavior",
+          "anchor": "Anchor",
+          "member": "Member",
+          "fields": [
+            {
+              "name": "Name",
+              "field": "Field",
+              "column": "Column",
+              "type": "Type",
+              "convert": "epochMillis",
+              "list": true,
+              "uuidVersion": 7,
+              "value": true
+            }
+          ],
+          "operations": [
+            {
+              "name": "Name",
+              "writes": true,
+              "table": true,
+              "answersRow": "AnswersRow",
+              "level": "read",
+              "asks": "read",
+              "creates": true
+            }
+          ],
+          "tables": [
+            {
+              "name": "Name",
+              "table": "Table",
+              "row": "Row",
+              "key": {
+                "name": "Name",
+                "field": "Field",
+                "column": "Column",
+                "type": "Type",
+                "convert": "epochMillis",
+                "list": true,
+                "uuidVersion": 7,
+                "value": true
+              },
+              "fields": [
+                {
+                  "name": "Name",
+                  "field": "Field",
+                  "column": "Column",
+                  "type": "Type",
+                  "convert": "epochMillis",
+                  "list": true,
+                  "uuidVersion": 7,
+                  "value": true
+                }
+              ],
+              "searchQueue": "SearchQueue"
+            }
+          ],
+          "shared": [
+            {
+              "name": "Name",
+              "table": "Table",
+              "key": {
+                "name": "Name",
+                "field": "Field",
+                "column": "Column",
+                "type": "Type",
+                "convert": "epochMillis",
+                "list": true,
+                "uuidVersion": 7,
+                "value": true
+              },
+              "fields": [
+                {
+                  "name": "Name",
+                  "field": "Field",
+                  "column": "Column",
+                  "type": "Type",
+                  "convert": "epochMillis",
+                  "list": true,
+                  "uuidVersion": 7,
+                  "value": true
+                }
+              ],
+              "version": "Version"
+            }
+          ],
+          "view": [
+            "View"
+          ]
+        }
+      ],
+      "deadlines": {
+        "queue": "Queue",
+        "table": "Table",
+        "rowKey": "RowKey",
+        "use": "Use",
+        "name": "Name",
+        "at": "At",
+        "payload": "Payload"
+      },
+      "changes": {
+        "queue": "Queue",
+        "table": "Table",
+        "rowKey": "RowKey",
+        "write": "Write",
+        "at": "At",
+        "before": "Before",
+        "after": "After"
+      },
+      "events": {
+        "queue": "Queue",
+        "table": "Table",
+        "rowKey": "RowKey",
+        "use": "Use",
+        "kind": "Kind",
+        "at": "At",
+        "payload": "Payload"
+      },
+      "searchQueue": "SearchQueue",
+      "fences": [
+        {
+          "column": "Column",
+          "covers": [
+            "Covers"
+          ]
+        }
+      ],
+      "spec": {
+        "name": "Name",
+        "uses": [
+          {
+            "behavior": "Behavior",
+            "config": {
+              "opaque": true
+            },
+            "anchor": {
+              "field": "Field"
+            }
+          }
+        ],
+        "fields": [
+          {
+            "name": "Name",
+            "type": "Type",
+            "dateTime": true,
+            "relation": {
+              "name": "Name",
+              "type": "Type"
+            },
+            "schema": {
+              "opaque": true
+            },
+            "uncopied": true,
+            "owner": true,
+            "unrestored": true,
+            "required": true,
+            "structured": true,
+            "secret": true
+          }
+        ],
+        "validatedBy": [
+          "ValidatedBy"
+        ],
+        "heardBy": [
+          "HeardBy"
+        ]
+      }
+    }
+  },
+  "declarations": [
+    {
+      "opaque": true
+    }
+  ],
+  "permissions": {
+    "users": "Users",
+    "user": {
+      "field": "Field",
+      "column": "Column",
+      "type": "Type",
+      "convert": "epochMillis",
+      "list": true,
+      "uuidVersion": 7
+    },
+    "credentials": "Credentials",
+    "credentialUser": "CredentialUser",
+    "disabledAt": "DisabledAt",
+    "pendingAt": "PendingAt",
+    "grants": "Grants",
+    "grantUser": "GrantUser",
+    "grantRole": "GrantRole",
+    "roles": "Roles",
+    "roleKey": "RoleKey",
+    "rolePermissions": "RolePermissions",
+    "agents": "Agents",
+    "agent": {
+      "field": "Field",
+      "column": "Column",
+      "type": "Type",
+      "convert": "epochMillis",
+      "list": true,
+      "uuidVersion": 7
+    },
+    "agentRole": "AgentRole",
+    "roleName": "RoleName"
+  },
+  "members": {
+    "Type": {
+      "type": "Type",
+      "table": "Table",
+      "key": {
+        "field": "Field",
+        "column": "Column",
+        "type": "Type",
+        "convert": "epochMillis",
+        "list": true,
+        "uuidVersion": 7
+      },
+      "ref": "Ref",
+      "tombstone": "Tombstone",
+      "root": "Root",
+      "rootType": "RootType",
+      "rootTable": "RootTable",
+      "rootKey": {
+        "field": "Field",
+        "column": "Column",
+        "type": "Type",
+        "convert": "epochMillis",
+        "list": true,
+        "uuidVersion": 7
+      },
+      "rootLive": {
+        "column": "Column"
+      },
+      "refTable": "RefTable",
+      "refKey": "RefKey",
+      "refDiscarded": "RefDiscarded"
+    }
+  },
+  "tenantTables": [
+    "TenantTables"
+  ],
+  "features": {
+    "opaque": true
+  },
+  "borrowed": {
+    "service": "Service",
+    "model": "Model",
+    "types": {
+      "Type": {
+        "type": "Type",
+        "table": "Table",
+        "key": {
+          "field": "Field",
+          "column": "Column",
+          "type": "Type",
+          "convert": "epochMillis",
+          "list": true,
+          "uuidVersion": 7
+        },
+        "version": "Version",
+        "live": {
+          "column": "Column"
+        },
+        "own": [
+          {
+            "field": "Field",
+            "column": "Column",
+            "type": "Type",
+            "convert": "epochMillis",
+            "list": true,
+            "uuidVersion": 7
+          }
+        ],
+        "audit": [
+          {
+            "field": "Field",
+            "column": "Column",
+            "type": "Type",
+            "convert": "epochMillis",
+            "list": true,
+            "uuidVersion": 7
+          }
+        ],
+        "updatedAt": "UpdatedAt",
+        "uses": [
+          {
+            "id": "ID",
+            "behavior": "Behavior",
+            "anchor": "Anchor",
+            "member": "Member",
+            "fields": [
+              {
+                "name": "Name",
+                "field": "Field",
+                "column": "Column",
+                "type": "Type",
+                "convert": "epochMillis",
+                "list": true,
+                "uuidVersion": 7,
+                "value": true
+              }
+            ],
+            "operations": [
+              {
+                "name": "Name",
+                "writes": true,
+                "table": true,
+                "answersRow": "AnswersRow",
+                "level": "read",
+                "asks": "read",
+                "creates": true
+              }
+            ],
+            "tables": [
+              {
+                "name": "Name",
+                "table": "Table",
+                "row": "Row",
+                "key": {
+                  "name": "Name",
+                  "field": "Field",
+                  "column": "Column",
+                  "type": "Type",
+                  "convert": "epochMillis",
+                  "list": true,
+                  "uuidVersion": 7,
+                  "value": true
+                },
+                "fields": [
+                  {
+                    "name": "Name",
+                    "field": "Field",
+                    "column": "Column",
+                    "type": "Type",
+                    "convert": "epochMillis",
+                    "list": true,
+                    "uuidVersion": 7,
+                    "value": true
+                  }
+                ],
+                "searchQueue": "SearchQueue"
+              }
+            ],
+            "shared": [
+              {
+                "name": "Name",
+                "table": "Table",
+                "key": {
+                  "name": "Name",
+                  "field": "Field",
+                  "column": "Column",
+                  "type": "Type",
+                  "convert": "epochMillis",
+                  "list": true,
+                  "uuidVersion": 7,
+                  "value": true
+                },
+                "fields": [
+                  {
+                    "name": "Name",
+                    "field": "Field",
+                    "column": "Column",
+                    "type": "Type",
+                    "convert": "epochMillis",
+                    "list": true,
+                    "uuidVersion": 7,
+                    "value": true
+                  }
+                ],
+                "version": "Version"
+              }
+            ],
+            "view": [
+              "View"
+            ]
+          }
+        ],
+        "deadlines": {
+          "queue": "Queue",
+          "table": "Table",
+          "rowKey": "RowKey",
+          "use": "Use",
+          "name": "Name",
+          "at": "At",
+          "payload": "Payload"
+        },
+        "changes": {
+          "queue": "Queue",
+          "table": "Table",
+          "rowKey": "RowKey",
+          "write": "Write",
+          "at": "At",
+          "before": "Before",
+          "after": "After"
+        },
+        "events": {
+          "queue": "Queue",
+          "table": "Table",
+          "rowKey": "RowKey",
+          "use": "Use",
+          "kind": "Kind",
+          "at": "At",
+          "payload": "Payload"
+        },
+        "searchQueue": "SearchQueue",
+        "fences": [
+          {
+            "column": "Column",
+            "covers": [
+              "Covers"
+            ]
+          }
+        ],
+        "spec": {
+          "name": "Name",
+          "uses": [
+            {
+              "behavior": "Behavior",
+              "config": {
+                "opaque": true
+              },
+              "anchor": {
+                "field": "Field"
+              }
+            }
+          ],
+          "fields": [
+            {
+              "name": "Name",
+              "type": "Type",
+              "dateTime": true,
+              "relation": {
+                "name": "Name",
+                "type": "Type"
+              },
+              "schema": {
+                "opaque": true
+              },
+              "uncopied": true,
+              "owner": true,
+              "unrestored": true,
+              "required": true,
+              "structured": true,
+              "secret": true
+            }
+          ],
+          "validatedBy": [
+            "ValidatedBy"
+          ],
+          "heardBy": [
+            "HeardBy"
+          ]
+        }
+      }
+    },
+    "documents": [
+      {
+        "opaque": true
+      }
+    ],
+    "tables": {
+      "Type": {
+        "type": "Type",
+        "columns": {
+          "Type": "Columns"
+        },
+        "pinned": [
+          "Pinned"
+        ],
+        "by": [
+          "By"
+        ]
+      }
+    }
+  }
+}

@@ -16,7 +16,7 @@ use superschematic_rules::{Caller, Core, Refusal};
 use superschematic_rules_handler::access::{
     is_valid_namespace, Action as AccessAction, Question, ACT_FOR_PERMISSION,
 };
-use superschematic_rules_handler::events::EventsQuery;
+use superschematic_rules_handler::events::{event_json, After, EventsQuery, MAX_PAGE};
 use superschematic_rules_handler::http::{
     caller_with_acting_for, decode_segment, problem, refusal_problem, respond, route, unauthorized,
     Answer, HttpRequest, HttpResponse, Routed, JSON,
@@ -50,18 +50,7 @@ pub(crate) fn asked(
     }
 }
 
-/// What an HTTP request comes to.
-#[derive(Debug)]
-pub enum Served {
-    /// A response, whole.
-    Response(HttpResponse),
-    /// An event stream the caller may open: the transport sends its frames
-    /// ([`Runtime::events_since`]).
-    Stream { query: EventsQuery, caller: Caller },
-    /// A request of the MCP endpoint, which the transport serves over the
-    /// caller's tools ([`Runtime::tools_in`], [`Runtime::call_tool_in`]).
-    Mcp { namespace: String, caller: Caller },
-}
+pub use superschematic_rules_handler::http::Served;
 
 /// Which runtime-only HTTP endpoint a request targets, if any.
 enum RuntimeRoute {
@@ -546,32 +535,41 @@ impl Runtime {
             return Ok(0);
         };
         store.refresh()?;
-        Ok(store
-            .events_for(0, None)?
-            .last()
-            .map_or(0, |event| event.seq))
+        Ok(store.read_events(After::Head, None, None, 1)?.next)
     }
 
     /// The last cursor a caller may read in `namespace` (D156), where its
     /// stream after `head` starts; 0 for none.
     pub fn events_head_as(&mut self, namespace: &str, caller: &Caller) -> Result<i64, Refusal> {
-        self.events_after(namespace, caller, 0)
-            .map(|events| events.last().map_or(0, |event| event.seq))
+        Ok(self
+            .event_read(namespace, caller, After::Head, None, 1)?
+            .next)
     }
 
-    // events_after is the events after a cursor a caller may read: about
-    // the rows its audience admits it to, and naming no type the policy
-    // refuses it.
-    fn events_after(
+    fn event_read(
         &mut self,
         namespace: &str,
         caller: &Caller,
-        cursor: i64,
-    ) -> Result<Vec<QueuedEvent>, Refusal> {
+        after: After,
+        query: Option<&EventsQuery>,
+        limit: usize,
+    ) -> Result<crate::events::Page, Refusal> {
+        if let Some(query) = query {
+            Handler::new(&self.core, &self.declarations)
+                .with_policy(&self.policy)
+                .admit_events(caller, query)?;
+        }
         let ns = self.effective_namespace(namespace).to_owned();
         let (core, policy) = (self.core.clone(), self.policy.clone());
         let Some(store) = self.store_for_mut(&ns, false)? else {
-            return Ok(Vec::new());
+            let next = match after {
+                After::Head => 0,
+                After::Cursor(cursor) => cursor,
+            };
+            return Ok(crate::events::Page {
+                next,
+                ..Default::default()
+            });
         };
         let may_read = |name: &str| {
             policy.allows(
@@ -582,34 +580,40 @@ impl Runtime {
         let asking = Asking::new(caller, &may_read);
         store.overtaking(|store| {
             store.refresh()?;
-            let events = store.events_for(cursor, Some(&asking))?;
+            let events = store.read_events(after, Some(&asking), query, limit)?;
             Ok(store.beside_holds()?.then_some(events))
         })
     }
 
     /// A page of the event queue as the caller may read it.
     pub fn events_page(&mut self, caller: &Caller, query: &EventsQuery) -> Result<Value, Refusal> {
-        let ns = query.namespace().to_owned();
-        let head = self.events_head_as(&ns, caller)?;
-        let events = self.events_after(&ns, caller, query.start(head))?;
-        let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
-        handler.events_page(caller, query, &events, head)
+        let ns = query.namespace();
+        let page = self.event_read(ns, caller, query.after, Some(query), query.limit)?;
+        let events: Vec<_> = page
+            .events
+            .iter()
+            .map(|event| event_json(event, ns))
+            .collect();
+        Ok(json!({"events":events,"next":page.next,"more":page.more}))
     }
 
-    /// The events a stream sends after a cursor, as the caller may read
-    /// them, and the cursor it reads on from.
+    /// Up to [`MAX_PAGE`] events a stream sends after a cursor, as the
+    /// caller may read them, and the cursor it reads on from. Keep
+    /// reading at the returned cursor until the stream catches up.
     pub fn events_since(
         &mut self,
         caller: &Caller,
         query: &EventsQuery,
         cursor: i64,
     ) -> Result<(Vec<QueuedEvent>, i64), Refusal> {
-        let ns = query.namespace().to_owned();
-        let events = self.events_after(&ns, caller, cursor)?;
-        let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
-        handler.admit_events(caller, query)?;
-        let (kept, next, _) = handler.events_after(caller, query, &events, usize::MAX);
-        Ok((kept.into_iter().cloned().collect(), next.max(cursor)))
+        let page = self.event_read(
+            query.namespace(),
+            caller,
+            After::Cursor(cursor),
+            Some(query),
+            MAX_PAGE,
+        )?;
+        Ok((page.events, page.next))
     }
 
     /// The tools the caller may call in the primary namespace, each `{tool, call}`:
@@ -702,13 +706,10 @@ impl Runtime {
         arguments: &Map<String, Value>,
     ) -> Result<Option<Result<Value, Refusal>>, Refusal> {
         let offered = self.tools_in(namespace, caller)?;
-        let Some(call) = offered
-            .iter()
-            .find(|tool| tool["tool"]["name"] == name)
-            .map(|tool| tool["call"].clone())
-        else {
+        let Some(tool) = tools::offered(&offered, name) else {
             return Ok(None);
         };
+        let call = &tool["call"];
         match call["kind"].as_str() {
             Some("plan") => {
                 let (publish, sample) = match plan_of(&Value::Object(arguments.clone())) {
@@ -728,14 +729,14 @@ impl Runtime {
             }
             _ => {}
         }
-        match FeatureRequest::called(&call, arguments) {
+        match FeatureRequest::called(call, arguments) {
             Ok(Some(feature)) => {
                 return Ok(Some(self.feature_in(namespace, caller, &feature)));
             }
             Ok(None) => {}
             Err(refusal) => return Ok(Some(Err(refusal))),
         }
-        let request = match tools::request_of(&call, arguments) {
+        let request = match tools::request_of(call, arguments) {
             Ok(request) => request,
             Err(refusal) => return Ok(Some(Err(refusal))),
         };
