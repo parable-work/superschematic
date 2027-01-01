@@ -1304,6 +1304,14 @@ error when the `pulumi` CLI is not on PATH.
   over the whole program, which deletes whatever else the graph dropped.
 - A member first checks that the parent's stack exports every output it
   reads. A stack reference would read a missing one as null.
+- A node can become inherited after a member was deployed with it as its own.
+  Before an `up` or a destroy, a member whose state holds a resource of such
+  a node's name and type, and of the ID the parent's stack exports for it,
+  takes it out of its state and leaves the resource: the parent holds it.
+  References to it in the member's state go with it. One of another ID is the
+  member's own, and is deleted, as is one the parent's stack does not hold
+  when the member is destroyed. `Plan` writes no state and lists no change for
+  a node the deploy takes out.
 - `Destroy` deletes the resources and removes the stack.
 - `Outputs` leaves out secret outputs, and the unknowns of a step not yet
   applied.

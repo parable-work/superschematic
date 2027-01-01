@@ -3,6 +3,7 @@ package pulumi_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -163,6 +164,11 @@ const (
 	typePet    = "random:index/randomPet:RandomPet"
 	typeString = "random:index/randomString:RandomString"
 	typeID     = "random:index/randomId:RandomId"
+
+	// typeInteger takes its ID from its seed, so two stacks that make one
+	// of the same properties hold one of the same ID, as two that make the
+	// same IAM grant do.
+	typeInteger = "random:index/randomInteger:RandomInteger"
 )
 
 // sharedEnvironment is the parent of previewEnvironment: one pet, which the
@@ -277,6 +283,50 @@ func previewEnvironment(length int, withName bool) *ir.ResolvedEnvironment {
 			exposure,
 		},
 	}
+}
+
+// withGrant adds the node shared.grant to sharedEnvironment or
+// previewEnvironment: an integer whose ID is the same in each stack that
+// makes it. In a member, the infrastructure step's api.suffix reads it, and
+// inherited says whether the parent owns it or the member makes it.
+func withGrant(env *ir.ResolvedEnvironment, inherited bool) *ir.ResolvedEnvironment {
+	return withSharedNode(env, &ir.Resource{
+		ID:         "shared.grant",
+		Type:       typeInteger,
+		Properties: map[string]any{"min": float64(1), "max": float64(1e9), "seed": "grant"},
+	}, inherited)
+}
+
+// withOwnPet makes the member own shared.pet, which previewEnvironment
+// inherits. A pet's ID is random, so the member's is not the parent's.
+func withOwnPet(env *ir.ResolvedEnvironment) *ir.ResolvedEnvironment {
+	return withSharedNode(env, &ir.Resource{
+		ID:         "shared.pet",
+		Type:       typePet,
+		Properties: map[string]any{"length": float64(2), "prefix": "own"},
+	}, false)
+}
+
+// withSharedNode puts a node in env's graph, in place of one of its ID, and
+// in the first step unless env inherits it. A node api.suffix reads it.
+func withSharedNode(env *ir.ResolvedEnvironment, node *ir.Resource, inherited bool) *ir.ResolvedEnvironment {
+	node.Phase, node.Owners, node.Inherited = ir.PhaseInfrastructure, []string{"shared"}, inherited
+	graph := env.Resources
+	graph.Resources = slices.DeleteFunc(graph.Resources, func(res *ir.Resource) bool { return res.ID == node.ID })
+	graph.Resources = append(graph.Resources, node)
+	sort.Slice(graph.Resources, func(i, j int) bool { return graph.Resources[i].ID < graph.Resources[j].ID })
+	if suffix := graph.Resource("api.suffix"); suffix != nil {
+		suffix.Properties["keepers"].(map[string]any)[node.ID] = ir.Output{Resource: node.ID, Name: "id"}
+		if !slices.Contains(suffix.DependsOn, node.ID) {
+			suffix.DependsOn = append(suffix.DependsOn, node.ID)
+		}
+	}
+	if !inherited {
+		step := env.DeployOrder[0]
+		step.Resources = append(step.Resources, node.ID)
+		sort.Strings(step.Resources)
+	}
+	return env
 }
 
 // casesEnvironment holds the values a program must carry exactly: strings

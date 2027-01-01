@@ -38,13 +38,20 @@ var ErrNoCLI = errors.New("the pulumi provisioner runs the pulumi CLI, which is 
 const PassphraseProvider = "passphrase"
 
 // Plan previews the whole program and returns the change of every node it
-// would create, update, replace or delete, sorted by node ID.
+// would create, update, replace or delete, sorted by node ID. It writes no
+// state, so the preview still deletes a node that Apply hands over to the
+// parent environment (handOver). Plan leaves that node out, since Apply
+// changes no resource for it.
 func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) ([]registry.PlannedChange, error) {
 	r, err := p.open(ctx, req, true)
 	if err != nil {
 		return nil, err
 	}
 	if err := r.checkParent(ctx); err != nil {
+		return nil, err
+	}
+	_, inherited, err := r.withoutInherited(ctx)
+	if err != nil {
 		return nil, err
 	}
 	ch := make(chan events.EngineEvent)
@@ -57,7 +64,7 @@ func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) (
 			}
 			md := e.ResourcePreEvent.Metadata
 			action, ok := plannedAction(md.Op)
-			if !ok || strings.HasPrefix(md.Type, "pulumi:") {
+			if !ok || strings.HasPrefix(md.Type, "pulumi:") || handsOver(md, inherited) {
 				continue
 			}
 			changes[urnName(md.URN)] = action
@@ -75,6 +82,9 @@ func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) (
 		return nil, fmt.Errorf("pulumi: preview %s: %w", r.name, err)
 	}
 	changes := <-collected
+	if len(inherited) > 0 {
+		p.progressf("%s holds %s, which stack %s holds too; the deploy takes each out of the state and deletes none\n", r.name, nodeList(inherited), r.prog.parent)
+	}
 	out := make([]registry.PlannedChange, 0, len(changes))
 	for id, action := range changes {
 		out = append(out, registry.PlannedChange{Resource: id, Action: action})
@@ -113,8 +123,9 @@ func urnName(urn string) string {
 // `up` over the whole program, which also deletes the nodes the graph no
 // longer has. A node the graph no longer has goes earlier only when it
 // depends on a node of the step, since an update of a node deletes the
-// dependents the program dropped. A step without nodes, such as a migrate
-// step, runs nothing.
+// dependents the program dropped. A node the member now inherits is first
+// taken out of its state, so no `up` deletes it from the parent (handOver).
+// A step without nodes, such as a migrate step, runs nothing.
 func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, step ir.DeployStep) error {
 	if len(step.Resources) == 0 {
 		return nil
@@ -124,6 +135,9 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 		return err
 	}
 	if err := r.checkParent(ctx); err != nil {
+		return err
+	}
+	if err := p.handOver(ctx, r); err != nil {
 		return err
 	}
 	if err := p.refreshExpiring(ctx, r, req.Environment, step); err != nil {
@@ -603,14 +617,18 @@ func stepName(step ir.DeployStep) string {
 }
 
 // Destroy deletes every node of the environment's run and removes its
-// stack, settings file included. A run that was never applied has no
-// stack, and Destroy does nothing.
+// stack, settings file included. A node the member inherits, and its state
+// still holds as its own, stays for the parent (handOver). A run that was
+// never applied has no stack, and Destroy does nothing.
 func (p *Provisioner) Destroy(ctx context.Context, req registry.ProvisionRequest) error {
 	r, err := p.open(ctx, req, false)
 	if errors.Is(err, errNoStack) {
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if err := p.handOver(ctx, r); err != nil {
 		return err
 	}
 	opts := []optdestroy.Option{optdestroy.Color("never"), optdestroy.Remove()}
@@ -748,6 +766,9 @@ type run struct {
 	stack auto.Stack
 	name  string
 	prog  *program
+
+	// parentOut is what parentOutputs read, once per run.
+	parentOut auto.OutputMap
 }
 
 // open checks req, finds the CLI, opens a local workspace over the
@@ -929,7 +950,7 @@ func (r *run) checkParent(ctx context.Context) error {
 		return nil
 	}
 	env := r.prog.env
-	outputs, err := r.ws.StackOutputs(ctx, r.prog.parent)
+	outputs, err := r.parentOutputs(ctx)
 	if err != nil {
 		return fmt.Errorf("pulumi: environment %s inherits nodes from environment %s, whose stack %s cannot be read; apply %s first: %w",
 			env.Environment, env.Extends, r.prog.parent, env.Extends, err)
@@ -948,6 +969,19 @@ func (r *run) checkParent(ctx context.Context) error {
 			env.Environment, strings.Join(missing, ", "), r.prog.parent, env.Extends, env.Extends)
 	}
 	return nil
+}
+
+// parentOutputs reads the outputs of the parent environment's stack.
+func (r *run) parentOutputs(ctx context.Context) (auto.OutputMap, error) {
+	if r.parentOut != nil {
+		return r.parentOut, nil
+	}
+	outputs, err := r.ws.StackOutputs(ctx, r.prog.parent)
+	if err != nil {
+		return nil, err
+	}
+	r.parentOut = outputs
+	return outputs, nil
 }
 
 // known reports whether an output value is set and holds no unknown: a
