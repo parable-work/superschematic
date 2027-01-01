@@ -4,8 +4,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // writeRulesCheckout writes a checkout's tools.env and the engine
@@ -14,12 +17,18 @@ import (
 // nothing.
 func writeRulesCheckout(t *testing.T, checkout string) {
 	t.Helper()
+	sources, err := os.ReadFile(filepath.Join("..", "..", "..", rulesSourcesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, content := range map[string]string{
+		rulesSourcesFile:                                                 string(sources),
 		"tools.env":                                                      "# The toolchain pins.\nGO_VERSION=1.27.3\nRUST_VERSION=1.99.0\n",
 		"runtime/engine/rust/Cargo.toml":                                 "[workspace]\nmembers = [\"ifc\", \"rules\", \"rules-behaviors\", \"rules-wasm\"]\n",
 		"runtime/engine/rust/Cargo.lock":                                 "version = 4\n",
 		"runtime/engine/rust/ifc/Cargo.toml":                             "[package]\nname = \"superschematic-ifc\"\n",
 		"runtime/engine/rust/ifc/src/lib.rs":                             "pub fn label() {}\n",
+		"runtime/engine/rust/patches/loro-internal/src/lib.rs":           "pub fn patch() {}\n",
 		"runtime/engine/rust/rules/Cargo.toml":                           "[package]\nname = \"superschematic-rules\"\n",
 		"runtime/engine/rust/rules/src/lib.rs":                           "pub fn step() {}\n",
 		"runtime/engine/rust/rules/src/a/b.rs":                           "pub fn nested() {}\n",
@@ -33,6 +42,45 @@ func writeRulesCheckout(t *testing.T, checkout string) {
 		}
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestRulesPrebuiltWorkflowPaths(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	data, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "prebuilt-deps.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		On struct {
+			Push struct {
+				Paths []string `yaml:"paths"`
+			} `yaml:"push"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	members, ok := rulesPrebuiltSources(root)
+	if !ok {
+		t.Fatalf("cannot read %s", rulesSourcesFile)
+	}
+	want := []string{rulesSourcesFile, "tools.env"}
+	for _, member := range members {
+		name := "runtime/engine/rust/" + member
+		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.IsDir() {
+			name += "/**"
+		}
+		want = append(want, name)
+	}
+	for _, name := range want {
+		if !slices.Contains(workflow.On.Push.Paths, name) {
+			t.Errorf("prebuilt-deps.yml on.push.paths lacks %q", name)
 		}
 	}
 }
@@ -94,7 +142,36 @@ func TestRulesPrebuiltKeyMatchesTheScript(t *testing.T) {
 		if !ok || got != want {
 			t.Errorf("rulesPrebuiltKey = %q, %v; scripts/prebuilt_deps.py key rules = %q", got, ok, want)
 		}
+		// Both readers must follow this checkout's list, even when the
+		// checkout that built the generator uses a different one.
+		if err := os.WriteFile(filepath.Join(checkout, rulesSourcesFile), []byte("rules/README.md\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		changed, ok := rulesPrebuiltKey(checkout)
+		if !ok || changed == got || changed != scriptKey(t, copied) {
+			t.Errorf("changing the source list gave %q, %v after %q", changed, ok, got)
+		}
 	})
+}
+
+func TestRulesPrebuiltKeyRequiresSourceList(t *testing.T) {
+	checkout := t.TempDir()
+	writeRulesCheckout(t, checkout)
+	file := filepath.Join(checkout, rulesSourcesFile)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rulesPrebuiltKey(checkout); ok {
+		t.Fatal("missing source list produced a key")
+	}
+	for _, text := range []string{"# empty\n", "../outside\n", "/absolute\n", "rules/*\n"} {
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := rulesPrebuiltKey(checkout); ok {
+			t.Errorf("invalid source list %q produced a key", text)
+		}
+	}
 }
 
 // TestPinnedRulesPrebuilt: a checkout's prebuilt.pin pins the prebuilt the

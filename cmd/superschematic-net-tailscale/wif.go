@@ -97,7 +97,7 @@ func resolveGCPWIFAuthKey(ctx context.Context, cfg Config, client *http.Client) 
 	exReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	exResp, err := client.Do(exReq)
 	if err != nil {
-		return "", fmt.Errorf("Tailscale token exchange: %w", err)
+		return "", fmt.Errorf("exchange Tailscale token: %w", err)
 	}
 	exBody, err := io.ReadAll(io.LimitReader(exResp.Body, maxResponseBodyBytes))
 	_ = exResp.Body.Close()
@@ -105,13 +105,13 @@ func resolveGCPWIFAuthKey(ctx context.Context, cfg Config, client *http.Client) 
 		return "", fmt.Errorf("read token-exchange response: %w", err)
 	}
 	if exResp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Tailscale token exchange returned %d: %s", exResp.StatusCode, strings.TrimSpace(string(exBody)))
+		return "", fmt.Errorf("request to exchange Tailscale token returned %d: %s", exResp.StatusCode, strings.TrimSpace(string(exBody)))
 	}
 	var tokenResp struct {
 		AccessToken string `json:"access_token"`
 	}
 	if err := json.Unmarshal(exBody, &tokenResp); err != nil || tokenResp.AccessToken == "" {
-		return "", fmt.Errorf("Tailscale token exchange returned no access_token")
+		return "", fmt.Errorf("request to exchange Tailscale token returned no access_token")
 	}
 
 	// Step 3: Mint a single-use ephemeral pre-authorized auth key for cfg.Tags.
@@ -150,13 +150,13 @@ func resolveGCPWIFAuthKey(ctx context.Context, cfg Config, client *http.Client) 
 		return "", fmt.Errorf("read Tailscale key response: %w", err)
 	}
 	if keyResp.StatusCode < 200 || keyResp.StatusCode >= 300 {
-		return "", fmt.Errorf("Tailscale keys API returned %d: %s", keyResp.StatusCode, strings.TrimSpace(string(keyBody)))
+		return "", fmt.Errorf("request to Tailscale keys API returned %d: %s", keyResp.StatusCode, strings.TrimSpace(string(keyBody)))
 	}
 	var minted struct {
 		Key string `json:"key"`
 	}
 	if err := json.Unmarshal(keyBody, &minted); err != nil || minted.Key == "" {
-		return "", fmt.Errorf("Tailscale keys API returned no key")
+		return "", fmt.Errorf("request to Tailscale keys API returned no key")
 	}
 	return minted.Key, nil
 }

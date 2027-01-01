@@ -1,7 +1,6 @@
 package tsgen
 
 import (
-	_ "embed"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,27 +10,20 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/patterndialect"
+	schemaruntime "github.com/parable-work/superschematic/runtime/schema"
 )
 
-// richTextModule is the schema runtime's richtext.ts, which a package with
-// a RichText field carries (#1348): its types and its checker, so the
-// package needs no other to hold a document to its rules. A test keeps it
-// the runtime's file, byte for byte.
-//
-//go:embed runtime/richtext.ts
-var richTextModule string
-
-// RichTextFile is the module richTextModule is written to, in types/, and
-// the one that holds the fields' specs, in validators/.
+// RichTextFile names the runtime module in types/ and the module that
+// holds the fields' specs in validators/.
 const RichTextFile = "richtext.ts"
 
 var richTextTypeExport = regexp.MustCompile(`(?m)^export (?:type|interface) (\w+)`)
 
-// RichTextTypes are the names richTextModule declares, in its order, which
-// types/index.ts exports as types: that entry has no code.
+// RichTextTypes are the names the runtime module declares, in order,
+// which types/index.ts exports as types.
 func (o *ModuleOutput) RichTextTypes() []string {
 	var names []string
-	for _, match := range richTextTypeExport.FindAllStringSubmatch(richTextModule, -1) {
+	for _, match := range richTextTypeExport.FindAllStringSubmatch(schemaruntime.RichTextTypeScript, -1) {
 		names = append(names, match[1])
 	}
 	return names
@@ -102,7 +94,7 @@ func writeRichText(output *ModuleOutput, typesDir string) error {
 		return nil
 	}
 	path := filepath.Join(typesDir, RichTextFile)
-	if err := os.WriteFile(path, []byte(richTextModule), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(schemaruntime.RichTextTypeScript), 0o644); err != nil {
 		return fmt.Errorf("failed to write %s: %w", path, err)
 	}
 	return nil

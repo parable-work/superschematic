@@ -1,0 +1,33 @@
+name: restore go cache
+description: Restore the Go build cache shared by the Go shards, go-lint and rules-rust
+outputs:
+  cache-hit:
+    description: Whether this exact key was restored
+    value: ${{ steps.cache.outputs.cache-hit }}
+  cache-primary-key:
+    description: Key to save after building the modules
+    value: ${{ steps.cache.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - name: Hash every module's dependencies
+      id: deps
+      shell: bash
+      run: |
+        digest="$(
+          while read -r module; do
+            sha256sum "$module/go.sum" || exit 1
+          done < scripts/go-modules.txt | sha256sum
+        )"
+        echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the Go build cache
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ steps.deps.outputs.digest }}
+        restore-keys: |
+          go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-

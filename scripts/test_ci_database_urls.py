@@ -10,7 +10,7 @@ import ci_database_urls as cdu
 HTTP = "SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL"
 ORMGEN = "SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL"
 
-SHARDS = 'MODULES="ir runtime/http/go extensions/gcp"\n'
+MODULES = ["ir", "runtime/http/go", "extensions/gcp"]
 
 WORKFLOW = f"""\
 name: ci
@@ -74,12 +74,12 @@ jobs:
 
 
 def problems(files, workflow=WORKFLOW):
-    return cdu.problems(files, workflow, SHARDS)
+    return cdu.problems(files, workflow, MODULES)
 
 
 class ReadTest(unittest.TestCase):
     def read(self, path, text):
-        return sorted(name for _, name in cdu.read_variables({path: text}, cdu.go_modules(SHARDS)))
+        return sorted(name for _, name in cdu.read_variables({path: text}, MODULES))
 
     def test_what_reads_a_variable(self) -> None:
         for path, text in [
@@ -122,7 +122,7 @@ class SuiteTest(unittest.TestCase):
             ("examples/shop/test/a.ts", "examples/shop"),
         ]:
             with self.subTest(path=path):
-                self.assertEqual(cdu.suite_of(path, cdu.go_modules(SHARDS)), suite)
+                self.assertEqual(cdu.suite_of(path, MODULES), suite)
 
 
 class StepTest(unittest.TestCase):
@@ -185,14 +185,14 @@ class ProblemsTest(unittest.TestCase):
 class RepositoryTest(unittest.TestCase):
     def setUp(self) -> None:
         self.workflow = (cdu.ROOT / cdu.WORKFLOW).read_text()
-        self.shards = (cdu.ROOT / cdu.SHARDS).read_text()
+        self.modules = cdu.go_modules()
 
     def test_every_step_sets_what_its_tests_read(self) -> None:
-        self.assertEqual(cdu.problems(cdu.tracked_sources(), self.workflow, self.shards), [])
+        self.assertEqual(cdu.problems(cdu.tracked_sources(), self.workflow, self.modules), [])
 
     def test_the_http_runtimes_are_held_to_theirs(self) -> None:
         # The variables whose tests ran in no CI run.
-        read = cdu.read_variables(cdu.tracked_sources(), cdu.go_modules(self.shards))
+        read = cdu.read_variables(cdu.tracked_sources(), self.modules)
         for suite, name in [
             ("runtime/http/typescript", HTTP),
             ("runtime/http/typescript", "SUPERSCHEMATIC_IDENTITY_TEST_DATABASE_URL"),

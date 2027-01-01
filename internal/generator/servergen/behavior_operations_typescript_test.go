@@ -164,6 +164,7 @@ func TestTypeScriptBehaviorOperationsServerPrebuiltRulesGolden(t *testing.T) {
 		}
 	}
 	write("tools.env", "RUST_VERSION=1.99.0\n")
+	write("prebuilt-rules.sources", "Cargo.toml\nCargo.lock\nrules/src\n")
 	write("runtime/engine/rust/Cargo.toml", "[workspace]\nmembers = [\"rules\", \"rules-behaviors\", \"rules-wasm\"]\n")
 	write("runtime/engine/rust/Cargo.lock", "version = 4\n")
 	write("runtime/engine/rust/rules/src/lib.rs", "pub fn step() {}\n")

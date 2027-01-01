@@ -165,30 +165,8 @@ NPM_WORKSPACE_PACKAGES = ["api", "db", "memory-store", "schema", "schema-config"
 # binary links the official extensions from cmd/superschematic's list
 # (D78), last.
 GO_MODULES = [
-    "ir",
-    "runtime/schema/go",
-    "runtime/http/go",
-    "runtime/versiongraph/go",
-    "runtime/rules/go",
-    "runtime/rules-handler/go",
-    "runtime/formulas/go",
-    "runtime/migrate/go",
-    "",
-    "extensions/gcp",
-    "extensions/cloudflare",
-    "extensions/tailscale",
-    "extensions/embedded",
-    "extensions/resolvers",
-    "extensions/keyauth",
-    "extensions/lake",
-    "extensions/oidc",
-    "extensions/kubernetes",
-    "extensions/gke",
-    "extensions/workerd",
-    "extensions/pulumi",
-    "cmd/superschematic",
-    "cmd/superschematic-net-tailscale",
-    "extensions/topcoat",
+    "" if module == "." else module
+    for module in (ROOT / "scripts/go-modules.txt").read_text(encoding="utf-8").split()
 ]
 
 SEMVER = re.compile(

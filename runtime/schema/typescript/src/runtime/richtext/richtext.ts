@@ -3,8 +3,7 @@
 // (ir/richtext), Rust (richtext.rs) and Python (richtext.py) runtimes have
 // the same, and runtime/schema/testdata/richtext holds the cases all four
 // run. This file imports nothing: tsgen copies it into each generated types
-// package whose schema has a RichText field
-// (internal/generator/tsgen/runtime/richtext.ts, which a test holds to it).
+// package whose schema has a RichText field.
 
 /**
  * The project's own blocks a field may hold, by the name of the class that

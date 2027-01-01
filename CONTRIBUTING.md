@@ -95,19 +95,9 @@ By making a contribution to this project, I certify that:
 | [`scripts/`](scripts/) | The build and release scripts: superscalar's and the Rust cores' static archives, release archives and tags, and the scrub check |
 | [`superschematic.toml`](superschematic.toml) | The default naming file, every key written out |
 
-The repository has twenty-four Go modules (`GO_MODULES` in the Makefile):
-the root (the compiler), `ir`, `runtime/schema/go`, `runtime/http/go`,
-`runtime/versiongraph/go`, `runtime/rules/go` (the behaviors' core's
-binding and adapter, D103), `runtime/rules-handler/go` (development mode's
-handler, D117), `runtime/formulas/go` (the formula evaluator, #1314),
-`runtime/migrate/go` (the migration runner), `extensions/gcp`,
-`extensions/gke`, `extensions/cloudflare`, `extensions/tailscale`,
-`extensions/embedded`, `extensions/resolvers`, `extensions/keyauth`,
-`extensions/lake`, `extensions/oidc`, `extensions/kubernetes`,
-`extensions/workerd`, `extensions/pulumi`, `extensions/topcoat`,
-`cmd/superschematic` (the installed binary) and
-`cmd/superschematic-net-tailscale` (the userspace Tailscale companion a
-private network's sidecar runs). Generated code imports the
+[scripts/go-modules.txt](scripts/go-modules.txt) lists the Go modules in
+release order. Add a new module there so Make, CI and the release scripts
+pick it up. A dot names the root module (the compiler). Generated code imports the
 runtimes and the IR, never the compiler, and the root module never imports
 an extension.
 

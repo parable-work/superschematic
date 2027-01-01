@@ -11,20 +11,6 @@ import (
 	"github.com/parable-work/superschematic/registry"
 )
 
-// TestRichTypeModuleIsTheRuntimes keeps the module a package carries the
-// schema runtime's (#1348). Copy the runtime's over it when this fails:
-//
-//	cp runtime/schema/typescript/src/runtime/richtext/richtext.ts internal/generator/tsgen/runtime/
-func TestRichTypeModuleIsTheRuntimes(t *testing.T) {
-	runtime, err := os.ReadFile("../../../runtime/schema/typescript/src/runtime/richtext/richtext.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(runtime) != richTextModule {
-		t.Error("internal/generator/tsgen/runtime/richtext.ts is not runtime/schema/typescript/src/runtime/richtext/richtext.ts")
-	}
-}
-
 // TestRichTypePackage: a RichText field's type names its own blocks'
 // attributes, its validator reports each problem of a document, and its
 // column refuses a write of one. A package with no such field has none of
