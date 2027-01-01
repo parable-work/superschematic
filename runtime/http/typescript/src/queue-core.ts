@@ -228,11 +228,12 @@ export interface Queue<M> {
   nextDue?(): Promise<number | undefined>;
 }
 
-/** The claims of a queue over a pg pool, which postgresQueue makes: a queue's, with its slots and its next due time. */
-export type PostgresQueue<M> = Queue<M> & Required<Pick<Queue<M>, 'slot' | 'nextDue'>>;
+export type QueueClaims<M> = Queue<M> & Required<Pick<Queue<M>, 'nextDue'>>;
 
-/** The claims of a queue over a SqlDatabase, which sqliteQueue makes: a queue's, with its next due time. */
-export type SqliteQueue<M> = Queue<M> & Required<Pick<Queue<M>, 'nextDue'>>;
+/** Postgres also holds a drain worker's session slot. */
+export type PostgresQueue<M> = QueueClaims<M> & Required<Pick<Queue<M>, 'slot'>>;
+
+export type SqliteQueue<M> = QueueClaims<M>;
 
 /** How an enqueue writes its message, beside the message. */
 export interface EnqueueOptions {

@@ -1042,6 +1042,77 @@ describe('multi-field findPage on SQLite', () => {
   });
 });
 
+test('D1 upsertMany keeps input order across column groups and batches in one unit (#1618)', async () => {
+  const db = openSqlite(join(dir, 'grouped-upsert.sqlite'));
+  try {
+    await db.exec("CREATE TABLE note (id TEXT PRIMARY KEY DEFAULT (hex(randomblob(8))), title TEXT NOT NULL, kind TEXT DEFAULT 'memo')");
+    await db.exec("INSERT INTO note VALUES ('old', 'Keep', 'a'), ('changed', 'Before', 'b')");
+    const units: number[] = [];
+    const d1: SqlDatabase = {
+      prepare: sql => db.prepare(sql),
+      exec: sql => db.exec(sql),
+      batch: statements => {
+        units.push(statements.length);
+        return db.batch(statements);
+      },
+    };
+    const cols = 'id, title, kind';
+    const definition: OrmDefinition = {
+      ...clockDefinition,
+      tables: {
+        note: {
+          ...clockNote,
+          columns: [
+            { name: 'id', column: 'id', field: 'id', qualified: 'note.id', key: true, auto: true },
+            { name: 'title', column: 'title', field: 'title', qualified: 'note.title', required: true },
+            { name: 'kind', column: 'kind', field: 'kind', qualified: 'note.kind' },
+          ],
+          statements: { ...clockNote.statements, columns: cols, upsert: `INSERT INTO note (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING ${cols}` },
+          uniqueKeys: { id: { conflict: '(id)', keep: 'id = note.id', rows: `SELECT ${cols} FROM note WHERE (id) IN (VALUES %s)` } },
+        },
+      },
+    };
+    interface Note {
+      id?: string;
+      title: string;
+      kind?: string;
+    }
+    interface NoteRepository {
+      upsertMany(inputs: Note[], on: ['id'], fields: ['title'], options: { batch: number; onlyIfChanged?: boolean }): Promise<UpsertResult<Note>[]>;
+    }
+    const { note } = sqliteOrm<{ note: NoteRepository }>(d1, definition);
+    const results = await note.upsertMany(
+      [
+        { id: 'old', title: 'Keep' },
+        { title: 'Generated' },
+        { id: 'changed', title: 'After' },
+        { title: 'Custom', kind: 'card' },
+        { id: 'old', title: 'Later' },
+        { id: 'new', title: 'New' },
+      ],
+      ['id'],
+      ['title'],
+      { batch: 4, onlyIfChanged: true }
+    );
+    expect(results.map(({ status, row }) => [status, row.title, row.kind])).toEqual([
+      ['unchanged', 'Keep', 'a'],
+      ['inserted', 'Generated', 'memo'],
+      ['updated', 'After', 'b'],
+      ['inserted', 'Custom', 'card'],
+      ['updated', 'Later', 'a'],
+      ['inserted', 'New', 'memo'],
+    ]);
+    // Three INSERTs then one, with a before and after read per batch.
+    expect(units).toEqual([8]);
+    // A duplicate across column groups in a later batch prevents the whole call.
+    const duplicate = [{ title: 'One' }, { title: 'Two' }, { id: 'dup', title: 'Three' }, { id: 'dup', title: 'Four', kind: 'card' }];
+    await expect(note.upsertMany(duplicate, ['id'], ['title'], { batch: 2 })).rejects.toThrow(/inputs 2 and 3 of one statement hold one id/);
+    expect(units).toEqual([8]);
+  } finally {
+    db.close();
+  }
+});
+
 describe('expression-key upserts, batched sealing, and behavior upserts on SQLite (#663)', () => {
   test('expression-key upsertOneResult onlyIfChanged and upsertMany match inputs by ordinality and reject collisions in a batch', async () => {
     const db = openSqlite(join(dir, 'expr-upsert.sqlite'));

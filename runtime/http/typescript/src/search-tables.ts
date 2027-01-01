@@ -1,3 +1,4 @@
+import { tenantColumn } from './sql-text.js';
 import type { Principal } from './auth.js';
 import { accessCallerOf, type AccessCaller } from './caller.js';
 import { requestIdOf } from './envelope.js';
@@ -248,12 +249,6 @@ export function searchWords(q: string): string[] {
     .map(word => word.slice(0, MAX_WORD));
 }
 
-function searchTenantColumn(d: { readonly tenantColumn?: string }): string {
-  const raw = d.tenantColumn ?? 'tenant_id';
-  const unquoted = raw.startsWith('"') && raw.endsWith('"') && raw.length > 1 ? raw.slice(1, -1).replaceAll('""', '"') : raw;
-  return `"${unquoted.replaceAll('"', '""')}"`;
-}
-
 function searchTenantId(orm: object, isTenantScoped: boolean, what: string): string | undefined {
   if (!isTenantScoped) return undefined;
   const { tenant, bypass } = ormTenantScope(orm);
@@ -380,7 +375,7 @@ export async function searchTables(orm: object, principal: Principal | null, req
   const query = postgresQuery(plan, regconfig, param);
   const conditions = byVector ? (plan.none.length > 0 ? [`NOT (${document} @@ (${query}))`] : []) : [`${document} @@ q.q`];
   if (activeTenantId !== undefined) {
-    conditions.push(`si.${searchTenantColumn(sources[0]![1].definition)} = ${param(activeTenantId)}`);
+    conditions.push(`si.${tenantColumn(sources[0]![1].definition)} = ${param(activeTenantId)}`);
   }
   // The tables: for a caller with grants, each through its repository's
   // conditions for that caller, an EXISTS back to its rows.
@@ -659,7 +654,7 @@ async function searchOnSQLite(
   };
   const conditions = [`${fts} MATCH ${param(`{${FTS_TEXTS.join(' ')}} : (${phrases})`)}`];
   if (activeTenantId !== undefined) {
-    conditions.push(`si.${searchTenantColumn(sources[0]![1].definition)} = ${param(activeTenantId)}`);
+    conditions.push(`si.${tenantColumn(sources[0]![1].definition)} = ${param(activeTenantId)}`);
   }
   if (caller.grants === undefined) {
     conditions.push(`si.source_table IN (${sources.map(([table]) => param(table)).join(', ')})`);
@@ -786,7 +781,7 @@ async function indexRows(system: OrmShape, table: string, d: SearchableDefinitio
   const given = [...new Set(keys)];
   const indexed = new Set<string>();
   const tenantScoped = d.tenantScoped === true;
-  const tCol = tenantScoped ? searchTenantColumn(d) : '';
+  const tCol = tenantScoped ? tenantColumn(d) : '';
   const activeTenantId = tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
   const written = await system.transaction(async tx => {
     const columns = [`${d.title} AS title`, ...(d.body ?? []).map((c, i) => `${c} AS b${i}`), `${d.key}::text AS key`];
@@ -945,7 +940,7 @@ async function indexRows(system: OrmShape, table: string, d: SearchableDefinitio
  */
 async function indexOnSQLite(system: OrmShape, d: SearchableDefinition, message: SearchIndexing): Promise<'indexed' | 'removed'> {
   const tenantScoped = d.tenantScoped === true;
-  const tCol = tenantScoped ? searchTenantColumn(d) : '';
+  const tCol = tenantScoped ? tenantColumn(d) : '';
   const activeTenantId = tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
   const written = await system.transaction(async tx => {
     const columns = [`${d.title} AS title`, ...(d.body ?? []).map((c, i) => `${c} AS b${i}`), `CAST(${d.key} AS TEXT) AS key`];
@@ -1028,7 +1023,7 @@ export async function reindexSearch(orm: object, options: SearchOptions & { read
   for (const [table, { definition }] of searchSourcesOf(system)) {
     if (options.tables && !options.tables.includes(table)) continue;
     const activeTenantId = definition.tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
-    const tCol = definition.tenantScoped ? searchTenantColumn(definition) : '';
+    const tCol = definition.tenantScoped ? tenantColumn(definition) : '';
     let after: unknown;
     for (;;) {
       // On SQLite the next page starts after the key as the table holds it.

@@ -1,15 +1,13 @@
 import type { SqlDatabase } from './d1.js';
 import { AccessRefusedError, actsAsLink, ormDialect, ormTenantScope } from './orm.js';
 import { inSqliteTurn } from './orm-sqlite.js';
-import { schemaPoolOf } from './schema-binding.js';
-import { NoTenantError, currentTenant } from './tenancy.js';
+import { withTenantTransaction, type TransactionPool } from './schema-binding.js';
+import { enqueueOf } from './queue-sql.js';
+import { POSTGRES_SQL } from './sql-text.js';
+import { currentTenant } from './tenancy.js';
 import {
   canonicalUUID,
-  conflictOf,
-  currentQueueTraceparent,
-  delayOf,
   errorMessage,
-  unset,
   type EnqueueOptions,
   type Queue,
   type QueueDefinition,
@@ -111,42 +109,13 @@ export async function enqueue<M, Enqueue = M>(
   const isSqlite = ormDialect(client) === 'sqlite';
   const { text, values, delay } = isSqlite
     ? sqliteEnqueueOf(queue, message, options, tenantId)
-    : postgresEnqueueOf(queue, message, options, tenantId);
+    : enqueueOf(queue, queue.statements, POSTGRES_SQL.placeholder, columnValue, message, options, tenantId);
   try {
-    const connectable = client as {
-      connect?: () => Promise<{ query(config: { text: string; values: unknown[] }): Promise<unknown>; release(err?: boolean): void }>;
-    };
-    const bound = isSqlite ? undefined : schemaPoolOf(client);
-    if (bound && queue.tenantScoped && tenantId !== undefined) {
-      // A pool bound to a schema (#1094) runs the transaction itself, its
-      // search_path set before the tenant's.
-      await bound.transaction('BEGIN', async session => {
-        await session.query({ text: "SELECT set_config('app.tenant_id', $1, true)", values: [tenantId] });
+    const pool = client as QueuePool;
+    if (!isSqlite && queue.tenantScoped && tenantId !== undefined && typeof pool.connect === 'function') {
+      await withTenantTransaction(pool as TransactionPool, { tenantId }, async session => {
         await session.query({ text, values });
       });
-    } else if (!isSqlite && queue.tenantScoped && tenantId !== undefined && typeof connectable.connect === 'function') {
-      const session = await connectable.connect();
-      let begun = false;
-      try {
-        await session.query({ text: 'BEGIN', values: [] });
-        begun = true;
-        await session.query({ text: "SELECT set_config('app.tenant_id', $1, true)", values: [tenantId] });
-        await session.query({ text, values });
-        await session.query({ text: 'COMMIT', values: [] });
-        begun = false;
-        session.release();
-      } catch (err) {
-        let broken = false;
-        if (begun) {
-          try {
-            await session.query({ text: 'ROLLBACK', values: [] });
-          } catch {
-            broken = true;
-          }
-        }
-        session.release(broken);
-        throw err;
-      }
     } else {
       await client.query({ text, values });
     }
@@ -160,63 +129,6 @@ export async function enqueue<M, Enqueue = M>(
   // nothing, and never a failure of the enqueue. The due time is this
   // process's clock plus the delay, near the database's.
   wakeAfterEnqueue(queueWakeKey(queue.database, queue.name), delay > 0 ? Date.now() + delay * 1000 : undefined);
-}
-
-/** The text and values of the statement that writes message into queue on Postgres, $1 the delay's seconds when it has one. */
-function postgresEnqueueOf<M, Enqueue = M>(
-  queue: QueueDefinition<M, Enqueue>,
-  message: Enqueue,
-  options?: EnqueueOptions,
-  tenantId?: string,
-): { readonly text: string; readonly values: unknown[]; readonly delay: number } {
-  const activeTenantId = queue.tenantScoped ? (tenantId ?? currentTenant()?.tenantId) : undefined;
-  if (queue.tenantScoped && (activeTenantId === undefined || activeTenantId === '')) {
-    throw new NoTenantError(`enqueue on ${queue.table}: tenant-scoped queue requires an active TenantContext`);
-  }
-  const delay = delayOf(queue.table, queue.statements, options);
-  const columns: string[] = [];
-  const placeholders: string[] = [];
-  const values: unknown[] = [];
-  if (delay > 0) {
-    // due_at goes first: the statement numbers the delay's seconds $1.
-    columns.push('due_at');
-    placeholders.push(queue.statements.dueIn ?? '');
-    values.push(delay);
-  }
-  const members = message as unknown as Readonly<Record<string, unknown>>;
-  for (const field of queue.fields) {
-    const value = members[field.name];
-    if (unset(value, field)) {
-      if (field.default === undefined) continue;
-      columns.push(field.column);
-      values.push(field.default);
-      placeholders.push(`$${values.length}`);
-      continue;
-    }
-    columns.push(field.column);
-    try {
-      values.push(columnValue(value, field));
-    } catch (error) {
-      throw new Error(`enqueue on ${queue.table}: field ${field.name}: ${errorMessage(error)}`, { cause: error });
-    }
-    placeholders.push(`$${values.length}`);
-  }
-  const traceparent = currentQueueTraceparent();
-  if (traceparent !== undefined) {
-    columns.push('traceparent');
-    values.push(traceparent);
-    placeholders.push(`$${values.length}`);
-  }
-  if (activeTenantId !== undefined) {
-    columns.push('"tenant_id"');
-    values.push(activeTenantId);
-    placeholders.push(`$${values.length}`);
-  }
-  const text =
-    columns.length === 0
-      ? `${queue.statements.insert} DEFAULT VALUES`
-      : `${queue.statements.insert} (${columns.join(', ')}) VALUES (${placeholders.join(', ')})${conflictOf(queue.statements)}`;
-  return { text, values, delay };
 }
 
 /** What a member a message sets writes to its column on Postgres: its JSON text, a location's point or list of points, a duration's interval or list of intervals, a decimal's canonical text, a vector's pgvector text, or itself. */

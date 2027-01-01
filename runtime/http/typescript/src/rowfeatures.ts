@@ -12,7 +12,7 @@ import { readsMediaType, stripMetadata, type FileProcessor } from './providers/f
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import { sha256Stream } from './sha256.js';
 import { MEMBERS_PRINCIPAL } from './share.js';
-import { sqlitePlaceholders } from './sql-text.js';
+import { POSTGRES_SQL, sqlFor, tenantColumn, type Sql } from './sql-text.js';
 import { NoTenantError, currentTenant, isSystemBypass, type TenantContext } from './tenancy.js';
 import { uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
 
@@ -507,47 +507,6 @@ export function rowFeatureMembers(host: RowFeatureHost): Partial<ReferencesMembe
   return out;
 }
 
-// ---- the dialect ----
-
-/** The words of a statement that differ between Postgres and SQLite (D182). */
-interface Sql {
-  /** text with each $n a parameter of the dialect. */
-  readonly statement: (text: string) => string;
-  /** expr as text, as a key or an id compares. */
-  readonly text: (expr: string) => string;
-  /** expr as an integer, as a count reads. */
-  readonly int: (expr: string) => string;
-  /** The database's clock. */
-  readonly now: string;
-  /** A share lock of the row a statement reads, or none. */
-  readonly forShare: string;
-  /** Whether a statement may take an advisory lock. */
-  readonly locks: boolean;
-}
-
-const POSTGRES_SQL: Sql = {
-  statement: text => text,
-  text: expr => `${expr}::text`,
-  int: expr => `${expr}::int`,
-  now: 'now()',
-  forShare: ' FOR SHARE',
-  locks: true,
-};
-
-/** SQLite's, which holds a time as its RFC 3339 text to the millisecond, as its schema's defaults write it. */
-const SQLITE_SQL: Sql = {
-  statement: sqlitePlaceholders,
-  text: expr => `CAST(${expr} AS TEXT)`,
-  int: expr => `CAST(${expr} AS INTEGER)`,
-  now: "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-  forShare: '',
-  locks: false,
-};
-
-function sqlOf(host: RowFeatureHost): Sql {
-  return host.dialect === 'sqlite' ? SQLITE_SQL : POSTGRES_SQL;
-}
-
 /** A time a row read holds: a Date on Postgres, its text on SQLite. */
 function timeOf(value: unknown): Date {
   return value instanceof Date ? value : new Date(String(value));
@@ -560,7 +519,7 @@ function truthOf(value: unknown): boolean {
 
 /** host's statements written in its dialect's words, $n among them. */
 function inDialect(host: RowFeatureHost): RowFeatureHost {
-  const sql = sqlOf(host);
+  const sql = sqlFor(host.dialect);
   if (sql === POSTGRES_SQL) return host;
   return {
     ...host,
@@ -620,7 +579,7 @@ async function mustWrite(host: RowFeatureHost, row: RowRef, member: string): Pro
  * statement alone, so there is none to take.
  */
 async function lock(host: RowFeatureHost, name: string): Promise<void> {
-  if (!sqlOf(host).locks) return;
+  if (!sqlFor(host.dialect).locks) return;
   await host.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [name]);
 }
 
@@ -628,12 +587,6 @@ function limitOf(limit: number | undefined): number {
   if (limit === undefined) return DEFAULT_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new RowFeatureError('invalid', `a limit is a whole number from 1 to ${MAX_LIMIT}, not ${limit}`);
   return limit;
-}
-
-function tenantColQuoted(def: { readonly tenantColumn?: string }): string {
-  const raw = def.tenantColumn ?? 'tenant_id';
-  const unquoted = raw.startsWith('"') && raw.endsWith('"') && raw.length > 1 ? raw.slice(1, -1).replaceAll('""', '"') : raw;
-  return `"${unquoted.replaceAll('"', '""')}"`;
 }
 
 function hostTenantScope(host: RowFeatureHost): { readonly tenant: TenantContext | undefined; readonly bypass: boolean } {
@@ -666,7 +619,7 @@ function appRole(role: string | undefined): void {
 
 function referencesOf(host: RowFeatureHost): References {
   const definition = host.references!;
-  const sql = sqlOf(host);
+  const sql = sqlFor(host.dialect);
   const holderOf = (table: string): ReferencesHolderDefinition => {
     const holder = definition.holders[table];
     if (!holder) throw new RowFeatureError('not_a_holder', `${table} keeps no references: it is no @references table`, { table });
@@ -713,7 +666,7 @@ function referencesOf(host: RowFeatureHost): References {
         let targetWhere = `${target.key} = $1`;
         if (targetTenant) {
           targetArgs.push(targetTenant.tenantId);
-          targetWhere += ` AND ${tenantColQuoted(target)} = $${targetArgs.length}`;
+          targetWhere += ` AND ${tenantColumn(target)} = $${targetArgs.length}`;
         }
         const keyText = (await h.query(`SELECT ${sql.text(target.key)} AS key FROM ${target.table} WHERE ${targetWhere}`, targetArgs)).rows[0]?.key;
         if (keyText === undefined) throw h.notFound(`${to.table} ${to.key} is not there`);
@@ -721,7 +674,7 @@ function referencesOf(host: RowFeatureHost): References {
         let heldWhere = `${holder.row} = $1 AND "target_table" = $2 AND "target_key" = $3 AND "role" = $4`;
         if (holderTenant) {
           heldArgs.push(holderTenant.tenantId);
-          heldWhere += ` AND ${tenantColQuoted(holder)} = $${heldArgs.length}`;
+          heldWhere += ` AND ${tenantColumn(holder)} = $${heldArgs.length}`;
         }
         const held = await h.query(`SELECT ${columns(holder)} FROM ${holder.table} WHERE ${heldWhere}`, heldArgs);
         if (held.rows[0]) return reference(from, holder, held.rows[0]);
@@ -729,7 +682,7 @@ function referencesOf(host: RowFeatureHost): References {
         let countWhere = `${holder.row} = $1 AND "role" <> '${DOCUMENT_ROLE}'`;
         if (holderTenant) {
           countArgs.push(holderTenant.tenantId);
-          countWhere += ` AND ${tenantColQuoted(holder)} = $${countArgs.length}`;
+          countWhere += ` AND ${tenantColumn(holder)} = $${countArgs.length}`;
         }
         const count = Number((await h.query(`SELECT ${sql.int('count(*)')} AS n FROM ${holder.table} WHERE ${countWhere}`, countArgs)).rows[0]?.n ?? 0);
         if (count >= holder.maxPerRow) {
@@ -739,7 +692,7 @@ function referencesOf(host: RowFeatureHost): References {
         const insertCols = [holder.row, '"target_table"', '"target_key"', '"role"', '"added_by"'];
         const insertVals: unknown[] = [fromKey, to.table, keyText, role, user === undefined ? null : uuidToDb(user)];
         if (holderTenant) {
-          insertCols.push(tenantColQuoted(holder));
+          insertCols.push(tenantColumn(holder));
           insertVals.push(holderTenant.tenantId);
         }
         const placeholders = insertVals.map((_, i) => `$${i + 1}`).join(', ');
@@ -770,7 +723,7 @@ function referencesOf(host: RowFeatureHost): References {
         }
         if (holderTenant) {
           values.push(holderTenant.tenantId);
-          extraWhere += ` AND ${tenantColQuoted(holder)} = $${values.length}`;
+          extraWhere += ` AND ${tenantColumn(holder)} = $${values.length}`;
         }
         const removed = await h.query(`DELETE FROM ${holder.table} WHERE ${holder.row} = $1 AND "target_table" = $2 AND "target_key" = ${sql.text('$3')}${extraWhere}`, values);
         return removed.rowCount;
@@ -786,7 +739,7 @@ function referencesOf(host: RowFeatureHost): References {
       let where = `${holder.row} = $1`;
       if (holderTenant) {
         values.push(holderTenant.tenantId);
-        where += ` AND ${tenantColQuoted(holder)} = $${values.length}`;
+        where += ` AND ${tenantColumn(holder)} = $${values.length}`;
       }
       const rows = (await host.query(`SELECT ${columns(holder)} FROM ${holder.table} WHERE ${where} ORDER BY "added_at", id`, values)).rows;
       const references = rows.map(r => reference(row, holder, r));
@@ -812,7 +765,7 @@ function referencesOf(host: RowFeatureHost): References {
       let targetWhere = `${target.key} = $1`;
       if (targetTenant) {
         targetArgs.push(targetTenant.tenantId);
-        targetWhere += ` AND ${tenantColQuoted(target)} = $${targetArgs.length}`;
+        targetWhere += ` AND ${tenantColumn(target)} = $${targetArgs.length}`;
       }
       const keyText = (await host.query(`SELECT ${sql.text(target.key)} AS key FROM ${target.table} WHERE ${targetWhere}`, targetArgs)).rows[0]?.key;
       if (keyText === undefined) throw host.notFound(`${row.table} ${row.key} is not there`);
@@ -834,7 +787,7 @@ function referencesOf(host: RowFeatureHost): References {
         let refWhere = `"target_table" = $1 AND "target_key" = $2`;
         if (holderTenant) {
           refArgs.push(holderTenant.tenantId);
-          refWhere += ` AND ${tenantColQuoted(holder)} = $${refArgs.length}`;
+          refWhere += ` AND ${tenantColumn(holder)} = $${refArgs.length}`;
         }
         const rows = (
           await host.query(
@@ -858,7 +811,7 @@ function referencesOf(host: RowFeatureHost): References {
         let tenantClause = '';
         if (sourceTenant) {
           probes.push(sourceTenant.tenantId);
-          tenantClause = ` AND ${tenantColQuoted(source)} = $${probes.length}`;
+          tenantClause = ` AND ${tenantColumn(source)} = $${probes.length}`;
         }
         const rows = (
           await host.query(
@@ -1010,7 +963,7 @@ function rawBucketOf(bucket: AttachmentsBucket): Bucket {
 
 function attachmentsOf(host: RowFeatureHost): Attachments {
   const definition = host.attachments!;
-  const sql = sqlOf(host);
+  const sql = sqlFor(host.dialect);
   const attachmentColumns = (holder: AttachmentsHolderDefinition): string => attachmentColumnsOf(holder, sql);
   const holderOf = (table: string): AttachmentsHolderDefinition => {
     const holder = definition.holders[table];
@@ -1057,7 +1010,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       let where = 'id = $1';
       if (holderTenant) {
         args.push(holderTenant.tenantId);
-        where += ` AND ${tenantColQuoted(holder)} = $${args.length}`;
+        where += ` AND ${tenantColumn(holder)} = $${args.length}`;
       }
       row = (await h.query(`SELECT ${attachmentColumns(holder)} FROM ${holder.table} WHERE ${where}${lockRow}`, args)).rows[0];
     }
@@ -1087,7 +1040,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     let admitWhere = `${holder.row} = $1 AND ("state" IN ('ready', 'processing') OR "expires_at" > ${sql.now})`;
     if (holderTenant) {
       admitArgs.push(holderTenant.tenantId);
-      admitWhere += ` AND ${tenantColQuoted(holder)} = $${admitArgs.length}`;
+      admitWhere += ` AND ${tenantColumn(holder)} = $${admitArgs.length}`;
     }
     const held = (
       await h.query(
@@ -1138,7 +1091,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         if (await content.has(input.sha256)) {
           const existing = await raw.head(objectKey);
           if (existing !== undefined && existing.size === input.size) {
-            const readyCols = `${holder.row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at", "extraction"${holderTenant ? `, ${tenantColQuoted(holder)}` : ''}`;
+            const readyCols = `${holder.row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at", "extraction"${holderTenant ? `, ${tenantColumn(holder)}` : ''}`;
             const readyVals: unknown[] = [dbKey(holder.uuid, input.to.key), input.name, input.mediaType, String(input.size), input.sha256, objectKey, input.caption ?? null, user(h)];
             if (holderTenant) readyVals.push(holderTenant.tenantId);
             const row = (
@@ -1152,7 +1105,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
           }
         }
       }
-      const pendingCols = `${holder.row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at"${holderTenant ? `, ${tenantColQuoted(holder)}` : ''}`;
+      const pendingCols = `${holder.row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at"${holderTenant ? `, ${tenantColumn(holder)}` : ''}`;
       const pendingVals: unknown[] = [dbKey(holder.uuid, input.to.key), input.name, input.mediaType, String(input.size), input.sha256, objectKey, input.caption ?? null, user(h), expiresAt];
       if (holderTenant) pendingVals.push(holderTenant.tenantId);
       const row = (
@@ -1166,7 +1119,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       const relVals: unknown[] = [objectKey, input.sha256, new Date(expiresAt.getTime() + RELEASE_GRACE_SECONDS * 1000)];
       if (holderTenant) relVals.push(holderTenant.tenantId);
       await h.query(
-        `INSERT INTO ${holder.released} ("object_key", "content_hash", "reason", "due_at"${holderTenant ? `, ${tenantColQuoted(holder)}` : ''}) VALUES ($1, $2, 'expired', $3${holderTenant ? ', $4' : ''})`,
+        `INSERT INTO ${holder.released} ("object_key", "content_hash", "reason", "due_at"${holderTenant ? `, ${tenantColumn(holder)}` : ''}) VALUES ($1, $2, 'expired', $3${holderTenant ? ', $4' : ''})`,
         relVals
       );
       return { created: attachment(input.to.table, holder, row), ready: false };
@@ -1253,7 +1206,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       let idWhere = `id = $1 AND "state" = 'pending'`;
       if (holderTenant) {
         idArgs.push(holderTenant.tenantId);
-        idWhere += ` AND ${tenantColQuoted(holder)} = $${idArgs.length}`;
+        idWhere += ` AND ${tenantColumn(holder)} = $${idArgs.length}`;
       }
       // scoped puts a statement's own arguments ahead of the file's id and
       // tenant filter, renumbering idWhere's placeholders after them.
@@ -1504,7 +1457,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       let where = `${holder.row} = $1 AND "state" = 'ready'`;
       if (holderTenant) {
         args.push(holderTenant.tenantId);
-        where += ` AND ${tenantColQuoted(holder)} = $${args.length}`;
+        where += ` AND ${tenantColumn(holder)} = $${args.length}`;
       }
       const rows = (
         await host.query(`SELECT ${attachmentColumns(holder)} FROM ${holder.table} WHERE ${where} ORDER BY "uploaded_at", id`, args)
@@ -1547,7 +1500,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         let where = `id = $1 AND "preview" = 'none'`;
         if (holderTenant) {
           args.push(holderTenant.tenantId);
-          where += ` AND ${tenantColQuoted(holder)} = $${args.length}`;
+          where += ` AND ${tenantColumn(holder)} = $${args.length}`;
         }
         const row = (
           await host.query(`UPDATE ${holder.table} SET "preview" = 'pending' WHERE ${where} RETURNING ${attachmentColumns(holder)}`, args)
@@ -1567,7 +1520,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       let where = 'id = $1';
       if (holderTenant) {
         args.push(holderTenant.tenantId);
-        where += ` AND ${tenantColQuoted(holder)} = $${args.length}`;
+        where += ` AND ${tenantColumn(holder)} = $${args.length}`;
       }
       const row = (await host.query(`UPDATE ${holder.table} SET "caption" = $2 WHERE ${where} RETURNING ${attachmentColumns(holder)}`, args)).rows[0]!;
       return attachment(ref.table, holder, row);
@@ -1580,7 +1533,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       let where = 'id = $1';
       if (holderTenant) {
         args.push(holderTenant.tenantId);
-        where += ` AND ${tenantColQuoted(holder)} = $${args.length}`;
+        where += ` AND ${tenantColumn(holder)} = $${args.length}`;
       }
       const { rowCount } = await host.query(`DELETE FROM ${holder.table} WHERE ${where}`, args);
       if (rowCount > 0 && holder.searchQueue) wakeAfterEnqueue(queueWakeKey(host.database, holder.searchQueue));
@@ -1608,13 +1561,13 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         let extraSel = '';
         if (toTenant) {
           copyArgs.push(toTenant.tenantId);
-          extraCol = `, ${tenantColQuoted(to)}`;
+          extraCol = `, ${tenantColumn(to)}`;
           extraSel = `, $${copyArgs.length}`;
         }
         let fromWhere = 'id = $4';
         if (fromTenant) {
           copyArgs.push(fromTenant.tenantId);
-          fromWhere += ` AND ${tenantColQuoted(from)} = $${copyArgs.length}`;
+          fromWhere += ` AND ${tenantColumn(from)} = $${copyArgs.length}`;
         }
         const row = (
           await h.query(
@@ -1629,7 +1582,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
           let delWhere = 'id = $1';
           if (fromTenant) {
             delArgs.push(fromTenant.tenantId);
-            delWhere += ` AND ${tenantColQuoted(from)} = $${delArgs.length}`;
+            delWhere += ` AND ${tenantColumn(from)} = $${delArgs.length}`;
           }
           await h.query(`DELETE FROM ${from.table} WHERE ${delWhere}`, delArgs);
         }
@@ -1644,13 +1597,13 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
           let tWhere = `${target.key} = $1`;
           if (targetTenant) {
             tArgs.push(targetTenant.tenantId);
-            tWhere += ` AND ${tenantColQuoted(target)} = $${tArgs.length}`;
+            tWhere += ` AND ${tenantColumn(target)} = $${tArgs.length}`;
           }
           const toKey = (await h.query(`SELECT ${sql.text(target.key)} AS key FROM ${target.table} WHERE ${tWhere}`, tArgs)).rows[0]?.key;
           const rVals: unknown[] = [dbKey(references.uuid, file.key), input.to.table, toKey, input.role ?? 'filed', user(h)];
           if (refTenant) {
             rVals.push(refTenant.tenantId);
-            const tCol = tenantColQuoted(references);
+            const tCol = tenantColumn(references);
             await h.query(
               `INSERT INTO ${references.table} (${references.row}, "target_table", "target_key", "role", "added_by", ${tCol}) VALUES ($1, $2, $3, $4, $5, $6)
                ON CONFLICT (${tCol}, ${references.row}, "target_table", "target_key", "role") DO NOTHING`,
@@ -1680,7 +1633,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         for (const holder of Object.values(definition.holders)) {
           const holderTenant = tenantForRead(h, holder);
           const args: unknown[] = [objectKey];
-          const tenantCond = holderTenant ? (args.push(holderTenant.tenantId), ` AND ${tenantColQuoted(holder)} = $${args.length}`) : '';
+          const tenantCond = holderTenant ? (args.push(holderTenant.tenantId), ` AND ${tenantColumn(holder)} = $${args.length}`) : '';
           // An upload never completed goes once its URL has expired.
           await h.query(`DELETE FROM ${holder.table} WHERE "object_key" = $1 AND "state" = 'pending' AND "expires_at" <= ${sql.now}${tenantCond}`, args);
           held += Number((await h.query(`SELECT ${sql.int('count(*)')} AS n FROM ${holder.table} WHERE "object_key" = $1 AND "state" <> 'failed'${tenantCond}`, args)).rows[0]!.n);
@@ -1704,11 +1657,11 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       const args: unknown[] = [];
       const unions = Object.values(definition.holders).map(holder => {
         const holderTenant = tenantForRead(host, holder);
-        const tenantCond = holderTenant ? (args.push(holderTenant.tenantId), ` AND ${tenantColQuoted(holder)} = $${args.length}`) : '';
+        const tenantCond = holderTenant ? (args.push(holderTenant.tenantId), ` AND ${tenantColumn(holder)} = $${args.length}`) : '';
         // Under the system bypass a tenant-scoped table's files of every
         // tenant are read, each named with its tenant, so the pass records
         // each file's result inside that tenant (#1080).
-        const tenant = holder.tenantScoped && !holderTenant ? `CAST(${tenantColQuoted(holder)} AS TEXT)` : 'CAST(NULL AS TEXT)';
+        const tenant = holder.tenantScoped && !holderTenant ? `CAST(${tenantColumn(holder)} AS TEXT)` : 'CAST(NULL AS TEXT)';
         return `SELECT "object_key", "media_type", "content_hash", "uploaded_at", ${tenant} AS "tenant" FROM ${holder.table} WHERE ${column} = 'pending' AND "state" = 'ready'${tenantCond}`;
       });
       // A transaction, so the active tenant or the bypass reaches row-level
@@ -1753,7 +1706,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
           let where = '"object_key" = $1';
           if (holderTenant) {
             values.push(holderTenant.tenantId);
-            where += ` AND ${tenantColQuoted(holder)} = $${values.length}`;
+            where += ` AND ${tenantColumn(holder)} = $${values.length}`;
           }
           const touched = (await h.query(`UPDATE ${holder.table} SET ${sets.join(', ')} WHERE ${where}`, values)).rowCount;
           touchedAll += touched;

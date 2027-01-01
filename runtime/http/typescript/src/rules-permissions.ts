@@ -1,5 +1,5 @@
 import type { PermissionsLookup, RulesPermissions, RulesStore } from './rules.js';
-import { quoteIdentifier as quote } from './sql-text.js';
+import { quoteIdentifier as quote, sqlFor } from './sql-text.js';
 import { base62UUID, hyphenateUUID, uuidValue } from './uuid.js';
 
 /*
@@ -35,7 +35,7 @@ export async function readPermissions(
   const out: Record<string, string[]> = await readAgentPermissions(store, from, agents);
   if (from === undefined || subjects.length === 0) return out;
   const uuid = UUID_TYPES.has(from.user.type);
-  const p = (n: number) => (store.dialect === 'postgres' ? `$${n}` : `?${n}`);
+  const p = sqlFor(store.dialect).placeholder;
   // Each subject by the key its user row would hold, as the read matches
   // a row's key: a UUID's base62 wire form, any other key's text.
   const bySubject: [string, string][] = [];
@@ -141,7 +141,7 @@ async function readAgentPermissions(store: RulesStore, from: RulesPermissions | 
   const out: Record<string, string[]> = {};
   if (from === undefined || agents.length === 0 || !from.agents || !from.agent || !from.agentRole || !from.roleName) return out;
   const uuid = UUID_TYPES.has(from.agent.type);
-  const p = (n: number) => (store.dialect === 'postgres' ? `$${n}` : `?${n}`);
+  const p = sqlFor(store.dialect).placeholder;
   const byAgent: [string, string][] = [];
   const values: string[] = [];
   for (const agent of agents) {

@@ -1,5 +1,5 @@
 import type { RulesStatement, RulesStore } from './rules.js';
-import { quoteIdentifier as quote } from './sql-text.js';
+import { quoteIdentifier as quote, sqlFor } from './sql-text.js';
 import { NoTenantError } from './tenancy.js';
 
 /** Active tenant scope returned by a {@link RulesTenantResolver}. */
@@ -26,7 +26,8 @@ export type RulesTenantResolver = () => RulesTenantResolution;
  */
 export function tenantRulesStore(store: RulesStore, tenantTables: ReadonlySet<string>, resolve: RulesTenantResolver): RulesStore {
   if (tenantTables.size === 0) return store;
-  const placeholder = store.dialect === 'postgres' ? (n: number) => `$${n}::uuid` : (n: number) => `?${n}`;
+  const { placeholder: parameter } = sqlFor(store.dialect);
+  const placeholder = store.dialect === 'postgres' ? (n: number) => `${parameter(n)}::uuid` : parameter;
   return {
     dialect: store.dialect,
     locks: store.locks,

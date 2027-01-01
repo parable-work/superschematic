@@ -166,9 +166,32 @@ export interface TransactionStatement {
   readonly values: unknown[];
 }
 
-/** What runTransaction needs of a pg Pool: a connection of its own. */
+/** The rows a transaction may use: one tenant's, or all of them for a system job. */
+export type TenantScope = { readonly tenantId: string } | { readonly bypass: true };
+
+const TENANT_SET_LOCAL = "SELECT set_config('app.tenant_id', $1, true)";
+export const TENANT_BYPASS_LOCAL = "SELECT set_config('app.tenant_bypass', 'on', true)";
+
+/** The transaction-local setting for scope, with the table's own SQL when supplied. */
+export function tenantStatement(scope: TenantScope, sql?: string): { sql: string; values: string[] } {
+  return 'tenantId' in scope ? { sql: sql ?? TENANT_SET_LOCAL, values: [scope.tenantId] } : { sql: sql ?? TENANT_BYPASS_LOCAL, values: [] };
+}
+
+/** What a Postgres store needs of a pool to run a transaction. */
 export interface TransactionPool {
   connect(): Promise<OrmQueryable & { release(err?: Error | boolean): void }>;
+}
+
+// A host's pg adapter may have a transaction method unrelated to the
+// ORM's transaction(begin, fn). Use only its connection in that case.
+function plainPool(pool: TransactionPool): TransactionPool {
+  return { connect: () => pool.connect() };
+}
+
+/** Runs fn in one transaction, setting any tenant after the bound schema's search_path. */
+export function withTenantTransaction<T>(pool: TransactionPool, scope: TenantScope | undefined, fn: (client: OrmQueryable) => Promise<T>): Promise<T> {
+  const owner = schemaPoolOf(pool) ?? plainPool(pool);
+  return runTransaction(owner, 'BEGIN', scope ? [tenantStatement(scope)] : [], fn);
 }
 
 /**
@@ -182,21 +205,28 @@ export interface TransactionPool {
  * transaction does when it begins, commits or rolls back is written once.
  */
 export async function runTransaction<T>(
-  pool: TransactionPool,
+  pool: TransactionPool & Pick<OrmPool, 'transaction'>,
   begin: string,
   first: readonly TransactionStatement[],
   fn: (client: OrmQueryable) => Promise<T>
 ): Promise<T> {
+  const work = async (client: OrmQueryable): Promise<T> => {
+    for (const statement of first) {
+      await client.query({ text: statement.sql, values: statement.values });
+    }
+    return fn(client);
+  };
+  // A schema-bound pool rejects connect. Its transaction sets the
+  // search_path before work applies any tenant setting.
+  if (pool.transaction) return pool.transaction(begin, work);
+
   const client = await pool.connect();
   let broken: Error | undefined;
   try {
     await client.query({ text: begin, values: [] });
     let out: T;
     try {
-      for (const statement of first) {
-        await client.query({ text: statement.sql, values: statement.values });
-      }
-      out = await fn(client);
+      out = await work(client);
     } catch (error) {
       try {
         await client.query({ text: 'ROLLBACK', values: [] });
@@ -296,7 +326,8 @@ export function schemaPool(pool: OrmPool, schema: string, options: SchemaPoolOpt
     );
   }
   const searchPath: TransactionStatement = { sql: searchPathStatement(name, extensions), values: [] };
-  const transaction = <T>(begin: string, fn: (client: OrmQueryable) => Promise<T>): Promise<T> => runTransaction(pool, begin, [searchPath], fn);
+  const raw = plainPool(pool);
+  const transaction = <T>(begin: string, fn: (client: OrmQueryable) => Promise<T>): Promise<T> => runTransaction(raw, begin, [searchPath], fn);
   const out: SchemaPool & { readonly [BOUND_SCHEMA]: string; readonly [BOUND_EXTENSIONS]: readonly string[] } = {
     [BOUND_SCHEMA]: name,
     [BOUND_EXTENSIONS]: extensions,

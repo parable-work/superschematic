@@ -4,7 +4,8 @@ import { ormDialect } from './orm.js';
 import { enqueue, type QueueQueryable } from './queue-orm.js';
 import { sqliteOrmPool } from './orm-sqlite.js';
 import { enqueueStatement } from './queue-sqlite.js';
-import { postgresPlaceholders, quoteIdentifier } from './sql-text.js';
+import { tenantStatement, withTenantTransaction, type TenantScope } from './schema-binding.js';
+import { quoteIdentifier, sqlFor } from './sql-text.js';
 import { NoTenantError, type TenantContext } from './tenancy.js';
 import { isHyphenatedUUID, uuidToDb } from './uuid.js';
 
@@ -44,14 +45,7 @@ export interface McpSqlStatement {
 export type McpSqlStep = McpSqlStatement | { readonly queue: QueueDefinition<unknown, unknown>; readonly message: unknown };
 
 /** Whose rows a statement on a tenant-scoped table reads and writes (#1166): one tenant's, or, for a sweep, every tenant's. */
-export type McpTenantScope = { readonly tenantId: string } | { readonly bypass: true };
-
-/** The statement that sets scope for row-level security, ? its value. */
-function tenantSetting(scope: McpTenantScope): McpSqlStatement {
-  return 'tenantId' in scope
-    ? { sql: "SELECT set_config('app.tenant_id', ?, true)", values: [scope.tenantId] }
-    : { sql: "SELECT set_config('app.tenant_bypass', 'on', true)", values: [] };
-}
+export type McpTenantScope = TenantScope;
 
 /**
  * The tenant a statement on a table of a durable set names (#1166, #1269):
@@ -125,10 +119,11 @@ export interface McpSql {
  */
 export function mcpTxOf(tx: QueueQueryable): McpSqlTx {
   const dialect = ormDialect(tx);
+  const text = sqlFor(dialect);
   return {
     dialect,
     async query(sql, values) {
-      const result = await tx.query({ text: dialect === 'postgres' ? postgresPlaceholders(sql) : sql, values: [...values] });
+      const result = await tx.query({ text: text.fromQuestionMarks(sql), values: [...values] });
       return { rows: result.rows as Record<string, unknown>[], changes: result.rowCount ?? 0 };
     },
     enqueue: (queue, message) => enqueue(tx, queue, message),
@@ -151,77 +146,31 @@ function isStatement(step: McpSqlStep): step is McpSqlStatement {
   return 'sql' in step;
 }
 
+async function runSteps(tx: McpSqlTx, steps: readonly McpSqlStep[]): Promise<McpSqlResult[]> {
+  const out: McpSqlResult[] = [];
+  for (const step of steps) {
+    if (isStatement(step)) out.push(await tx.query(step.sql, step.values));
+    else {
+      await tx.enqueue(step.queue, step.message);
+      out.push({ rows: [], changes: 1 });
+    }
+  }
+  return out;
+}
+
 /** The runner over a pg Pool. */
 export function postgresMcpSql(pool: McpPgPool): McpSql {
-  const on = async (client: { query: McpPgPool['query'] }, sql: string, values: readonly SqlValue[]): Promise<McpSqlResult> => {
-    const result = await client.query({ text: postgresPlaceholders(sql), values: [...values] });
-    return { rows: result.rows as Record<string, unknown>[], changes: result.rowCount ?? 0 };
-  };
-  // A queue's enqueue in the transaction runs on its connection as it is:
-  // the queries alone, so a tenant-scoped queue's enqueue does not take a
-  // connection of its own (queue-orm.ts), which would write outside it.
-  const queriesOf = (client: McpPgClient): QueueQueryable => ({ query: config => client.query(config) }) as QueueQueryable;
+  const alone = mcpTxOf(pool);
   const runner: McpSql = {
     dialect: 'postgres',
-    query: (sql, values, scope) => (scope === undefined ? on(pool, sql, values) : runner.transaction(tx => tx.query(sql, values), scope)),
-    async atomic(steps, scope) {
-      const client = await pool.connect();
-      let broken = false;
-      try {
-        await client.query({ text: 'BEGIN', values: [] });
-        const out: McpSqlResult[] = [];
-        try {
-          if (scope !== undefined) {
-            const setting = tenantSetting(scope);
-            await on(client, setting.sql, setting.values);
-          }
-          for (const step of steps) {
-            if (isStatement(step)) {
-              out.push(await on(client, step.sql, step.values));
-            } else {
-              await enqueue(queriesOf(client), step.queue, step.message);
-              out.push({ rows: [], changes: 1 });
-            }
-          }
-          await client.query({ text: 'COMMIT', values: [] });
-        } catch (error) {
-          try {
-            await client.query({ text: 'ROLLBACK', values: [] });
-          } catch {
-            broken = true;
-          }
-          throw error;
-        }
-        return out;
-      } finally {
-        client.release(broken);
-      }
-    },
-    async transaction(fn, scope) {
-      const client = await pool.connect();
-      let broken = false;
-      try {
-        await client.query({ text: 'BEGIN', values: [] });
-        try {
-          if (scope !== undefined) {
-            const setting = tenantSetting(scope);
-            await on(client, setting.sql, setting.values);
-          }
-          const out = await fn({ dialect: 'postgres', query: (sql, values) => on(client, sql, values), enqueue: (queue, message) => enqueue(queriesOf(client), queue, message) });
-          await client.query({ text: 'COMMIT', values: [] });
-          return out;
-        } catch (error) {
-          try {
-            await client.query({ text: 'ROLLBACK', values: [] });
-          } catch {
-            broken = true;
-          }
-          throw error;
-        }
-      } finally {
-        client.release(broken);
-      }
-    },
+    query: (sql, values, scope) => (scope === undefined ? alone.query(sql, values) : runner.transaction(tx => tx.query(sql, values), scope)),
+    atomic: (steps, scope) => runner.transaction(tx => runSteps(tx, steps), scope),
+    transaction: (fn, scope) =>
+      withTenantTransaction(pool, scope, client =>
+        // Expose only query: enqueue must use this transaction even on a
+        // pg client with its own connect method.
+        fn(mcpTxOf({ query: config => client.query(config) }))
+      ),
   };
   return runner;
 }
@@ -272,7 +221,7 @@ export function ormMcpSql(db: object): McpSql {
     orm.transaction(async tx => {
       const on = mcpTxOf(tx);
       if (scope !== undefined && on.dialect === 'postgres') {
-        const setting = tenantSetting(scope);
+        const setting = tenantStatement(scope);
         await on.query(setting.sql, setting.values);
       }
       return fn(on);
@@ -280,18 +229,7 @@ export function ormMcpSql(db: object): McpSql {
   return {
     dialect: alone.dialect,
     query: (sql, values, scope) => (scope === undefined || alone.dialect !== 'postgres' ? alone.query(sql, values) : scoped(tx => tx.query(sql, values), scope)),
-    atomic: (steps, scope) =>
-      scoped(async on => {
-        const out: McpSqlResult[] = [];
-        for (const step of steps) {
-          if (isStatement(step)) out.push(await on.query(step.sql, step.values));
-          else {
-            await on.enqueue(step.queue, step.message);
-            out.push({ rows: [], changes: 1 });
-          }
-        }
-        return out;
-      }, scope),
+    atomic: (steps, scope) => scoped(tx => runSteps(tx, steps), scope),
     transaction: (fn, scope) => scoped(fn, scope),
   };
 }

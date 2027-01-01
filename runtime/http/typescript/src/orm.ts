@@ -41,7 +41,7 @@ import { base62UUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidV7, uuidValue }
 import type { CalendarSourceDefinition } from './calendar.js';
 import type { SqlDatabase } from './d1.js';
 import { CHECK_VIOLATION, databaseError } from './database-error.js';
-import { SchemaBindingError, boundExtensionSchemasOf, boundSchemaOf, runTransaction, schemaPool } from './schema-binding.js';
+import { SchemaBindingError, boundExtensionSchemasOf, boundSchemaOf, runTransaction, schemaPool, tenantStatement, type TransactionStatement } from './schema-binding.js';
 import { BehaviorSignalCollector, reportBehaviorSignals, type BehaviorSignal, type BehaviorSignalHook } from './behavior-signal.js';
 import { BehaviorWakeCollector, reportBehaviorWakes, type BehaviorWake, type BehaviorWakeHook } from './behavior-wake.js';
 
@@ -2053,8 +2053,8 @@ export interface Repository<
    * upsertOne does. Two inputs of one batch that hold one key fail the
    * statement, unless the table composes behaviors, update names a field
    * and a row holds the key, which each input's update then updates in
-   * turn, through the core. A key over an expression is refused: the rows the statement
-   * returns are matched to the inputs by the key's columns.
+   * turn, through the core. A key over an expression matches returned rows
+   * to inputs by the expression's value as the database evaluates it.
    */
   upsertMany(inputs: readonly Create[], on: UniqueKey, update: readonly UpsertField<Update>[], options?: UpsertManyOptions): Promise<UpsertResult<Row>[]>;
   /** Deletes the live row whose key is id, stamping it on a soft-deletable table; NotFoundError when there is none. options.preconditions are a behavior table's (D104). */
@@ -2720,14 +2720,6 @@ export function ormTenantScope(orm: object): QueryTenantScope {
   return effectiveTenantOf(state?.tenant, state?.bypass ?? false);
 }
 
-const DEFAULT_TENANT_SET_LOCAL = "SELECT set_config('app.tenant_id', $1, true)";
-const DEFAULT_TENANT_BYPASS_LOCAL = "SELECT set_config('app.tenant_bypass', 'on', true)";
-
-interface TenantLocalStatement {
-  readonly sql: string;
-  readonly values: unknown[];
-}
-
 function quoteSqlIdentifier(name: string): string {
   return `"${name.replaceAll('"', '""')}"`;
 }
@@ -2751,19 +2743,13 @@ function hasTenantScopedFeatures(orm: OrmDefinition): boolean {
   return false;
 }
 
-function tenantLocalConfig(orm: OrmDefinition, scope: QueryTenantScope, table?: TableDefinition): TenantLocalStatement | undefined {
+function tenantLocalConfig(orm: OrmDefinition, scope: QueryTenantScope, table?: TableDefinition): TransactionStatement | undefined {
   if (orm.dialect === 'sqlite') return undefined;
   if (scope.tenant) {
-    return {
-      sql: table?.statements.tenantSetLocal ?? DEFAULT_TENANT_SET_LOCAL,
-      values: [scope.tenant.tenantId],
-    };
+    return tenantStatement(scope.tenant, table?.statements.tenantSetLocal);
   }
   if (scope.bypass && (hasTenantScopedFeatures(orm) || isSystemBypass())) {
-    return {
-      sql: table?.statements.tenantBypassLocal ?? DEFAULT_TENANT_BYPASS_LOCAL,
-      values: [],
-    };
+    return tenantStatement({ bypass: true }, table?.statements.tenantBypassLocal);
   }
   return undefined;
 }
@@ -2927,25 +2913,14 @@ async function inTransaction<T>(
   pool: OrmPool,
   begin: string,
   fn: (client: OrmQueryable, wakes: BehaviorWakeCollector, signals: BehaviorSignalCollector) => Promise<T>,
-  tenantLocal?: TenantLocalStatement,
+  tenantLocal?: TransactionStatement,
   wake?: WakeReport,
   signalHook?: BehaviorSignalHook
 ): Promise<T> {
   const wakes = new BehaviorWakeCollector(wake?.schema);
   const signals = new BehaviorSignalCollector();
   const work = (client: OrmQueryable): Promise<T> => fn(client, wakes, signals);
-  let out: T;
-  if (pool.transaction) {
-    out =
-      tenantLocal && !pool.sqlite
-        ? await pool.transaction(begin, async client => {
-            await client.query({ text: tenantLocal.sql, values: tenantLocal.values });
-            return work(client);
-          })
-        : await pool.transaction(begin, work);
-  } else {
-    out = await runTransaction(pool, begin, tenantLocal ? [tenantLocal] : [], work);
-  }
+  const out = await runTransaction(pool, begin, tenantLocal && !pool.sqlite ? [tenantLocal] : [], work);
   // Committed, and its connection back in the pool.
   if (wake?.hook) await reportBehaviorWakes(wake.hook, wakes.take());
   if (signalHook) await reportBehaviorSignals(signalHook, signals.take());
@@ -2962,6 +2937,10 @@ function keyText(columns: readonly TableColumn[], values: readonly unknown[]): s
     parts.push(wire instanceof Date ? wire.toISOString() : wire);
   }
   return JSON.stringify(parts);
+}
+
+function rowKeyText(columns: readonly TableColumn[], row: Values): string | undefined {
+  return keyText(columns, columns.map(column => row[columnKey(column.column)] ?? null));
 }
 
 /** What a read selects and includes, as the runtime reads it: a member of include is true or the options of a relation's read. */
@@ -5794,6 +5773,7 @@ class TableRepository implements PlainRepository<Values> {
     const most = Math.max(1, Math.floor(((this.runner.sqlite?.maxParameters ?? MAX_PARAMETERS) - UPSERT_STAMPS) / paramsPerRow));
     const batch = Math.min(options.batch ?? most, most);
     const onlyIfChanged = options.onlyIfChanged === true;
+    const write = async (repo: TableRepository): Promise<UpsertResult<Values>[]> => repo.upsertBatches(await repo.upsertInputs(inputs), name, key, fields, batch, onlyIfChanged);
     if (this.orm.dialect === 'sqlite') {
       if (this.behaviors) {
         this.refuseOnD1('upsertMany of a table that composes behaviors, which runs through the core in a transaction,');
@@ -5811,12 +5791,10 @@ class TableRepository implements PlainRepository<Values> {
         return results;
       }
       if (fields.some(c => c.encrypted)) this.refuseOnD1('an upsertMany that sets an Encrypted<T> field, which a second statement seals under the key of each row it updates,');
-      const onSQLite = async (repo: TableRepository): Promise<UpsertResult<Values>[]> => repo.upsertBatchesOnSQLite(inputs, name, key, fields, batch, onlyIfChanged);
-      const results = await (fields.some(c => c.encrypted) ? this.atomically(onSQLite) : onSQLite(this));
+      const results = await (fields.some(c => c.encrypted) ? this.atomically(write) : write(this));
       if (results.some(r => r.status !== 'unchanged')) this.wakeSearch(1);
       return results;
     }
-    const write = async (repo: TableRepository): Promise<UpsertResult<Values>[]> => repo.upsertBatches(await repo.upsertInputs(inputs), name, key, fields, batch, onlyIfChanged);
     const needsTx = this.behaviors || !key.rows || inputs.length > batch || onlyIfChanged || fields.length === 0 || fields.some(c => c.encrypted);
     const results = await (needsTx ? this.atomically(write) : this.withTenantTransaction(write));
     if (results.some(r => r.status === 'inserted' || (!this.behaviors && r.status === 'updated'))) this.wakeSearch(1);
@@ -5901,12 +5879,41 @@ class TableRepository implements PlainRepository<Values> {
     });
   }
 
-  /** The WHERE of an upsert's update: the live rows, and, only if changed, the rows whose columns current differ from the values next (D89). */
-  private upsertWhere(current: readonly string[], next: readonly string[], onlyIfChanged: boolean): string {
+  /**
+   * Stamps and fences apply only to real updates. With no assignments, lock
+   * the conflict row and leave it for readback or a behavior update (D103).
+   * Add stamp parameters after binding each statement's own VALUES list.
+   */
+  private upsertStatement(
+    { key, sets, current, next, onlyIfChanged, expr }: UpsertConflict,
+    { columns, tuples }: { columns: string[]; tuples: string[] },
+    args: unknown[],
+    update: Values = {}
+  ): OrmStatement {
+    const assignments = sets.length === 0 ? [key.keep] : [...sets];
+    if (sets.length > 0) {
+      this.stamp(assignments, update, args);
+      assignments.push(...fenceBumps(this.def.fences, assignments));
+    }
     const conditions: string[] = [];
     if (this.def.softDelete) conditions.push(this.def.statements.liveCondition);
-    if (onlyIfChanged) conditions.push(current.length === 0 ? this.clauses.never : fill(this.clauses.changed, current.join(', '), next.join(', ')));
-    return this.whereOf(conditions);
+    if (sets.length === 0) conditions.push(this.clauses.never);
+    else if (onlyIfChanged) conditions.push(fill(this.clauses.changed, current.join(', '), next.join(', ')));
+    let text = fill(this.def.statements.upsert, columns.join(', '), tuples.join(', '), key.conflict, assignments.join(', '), this.whereOf(conditions));
+    if (expr) text += `, CAST((${expr.exprSQL}) AS TEXT) AS _upsert_key`;
+    return { text, values: args };
+  }
+
+  /** Compare a locked row using the database's equality before sending a change through the core. */
+  private async upsertDiffers(row: Values, update: Values): Promise<boolean> {
+    const args: unknown[] = [this.encode(row[this.def.key], this.keyColumn(), 'key')];
+    const compared = { current: [] as string[], next: [] as string[] };
+    this.setClauses(update, args, false, compared);
+    const tenant = this.requireTenantForInsert();
+    if (compared.current.length === 0) return false;
+    if (tenant) args.push(tenant.tenantId);
+    const sql = changedRead(this.def, this.clauses, this.keyColumn(), compared, tenant ? this.tenantConditionSql(args.length) : undefined);
+    return (await run(this.runner, sql, args)).rows.length > 0;
   }
 
   /**
@@ -5925,39 +5932,17 @@ class TableRepository implements PlainRepository<Values> {
     const { columns, placeholders } = this.insertOne(sealed, args);
     const plain = { ...update };
     for (const column of sealing) delete plain[column.name];
-    const s = this.def.statements;
-    if (this.behaviors && setsField(this.def.columns, update)) {
-      // A branch that compares nothing updates and returns no row, and
-      // locks the one the key holds, so its version and history stay as
-      // they were until the core's update writes it.
-      const where = this.upsertWhere([], [], true);
-      const { rows } = await run(this.runner, fill(s.upsert, columns.join(', '), `(${placeholders.join(', ')})`, key.conflict, key.keep, where), args);
+    const core = this.behaviors && setsField(this.def.columns, update);
+    const compared = { current: [] as string[], next: [] as string[] };
+    const sets = core ? [] : this.setClauses(plain, args, false, compared);
+    const upsert = this.upsertStatement({ key, sets, ...compared, onlyIfChanged }, { columns, tuples: [`(${placeholders.join(', ')})`] }, args, update);
+    if (core) {
+      const { rows } = await run(this.runner, upsert.text, args);
       if (rows.length > 0) return { row: await this.decode(rows[0]!), status: 'inserted' };
       const found = await this.heldRow(name, key, sealed);
-      if (onlyIfChanged) {
-        const read: unknown[] = [this.encode(found[this.def.key], this.keyColumn(), 'key')];
-        const compared = { current: [] as string[], next: [] as string[] };
-        this.setClauses(plain, read, false, compared);
-        let tenantCond: string | undefined;
-        const activeTenant = this.requireTenantForInsert();
-        if (activeTenant) {
-          read.push(activeTenant.tenantId);
-          tenantCond = this.tenantConditionSql(read.length);
-        }
-        const differs = compared.current.length > 0 && (await run(this.runner, changedRead(this.def, this.clauses, this.keyColumn(), compared, tenantCond), read)).rows.length > 0;
-        if (!differs) return this.resealed({ row: found, status: 'unchanged' }, update, sealing);
-      }
+      if (onlyIfChanged && !(await this.upsertDiffers(found, plain))) return this.resealed({ row: found, status: 'unchanged' }, update, sealing);
       return { row: await this.updateThroughCore(found[this.def.key], update), status: 'updated' };
     }
-    const compared = { current: [] as string[], next: [] as string[] };
-    const sets = this.setClauses(plain, args, false, compared);
-    const assignments = sets.length === 0 ? [key.keep] : [...sets];
-    if (sets.length > 0) {
-      this.stamp(assignments, update, args);
-      assignments.push(...fenceBumps(this.def.fences, assignments));
-    }
-    const where = this.upsertWhere(compared.current, compared.next, onlyIfChanged || sets.length === 0);
-    const upsert: OrmStatement = { text: fill(s.upsert, columns.join(', '), `(${placeholders.join(', ')})`, key.conflict, assignments.join(', '), where), values: args };
     // SQLite's upsert does not say whether it inserted (D182, as the Rust
     // repositories read it): whether a row held the key before it, read in
     // its unit, does. An input that leaves a column of the key unset holds
@@ -5990,11 +5975,128 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   /**
-   * upsertMany on the repository's runner, a batch at a time. On a table
-   * that composes behaviors, the conflict branch of an update of a field
-   * locks the rows the keys hold and writes nothing, and the update runs
-   * through the core's on each row read back by its key, with the fields
-   * its input gives, in the inputs' order (D103).
+   * The conflict branch is the same for all batches and all groups of
+   * columns in a batch. Each field takes the value the insert supplied.
+   */
+  private upsertPlan(name: string, key: UniqueKeyDefinition, fields: readonly TableColumn[], onlyIfChanged: boolean): UpsertPlan {
+    const order = this.insertOrder();
+    const keyColumns = this.keyColumns(name);
+    const plain = fields.filter(c => !c.encrypted);
+    const core = this.behaviors !== undefined && fields.length > 0;
+    // A behavior update runs through the core after the statement locks the row.
+    const updating = core ? [] : plain;
+    return {
+      name,
+      key,
+      order,
+      keyColumns,
+      plain,
+      core,
+      onlyIfChanged,
+      keyPositions: keyColumns.map(column => order.indexOf(column)),
+      sealing: fields.filter(c => c.encrypted),
+      expr: key.rows ? undefined : parseExpressionKey(this.def, name, key, keyColumns, this.orm.dialect ?? 'postgres'),
+      sets: updating.map(column => fill(this.clauses.setExcluded, column.column, column.column)),
+      current: updating.map(column => this.compareAs(column, column.qualified)),
+      next: updating.map(column => this.compareAs(column, fill(this.clauses.excluded, column.column))),
+    };
+  }
+
+  private async upsertBatch(plan: UpsertPlan, inputs: readonly Values[], start: number): Promise<UpsertBatch> {
+    const cells = await Promise.all(
+      inputs.map(async input => {
+        const sealed = await this.sealed(this.stamped(input), 'upsert');
+        return plan.order.map(column => this.insertValue(sealed, column));
+      })
+    );
+    return { start, inputs, cells, keys: cells.map(row => plan.keyPositions.map(j => row[j]!)) };
+  }
+
+  private upsertBatchStatement(plan: UpsertPlan, cells: readonly InsertCell[][]): OrmStatement {
+    const args: unknown[] = [];
+    return this.upsertStatement(plan, this.insertTuples(plan.order, cells, args), args);
+  }
+
+  /**
+   * Expression keys are evaluated by the database for the inputs that
+   * supplied every column. Postgres can skip that read when nothing returned.
+   */
+  private async upsertKeyTexts({ keyColumns, expr }: UpsertPlan, { keys }: UpsertBatch, evaluate = true): Promise<(string | undefined)[]> {
+    if (!expr) return keys.map(row => keyText(keyColumns, row.map(cell => (cell.set ? cell.value : undefined))));
+    const texts: (string | undefined)[] = keys.map(() => undefined);
+    if (!evaluate) return texts;
+    const keyed = keys.flatMap((row, i) => (row.every(cell => cell.set) ? [i] : []));
+    if (keyed.length > 0) {
+      const evaluated = await this.#evalExprKeys(expr, keyed.map(i => keys[i]!));
+      keyed.forEach((i, ord) => {
+        texts[i] = evaluated[ord];
+      });
+    }
+    return texts;
+  }
+
+  /**
+   * Match each statement's RETURNING rows by key, taking generated keys
+   * in order within that statement. Read back omitted rows in input order.
+   */
+  private async matchUpserted(
+    plan: UpsertPlan,
+    batch: UpsertBatch,
+    texts: readonly (string | undefined)[],
+    groups: readonly { members: Iterable<number>; rows: readonly Values[] }[],
+    sqlite?: { before: ReadonlyMap<number, Values>; after: () => ReadonlyMap<number, Values> }
+  ): Promise<UpsertResult<Values>[]> {
+    const { name, key, keyColumns, expr, sets, onlyIfChanged } = plan;
+    const matched: (UpsertResult<Values> | undefined)[] = batch.inputs.map(() => undefined);
+    for (const { members, rows } of groups) {
+      const waiting = new Map<string, number[]>();
+      const unkeyed: number[] = [];
+      for (const i of members) {
+        const text = texts[i];
+        if (text === undefined) unkeyed.push(i);
+        else {
+          const queue = waiting.get(text);
+          if (queue) queue.push(i);
+          else waiting.set(text, [i]);
+        }
+      }
+      for (const raw of rows) {
+        const text = expr ? raw['_upsert_key'] : rowKeyText(keyColumns, raw);
+        const i = (text === null || text === undefined ? undefined : waiting.get(String(text))?.shift()) ?? unkeyed.shift();
+        if (i === undefined) throw new Error(`orm: upsertMany of ${this.def.name} wrote a row whose ${name} no input holds`);
+        const inserted = sqlite ? !sqlite.before.has(i) : raw[UPSERT_INSERTED] === true;
+        matched[i] = { row: await this.decode(raw), status: inserted ? 'inserted' : sets.length > 0 ? 'updated' : 'unchanged' };
+      }
+    }
+
+    const left = matched.flatMap((result, i) => (result === undefined ? [i] : []));
+    if (left.length > 0) {
+      const deleted = (i: number) => new NotFoundError(`the ${this.def.name} row that holds the ${name} of input ${batch.start + i} is deleted`);
+      if (!onlyIfChanged && sets.length > 0) throw deleted(left[0]!);
+      if (sqlite) {
+        const deletedAt = this.audit('deletedAt');
+        const after = sqlite.after();
+        for (const i of left) {
+          const raw = after.get(i);
+          if (!raw || (deletedAt && raw[columnKey(deletedAt.column)] !== null && raw[columnKey(deletedAt.column)] !== undefined)) throw deleted(i);
+          matched[i] = { row: await this.decode(raw), status: 'unchanged' };
+        }
+      } else {
+        const keys = left.map(i => batch.keys[i]!);
+        const found = expr ? await this.#exprRowsOfKeys(name, expr, keys) : await this.rowsOfKeys(name, key, keyColumns, keys);
+        left.forEach((i, n) => {
+          matched[i] = { row: found[n]!, status: 'unchanged' };
+        });
+      }
+    }
+    const done = matched as UpsertResult<Values>[];
+    if (!plan.core && plan.sealing.length > 0) await this.#resealMany(done, batch.inputs, plan.sealing);
+    return done;
+  }
+
+  /**
+   * Postgres accepts DEFAULT in VALUES and returns _inserted. Write one
+   * batch at a time, then apply behavior updates in input order (D103).
    */
   private async upsertBatches(
     inputs: readonly Values[],
@@ -6004,129 +6106,26 @@ class TableRepository implements PlainRepository<Values> {
     batch: number,
     onlyIfChanged: boolean
   ): Promise<UpsertResult<Values>[]> {
-    const order = this.insertOrder();
-    const keyColumns = this.keyColumns(name);
-    const at = keyColumns.map(c => order.indexOf(c));
-    const plain = fields.filter(c => !c.encrypted);
-    const sealing = fields.filter(c => c.encrypted);
-    const core = this.behaviors !== undefined && fields.length > 0;
-    const expr = key.rows ? undefined : parseExpressionKey(this.def, name, key, keyColumns, 'postgres');
-    const c = this.clauses;
-    const s = this.def.statements;
+    const plan = this.upsertPlan(name, key, fields, onlyIfChanged);
+    if (this.orm.dialect === 'sqlite') return this.upsertBatchesOnSQLite(inputs, plan, batch);
     const results: UpsertResult<Values>[] = [];
     for (let start = 0; start < inputs.length; start += batch) {
-      const chunk = inputs.slice(start, start + batch);
-      const cells = await Promise.all(
-        chunk.map(async input => {
-          const sealed = await this.sealed(this.stamped(input), 'upsert');
-          return order.map(column => this.insertValue(sealed, column));
-        })
-      );
-      const args: unknown[] = [];
-      const { columns, tuples } = this.insertTuples(order, cells, args);
-      // Each field takes the value the input would have inserted; through
-      // the core, or when fields names none, the branch compares nothing,
-      // so it updates and returns no row, and locks each one a key holds.
-      const sets = core ? [] : plain.map(column => fill(c.setExcluded, column.column, column.column));
-      const current = plain.map(column => this.compareAs(column, column.qualified));
-      const next = plain.map(column => this.compareAs(column, fill(c.excluded, column.column)));
-      const assignments = sets.length === 0 ? [key.keep] : [...sets];
-      if (sets.length > 0) {
-        this.stamp(assignments, {}, args);
-        assignments.push(...fenceBumps(this.def.fences, assignments));
-      }
-      const where = sets.length === 0 ? this.upsertWhere([], [], true) : this.upsertWhere(current, next, onlyIfChanged);
-      let sql = fill(s.upsert, columns.join(', '), tuples.join(', '), key.conflict, assignments.join(', '), where);
-      if (expr) sql += `, CAST((${expr.exprSQL}) AS TEXT) AS _upsert_key`;
-      const { rows } = await run(this.runner, sql, args);
-      // A row is its input's by the key's values (or evaluated expression key);
-      // an input that sets none of them, whose key the database generates, takes
-      // the next row whose key no input holds, as the rows come back in order.
-      const waiting = new Map<string, number[]>();
-      const unkeyed: number[] = [];
-      if (expr) {
-        const evalKeys: (string | undefined)[] = chunk.map(() => undefined);
-        if (rows.length > 0) {
-          const keyedIdx: number[] = [];
-          const keyedCells: { set: boolean; value?: unknown }[][] = [];
-          cells.forEach((row, i) => {
-            const kv = at.map(j => row[j]!);
-            if (kv.every(cell => cell.set)) {
-              keyedIdx.push(i);
-              keyedCells.push(kv);
-            }
-          });
-          if (keyedCells.length > 0) {
-            const evaluated = await this.#evalExprKeys(expr, keyedCells);
-            keyedIdx.forEach((i, ord) => {
-              evalKeys[i] = evaluated[ord];
-            });
-          }
-        }
-        evalKeys.forEach((text, i) => {
-          if (text === undefined) unkeyed.push(i);
-          else waiting.set(text, [...(waiting.get(text) ?? []), i]);
-        });
-      } else {
-        cells.forEach((row, i) => {
-          const text = keyText(keyColumns, at.map(j => (row[j]!.set ? row[j]!.value : undefined)));
-          if (text === undefined) unkeyed.push(i);
-          else waiting.set(text, [...(waiting.get(text) ?? []), i]);
-        });
-      }
-      const matched: (UpsertResult<Values> | undefined)[] = chunk.map(() => undefined);
-      for (const raw of rows) {
-        const text = expr
-          ? raw['_upsert_key'] === null || raw['_upsert_key'] === undefined
-            ? undefined
-            : String(raw['_upsert_key'])
-          : keyText(keyColumns, keyColumns.map(column => raw[columnKey(column.column)] ?? null));
-        const i = (text === undefined ? undefined : waiting.get(text)?.shift()) ?? unkeyed.shift();
-        if (i === undefined) throw new Error(`orm: upsertMany of ${this.def.name} wrote a row whose ${name} no input holds`);
-        matched[i] = { row: await this.decode(raw), status: raw[UPSERT_INSERTED] === true ? 'inserted' : sets.length > 0 ? 'updated' : 'unchanged' };
-      }
-      // A row it did not return is one it left as it was, when fields names
-      // none, only if changed or for the core to update, which it reads
-      // back by its key, or a deleted one.
-      const left = matched.flatMap((result, i) => (result === undefined ? [i] : []));
-      if (left.length > 0) {
-        if (!onlyIfChanged && sets.length > 0) throw new NotFoundError(`the ${this.def.name} row that holds the ${name} of input ${start + left[0]!} is deleted`);
-        const leftCells = left.map(i => at.map(j => cells[i]![j]!));
-        const found = expr ? await this.#exprRowsOfKeys(name, expr, leftCells) : await this.rowsOfKeys(name, key, keyColumns, leftCells);
-        left.forEach((i, n) => {
-          matched[i] = { row: found[n]!, status: 'unchanged' };
-        });
-      }
-      const done = matched as UpsertResult<Values>[];
-      if (!core && sealing.length > 0) {
-        await this.#resealMany(done, chunk, sealing);
-      }
+      const chunk = await this.upsertBatch(plan, inputs.slice(start, start + batch), start);
+      const statement = this.upsertBatchStatement(plan, chunk.cells);
+      const { rows } = await run(this.runner, statement.text, [...statement.values]);
+      const texts = await this.upsertKeyTexts(plan, chunk, rows.length > 0);
+      const done = await this.matchUpserted(plan, chunk, texts, [{ members: chunk.inputs.keys(), rows }]);
       for (const [i, result] of done.entries()) {
-        const input = chunk[i]!;
-        if (core && result.status !== 'inserted') {
-          // Only if changed, a row whose fields hold its input's values
-          // already, as the database compares them, is left as it was.
-          let differs = true;
-          if (onlyIfChanged) {
-            const read: unknown[] = [this.encode(result.row[this.def.key], this.keyColumn(), 'key')];
-            const compared = { current: [] as string[], next: [] as string[] };
-            this.setClauses(insertedFields(input, plain), read, false, compared);
-            let tenantCond: string | undefined;
-            const activeTenant = this.requireTenantForInsert();
-            if (activeTenant) {
-              read.push(activeTenant.tenantId);
-              tenantCond = this.tenantConditionSql(read.length);
-            }
-            differs = compared.current.length > 0 && (await run(this.runner, changedRead(this.def, c, this.keyColumn(), compared, tenantCond), read)).rows.length > 0;
-          }
-          if (differs) {
+        const input = chunk.inputs[i]!;
+        if (plan.core && result.status !== 'inserted') {
+          if (!onlyIfChanged || (await this.upsertDiffers(result.row, insertedFields(input, plan.plain)))) {
             results.push({ row: await this.updateThroughCore(result.row[this.def.key], insertedFields(input, fields)), status: 'updated' });
             continue;
           }
-          if (sealing.length > 0) {
+          if (plan.sealing.length > 0) {
             const update: Values = {};
-            for (const column of sealing) update[column.name] = input[column.name] ?? null;
-            results.push(await this.resealed(result, update, sealing));
+            for (const column of plan.sealing) update[column.name] = input[column.name] ?? null;
+            results.push(await this.resealed(result, update, plan.sealing));
             continue;
           }
         }
@@ -6137,220 +6136,69 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   /**
-   * upsertMany on SQLite and D1 (D89, D182), as the Rust repositories run
-   * it over sqlutil's SQLite statements: each batch, the most rows a
-   * statement binds the parameters of there, reads the rows that hold its
-   * keys, upserts its rows, a statement per set of columns its inputs set,
-   * since a VALUES list on SQLite takes no DEFAULT, and reads the rows of
-   * its keys again. Every statement is known before the first runs, so the
-   * call runs as one unit (runUnit), one batch on D1. A returned row whose
-   * key no row held before its batch was inserted; a row the statements did
-   * not return is one they left as it was, when the update sets no field or
-   * only if changed, or a deleted one. Two inputs of one batch that hold
-   * one key are refused before anything runs, as Postgres refuses to change
-   * a row twice in one statement. Encrypted fields are resealed in one
-   * batched UPDATE per batch.
+   * SQLite has no DEFAULT in VALUES or _inserted. Group by the columns
+   * supplied, and surround each batch with reads of its keys. Plan all
+   * statements before the write so D1 runs them in one unit (D182).
    */
-  private async upsertBatchesOnSQLite(
-    inputs: readonly Values[],
-    name: string,
-    key: UniqueKeyDefinition,
-    fields: readonly TableColumn[],
-    batch: number,
-    onlyIfChanged: boolean
-  ): Promise<UpsertResult<Values>[]> {
-    const order = this.insertOrder();
-    const keyColumns = this.keyColumns(name);
-    const at = keyColumns.map(c => order.indexOf(c));
-    const plain = fields.filter(c => !c.encrypted);
-    const sealing = fields.filter(c => c.encrypted);
-    const expr = key.rows ? undefined : parseExpressionKey(this.def, name, key, keyColumns, 'sqlite');
-    const c = this.clauses;
-    const s = this.def.statements;
+  private async upsertBatchesOnSQLite(inputs: readonly Values[], plan: UpsertPlan, batch: number): Promise<UpsertResult<Values>[]> {
+    const { name, key, expr } = plan;
     const statements: OrmStatement[] = [];
     const planned: {
-      start: number;
+      chunk: UpsertBatch;
       texts: (string | undefined)[];
-      cells: { set: boolean; value?: unknown }[][];
-      activeIdx?: number[];
+      keyed: Map<string, number>;
       before?: number;
       groups: { members: number[]; statement: number }[];
       after?: number;
     }[] = [];
     for (let start = 0; start < inputs.length; start += batch) {
-      const chunk = inputs.slice(start, start + batch);
-      const cells = await Promise.all(
-        chunk.map(async input => {
-          const sealed = await this.sealed(this.stamped(input), 'upsert');
-          return order.map(column => this.insertValue(sealed, column));
-        })
-      );
-      let texts: (string | undefined)[];
-      let activeIdx: number[] | undefined;
-      let activeCells: { set: boolean; value?: unknown }[][];
-      if (expr) {
-        texts = chunk.map(() => undefined);
-        const keyedIdx: number[] = [];
-        const keyedCells: { set: boolean; value?: unknown }[][] = [];
-        cells.forEach((row, i) => {
-          const kv = at.map(j => row[j]!);
-          if (kv.every(cell => cell.set)) {
-            keyedIdx.push(i);
-            keyedCells.push(kv);
-          }
-        });
-        if (keyedCells.length > 0) {
-          const evaluated = await this.#evalExprKeys(expr, keyedCells);
-          keyedIdx.forEach((i, ord) => {
-            texts[i] = evaluated[ord];
-          });
+      const chunk = await this.upsertBatch(plan, inputs.slice(start, start + batch), start);
+      const texts = await this.upsertKeyTexts(plan, chunk);
+      // Postgres refuses to update a row twice in one statement. Check the
+      // same constraint across SQLite's groups before submitting any writes.
+      const keyed = new Map<string, number>();
+      texts.forEach((text, i) => {
+        if (text === undefined) return;
+        const first = keyed.get(text);
+        if (first !== undefined) {
+          throw new Error(`orm: upsertMany of ${this.def.name}: inputs ${start + first} and ${start + i} of one statement hold one ${name}, and an upsert changes a row once`);
         }
-        const seen = new Map<string, number>();
-        activeIdx = [];
-        activeCells = [];
-        keyedIdx.forEach((i, ord) => {
-          const text = texts[i];
-          if (text === undefined) return;
-          const first = seen.get(text);
-          if (first !== undefined) {
-            throw new Error(`orm: upsertMany of ${this.def.name}: inputs ${start + first} and ${start + i} of one statement hold one ${name}, and an upsert changes a row once`);
-          }
-          seen.set(text, i);
-          activeIdx!.push(i);
-          activeCells.push(keyedCells[ord]!);
-        });
-      } else {
-        texts = cells.map(row => keyText(keyColumns, at.map(j => (row[j]!.set ? row[j]!.value : undefined))));
-        const seen = new Map<string, number>();
-        texts.forEach((text, i) => {
-          if (text === undefined) return;
-          const first = seen.get(text);
-          if (first !== undefined) {
-            throw new Error(`orm: upsertMany of ${this.def.name}: inputs ${start + first} and ${start + i} of one statement hold one ${name}, and an upsert changes a row once`);
-          }
-          seen.set(text, i);
-        });
-        activeCells = cells.flatMap((row, i) => (texts[i] === undefined ? [] : [at.map(j => row[j]!)]));
-      }
-      const plan: (typeof planned)[number] = { start, texts, cells, activeIdx, groups: [] };
-      if (activeCells.length > 0) {
-        plan.before = statements.push(expr ? this.#exprKeysStatement(expr.rowsSQL, expr.colTypes, activeCells, true) : this.keysStatement(name, key, activeCells)) - 1;
-      }
-      // A statement per set of columns the inputs set, in the order the
-      // sets first appear.
-      const groups = new Map<string, number[]>();
-      cells.forEach((row, i) => {
-        const set = row.map(cell => (cell.set ? '1' : '0')).join('');
-        const members = groups.get(set);
-        if (members) members.push(i);
-        else groups.set(set, [i]);
+        keyed.set(text, i);
       });
-      for (const members of groups.values()) {
-        const args: unknown[] = [];
-        const { columns, tuples } = this.insertTuples(
-          order,
-          members.map(i => cells[i]!),
-          args
-        );
-        const sets = plain.map(column => fill(c.setExcluded, column.column, column.column));
-        const current = plain.map(column => this.compareAs(column, column.qualified));
-        const next = plain.map(column => this.compareAs(column, fill(c.excluded, column.column)));
-        const assignments = sets.length === 0 ? [key.keep] : [...sets];
-        if (sets.length > 0) {
-          this.stamp(assignments, {}, args);
-          assignments.push(...fenceBumps(this.def.fences, assignments));
-        }
-        const where = sets.length === 0 ? this.upsertWhere([], [], true) : this.upsertWhere(current, next, onlyIfChanged);
-        let text = fill(s.upsert, columns.join(', '), tuples.join(', '), key.conflict, assignments.join(', '), where);
-        if (expr) text += `, CAST((${expr.exprSQL}) AS TEXT) AS _upsert_key`;
-        plan.groups.push({ members, statement: statements.push({ text, values: args }) - 1 });
-      }
-      if (activeCells.length > 0) {
-        plan.after = statements.push(expr ? this.#exprKeysStatement(expr.rowsSQL, expr.colTypes, activeCells, true) : this.keysStatement(name, key, activeCells)) - 1;
-      }
-      planned.push(plan);
+      const keys = Array.from(keyed.values(), i => chunk.keys[i]!);
+      let read: OrmStatement | undefined;
+      if (keys.length > 0) read = expr ? this.#exprKeysStatement(expr.rowsSQL, expr.colTypes, keys, true) : this.keysStatement(name, key, keys);
+      const before = read ? statements.push(read) - 1 : undefined;
+      const byColumns = new Map<string, number[]>();
+      chunk.cells.forEach((row, i) => {
+        const set = row.map(cell => (cell.set ? '1' : '0')).join('');
+        const members = byColumns.get(set);
+        if (members) members.push(i);
+        else byColumns.set(set, [i]);
+      });
+      const groups = Array.from(byColumns.values(), members => {
+        const statement = this.upsertBatchStatement(plan, members.map(i => chunk.cells[i]!));
+        return { members, statement: statements.push(statement) - 1 };
+      });
+      const after = read ? statements.push(read) - 1 : undefined;
+      planned.push({ chunk, texts, keyed, before, groups, after });
     }
     const ran = await runUnit(this.runner, statements);
-    const textOf = (raw: Record<string, unknown>): string | undefined => keyText(keyColumns, keyColumns.map(column => raw[columnKey(column.column)] ?? null));
-    const deletedAt = this.audit('deletedAt');
     const results: UpsertResult<Values>[] = [];
-    for (const plan of planned) {
-      const existed = new Set<string>();
-      const existedOrd = new Set<number>();
-      if (plan.before !== undefined) {
-        for (const raw of ran[plan.before]!.rows) {
-          if (expr) {
-            const ord = Number(raw['_ss_ord']);
-            const idx = plan.activeIdx?.[ord];
-            if (idx !== undefined) existedOrd.add(idx);
-          } else {
-            const text = textOf(raw);
-            if (text !== undefined) existed.add(text);
-          }
+    for (const { chunk, texts, keyed, before, groups, after } of planned) {
+      // The ordinal in an expression lookup counts only the supplied keys.
+      const indices = expr ? [...keyed.values()] : undefined;
+      const readRows = (statement?: number): Map<number, Values> => {
+        const byInput = new Map<number, Values>();
+        if (statement === undefined) return byInput;
+        for (const raw of ran[statement]!.rows) {
+          const i = indices ? indices[Number(raw['_ss_ord'])] : keyed.get(rowKeyText(plan.keyColumns, raw)!);
+          if (i !== undefined) byInput.set(i, raw);
         }
-      }
-      const matched: (UpsertResult<Values> | undefined)[] = plan.cells.map(() => undefined);
-      for (const group of plan.groups) {
-        const waiting = new Map<string, number>();
-        const unkeyed: number[] = [];
-        for (const i of group.members) {
-          const text = plan.texts[i];
-          if (text === undefined) unkeyed.push(i);
-          else waiting.set(text, i);
-        }
-        for (const raw of ran[group.statement]!.rows) {
-          const text = expr
-            ? raw['_upsert_key'] === null || raw['_upsert_key'] === undefined
-              ? undefined
-              : String(raw['_upsert_key'])
-            : textOf(raw);
-          const held = text === undefined ? undefined : waiting.get(text);
-          const i = held ?? unkeyed.shift();
-          if (i === undefined) throw new Error(`orm: upsertMany of ${this.def.name} wrote a row whose ${name} no input holds`);
-          if (held !== undefined) waiting.delete(text!);
-          const inserted = expr ? !existedOrd.has(i) : plan.texts[i] === undefined || !existed.has(plan.texts[i]!);
-          matched[i] = { row: await this.decode(raw), status: inserted ? 'inserted' : plain.length > 0 ? 'updated' : 'unchanged' };
-        }
-      }
-      // A row no statement returned is one it left as it was, when the
-      // update sets no field or only if changed, or a deleted one.
-      const left = matched.flatMap((result, i) => (result === undefined ? [i] : []));
-      if (left.length > 0) {
-        if (!onlyIfChanged && plain.length > 0) throw new NotFoundError(`the ${this.def.name} row that holds the ${name} of input ${plan.start + left[0]!} is deleted`);
-        if (expr) {
-          const afterByIdx = new Map<number, Record<string, unknown>>();
-          for (const raw of plan.after === undefined ? [] : ran[plan.after]!.rows) {
-            const ord = Number(raw['_ss_ord']);
-            const idx = plan.activeIdx?.[ord];
-            if (idx !== undefined) afterByIdx.set(idx, raw);
-          }
-          for (const i of left) {
-            const raw = afterByIdx.get(i);
-            if (!raw || (deletedAt && raw[columnKey(deletedAt.column)] !== null && raw[columnKey(deletedAt.column)] !== undefined)) {
-              throw new NotFoundError(`the ${this.def.name} row that holds the ${name} of input ${plan.start + i} is deleted`);
-            }
-            matched[i] = { row: await this.decode(raw), status: 'unchanged' };
-          }
-        } else {
-          const after = new Map<string, Record<string, unknown>>();
-          for (const raw of plan.after === undefined ? [] : ran[plan.after]!.rows) {
-            const text = textOf(raw);
-            if (text !== undefined) after.set(text, raw);
-          }
-          for (const i of left) {
-            const text = plan.texts[i];
-            const raw = text === undefined ? undefined : after.get(text);
-            if (!raw || (deletedAt && raw[columnKey(deletedAt.column)] !== null && raw[columnKey(deletedAt.column)] !== undefined)) {
-              throw new NotFoundError(`the ${this.def.name} row that holds the ${name} of input ${plan.start + i} is deleted`);
-            }
-            matched[i] = { row: await this.decode(raw), status: 'unchanged' };
-          }
-        }
-      }
-      const done = matched as UpsertResult<Values>[];
-      if (sealing.length > 0) {
-        await this.#resealMany(done, inputs.slice(plan.start, plan.start + plan.cells.length), sealing);
-      }
+        return byInput;
+      };
+      const returned = groups.map(({ members, statement }) => ({ members, rows: ran[statement]!.rows }));
+      const done = await this.matchUpserted(plan, chunk, texts, returned, { before: readRows(before), after: () => readRows(after) });
       results.push(...done);
     }
     return results;
@@ -6382,7 +6230,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   /** The read of the rows that hold the keys of the cells, each a key column's insert cell (UniqueKeyDefinition.rows). */
-  private keysStatement(name: string, key: UniqueKeyDefinition, keys: readonly { set: boolean; value?: unknown }[][]): OrmStatement {
+  private keysStatement(name: string, key: UniqueKeyDefinition, keys: readonly InsertCell[][]): OrmStatement {
     const tenant = this.requireTenantForInsert();
     const includeTenantInTuple = tenant !== undefined && this.keyRowsIncludesTenant(key.rows!);
     const values: unknown[] = [];
@@ -6408,7 +6256,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   /** Builds a batched VALUES statement for expression-key evaluation or lookup. */
-  #exprKeysStatement(template: string, colTypes: readonly string[] | undefined, keys: readonly { set: boolean; value?: unknown }[][], scopeTenant = false): OrmStatement {
+  #exprKeysStatement(template: string, colTypes: readonly string[] | undefined, keys: readonly InsertCell[][], scopeTenant = false): OrmStatement {
     const values: unknown[] = [];
     const tuples = keys.map((cells, ord) => {
       const parts: string[] = [String(ord)];
@@ -6431,7 +6279,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   /** Evaluates an expression key over a batch of inputs, indexed by ordinality. */
-  async #evalExprKeys(expr: ParsedExpressionKey, keys: readonly { set: boolean; value?: unknown }[][]): Promise<(string | undefined)[]> {
+  async #evalExprKeys(expr: ParsedExpressionKey, keys: readonly InsertCell[][]): Promise<(string | undefined)[]> {
     const statement = this.#exprKeysStatement(expr.evalSQL, expr.colTypes, keys, false);
     const { rows } = await run(this.runner, statement.text, [...statement.values]);
     const out: (string | undefined)[] = keys.map(() => undefined);
@@ -6444,7 +6292,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   /** Reads the rows holding an expression key's values in one batched query, matched by ordinality. */
-  async #exprRowsOfKeys(name: string, expr: ParsedExpressionKey, keys: readonly { set: boolean; value?: unknown }[][]): Promise<Values[]> {
+  async #exprRowsOfKeys(name: string, expr: ParsedExpressionKey, keys: readonly InsertCell[][]): Promise<Values[]> {
     for (const cells of keys) {
       if (cells.some(cell => !cell.set)) throw new NotFoundError(`no ${this.def.name} row holds an unset ${name}`);
     }
@@ -6498,12 +6346,12 @@ class TableRepository implements PlainRepository<Values> {
    * cell, in their order, which an upsert left as they were: NotFoundError
    * for a key no live row holds (D89).
    */
-  private async rowsOfKeys(name: string, key: UniqueKeyDefinition, keyColumns: readonly TableColumn[], keys: readonly { set: boolean; value?: unknown }[][]): Promise<Values[]> {
+  private async rowsOfKeys(name: string, key: UniqueKeyDefinition, keyColumns: readonly TableColumn[], keys: readonly InsertCell[][]): Promise<Values[]> {
     const read = this.keysStatement(name, key, keys);
     const { rows } = await run(this.runner, read.text, [...read.values]);
     const byKey = new Map<string, Record<string, unknown>>();
     for (const raw of rows) {
-      const text = keyText(keyColumns, keyColumns.map(column => raw[columnKey(column.column)] ?? null));
+      const text = rowKeyText(keyColumns, raw);
       if (text !== undefined) byKey.set(text, raw);
     }
     const deletedAt = this.audit('deletedAt');
@@ -8090,7 +7938,9 @@ class TableRepository implements PlainRepository<Values> {
         createdAt,
       });
     };
-    return this.withTenantTransaction(runAppend);
+    // Even an unscoped chain must hold its advisory lock from the head
+    // read through the insert. Reuse the caller's transaction if present.
+    return this.atomically(runAppend);
   }
 
   async verifyChain(scopeId?: string, opts: VerifyChainOptions = {}): Promise<ChainVerificationResult> {
@@ -8272,7 +8122,36 @@ function setsField(columns: readonly TableColumn[], update: Values): boolean {
   return columns.some(column => !column.key && !column.audit && !column.internal && update[column.name] !== undefined);
 }
 
-/** The update upsertMany makes of the row that holds input's key (D89): each of fields at the value input would have inserted, its member's, else its default, else null. */
+/** The conflict branch shared by single-row and batch upserts (D89). */
+interface UpsertConflict {
+  readonly key: UniqueKeyDefinition;
+  readonly sets: readonly string[];
+  readonly current: readonly string[];
+  readonly next: readonly string[];
+  readonly onlyIfChanged: boolean;
+  readonly expr?: ParsedExpressionKey;
+}
+
+/** The columns and SQL shared by every statement of an upsertMany call. */
+interface UpsertPlan extends UpsertConflict {
+  readonly name: string;
+  readonly order: readonly TableColumn[];
+  readonly keyColumns: readonly TableColumn[];
+  readonly keyPositions: readonly number[];
+  readonly plain: readonly TableColumn[];
+  readonly sealing: readonly TableColumn[];
+  readonly core: boolean;
+}
+
+type InsertCell = { set: boolean; value?: unknown };
+
+interface UpsertBatch {
+  readonly start: number;
+  readonly inputs: readonly Values[];
+  readonly cells: InsertCell[][];
+  readonly keys: InsertCell[][];
+}
+
 interface ParsedExpressionKey {
   readonly exprSQL: string;
   readonly colTypes?: readonly string[];
@@ -8338,6 +8217,7 @@ function parseExpressionKey(def: TableDefinition, name: string, key: UniqueKeyDe
   };
 }
 
+/** The update upsertMany makes of the row that holds input's key (D89): each of fields at the value input would have inserted, its member's, else its default, else null. */
 function insertedFields(input: Values, fields: readonly TableColumn[]): Values {
   const update: Values = {};
   for (const column of fields) {

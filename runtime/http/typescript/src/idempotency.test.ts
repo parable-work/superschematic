@@ -20,6 +20,7 @@ import {
   type OperationSpec,
 } from './index';
 import { mountOperation } from './hono';
+import { schemaPool } from './schema-binding';
 import { openSqlite } from './sqlite';
 import { NoTenantError, createTestTenantContext, withTenant } from './tenancy';
 
@@ -242,6 +243,59 @@ describe('a tenant-scoped keys table (#1122)', () => {
   };
   const alpha = createTestTenantContext('tenant-alpha');
   const beta = createTestTenantContext('tenant-beta');
+
+  test('a failed sweep rollback discards the connection, even with a schema-bound pool', async () => {
+    const statements: string[] = [];
+    const released: (Error | boolean | undefined)[] = [];
+    const rollback = new Error('rollback failed');
+    const pool = schemaPool({
+      async query() { throw new Error('outside the transaction'); },
+      async connect() {
+        return {
+          async query({ text }) {
+            statements.push(text);
+            if (text.startsWith('DELETE')) throw new Error('sweep failed');
+            if (text === 'ROLLBACK') throw rollback;
+            return { rows: [], rowCount: null };
+          },
+          release: error => void released.push(error),
+        };
+      },
+    }, 'store');
+    await expect(postgresIdempotencyStore(pool, tenantNames).sweep(100, 1)).rejects.toThrow('sweep failed');
+    expect(statements).toEqual(['BEGIN', 'SET LOCAL search_path TO "store"', "SELECT set_config('app.tenant_bypass', 'on', true)", expect.stringMatching(/^DELETE/u), 'ROLLBACK']);
+    expect(released).toEqual([rollback]);
+  });
+
+  test.skipIf(!postgresUrl)('a schema-bound Postgres store reuses a connection across tenants without leaking settings', async () => {
+    const { Pool } = await import('pg');
+    const pool = new Pool({ connectionString: postgresUrl, max: 1 });
+    const schema = `keys_${process.pid}_${Date.now()}`;
+    try {
+      await pool.query(`CREATE SCHEMA ${schema}`);
+      const bound = schemaPool(pool, schema);
+      // A CHECK exercises the bound tenant even for an owner exempt from RLS.
+      await bound.query({
+        text: `CREATE TABLE "${tenantNames.table}" (
+          tenant_id text NOT NULL CHECK (tenant_id = current_setting('app.tenant_id')),
+          lookup text NOT NULL, operation text NOT NULL, principal text NOT NULL, key text NOT NULL,
+          request_hash text NOT NULL, state text NOT NULL, status integer, body text,
+          started_at double precision NOT NULL, expires_at double precision NOT NULL, UNIQUE (tenant_id, lookup))`,
+        values: [],
+      });
+      const store = postgresIdempotencyStore(bound, tenantNames);
+      expect(await withTenant(alpha, () => store.begin(attempt('one', 100)))).toEqual({ kind: 'started' });
+      await withTenant(alpha, () => store.finish('same-lookup', 100, 201, 'done'));
+      expect(await withTenant(beta, () => store.begin(attempt('two', 101)))).toEqual({ kind: 'started' });
+      expect(await withTenant(alpha, () => store.peek(attempt('one', 102)))).toEqual({ kind: 'replay', status: 201, body: 'done' });
+      expect(await store.sweep(2000, 10)).toBe(2);
+      const { rows } = await pool.query("SELECT current_setting('app.tenant_id') AS tenant, current_setting('app.tenant_bypass') AS bypass");
+      expect(rows).toEqual([{ tenant: '', bypass: '' }]);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await pool.end();
+    }
+  });
 
   test('names the active tenant in each statement, so one caller\'s key at a second tenant is a row of its own', async () => {
     const { store, rows } = await open();
