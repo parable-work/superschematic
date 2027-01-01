@@ -152,6 +152,9 @@ func planMigrations(env *ir.ResolvedEnvironment, prev *Manifest, planner Planner
 		if d.Kind != ir.DeployableDatabase {
 			continue
 		}
+		if ext, _ := d.Settings["externalMigrations"].(bool); ext {
+			continue
+		}
 		if planner == nil {
 			return nil, nil, fmt.Errorf("database %s: the deploy has no migration planner", d.Name)
 		}
