@@ -7,11 +7,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -119,7 +117,7 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 		}
 		return version.model(service, sqlmigrate.SQLite)
 	}
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptible(cmd)
 	defer stop()
 
 	files := map[string]string{}
@@ -187,8 +185,8 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 	// In a process group of its own, as the local target starts a server:
 	// a Ctrl-C reaches this command, which stops the binary and whatever it
 	// started.
-	procexec.SetGroup(run)
-	if err := run.Start(); err != nil {
+	process, err := procexec.StartGroup(run)
+	if err != nil {
 		return fmt.Errorf("start %s: %w", built.Binary, err)
 	}
 	// The console reads and changes the files the binary holds, with the
@@ -199,19 +197,18 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 		live := local.SQLiteFiles{Environment: env, Files: files}
 		stopConsole = startConsole(ctx, out, consoleAt, env, hosted, live, output)
 	}
-	done := make(chan error, 1)
-	go func() { done <- run.Wait() }()
 	var runErr error
 	select {
-	case runErr = <-done:
+	case <-process.Done():
+		runErr = process.Err()
 		if runErr == nil {
 			runErr = fmt.Errorf("%s stopped before Ctrl-C", built.Binary)
 		}
 	case <-ctx.Done():
 		_, _ = fmt.Fprintf(out, "\nStopping stack %s environment %s\n", env.Stack, env.Environment)
-		_ = procexec.TerminateGroup(run.Process.Pid)
-		// The binary gives its requests in flight ten seconds, and exits 0.
-		if err := <-done; err != nil {
+		if err := process.Stop(devStopTimeout); err != nil {
+			runErr = fmt.Errorf("stop %s: %w", built.Binary, err)
+		} else if err := process.Err(); err != nil {
 			runErr = fmt.Errorf("%s: %w", built.Binary, err)
 		}
 	}

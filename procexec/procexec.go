@@ -4,7 +4,7 @@
 // (Output), a build tool run on the project's code with no credential in
 // its environment (RunProject, childenv), and a long-running process
 // started in a process group of its own, so stopping it stops its
-// children too (SetGroup, TerminateGroup, KillGroup, StopGroup).
+// children too (StartGroup, Process.Stop).
 package procexec
 
 import (
@@ -83,6 +83,46 @@ func RunProject(ctx context.Context, dir string, stdout, stderr io.Writer, name 
 		return fmt.Errorf("%s %s in %s: %w", name, strings.Join(args, " "), dir, err)
 	}
 	return nil
+}
+
+// Process is a running command and its process group. StartGroup owns Wait.
+type Process struct {
+	pid  int
+	done chan struct{}
+	err  error
+}
+
+// StartGroup starts cmd in a group of its own. A grandchild that inherits
+// an output pipe cannot keep Wait blocked indefinitely after cmd exits.
+func StartGroup(cmd *exec.Cmd) (*Process, error) {
+	if cmd.WaitDelay == 0 {
+		cmd.WaitDelay = 2 * time.Second
+	}
+	SetGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p := &Process{pid: cmd.Process.Pid, done: make(chan struct{})}
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
+	return p, nil
+}
+
+// Done closes once the process has exited and Wait has returned.
+func (p *Process) Done() <-chan struct{} { return p.done }
+
+// Err waits for the process and returns its exit error, if any.
+func (p *Process) Err() error {
+	<-p.done
+	return p.err
+}
+
+// Stop asks the group to stop, kills it after timeout, and waits for
+// the process. Err reports how the process exited.
+func (p *Process) Stop(timeout time.Duration) error {
+	return StopGroup(p.pid, p.done, timeout)
 }
 
 // StopGroup stops the process group led by pid, a process started with

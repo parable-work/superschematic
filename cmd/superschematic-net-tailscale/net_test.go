@@ -259,6 +259,16 @@ func TestRunExecExitCodeAndOutput(t *testing.T) {
 	}
 }
 
+func TestRunExecCancelledContextDoesNotSignalChild(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// The signal channel owns forwarding. A cancelled context alone
+	// should let the child finish and report its own exit status.
+	if code := RunExec(ctx, []string{"/bin/sh", "-c", "exit 42"}, nil, io.Discard, io.Discard); code != 42 {
+		t.Fatalf("exit code = %d, want 42", code)
+	}
+}
+
 func TestLoadConfigWIFClientIDFromEnv(t *testing.T) {
 	cfgJSON := `{"hostname":"shop-prod-api","tags":["tag:ss-api"],"authMode":"gcp-wif","wif":{"tailnet":"T123"}}`
 	env := map[string]string{

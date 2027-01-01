@@ -51,315 +51,35 @@ func stripComments(filePath string, data []byte) []byte {
 // preserve their line ending, so tokens on either side of a comment
 // never merge.
 func stripJSComments(data []byte) []byte {
-	n := len(data)
-	out := make([]byte, 0, n)
-	i := 0
-	if n >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
-		out = append(out, data[:3]...)
-		i = 3
-	}
-
-	lineStart := true
-	regexAllowed := true
-	afterDot := false
-	inTemplate := false
-	var braceStack []int
-
-	for i < n {
-		if inTemplate {
-			c := data[i]
-			switch {
-			case c == '\\':
-				out = append(out, '\\')
-				i++
-				if i < n {
-					if data[i] == '\r' && i+1 < n && data[i+1] == '\n' {
-						out = append(out, '\r', '\n')
-						i += 2
-					} else {
-						out = append(out, data[i])
-						i++
-					}
-				}
-			case c == '`':
-				out = append(out, '`')
-				i++
-				inTemplate = false
-				lineStart = false
-				regexAllowed = false
-				afterDot = false
-			case c == '$' && i+1 < n && data[i+1] == '{':
-				out = append(out, '$', '{')
-				i += 2
-				braceStack = append(braceStack, 0)
-				inTemplate = false
-				lineStart = false
-				regexAllowed = true
-				afterDot = false
-			default:
-				out = append(out, c)
-				i++
-			}
-			continue
-		}
-
-		c := data[i]
-		switch {
-		case c == '\n' || c == '\r':
-			out = append(out, c)
-			i++
-			lineStart = true
-
-		case c == ' ' || c == '\t':
-			out = append(out, c)
-			i++
-
-		case c == '\f' || c == '\v':
-			out = append(out, c)
-			i++
-			lineStart = false
-
-		case c == '"' || c == '\'':
-			quote := c
-			out = append(out, quote)
-			i++
-			for i < n {
-				b := data[i]
-				if b == '\\' {
-					out = append(out, '\\')
-					i++
-					if i < n {
-						if data[i] == '\r' && i+1 < n && data[i+1] == '\n' {
-							out = append(out, '\r', '\n')
-							i += 2
-						} else {
-							out = append(out, data[i])
-							i++
-						}
-					}
-				} else if b == quote {
-					out = append(out, b)
-					i++
-					break
-				} else if b == '\n' || b == '\r' {
-					// Stop at unescaped newline so malformed input cannot
-					// swallow the remainder of the file.
-					break
-				} else {
-					out = append(out, b)
-					i++
-				}
-			}
-			lineStart = false
-			regexAllowed = false
-			afterDot = false
-
-		case c == '`':
-			out = append(out, '`')
-			i++
-			inTemplate = true
-			lineStart = false
-			regexAllowed = false
-			afterDot = false
-
-		case c == '/':
-			switch {
-			case lineStart && i+2 < n && data[i+1] == '/' && data[i+2] == '/':
-				// Preserve TypeScript triple-slash directives intact.
-				start := i
-				for i < n && data[i] != '\n' && data[i] != '\r' {
-					i++
-				}
-				out = append(out, data[start:i]...)
-				lineStart = false
-
-			case i+1 < n && data[i+1] == '/':
-				// Line comment: skip to line ending (preserved by outer loop).
-				i += 2
-				for i < n && data[i] != '\n' && data[i] != '\r' {
-					i++
-				}
-				lineStart = false
-
-			case i+1 < n && data[i+1] == '*':
-				// Block comment: replace with a single space.
-				i += 2
-				for i < n {
-					if data[i] == '*' && i+1 < n && data[i+1] == '/' {
-						i += 2
-						break
-					}
-					i++
-				}
-				out = append(out, ' ')
-				lineStart = false
-
-			case regexAllowed:
-				// Regular expression literal: respect escapes and [...] classes.
-				out = append(out, '/')
-				i++
-				inClass := false
-				for i < n {
-					b := data[i]
-					if b == '\\' {
-						out = append(out, '\\')
-						i++
-						if i < n && data[i] != '\n' && data[i] != '\r' {
-							out = append(out, data[i])
-							i++
-						}
-					} else if b == '[' {
-						inClass = true
-						out = append(out, '[')
-						i++
-					} else if b == ']' && inClass {
-						inClass = false
-						out = append(out, ']')
-						i++
-					} else if b == '/' && !inClass {
-						out = append(out, '/')
-						i++
-						break
-					} else if b == '\n' || b == '\r' {
-						break
-					} else {
-						out = append(out, b)
-						i++
-					}
-				}
-				lineStart = false
-				regexAllowed = false
-				afterDot = false
-
-			default:
-				// Division operator.
-				out = append(out, '/')
-				i++
-				lineStart = false
-				regexAllowed = true
-				afterDot = false
-			}
-
-		case c == '{':
-			if len(braceStack) > 0 {
-				braceStack[len(braceStack)-1]++
-			}
-			out = append(out, '{')
-			i++
-			lineStart = false
-			regexAllowed = true
-			afterDot = false
-
-		case c == '}':
-			out = append(out, '}')
-			i++
-			lineStart = false
-			afterDot = false
-			if len(braceStack) > 0 {
-				top := len(braceStack) - 1
-				if braceStack[top] == 0 {
-					braceStack = braceStack[:top]
-					inTemplate = true
-				} else {
-					braceStack[top]--
-					regexAllowed = false
-				}
-			} else {
-				regexAllowed = false
-			}
-
-		case c == '<':
-			// Do not let a JSX closing tag (</div>, </>) start a regex literal.
-			if i+1 < n && data[i+1] == '/' && i+2 < n && (isJSIdentStart(data[i+2]) || data[i+2] == '>') {
-				out = append(out, '<', '/')
-				i += 2
-				lineStart = false
-				regexAllowed = false
-				afterDot = false
-			} else {
-				out = append(out, '<')
-				i++
-				lineStart = false
-				regexAllowed = true
-				afterDot = false
-			}
-
-		case (c == '+' || c == '-') && i+1 < n && data[i+1] == c:
-			// A regex literal cannot immediately follow ++ or --.
-			out = append(out, c, c)
-			i += 2
-			lineStart = false
-			regexAllowed = false
-			afterDot = false
-
-		case c == '.':
-			out = append(out, '.')
-			i++
-			lineStart = false
-			regexAllowed = false
-			afterDot = true
-
-		case isJSIdentStart(c):
-			start := i
-			i++
-			for i < n && isJSIdentPart(data[i]) {
-				i++
-			}
-			word := data[start:i]
-			out = append(out, word...)
-			lineStart = false
-			regexAllowed = !afterDot && isJSRegexKeyword(word)
-			afterDot = false
-
-		case c >= '0' && c <= '9':
-			start := i
-			i++
-			for i < n && (isJSIdentPart(data[i])) {
-				i++
-			}
-			out = append(out, data[start:i]...)
-			lineStart = false
-			regexAllowed = false
-			afterDot = false
-
-		case c == '(' || c == '[' || c == ',' || c == ';' || c == ':' ||
-			c == '=' || c == '!' || c == '?' || c == '&' || c == '|' ||
-			c == '^' || c == '~' || c == '+' || c == '-' || c == '*' ||
-			c == '%' || c == '>':
-			out = append(out, c)
-			i++
-			lineStart = false
-			regexAllowed = true
-			afterDot = false
-
-		default:
-			out = append(out, c)
-			i++
-			lineStart = false
-			regexAllowed = false
-			afterDot = false
-		}
-	}
-	return out
+	var comments jsComments
+	scanJS(data, jsForComments, func(span jsSpan) { comments.skip(data, span) })
+	return comments.finish(data)
 }
 
-func isJSIdentStart(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' || b == '$' || b >= 0x80
+type jsComments struct {
+	out    []byte
+	copied int
 }
 
-func isJSIdentPart(b byte) bool {
-	return isJSIdentStart(b) || b >= '0' && b <= '9'
-}
-
-func isJSRegexKeyword(word []byte) bool {
-	switch string(word) {
-	case "return", "case", "throw", "in", "of", "typeof", "void",
-		"delete", "await", "yield", "new", "else", "do",
-		"instanceof", "default":
-		return true
-	default:
-		return false
+func (c *jsComments) skip(data []byte, span jsSpan) {
+	if span.kind != jsBlockComment && span.kind != jsLineComment {
+		return
 	}
+	if c.out == nil {
+		c.out = make([]byte, 0, len(data))
+	}
+	c.out = append(c.out, data[c.copied:span.start]...)
+	if span.kind == jsBlockComment {
+		c.out = append(c.out, ' ')
+	}
+	c.copied = span.end
+}
+
+func (c *jsComments) finish(data []byte) []byte {
+	if c.out == nil {
+		return data
+	}
+	return append(c.out, data[c.copied:]...)
 }
 
 // stripHashComments removes # line comments from YAML (isYAML=true) or

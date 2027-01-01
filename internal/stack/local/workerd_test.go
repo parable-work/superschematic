@@ -6,12 +6,52 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
+
+type workerdBundleRunner struct {
+	execRunner
+	bundle Command
+}
+
+func (r *workerdBundleRunner) Run(_ context.Context, cmd Command) ([]byte, error) {
+	r.bundle = cmd
+	out := cmd.Args[1]
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return nil, err
+	}
+	return nil, os.WriteFile(filepath.Join(out, workerdMainFile), []byte("export default {}"), 0o644)
+}
+
+func TestWorkerdBundleUsesBuildEnvironment(t *testing.T) {
+	t.Setenv("CLOUDFLARE_API_TOKEN", "test-credential")
+	t.Setenv("SUPERSCHEMATIC_CHILD_ENV", "")
+	req := registry.ProvisionRequest{OutputRoot: t.TempDir()}
+	script := filepath.Join(req.OutputRoot, workerdBundleScript)
+	if err := os.WriteFile(script, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runner := &workerdBundleRunner{}
+	p := Provisioner{Runner: runner}
+	if _, _, err := p.bundleWorkerdDeployable(t.Context(), req, "bun", "example", ".", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	env := runner.bundle.Env
+	if !slices.Contains(env, "PATH="+os.Getenv("PATH")) {
+		t.Error("bundle cannot find its tools")
+	}
+	if slices.Contains(env, "CLOUDFLARE_API_TOKEN=test-credential") {
+		t.Error("the workerd bundle inherited a deployment credential")
+	}
+	if slices.Contains(env, "HOME="+os.Getenv("HOME")) {
+		t.Error("the workerd bundle inherited the caller's home")
+	}
+}
 
 func TestValidateRuntime(t *testing.T) {
 	tests := []struct {

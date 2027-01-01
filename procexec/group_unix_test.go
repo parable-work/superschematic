@@ -5,6 +5,7 @@ package procexec_test
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"strconv"
@@ -15,6 +16,51 @@ import (
 
 	"github.com/parable-work/superschematic/procexec"
 )
+
+func TestStartGroupStopsAndReapsAnUnresponsiveCommand(t *testing.T) {
+	// The ignored signal survives exec. The child also exits on its own
+	// after five seconds if the stop path breaks.
+	cmd := exec.Command("sh", "-c", "trap '' TERM; : > ready; exec sleep 5")
+	cmd.Dir = t.TempDir()
+	process, err := procexec.StartGroup(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	if cmd.WaitDelay <= 0 {
+		t.Fatal("a child holding an inherited output pipe can block Wait")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(cmd.Dir + "/ready"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child did not install its signal handler")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	const grace = 50 * time.Millisecond
+	start := time.Now()
+	if err := process.Stop(grace); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-process.Done():
+	default:
+		t.Fatal("Stop returned before Wait completed")
+	}
+	if time.Since(start) < grace {
+		t.Fatal("Stop skipped the grace period")
+	}
+	status, ok := errors.AsType[*exec.ExitError](process.Err())
+	if !ok || status.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		t.Fatalf("exit = %v, want SIGKILL", process.Err())
+	}
+	if err := process.Stop(grace); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // TestStopGroupStopsTheChildren starts a shell that starts a sleep and
 // ignores SIGTERM itself: StopGroup terminates the group, waits, then

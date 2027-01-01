@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -75,7 +73,7 @@ Examples:
 				return err
 			}
 			defer c.close()
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := interruptible(cmd)
 			defer stop()
 			if c.env.Target == local.Target {
 				return runLocalJob(ctx, cmd, c, params, args[1], localRuntime)

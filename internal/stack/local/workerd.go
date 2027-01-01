@@ -443,12 +443,11 @@ func (p *Provisioner) bundleWorkerdDeployable(ctx context.Context, req registry.
 			return "", nil, fmt.Errorf("local: create workerd bundles directory: %w", err)
 		}
 		p.printf("bundle %s: bun %s (%s)", deployable, workerdBundleScript, moduleRel)
-		if _, err := p.runner().Run(ctx, Command{
+		if err := p.runBuild(ctx, Command{
 			Path: bun,
 			Args: []string{workerdBundleScript, bundleDir},
 			Dir:  moduleDir,
-			Env:  os.Environ(),
-		}); err != nil {
+		}, nil); err != nil {
 			return "", nil, fmt.Errorf("local: bundle %s for workerd: %w", deployable, err)
 		}
 		if inputHash != "" {

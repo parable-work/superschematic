@@ -57,6 +57,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 // Without the CLI it says how to install it and runs the binary as built;
 // an app that reaches no topcoat is not bundled.
 func TestApplyBundlesATopcoatApp(t *testing.T) {
+	t.Setenv("CLOUDFLARE_API_TOKEN", "test-credential")
+	t.Setenv("SUPERSCHEMATIC_CHILD_ENV", "")
 	const entrypoint = "rust-orders-stack-" + backofficeApp + "-app"
 	for _, tc := range []struct {
 		name            string
@@ -134,6 +136,12 @@ func TestApplyBundlesATopcoatApp(t *testing.T) {
 			}
 			if got := envValue(cmd.Env, "CARGO_TARGET_DIR"); got != target {
 				t.Errorf("the bundle builds into %q, want %s", got, target)
+			}
+			if envValue(cmd.Env, "CLOUDFLARE_API_TOKEN") != "" {
+				t.Error("the asset bundle inherited a deployment credential")
+			}
+			if home := envValue(cmd.Env, "HOME"); home == "" || home == os.Getenv("HOME") {
+				t.Error("the asset bundle did not get a scratch home")
 			}
 			if app.cmd.Path != filepath.Join(dir, backofficeApp) {
 				t.Errorf("the app runs %s, want its copy beside its bundle in %s", app.cmd.Path, dir)
