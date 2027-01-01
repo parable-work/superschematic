@@ -14,15 +14,19 @@ The API's build writes a client for the page: an SDK, a live client with React h
 3. In the stack, name `origins: [{ site: DeskWeb, apis: [DeskApi] }]`. The page and the API are then on one address, so there is no CORS, no proxy and no API address to configure.
 4. Run `superschematic stack dev` and open the address it prints, not the dev server's own.
 
-## Install packages from schemas/dist
+## Add a package or a shadcn component
 
-The Bun workspace's root is `schemas/dist/package.json`, beside `web/<site>` and not above it. So `bun add` and `shadcn add` fail inside the site. Instead:
+1. Run `bun add <package>`, or `bunx shadcn@latest add <name>`, in `web/<site>`.
+2. Run `bun install` in `schemas/dist`, the Bun workspace's root, and commit its `bun.lock`. Until then a frozen install, as in CI, fails.
 
-1. Write the dependency in the site's `package.json`. A generated package is `"workspace:*"`.
-2. Run `bun install` in `schemas/dist`.
-3. For shadcn, run `bunx shadcn@latest add <name> --dry-run` first and do steps 1 and 2 for what it lists. Then run it without `--dry-run`.
+Step 1 fails with `workspace:* failed to resolve`, or the CLI runs npm, when the site's `package.json` lacks these. `superschematic` scaffolds them, and does not add them to a site it scaffolded before:
 
-Do not make another workspace root, copy the SDK, or point at it with `file:`.
+- `"packageManager": "bun@<version>"`;
+- `"workspaces"`: `types/typescript/*`, `sdk/typescript/*` and `ui/typescript/*` under `../../schemas/dist`;
+- `"overrides"`, when `schemas/dist/package.json` has any: the same, each `file:` path from the site;
+- a `bunfig.toml` beside it with `save = false` under `[install.lockfile]`.
+
+Do not commit a lockfile in the site, copy the SDK, or point at it with `file:`.
 
 ## Use what is generated
 

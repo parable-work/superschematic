@@ -33,6 +33,9 @@ func (r run) generateSite() error {
 		return err
 	}
 	dir := r.Options.Naming.SiteImplementationDir(r.Options.RepositoryRoot, r.Config.Name)
+	if site.Workspace, err = r.siteWorkspace(dir); err != nil {
+		return err
+	}
 	scaffolded, err := site.Write(dir)
 	if err != nil {
 		return err
@@ -61,6 +64,20 @@ func (r run) generateSite() error {
 	}
 	r.Done(sitegen.Name, dir)
 	return nil
+}
+
+// siteWorkspace is the workspace the scaffold of the site at dir declares
+// over the generated packages (#1050). Its paths are to the project's
+// default output root, whichever one the build writes into, since the
+// package is the project's; a build with no schemas root to find that by
+// takes its own.
+func (r run) siteWorkspace(dir string) (sitegen.Workspace, error) {
+	root := tsgen.DefaultOutputRoot(r.Options.SchemasRoot)
+	if root == "" {
+		root = r.Options.OutputRoot
+	}
+	ws, err := tsgen.NewSiteWorkspace(dir, root, r.Options.Naming, r.Options.Paths)
+	return sitegen.Workspace{SiteWorkspace: ws, BunVersion: servergen.BunVersion}, err
 }
 
 // warnUncheckedSiteBuild warns when the site's package at dir builds with

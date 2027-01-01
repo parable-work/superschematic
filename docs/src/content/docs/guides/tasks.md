@@ -495,6 +495,15 @@ instead enters the task's inputs. The resolver checks all configurations
 and uses the tree's per-file read limit. Declare other reads separately,
 including computed paths, escaped paths and files a build script opens.
 
+A `js-package`'s workspace root is the one `workspace` names, or else the
+nearest directory, its own or one above, whose `package.json` has
+`workspaces` or that holds a `pnpm-workspace.yaml`. A `package.json` whose
+`workspaces` all lie outside its directory, with no lockfile beside it, is
+a root only when `workspace` names it. A
+[generated site](/superschematic/guides/static-sites/#add-a-dependency-or-a-shadcn-component)
+lists packages that way so that `bun add` works in it. Its root is
+`schemas/dist`: name that in `workspace`.
+
 A manifest often names something a build writes: a `replace` to a
 generated Go module, a path dependency on a generated crate, a `COPY` of
 a binary. The resolver reports it, and the plan requires the task to
@@ -728,7 +737,7 @@ extension discover units:
 | `schema` | `{ root? }` (optional) | Every schema service (`services/<name>/schema.config.{ts,json,yaml}`) of the schemas root (`root` required when a repository has several) | service name |
 | `go-module` | `{ dir? }` (optional, default `.`) | One unit per tracked `go.mod` under `dir`, skipping `node_modules` and `.git` | none |
 | `rust-crate` | `{ dir? }` (optional, default `.`) | When `dir` holds a `[workspace]` `Cargo.toml`, its tracked members (less `exclude`) plus `dir` if it also has `[package]`; otherwise every tracked `Cargo.toml` with `[package]` under `dir` | `package.name` |
-| `js-package` | `{ dir?, workspace? }` (optional, `dir` default `.`) | When `dir` declares a workspace (`pnpm-workspace.yaml` or `package.json` `workspaces`), its tracked member packages; otherwise every tracked `package.json` under `dir`, skipping `node_modules` and `.git`. `workspace` is passed through to each unit's input spec | `package.json` `name` |
+| `js-package` | `{ dir?, workspace? }` (optional, `dir` default `.`) | When `dir` declares a workspace (`pnpm-workspace.yaml` or `package.json` `workspaces`), its tracked member packages; otherwise every tracked `package.json` under `dir`, skipping `node_modules` and `.git`. A `package.json` whose `workspaces` all lie outside `dir`, with no lockfile beside it, declares one only when `workspace` names `dir`. `workspace` is passed through to each unit's input spec | `package.json` `name` |
 | `image` | `{ paths, context? }` (required) | One file-based unit per tracked Dockerfile matching `paths`, skipping `*.dockerignore`. `context` is passed through to each unit's input spec | none (file-based) |
 
 Each expanded member receives its unit's discovered input

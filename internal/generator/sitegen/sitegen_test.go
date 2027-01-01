@@ -1,6 +1,7 @@
 package sitegen_test
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/sitegen"
+	"github.com/parable-work/superschematic/internal/generator/tsgen"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -296,6 +299,73 @@ func TestTheScaffoldShowsTheFirstReadThroughItsRecord(t *testing.T) {
 	}
 	if deps := site.Dependencies(); len(deps) != 2 {
 		t.Errorf("Dependencies = %v, want the SDKs alone, which the config imports", deps)
+	}
+}
+
+// TestTheScaffoldInstallsFromItsOwnDirectory (#1050): the scaffold's
+// package.json names Bun as its package manager and the generated packages
+// as its workspaces, with the checkouts it overrides when there are any,
+// and its bunfig.toml saves no lockfile. A site told of no packages has
+// none of them. A build of a site already scaffolded changes neither file.
+func TestTheScaffoldInstallsFromItsOwnDirectory(t *testing.T) {
+	type manifest struct {
+		PackageManager string            `json:"packageManager"`
+		Workspaces     []string          `json:"workspaces"`
+		Overrides      map[string]string `json:"overrides"`
+		Dependencies   map[string]string `json:"dependencies"`
+	}
+	scaffold := func(ws sitegen.Workspace) (string, *sitegen.Site, manifest) {
+		t.Helper()
+		site, err := sitegen.Of(shopWeb(), naming.Default(), nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		site.Workspace = ws
+		dir := filepath.Join(t.TempDir(), "shop-web")
+		if _, err := site.Write(dir); err != nil {
+			t.Fatal(err)
+		}
+		var got manifest
+		if err := json.Unmarshal([]byte(readFile(t, filepath.Join(dir, "package.json"))), &got); err != nil {
+			t.Fatalf("package.json: %v", err)
+		}
+		if len(got.Dependencies) != 2 {
+			t.Errorf("dependencies = %v, want the two SDKs", got.Dependencies)
+		}
+		return dir, site, got
+	}
+
+	ws := sitegen.Workspace{
+		SiteWorkspace: tsgen.SiteWorkspace{Root: "../../schemas/dist", Packages: []string{"../../schemas/dist/types/typescript/*", "../../schemas/dist/sdk/typescript/*"}},
+		BunVersion:    "1.2.3",
+	}
+	dir, site, got := scaffold(ws)
+	if got.PackageManager != "bun@1.2.3" || strings.Join(got.Workspaces, " ") != strings.Join(ws.Packages, " ") || got.Overrides != nil {
+		t.Errorf("package.json = %+v", got)
+	}
+	bunConfig := readFile(t, filepath.Join(dir, sitegen.BunConfigFile))
+	if !strings.HasSuffix(bunConfig, "#   cd ../../schemas/dist && bun install\n[install.lockfile]\nsave = false\n") {
+		t.Errorf("%s:\n%s", sitegen.BunConfigFile, bunConfig)
+	}
+
+	// The package is the project's once it is written.
+	site.Workspace.Packages = []string{"elsewhere/*"}
+	before := readFile(t, filepath.Join(dir, "package.json"))
+	if scaffolded, err := site.Write(dir); err != nil || scaffolded || readFile(t, filepath.Join(dir, "package.json")) != before {
+		t.Errorf("a second Write scaffolded %v (%v) and wrote package.json:\n%s", scaffolded, err, readFile(t, filepath.Join(dir, "package.json")))
+	}
+
+	ws.Overrides = []tsutil.Dependency{{Name: "@superschematic/rules", Spec: "file:../../../rules"}, {Name: "superscalar", Spec: "file:../../../superscalar"}}
+	if _, _, got := scaffold(ws); len(got.Overrides) != 2 || got.Overrides["@superschematic/rules"] != "file:../../../rules" || got.Overrides["superscalar"] != "file:../../../superscalar" {
+		t.Errorf("overrides = %v", got.Overrides)
+	}
+
+	dir, _, got = scaffold(sitegen.Workspace{})
+	if got.PackageManager != "" || got.Workspaces != nil || got.Overrides != nil {
+		t.Errorf("a scaffold told of no packages: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, sitegen.BunConfigFile)); err == nil {
+		t.Errorf("a scaffold told of no packages has a %s", sitegen.BunConfigFile)
 	}
 }
 

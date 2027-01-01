@@ -151,7 +151,8 @@ const products = await shopApi.client({ auth: { token } }).product.listProducts(
 
 `client` takes the SDK's options but `baseUrl`: `auth`, `credentials` for
 a cookie session, `fetch`, a timeout. The scaffold's `package.json`
-depends on each SDK with `workspace:*`.
+depends on each SDK with `workspace:*`, and lets `bun add` and the shadcn
+CLI [run in the site](#add-a-dependency-or-a-shadcn-component).
 
 An API with a `@subscribable` operation has a
 [live client](/superschematic/guides/subscriptions/#the-typescript-live-client-and-react-hooks)
@@ -236,42 +237,84 @@ policy. superschematic serves no Content-Security-Policy of its own, in
 
 ### Add a dependency or a shadcn component
 
-`bun add` in the site's package fails (#1050):
+Run `bun add`, or the shadcn CLI, which runs it, in the site's package.
+Then install from the output root, and commit its lockfile:
+
+```sh
+cd web/shop-web && bunx shadcn@latest add button
+cd ../../schemas/dist && bun install
+git add bun.lock
+```
+
+The first command works because the scaffold's `package.json` declares a
+workspace of the site's own over the generated packages (#1050):
+
+```json
+"packageManager": "bun@1.4.2",
+"workspaces": [
+  "../../schemas/dist/types/typescript/*",
+  "../../schemas/dist/sdk/typescript/*",
+  "../../schemas/dist/ui/typescript/*"
+],
+```
+
+The project's workspace root is the output root's `package.json`,
+`schemas/dist/package.json`, which sits beside `web/<site>` rather than
+above it (D51), and Bun looks for a root only in the directory it runs in
+and the ones above. With no `workspaces` in the site, no SDK it depends on
+with `workspace:*` resolves:
 
 ```
 error: @acme/shop-api-sdk@workspace:* failed to resolve
 ```
 
-The workspace's root is the output root's `package.json`,
-`schemas/dist/package.json`, which sits beside `web/<site>` rather than
-above it (D51). Bun looks for a workspace root only in the directories
-above the package it runs in, so it takes the site for a project of its
-own, and no SDK that the site depends on with `workspace:*` resolves.
-Add a dependency by listing it in the site's `package.json` and
-installing from the output root, which links it into the site and
-records it in the root's `bun.lock`:
+`packageManager` is for the shadcn CLI, which picks a package manager by
+it or by a lockfile, and runs npm, which fails on `workspace:*`, when it
+finds neither. Where the naming file's `[paths]` names a checkout of
+superscalar or of a runtime package, the scaffold writes `overrides` too,
+the same ones as the root's with their paths from the site. An install at
+the output root reads none of this, since the site is a member there.
 
-```sh
-cd schemas/dist && bun install
+The scaffold's `bunfig.toml` keeps an install in the site from writing a
+second lockfile:
+
+```toml
+[install.lockfile]
+save = false
 ```
 
-The shadcn CLI runs `bun add` (or `npm install`) in the site for the
-component's dependencies, so it fails the same way. It skips that step
-when the site's `package.json` already lists each dependency, so add a
-component in three steps:
+So the second command is what records the dependency, in the one lockfile
+the project commits. Until it runs, the frozen install that a deploy and
+the generated CI start with refuses a package the lockfile lacks:
+`lockfile had changes, but lockfile is frozen`. It also links the site and
+the generated packages to the output root's `node_modules` again, where
+the first command linked them to the site's. `stack dev` runs the same
+install when it starts, and records the dependency unless the stack leaves
+some of the project's services out.
 
-1. Run `bunx shadcn@latest add button --dry-run` in the site. It lists the
-   component's files and dependencies and writes nothing. Add each
-   dependency to the site's `package.json`.
-2. Run `bun install` in `schemas/dist`.
-3. Run `bunx shadcn@latest add button` in the site. The dependencies are
-   already listed, so it installs nothing and writes the component's
-   files.
+`package.json` and `bunfig.toml` are yours once the scaffold has written
+them, and no build changes them:
+
+- For a site scaffolded before they held this, add the two members of
+  `package.json` above and the `bunfig.toml`, and with a `[paths]`
+  checkout copy `overrides` from `schemas/dist/package.json`, with each
+  path from the site's directory.
+- After you move the site or a checkout, or change `[paths]`, change the
+  paths by hand.
+- When the site depends on another package of your own with `workspace:*`,
+  add that package's directory to `workspaces`.
 
 The shadcn CLI reads the site's `components.json` and the `@/` alias in its
-`tsconfig.json`, as in any other project; `bunx shadcn@latest init`
-installs dependencies too, so write `components.json` by hand, or list
-init's dependencies first in the same way.
+`tsconfig.json`, as in any other project. `bunx shadcn@latest init` writes
+the first, in a site whose bundler and Tailwind it finds.
+
+Vite takes the nearest directory whose `package.json` has `workspaces` for
+the root of what its dev server may serve, so that is the site's own
+directory, in a repository with a workspace at its top too. It serves each
+module and asset the site imports, the generated packages' among them,
+wherever they are. A page that fetches another file of the repository by
+its path needs that file's directory in Vite's `server.fs.allow`, and a
+PostCSS configuration has to sit in the site's directory.
 
 ### Load superscalar on the first call
 

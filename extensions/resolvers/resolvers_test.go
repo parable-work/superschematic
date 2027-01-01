@@ -934,6 +934,90 @@ func TestJSPackageInAWorkspaceABuildWrites(t *testing.T) {
 	wantError(t, err, "outside the repository")
 }
 
+// TestJSPackageThatBorrowsAWorkspace: a generated site's package.json
+// lists the generated packages of the workspace beside it, so that `bun
+// add` works in the site (#1050). It is no root: a task over the site with
+// no `workspace` is still told to name the root, whose lockfile the site
+// installs from, and one that names it reads that lockfile. Discovery in
+// the site's directory finds the site. A package that lists packages
+// outside it beside a lockfile of its own, or one inside it, is a root,
+// and so is one the spec names as the workspace.
+func TestJSPackageThatBorrowsAWorkspace(t *testing.T) {
+	site := func(workspaces string) map[string]string {
+		files := generatedRootFiles()
+		files["typescript/shop-cart/package.json"] = `{
+  "name": "@acme/shop-cart-implementation",
+  "workspaces": ` + workspaces + `,
+  "dependencies": {"@acme/shop-cart-api": "workspace:*"}
+}`
+		return files
+	}
+	borrowed := `["../../schemas/dist/api/*", "../../schemas/dist/types/typescript/*"]`
+	_, err := resolve(t, site(borrowed), resolvers.JSPackage, `{"dir":"typescript/shop-cart"}`)
+	wantError(t, err, "Name the directory of the workspace's root in the input's `workspace`")
+	res := mustResolve(t, site(borrowed), resolvers.JSPackage, `{"dir":"typescript/shop-cart","workspace":"schemas/dist"}`)
+	wantPaths(t, res, "schemas/dist/bun.lock", "typescript/shop-cart/index.ts", "typescript/shop-cart/package.json")
+	wantUnits(t, mustDiscoverUnits(t, site(borrowed), resolvers.JSPackage, `{"dir":"typescript/shop-cart","workspace":"schemas/dist"}`), []registry.TaskUnit{
+		{Name: "@acme/shop-cart-implementation", Dir: "typescript/shop-cart", File: "typescript/shop-cart/package.json", Root: "typescript/shop-cart", Spec: json.RawMessage(`{"dir":"typescript/shop-cart","workspace":"schemas/dist"}`)},
+	})
+
+	locked := site(borrowed)
+	locked["typescript/shop-cart/bun.lock"] = "{}"
+	for name, files := range map[string]map[string]string{
+		"a lockfile beside it":        locked,
+		"a member inside its own dir": site(`["../../schemas/dist/api/*", "packages/*"]`),
+	} {
+		res, err := resolve(t, files, resolvers.JSPackage, `{"dir":"typescript/shop-cart"}`)
+		if err != nil {
+			t.Errorf("a package with %s is not read as a root: %v", name, err)
+			continue
+		}
+		if !contains(generatedPaths(res), "schemas/dist/api") {
+			t.Errorf("a package with %s: generated paths %v lack its workspace's", name, generatedPaths(res))
+		}
+	}
+
+	// A package outside which every member sits is the workspace the spec
+	// names, for an input and for discovery alike.
+	files := map[string]string{
+		"tools/ws/package.json":    `{"name": "@acme/ws", "workspaces": ["../../apps/*", "../../packages/*"]}`,
+		"apps/api/package.json":    `{"name": "@acme/api"}`,
+		"apps/web/package.json":    `{"name": "@acme/web", "dependencies": {"@acme/ui": "workspace:*"}}`,
+		"packages/ui/package.json": `{"name": "@acme/ui"}`,
+	}
+	res = mustResolve(t, files, resolvers.JSPackage, `{"dir":"apps/web","workspace":"tools/ws"}`)
+	wantPaths(t, res, "tools/ws/package.json", "apps/web/package.json", "packages/ui/package.json")
+	wantUnits(t, mustDiscoverUnits(t, files, resolvers.JSPackage, `{"dir":"tools/ws","workspace":"./tools/ws"}`), []registry.TaskUnit{
+		{Name: "@acme/api", Dir: "apps/api", File: "apps/api/package.json", Root: "tools/ws", Spec: json.RawMessage(`{"dir":"apps/api","workspace":"tools/ws"}`)},
+		{Name: "@acme/web", Dir: "apps/web", File: "apps/web/package.json", Root: "tools/ws", Spec: json.RawMessage(`{"dir":"apps/web","workspace":"tools/ws"}`)},
+		{Name: "@acme/ui", Dir: "packages/ui", File: "packages/ui/package.json", Root: "tools/ws", Spec: json.RawMessage(`{"dir":"packages/ui","workspace":"tools/ws"}`)},
+	})
+}
+
+// TestJSPackageBelowAPnpmWorkspaceFile: a directory that holds a
+// pnpm-workspace.yaml is a workspace's root whatever the file says and with
+// no lockfile beside it: one that holds only settings, which decide how the
+// package below it installs, and one whose every member sits outside it
+// (#1050).
+func TestJSPackageBelowAPnpmWorkspaceFile(t *testing.T) {
+	res := mustResolve(t, map[string]string{
+		"pnpm-workspace.yaml":   "overrides:\n  react: 19.0.0\n",
+		".npmrc":                "node-linker=hoisted\n",
+		"package.json":          `{"name": "root"}`,
+		"apps/web/package.json": `{"name": "web"}`,
+		"apps/web/index.ts":     "\n",
+	}, resolvers.JSPackage, `{"dir":"apps/web"}`)
+	wantPaths(t, res, "pnpm-workspace.yaml", ".npmrc", "package.json", "apps/web/package.json", "apps/web/index.ts")
+
+	wantUnits(t, mustDiscoverUnits(t, map[string]string{
+		"tools/ws/pnpm-workspace.yaml": "packages:\n  - '../../apps/*'\n",
+		"tools/ws/package.json":        `{"name": "ws"}`,
+		"apps/web/package.json":        `{"name": "web"}`,
+	}, resolvers.JSPackage, `{"dir":"tools/ws"}`), []registry.TaskUnit{
+		{Name: "web", Dir: "apps/web", File: "apps/web/package.json", Root: "tools/ws", Spec: json.RawMessage(`{"dir":"apps/web"}`)},
+	})
+}
+
 // TestAResolverReadsManifestsAndNothingElse: a resolution reads the
 // manifests it parses, by name, and no source file.
 func TestAResolverReadsManifestsAndNothingElse(t *testing.T) {

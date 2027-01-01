@@ -2713,9 +2713,13 @@ as they are, with no build step (D51). The pieces mirror Go's:
   the API packages import without naming. `bun install` runs in the output
   root, or in a generated package under it; an install inside an
   implementation does not find the root, and the lockfile lives in the
-  output root. A `file:` path or pattern climbs from the output root's
-  physical path, the one Bun runs in, so an output root under a symbolic
-  link, such as a temporary directory on macOS, resolves too.
+  output root. A site's `package.json` declares a second root, over the
+  generated packages it imports, for an install in the site alone
+  (#1050, section 8.10); in the output root's install the site is a
+  member, where Bun reads neither its `workspaces` nor its `overrides`. A
+  `file:` path or pattern climbs from the output root's physical path, the
+  one Bun runs in, so an output root under a symbolic link, such as a
+  temporary directory on macOS, resolves too.
 - **Lockfile.** The install writes `bun.lock` beside the root, and the
   project commits it (D51, amended), so every install of one commit takes
   the same versions: the image's, the generated CI's and an engineer's.
@@ -2780,9 +2784,11 @@ as they are, with no build step (D51). The pieces mirror Go's:
   root's servers with that root's next build of the stack, which `stack
   dev` runs first. A site's build into another root copies its package
   the same way, to `<output-root>/impl/<site>/`, with a notice that names
-  it a site, and a build of a stack there keeps the copy of each site the
-  project has a package for (D65, amended). Wherever a site builds, `stack
-  dev`, a deploy or `stack build`, it builds in the copy when the output
+  it a site and without the package's `workspaces` and `overrides`, which
+  name the default output root's packages (#1050), and a build of a stack
+  there keeps the copy of each site the project has a package for (D65,
+  amended). Wherever a site builds, `stack dev`, a deploy or `stack
+  build`, it builds in the copy when the output
   root's workspace lists `impl/*`, after that root's install, against the
   root's own SDKs, and in its own package otherwise; a root that lists the
   copies and holds none of the site stops the build. A `build-all --cache`
@@ -4237,7 +4243,14 @@ config may leave `outputs` out.
   `index.html`, a script that loads the config, and a `package.json`
   that depends on each SDK and whose `build` script runs its `typecheck`
   script, `tsc --noEmit` over the site and the SDKs it imports, before it
-  bundles them with `bun build`, which checks no type (D101). A site
+  bundles them with `bun build`, which checks no type (D101). Its
+  `package.json` also names Bun as its `packageManager` and lists the
+  default output root's types packages, SDKs and form models as its
+  `workspaces`, with the root's `overrides`, each by its path from the
+  site, and a `bunfig.toml` beside it saves no lockfile. So `bun add`, and
+  the shadcn CLI, which runs it, work in the site, whose workspace root is
+  not above it; a `bun install` in the output root then records the
+  dependency in the lockfile the project commits (#1050). A site
   whose `package.json` lacks an SDK the config imports, as one scaffolded
   before its config named the API, draws a warning from each build that
   names the line to add (D100); one whose build script is still the

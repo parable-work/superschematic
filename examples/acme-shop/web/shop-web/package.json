@@ -4,6 +4,17 @@
   "description": "The shop's static site, which lists shop-api's products and shop-stock's stock from the browser.",
   "private": true,
   "type": "module",
+  "packageManager": "bun@1.4.2",
+  "workspaces": [
+    "../../schemas/dist/types/typescript/*",
+    "../../schemas/dist/sdk/typescript/*",
+    "../../schemas/dist/ui/typescript/*"
+  ],
+  "overrides": {
+    "@superschematic/http-runtime": "file:../../../../runtime/http/typescript",
+    "@superschematic/rules": "file:../../../../runtime/rules/typescript",
+    "superscalar": "file:../../../../third_party/superscalar/bindings/typescript"
+  },
   "scripts": {
     "build": "bun run typecheck && rm -rf dist && bun build ./index.html --outdir=dist --public-path=/ --minify",
     "dev": "bun --port=${PORT:-3000} ./index.html",

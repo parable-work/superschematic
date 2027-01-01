@@ -113,22 +113,20 @@ Google in their place.
 
 ## Add a component or a package to the site
 
-The Bun workspace's root is `schemas/dist`, which the build writes, so
-`bun add` inside `web/desk-web` finds no workspace. Write the dependency in
-`web/desk-web/package.json`, with an exact version, then install from the
-root and commit `schemas/dist/bun.lock`:
-
-```sh
-cd schemas/dist && bun install
-```
-
-The components in `src/components/ui` follow shadcn/ui, and `components.json`
-tells its CLI where they go. Ask it what a component needs, add those
-packages as above, and then let it write the file:
+Add it in the site, then install from `schemas/dist`, the Bun workspace's
+root, and commit `schemas/dist/bun.lock`:
 
 ```sh
 cd web/desk-web
-bunx shadcn@latest add popover --dry-run
-# the packages it lists go in package.json; then bun install in schemas/dist
-bunx shadcn@latest add popover
+bunx shadcn@latest add popover     # or: bun add --exact some-package
+cd ../../schemas/dist && bun install
 ```
+
+The components in `src/components/ui` follow shadcn/ui, and `components.json`
+tells its CLI where they go. The CLI writes a range for each package it
+adds; the desk pins exact versions, so write the one it took in
+`web/desk-web/package.json` before the install.
+
+The root is beside `web/desk-web` and not above it, so the site's
+`package.json` lists the generated packages as its `workspaces`, where Bun
+finds them, and `bunfig.toml` keeps it from writing a lockfile there.

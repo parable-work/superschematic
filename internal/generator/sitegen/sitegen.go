@@ -32,6 +32,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
+	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsuigen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -43,6 +44,9 @@ const Name = "site"
 // ConfigFile is the typed browser config the build writes into a site's
 // package, on every build.
 const ConfigFile = "config.generated.ts"
+
+// BunConfigFile is Bun's configuration in a scaffolded site.
+const BunConfigFile = "bunfig.toml"
 
 // TypeScriptVersion is the TypeScript release a scaffolded site
 // type-checks with, the one the API implementations' scaffolds pin.
@@ -136,11 +140,30 @@ type Site struct {
 	// APIs are the APIs it calls, sorted by service.
 	APIs []API
 
+	// Workspace is what a scaffold's package.json says of the packages
+	// the site installs from, so that Bun run in the site resolves them
+	// (#1050).
+	Workspace Workspace
+
 	// liveReads reads the live reads of each API a scaffold names, and
 	// uis whether it has form and record models.
 	liveReads LiveReads
 	uis       UIs
 	naming    naming.Naming
+}
+
+// Workspace is the Bun workspace a scaffold's package.json declares over
+// the generated packages (#1050; tsgen.SiteWorkspace), with which `bun
+// add` and the shadcn CLI work in the site. A site whose Workspace names
+// no packages is scaffolded with none.
+type Workspace struct {
+	tsgen.SiteWorkspace
+
+	// BunVersion is the Bun release packageManager names. The shadcn CLI
+	// picks its package manager by a lockfile or by packageManager, and
+	// takes npm, which refuses workspace:*, where it finds neither; the
+	// project's lockfile is not above the site.
+	BunVersion string
 }
 
 // LiveAPI returns the first API the site calls that has a live client,
@@ -326,7 +349,9 @@ func (s *Site) Write(dir string) (scaffolded bool, err error) {
 // site's dev server (D82); a script that lists the APIs it calls, and
 // opens the live client of each that has one (#698), naming the
 // operations it reads, and reads the first that takes no argument and
-// shows each state it reaches; and a .gitignore for the build's output.
+// shows each state it reaches; a .gitignore for the build's output; and,
+// with the package.json's workspace, a bunfig.toml by which an install in
+// the site saves no lockfile of its own (#1050).
 func (s *Site) scaffold(dir string) error {
 	if s.liveReads != nil {
 		for i, api := range s.APIs {
@@ -344,16 +369,21 @@ func (s *Site) scaffold(dir string) error {
 	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
 		return fmt.Errorf("sitegen: create site package %s: %w", dir, err)
 	}
-	for _, file := range []struct {
+	type scaffoldFile struct {
 		name     string
 		template *template.Template
-	}{
+	}
+	files := []scaffoldFile{
 		{"package.json", packageTemplate},
 		{"tsconfig.json", tsconfigTemplate},
 		{"index.html", indexTemplate},
 		{filepath.Join("src", "main.ts"), mainTemplate},
 		{".gitignore", gitignoreTemplate},
-	} {
+	}
+	if len(s.Workspace.Packages) > 0 {
+		files = append(files, scaffoldFile{BunConfigFile, bunConfigTemplate})
+	}
+	for _, file := range files {
 		content, err := s.render(file.template)
 		if err != nil {
 			return err
@@ -523,6 +553,21 @@ var packageTemplate = template.Must(template.New("package.json").Funcs(funcs).Pa
   "description": {{ jsonQuote (printf "The %s site." .Service) }},
   "private": true,
   "type": "module",
+{{- with .Workspace }}{{ if .Packages }}
+  "packageManager": {{ jsonQuote (printf "bun@%s" .BunVersion) }},
+  "workspaces": [
+{{- range $i, $pattern := .Packages }}{{ if $i }},{{ end }}
+    {{ jsonQuote $pattern }}
+{{- end }}
+  ],
+{{- with .Overrides }}
+  "overrides": {
+{{- range $i, $dep := . }}{{ if $i }},{{ end }}
+    {{ jsonQuote $dep.Name }}: {{ jsonQuote $dep.Spec }}
+{{- end }}
+  },
+{{- end }}
+{{- end }}{{ end }}
   "scripts": {
     {{ jsonQuote .Config.Build }}: {{ jsonQuote .BuildScript }},
     {{ jsonQuote devScript }}: "bun --port=${PORT:-3000} ./index.html",
@@ -539,6 +584,16 @@ var packageTemplate = template.Must(template.New("package.json").Funcs(funcs).Pa
     "typescript": "{{ tsVersion }}"
   }
 }
+`))
+
+var bunConfigTemplate = template.Must(template.New(BunConfigFile).Funcs(funcs).Parse(`# An install in this directory is the site's alone. It takes the generated
+# packages that package.json's workspaces lists, and saves no lockfile: the
+# project's is the one in the output root. After bun add, or a shadcn add,
+# record the new dependency there:
+#
+#   cd {{ .Workspace.Root }} && bun install
+[install.lockfile]
+save = false
 `))
 
 var tsconfigTemplate = template.Must(template.New("tsconfig.json").Funcs(funcs).Parse(`{

@@ -1,0 +1,8 @@
+# An install in this directory is the site's alone. It takes the generated
+# packages that package.json's workspaces lists, and saves no lockfile: the
+# project's is the one in the output root. After bun add, or a shadcn add,
+# record the new dependency there:
+#
+#   cd ../../schemas/dist && bun install
+[install.lockfile]
+save = false
