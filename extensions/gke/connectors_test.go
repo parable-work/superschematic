@@ -361,3 +361,49 @@ func TestEveryWorkloadPlatformMakesAnExternalCredential(t *testing.T) {
 		}
 	}
 }
+
+// TestMemoryStoreConnectionUsesManagedServerCasOutput verifies that GKE's
+// Memorystore connector reads managedServerCas[0].caCerts[0].certificates[0],
+// matching the Pulumi gcp:memorystore/instance:Instance output property name.
+func TestMemoryStoreConnectionUsesManagedServerCasOutput(t *testing.T) {
+	cache := ir.ServiceRef{Name: "shop-cache", Kind: ir.SchemaKindMemoryStore}
+	api := ir.ServiceRef{Name: "shop-api", Kind: ir.SchemaKindAPI}
+	env, err := stack.Resolve(assembleGKE(t), stack.Input{
+		Stack: &ir.Stack{
+			Name:   "Shop",
+			Deploy: []ir.ServiceRef{api},
+			Environments: []*ir.Environment{{
+				Name:   "Staging",
+				Target: gke.Target,
+				Values: map[string]any{
+					"project":         "acme-shop",
+					"region":          "us-east1",
+					"cluster":         "shop-cluster",
+					"namespace":       "shop",
+					"imageRepository": "us-east1-docker.pkg.dev/acme-shop/shop",
+				},
+			}},
+		},
+		Services: []stack.Service{
+			{Name: cache.Name, Kind: ir.SchemaKindMemoryStore},
+			{Name: api.Name, Kind: ir.SchemaKindAPI, Language: registry.APILanguageGo, MemoryStores: []ir.ServiceRef{cache}},
+		},
+		Environment: "Staging",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := env.Deployable(api.Name)
+	if d == nil {
+		t.Fatalf("missing deployable %s", api.Name)
+	}
+	var got string
+	for _, b := range d.Bindings {
+		if b.Field == "SHOP_CACHE_MEMORY_STORE" {
+			got = mustJSON(t, b.Value)
+		}
+	}
+	if !strings.Contains(got, `"managedServerCas[0].caCerts[0].certificates[0]"`) {
+		t.Fatalf("SHOP_CACHE_MEMORY_STORE = %s, want managedServerCas[0].caCerts[0].certificates[0]", got)
+	}
+}

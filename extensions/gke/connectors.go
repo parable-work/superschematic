@@ -164,7 +164,7 @@ func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, erro
 	val := ir.MemoryStoreConnection{
 		Store: ctx.Edge.Service.Name,
 		URL:   to.Address,
-		CA:    ir.Output{Resource: to.Name + ".instance", Name: "managedServerCa.caCerts[0].certificates[0]"},
+		CA:    ir.Output{Resource: to.Name + ".instance", Name: "managedServerCas[0].caCerts[0].certificates[0]"},
 		Auth:  ir.MemoryStoreAuthIAM,
 	}
 	if !isEnabled(from) {
