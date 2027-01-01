@@ -224,6 +224,42 @@ func TestTargetTypesReadTheSchemas(t *testing.T) {
 	}
 }
 
+func TestTargetTypesDocumentNestedProperties(t *testing.T) {
+	target := registry.TargetSpec{
+		Name: "example",
+		Values: []byte(`{
+			"type": "object",
+			"properties": {
+				"enabled": {"type": "boolean"},
+				"routes": {
+					"type": "array",
+					"description": "Routes in priority order.",
+					"items": {
+						"type": "object",
+						"required": ["path-prefix"],
+						"properties": {
+							"path-prefix": {"type": "string", "description": "Match */ here.\r\nKeep the next line."},
+							"port": {"type": "integer"}
+						}
+					}
+				}
+			}
+		}`),
+	}
+	got, err := stackinit.TargetTypes(target, assemble(t), naming.Default())
+	require.NoError(t, err)
+	assert.Contains(t, string(got), `      values: {
+        enabled?: boolean;
+        /** Routes in priority order. */
+        routes?: {
+          /** Match *\/ here.
+           * Keep the next line. */
+          "path-prefix": string;
+          port?: number;
+        }[];
+      };`)
+}
+
 // TestTheSchemaDeclaresInOrder: the @stack class comes first, then each
 // environment in its order, which the reader numbers them by.
 func TestTheSchemaDeclaresInOrder(t *testing.T) {

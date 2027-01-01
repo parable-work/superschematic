@@ -209,10 +209,7 @@ func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
 	if clusterPort <= 0 {
 		clusterPort = 7000
 	}
-	compatDate := in.CompatibilityDate
-	if compatDate == "" {
-		compatDate = workerdconfig.DefaultCompatibilityDate
-	}
+	compatDate := workerdconfig.CompatibilityDate(in.CompatibilityDate)
 	mode := in.Mode
 	if mode == "" {
 		mode = "single"

@@ -1659,10 +1659,13 @@ flag. With it:
 
 `stack run` in another terminal runs a TypeScript job inside the live
 process, through the control address the process records in
-`<state directory>/workerd/control.json`. `workerd` comes from
-`SUPERSCHEMATIC_WORKERD`, else `PATH`, else, in a superschematic checkout,
-the one `runtime/http/typescript/test/workerd` installs. State is kept under
-`<state directory>/workerd`.
+`<state directory>/workerd/control.json`. Both the local and workerd
+targets use `SUPERSCHEMATIC_WORKERD` first, then `PATH`, then
+`node_modules/.bin/workerd` in the stack directory or its parents,
+then in the output directory or its parents. A superschematic checkout's
+`runtime/http/typescript/test/workerd` installation is the last fallback.
+Local Workers use the same default compatibility date as a deployed bundle.
+State is kept under `<state directory>/workerd`.
 
 ### The console
 

@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/parable-work/superschematic/fsutil"
 )
 
 // apiCleanKeep lists dependency and build-cache directories preserved when
@@ -38,7 +40,7 @@ func (r run) cleanForeignAPIDir(dir string, targetLangs ...string) error {
 	if len(foreign) == 0 {
 		return nil
 	}
-	if err := cleanDirWithKeep(dir, apiCleanKeep); err != nil {
+	if err := fsutil.CleanDirWithKeep(dir, apiCleanKeep); err != nil {
 		return err
 	}
 	r.Logf("  - cleared stale %s files in %s\n", strings.Join(foreign, "/"), dir)
@@ -95,32 +97,4 @@ func detectAPILanguages(dir string) ([]string, error) {
 		langs = append(langs, APILanguageTypeScript)
 	}
 	return langs, nil
-}
-
-// cleanDirWithKeep removes every top-level entry in dest except those in keep,
-// without following symlinks.
-func cleanDirWithKeep(dest string, keep map[string]bool) error {
-	entries, err := os.ReadDir(dest)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	for _, entry := range entries {
-		if keep[entry.Name()] {
-			continue
-		}
-		path := filepath.Join(dest, entry.Name())
-		if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
-			if err := os.RemoveAll(path); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := os.Remove(path); err != nil {
-			return err
-		}
-	}
-	return nil
 }

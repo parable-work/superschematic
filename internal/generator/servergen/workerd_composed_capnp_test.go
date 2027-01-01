@@ -63,6 +63,7 @@ func TestPlanWorkerdBindsPostgres(t *testing.T) {
 		t.Error("the composed bundle has a wrangler.jsonc, which cannot bind Postgres")
 	}
 	holds("the composed workerd.capnp", composed["workerd.capnp"], bound, network,
+		`compatibilityDate = "`+workerdconfig.DefaultCompatibilityDate+`"`,
 		`(name = "GREETING", text = "say \"hi\"\n"),`, `compatibilityFlags = ["nodejs_compat"]`,
 		`(name = "do-storage", disk = (path = "data", writable = true)),`)
 	holds("the composed bundle.ts", composed["bundle.ts"], "plugins: [nodeModules, postgresNetwork],", "requirePostgresNetwork('the bundle');", "args.kind === 'require-call'")
@@ -92,6 +93,32 @@ func TestPlanWorkerdBindsPostgres(t *testing.T) {
 		`{ name: "notes-api", entry: resolve("./isolates/notes-api.ts"), modules: [], postgres: true },`,
 		`{ name: "tags-api", entry: resolve("./isolates/tags-api.ts"), modules: [] },`,
 		"plugins: target.postgres ? [nodeModules, postgresNetwork] : [nodeModules],")
+}
+
+func TestWorkerdComposedSchedulesTargetTheApp(t *testing.T) {
+	cfg := workerdconfig.Config{
+		Name:              "orders",
+		Main:              "dist/main.js",
+		CompatibilityDate: "2026-10-01",
+		Triggers:          &workerdconfig.Triggers{Crons: []string{"0 12 * * *"}},
+		Workflows:         []workerdconfig.Workflow{{Name: "ship", Binding: "SHIP", ClassName: "Ship"}},
+	}
+	text, err := renderWorkerdComposedCapnp(WorkerdInput{}, cfg, 8080, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`(name = "CRONS", json = "{\"orders\":[\"0 12 * * *\"]}")`,
+		`(name = "orders", service = "app")`,
+		`(name = "workflow:ship", durableObjectNamespace = (className = "miniflare-workflows-ship", serviceName = "app"))`,
+		`(name = "cron-storage", disk = (path = "data/cron", writable = true))`,
+		`(name = "workflows-storage", disk = (path = "data/workflows", writable = true))`,
+		`compatibilityDate = "2026-10-01"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("workerd.capnp missing %s", want)
+		}
+	}
 }
 
 // TestWorkerdComposedCapnpKeepsTheData: a composed environment that gets its

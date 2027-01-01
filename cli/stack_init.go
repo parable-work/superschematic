@@ -183,22 +183,13 @@ type stackInitValues struct {
 	exposeFrom string
 }
 
-func runStackInit(cmd *cobra.Command, a *app, flags *stackInitFlags, servicesRoot string) error {
-	if servicesRoot == "" {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		servicesRoot = defaultServicesRoot(cwd)
-	}
-	servicesRoot, err := filepath.Abs(servicesRoot)
+func runStackInit(cmd *cobra.Command, a *app, flags *stackInitFlags, servicesRootArg string) error {
+	root, err := openServicesRoot(servicesRootArg)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w; name the directory that holds the schema services", err)
 	}
-	if info, err := os.Stat(servicesRoot); err != nil || !info.IsDir() {
-		return fmt.Errorf("services root not found: %s; name the directory that holds the schema services", servicesRoot)
-	}
-	tree := &stackInitTree{servicesRoot: servicesRoot, schemasRoot: filepath.Dir(servicesRoot)}
+	servicesRoot := root.dir
+	tree := &stackInitTree{servicesRoot: servicesRoot, schemasRoot: root.schemasRoot}
 	names, reg, err := a.openNaming(flags.namingPath, tree.schemasRoot)
 	if err != nil {
 		return err

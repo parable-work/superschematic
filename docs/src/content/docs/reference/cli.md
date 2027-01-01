@@ -1347,7 +1347,9 @@ with the migration runner, with the binary's lines as the process
 and workers as Workers in one local `workerd` process, in place of a `bun
 main.ts` each (#1085): the runtime is `--runtime`, else
 `SUPERSCHEMATIC_LOCAL_RUNTIME`, else the environment's `local: { runtime }`,
-else `bun`. `workerd` comes from `SUPERSCHEMATIC_WORKERD`, else `PATH`
+else `bun`. Both targets look for `workerd` in `SUPERSCHEMATIC_WORKERD`,
+then on `PATH`, then in `node_modules/.bin` from the stack and output
+directories up through their parents
 ([TypeScript on workerd](/superschematic/guides/stacks/#typescript-on-workerd)).
 
 An environment on the [workerd target](/superschematic/guides/stacks/#self-host-on-workerd)

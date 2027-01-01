@@ -1,6 +1,7 @@
 package gke
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -47,16 +48,6 @@ func workloadResourceName(ctx registry.PlatformContext) any {
 	return resname.Suffixed(ctx.Environment, base, "-")
 }
 
-func containerPortOf(d ir.ResolvedDeployable) int {
-	if f, ok := d.Settings["port"].(float64); ok && f >= 1 {
-		return int(f)
-	}
-	if i, ok := d.Settings["port"].(int); ok && i >= 1 {
-		return i
-	}
-	return kubernetes.ContainerPort
-}
-
 func servicePortOf(d ir.ResolvedDeployable) (int, bool) {
 	if p, ok := settingInt(d.Settings, "servicePort"); ok && p >= 1 {
 		return p, true
@@ -64,8 +55,8 @@ func servicePortOf(d ir.ResolvedDeployable) (int, bool) {
 	return kubernetes.ServicePort, false
 }
 
-func primaryServiceNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
-	if override, ok := d.Settings["serviceName"].(string); ok && override != "" {
+func primaryServiceNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable, override string) any {
+	if override != "" {
 		return resname.Suffixed(env, override, "-")
 	}
 	return d.ResourceName
@@ -73,7 +64,7 @@ func primaryServiceNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable
 
 func serviceAddress(ctx registry.PlatformContext) any {
 	v := valuesOf(ctx.Environment)
-	svcName := primaryServiceNameOf(ctx.Environment, ctx.Deployable)
+	svcName := primaryServiceNameOf(ctx.Environment, ctx.Deployable, settingString(ctx.Deployable.Settings, "serviceName", ""))
 	if sp, ok := servicePortOf(ctx.Deployable); ok && sp != kubernetes.ServicePort {
 		return resname.Join("http://", svcName, ".", v.namespace, ".svc.", v.clusterDomain, fmt.Sprintf(":%d", sp))
 	}
@@ -121,19 +112,17 @@ func hostnameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
 // writtenHosts are the public hosts a workload's settings write out, by the
 // setting that does. The hosts of extraRoutes count where there is a
 // Gateway to route them.
-func writtenHosts(settings map[string]any, gateway bool) map[string][]any {
+func (cfg *workloadSettings) writtenHosts(gateway bool) map[string][]any {
 	out := map[string][]any{}
-	if host := settingString(settings, "hostname", ""); host != "" {
-		out["hostname"] = []any{host}
+	if cfg.Hostname != "" {
+		out["hostname"] = []any{cfg.Hostname}
 	}
-	if hosts, _ := settingStringSlice(settings, "hostnames"); len(hosts) > 0 {
-		out["hostnames"] = hosts
+	if len(cfg.Hostnames) > 0 {
+		out["hostnames"] = cfg.Hostnames
 	}
-	if routes, _ := settings["extraRoutes"].([]any); gateway {
-		for _, item := range routes {
-			route, _ := item.(map[string]any)
-			hosts, _ := settingStringSlice(route, "hostnames")
-			out["extraRoutes"] = append(out["extraRoutes"], hosts...)
+	if gateway {
+		for _, route := range cfg.ExtraRoutes {
+			out["extraRoutes"] = append(out["extraRoutes"], route.Hostnames...)
 		}
 	}
 	return out
@@ -148,25 +137,32 @@ func writtenHosts(settings map[string]any, gateway bool) map[string][]any {
 // a host someone wrote has a DNS record and a certificate behind it. One
 // the parameterized environment sets for itself is taken as written, and
 // its members share it.
-func checkMemberHosts(ctx registry.PlatformContext) error {
+func checkMemberHosts(ctx registry.PlatformContext, cfg *workloadSettings) error {
 	env, d := ctx.Environment, ctx.Deployable
-	if off, _ := ctx.BaseSettings["disabled"].(bool); off || env.Base == "" || !d.Exposed {
+	if env.Base == "" || !d.Exposed {
+		return nil
+	}
+	baseSettings, err := decodeWorkloadSettings(ctx.BaseSettings)
+	if err != nil {
+		return err
+	}
+	if baseSettings.Disabled {
 		return nil
 	}
 	base := env
 	base.Values = env.BaseValues
-	served := map[any]bool{}
-	for _, hosts := range writtenHosts(ctx.BaseSettings, valuesOf(base).gateway != nil) {
+	served := map[string]bool{}
+	for _, hosts := range baseSettings.writtenHosts(valuesOf(base).gateway != nil) {
 		for _, host := range hosts {
-			served[host] = true
+			served[fmt.Sprint(host)] = true
 		}
 	}
 	var shared, ways []string
-	written := writtenHosts(d.Settings, valuesOf(env).gateway != nil)
+	written := cfg.writtenHosts(valuesOf(env).gateway != nil)
 	for _, setting := range slices.Sorted(maps.Keys(written)) {
 		var hosts []string
 		for _, host := range written[setting] {
-			if name := fmt.Sprint(host); served[host] && !slices.Contains(hosts, name) {
+			if name := fmt.Sprint(host); served[name] && !slices.Contains(hosts, name) {
 				hosts = append(hosts, name)
 			}
 		}
@@ -244,8 +240,8 @@ func checkGSAID(env registry.StackEnvironment, d ir.ResolvedDeployable, id any) 
 // parameterized environment as its resource name is, so that in one
 // namespace neither a member's selectors nor its parent's reach the
 // other's pods.
-func labelNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
-	if override := settingString(d.Settings, "appName", ""); override != "" {
+func (cfg workloadNaming) labelNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
+	if override := cfg.AppName; override != "" {
 		return resname.Suffixed(env, override, "-")
 	}
 	return d.ResourceName
@@ -258,14 +254,14 @@ func labelNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
 // parameterized environment a name selects the pods labelled as written and
 // the member's own of that name (labelNameOf). A peer in a namespace other
 // than the member's is none of its pods, and keeps the names given.
-func podNameValues(env registry.StackEnvironment, peer map[string]any, names []any) []any {
-	namespace := valuesOf(env).namespace
-	if len(env.Parameters) == 0 || settingString(peer, "namespace", namespace) != namespace {
-		return names
+func podNameValues(env registry.StackEnvironment, peer networkPeer) []any {
+	out := make([]any, 0, len(peer.PodNames))
+	for _, name := range peer.PodNames {
+		out = append(out, name)
 	}
-	out := slices.Clone(names)
-	for _, name := range names {
-		if name, ok := name.(string); ok {
+	namespace := valuesOf(env).namespace
+	if len(env.Parameters) != 0 && cmp.Or(peer.Namespace, namespace) == namespace {
+		for _, name := range peer.PodNames {
 			out = append(out, resname.Suffixed(env, name, "-"))
 		}
 	}
@@ -277,47 +273,35 @@ func podNameValues(env registry.StackEnvironment, peer map[string]any, names []a
 // parameters in a member of a parameterized environment, as the workload's
 // other objects do. With existingServiceAccount the name is of an account
 // made elsewhere, and is as written in every environment.
-func ksaNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
-	override := settingString(d.Settings, "serviceAccountName", "")
+func (cfg workloadNaming) ksaNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
+	override := cfg.ServiceAccountName
 	if override == "" {
 		return d.ResourceName
 	}
-	if existing, _ := d.Settings["existingServiceAccount"].(bool); existing {
+	if cfg.ExistingServiceAccount {
 		return override
 	}
 	return resname.Suffixed(env, override, "-")
 }
 
-func labelsOf(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]any {
-	out := kubernetes.Labels(labelNameOf(env, d), legacyName(env.Stack))
-	if sel, ok := d.Settings["selectorLabels"].(map[string]any); ok {
-		for _, k := range slices.Sorted(maps.Keys(sel)) {
-			out[k] = sel[k]
-		}
-	}
-	if extra, ok := d.Settings["podLabels"].(map[string]any); ok {
-		for _, k := range slices.Sorted(maps.Keys(extra)) {
-			out[k] = extra[k]
-		}
-	}
+func labelsOf(env registry.StackEnvironment, d ir.ResolvedDeployable, cfg *workloadSettings) map[string]any {
+	out := kubernetes.Labels(cfg.labelNameOf(env, d), legacyName(env.Stack))
+	maps.Copy(out, cfg.SelectorLabels)
+	maps.Copy(out, cfg.PodLabels)
 	return out
 }
 
-func metadataOf(env registry.StackEnvironment, v values, d ir.ResolvedDeployable, name any) map[string]any {
+func (cfg workloadNaming) metadataOf(env registry.StackEnvironment, v values, d ir.ResolvedDeployable, name any) map[string]any {
 	return map[string]any{
 		"name":      name,
 		"namespace": v.namespace,
-		"labels":    kubernetes.Labels(labelNameOf(env, d), legacyName(env.Stack)),
+		"labels":    kubernetes.Labels(cfg.labelNameOf(env, d), legacyName(env.Stack)),
 	}
 }
 
-func selectorOf(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]any {
-	out := map[string]any{kubernetes.NameLabel: labelNameOf(env, d)}
-	if sel, ok := d.Settings["selectorLabels"].(map[string]any); ok {
-		for _, k := range slices.Sorted(maps.Keys(sel)) {
-			out[k] = sel[k]
-		}
-	}
+func (cfg workloadNaming) selectorOf(env registry.StackEnvironment, d ir.ResolvedDeployable) map[string]any {
+	out := map[string]any{kubernetes.NameLabel: cfg.labelNameOf(env, d)}
+	maps.Copy(out, cfg.SelectorLabels)
 	return out
 }
 
@@ -489,8 +473,11 @@ func namesIn(settings map[string]any, key, field string) map[string]bool {
 // member's stands beside its parent's. Any other is made elsewhere, under
 // the name given. checkConfigMapOwners refuses the one case in between, a
 // member's reference to another workload's.
-func configMapNames(env registry.StackEnvironment, d ir.ResolvedDeployable) func(string) any {
-	own := inlineConfigMaps(d.Settings)
+func configMapNames(env registry.StackEnvironment, configMaps []inlineConfigMap) func(string) any {
+	own := make(map[string]bool, len(configMaps))
+	for _, cm := range configMaps {
+		own[cm.Name] = true
+	}
 	return func(name string) any {
 		if own[name] {
 			return resname.Suffixed(env, name, "-")
@@ -499,7 +486,7 @@ func configMapNames(env registry.StackEnvironment, d ir.ResolvedDeployable) func
 	}
 }
 
-func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (registry.Lowered, gkePod, error) {
+func lowerPod(ctx registry.PlatformContext, cfg *workloadSettings, baseEnv []any, nativeSidecar bool) (registry.Lowered, gkePod, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
 	v := valuesOf(env)
@@ -523,14 +510,11 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	// When workloadIdentity is explicitly false, omit the GSA and IAM binding so
 	// isolated or non-GCP workloads run with a plain Kubernetes ServiceAccount.
 	var gsaEmailVal any
-	ksaName := ksaNameOf(env, d)
-	workloadIdentityEnabled := true
-	if wi, ok := d.Settings["workloadIdentity"].(bool); ok {
-		workloadIdentityEnabled = wi
-	}
-	existingGsaEmail := adoptedAccount(d)
-	existingWI, _ := d.Settings["existingWorkloadIdentity"].(bool)
-	existingSA, _ := d.Settings["existingServiceAccount"].(bool)
+	ksaName := cfg.ksaNameOf(env, d)
+	workloadIdentityEnabled := cfg.WorkloadIdentity == nil || *cfg.WorkloadIdentity
+	existingGsaEmail := cfg.ExistingGSAEmail
+	existingWI := cfg.ExistingWorkloadIdentity
+	existingSA := cfg.ExistingServiceAccount
 	if !workloadIdentityEnabled {
 		// No GCP Service Account or Workload Identity binding requested.
 	} else if existingGsaEmail != "" {
@@ -591,16 +575,12 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	ksaNodeID := d.Name + ".account"
 	ksaRef := ksaName
 	if !existingSA {
-		ksaMeta := metadataOf(env, v, d, ksaName)
+		ksaMeta := cfg.metadataOf(env, v, d, ksaName)
 		ksaAnn := map[string]any{}
 		if gsaEmailVal != nil {
 			ksaAnn["iam.gke.io/gcp-service-account"] = gsaEmailVal
 		}
-		if extra, ok := d.Settings["serviceAccountAnnotations"].(map[string]any); ok {
-			for _, k := range slices.Sorted(maps.Keys(extra)) {
-				ksaAnn[k] = extra[k]
-			}
-		}
+		maps.Copy(ksaAnn, cfg.ServiceAccountAnnotations)
 		if len(ksaAnn) > 0 {
 			ksaMeta["annotations"] = ksaAnn
 		}
@@ -614,7 +594,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 
 	// 2. Scoped K8s RBAC (Role + RoleBinding, optional ClusterRole + ClusterRoleBinding).
-	if rawRules, ok := d.Settings["rbac"].([]any); ok && len(rawRules) > 0 {
+	if rawRules := cfg.RBAC; len(rawRules) > 0 {
 		roleName := resname.Join(d.ResourceName, "-role")
 		rbDeps := []string{d.Name + ".role"}
 		if !existingSA {
@@ -626,7 +606,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				Type:  TypeRole,
 				Phase: ir.PhaseInfrastructure,
 				Properties: map[string]any{
-					"metadata": metadataOf(env, v, d, roleName),
+					"metadata": cfg.metadataOf(env, v, d, roleName),
 					"rules":    rawRules,
 				},
 			},
@@ -636,7 +616,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				Phase:     ir.PhaseInfrastructure,
 				DependsOn: rbDeps,
 				Properties: map[string]any{
-					"metadata": metadataOf(env, v, d, roleName),
+					"metadata": cfg.metadataOf(env, v, d, roleName),
 					"subjects": []any{map[string]any{
 						"kind":      "ServiceAccount",
 						"name":      ksaRef,
@@ -651,7 +631,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 			},
 		)
 	}
-	if rawClusterRules, ok := d.Settings["clusterRbac"].([]any); ok && len(rawClusterRules) > 0 {
+	if rawClusterRules := cfg.ClusterRBAC; len(rawClusterRules) > 0 {
 		crName := resname.Join(v.namespace, "-", d.ResourceName, "-cluster-role")
 		crbDeps := []string{d.Name + ".clusterrole"}
 		if !existingSA {
@@ -665,7 +645,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				Properties: map[string]any{
 					"metadata": map[string]any{
 						"name":   crName,
-						"labels": kubernetes.Labels(labelNameOf(env, d), legacyName(env.Stack)),
+						"labels": kubernetes.Labels(cfg.labelNameOf(env, d), legacyName(env.Stack)),
 					},
 					"rules": rawClusterRules,
 				},
@@ -678,7 +658,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				Properties: map[string]any{
 					"metadata": map[string]any{
 						"name":   crName,
-						"labels": kubernetes.Labels(labelNameOf(env, d), legacyName(env.Stack)),
+						"labels": kubernetes.Labels(cfg.labelNameOf(env, d), legacyName(env.Stack)),
 					},
 					"subjects": []any{map[string]any{
 						"kind":      "ServiceAccount",
@@ -699,42 +679,24 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	// checksum annotation so ConfigMap edits roll pods automatically. A member of
 	// a parameterized environment has its own, named under its parameters, and
 	// configMapName gives each reference below the same name.
-	configMapName := configMapNames(env, d)
+	configMapName := configMapNames(env, cfg.ConfigMaps)
 	var configMapNodeIDs []string
 	var configMapChecksum string
-	if rawCMs, ok := d.Settings["configMaps"].([]any); ok && len(rawCMs) > 0 {
-		type cmEntry struct {
-			name string
-			data map[string]string
-		}
-		var hashed []cmEntry
-		for _, item := range rawCMs {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			cmName, _ := m["name"].(string)
+	if len(cfg.ConfigMaps) > 0 {
+		var hashed []inlineConfigMap
+		for _, cm := range cfg.ConfigMaps {
+			cmName := cm.Name
 			if cmName == "" {
 				continue
 			}
-			cmMeta := metadataOf(env, v, d, configMapName(cmName))
-			if extraLabels, ok := m["labels"].(map[string]any); ok && len(extraLabels) > 0 {
-				lbls := cmMeta["labels"].(map[string]any)
-				for _, k := range slices.Sorted(maps.Keys(extraLabels)) {
-					if lv, ok := extraLabels[k].(string); ok {
-						lbls[k] = lv
-					}
-				}
+			cmMeta := cfg.metadataOf(env, v, d, configMapName(cmName))
+			labels := cmMeta["labels"].(map[string]any)
+			for key, value := range cm.Labels {
+				labels[key] = value
 			}
 			cmData := map[string]any{}
-			hashData := map[string]string{}
-			if rawData, ok := m["data"].(map[string]any); ok {
-				for _, k := range slices.Sorted(maps.Keys(rawData)) {
-					if dv, ok := rawData[k].(string); ok {
-						cmData[k] = dv
-						hashData[k] = dv
-					}
-				}
+			for key, value := range cm.Data {
+				cmData[key] = value
 			}
 			cmNodeID := d.Name + ".configmap." + legacyName(cmName)
 			add(&ir.Resource{
@@ -747,15 +709,15 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 				},
 			})
 			configMapNodeIDs = append(configMapNodeIDs, cmNodeID)
-			hashed = append(hashed, cmEntry{name: cmName, data: hashData})
+			hashed = append(hashed, cm)
 		}
 		if len(hashed) > 0 {
-			slices.SortFunc(hashed, func(a, b cmEntry) int { return strings.Compare(a.name, b.name) })
+			slices.SortFunc(hashed, func(a, b inlineConfigMap) int { return strings.Compare(a.Name, b.Name) })
 			h := sha256.New()
 			for _, cm := range hashed {
-				_, _ = fmt.Fprintf(h, "%d:%s\n", len(cm.name), cm.name)
-				for _, k := range slices.Sorted(maps.Keys(cm.data)) {
-					val := cm.data[k]
+				_, _ = fmt.Fprintf(h, "%d:%s\n", len(cm.Name), cm.Name)
+				for _, k := range slices.Sorted(maps.Keys(cm.Data)) {
+					val := cm.Data[k]
 					_, _ = fmt.Fprintf(h, "%d:%s=%d:%s\n", len(k), k, len(val), val)
 				}
 			}
@@ -764,13 +726,13 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}
 
 	// 3. Env bindings + Cloud SQL Auth Proxy instance detection.
-	explicitEnvs := explicitEnvNamesOf(d)
+	explicitEnvs := explicitEnvNamesOf(d, cfg)
 	envs := slices.Clone(baseEnv)
 	// Emit Downward API fieldRefEnv variables before literal bindings and extraEnv
 	// so Kubernetes $(VAR) substitution in env values can expand them.
-	if rawFieldRefs, ok := d.Settings["fieldRefEnv"].(map[string]any); ok && len(rawFieldRefs) > 0 {
+	if rawFieldRefs := cfg.FieldRefEnv; len(rawFieldRefs) > 0 {
 		for _, k := range slices.Sorted(maps.Keys(rawFieldRefs)) {
-			if fp, ok := rawFieldRefs[k].(string); ok && fp != "" {
+			if fp := rawFieldRefs[k]; fp != "" {
 				envs = append(envs, map[string]any{
 					"name": k,
 					"valueFrom": map[string]any{
@@ -803,7 +765,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	}, func(variable ir.DerivedVariable) *ir.Resource {
 		id := d.Name + ".secret." + strings.ToLower(variable.Name)
 		name := resname.Join(d.ResourceName, "-", legacyName(variable.Name))
-		return kubernetes.SecretMemberNode(id, metadataOf(env, v, d, name), variable)
+		return kubernetes.SecretMemberNode(id, cfg.metadataOf(env, v, d, name), variable)
 	})
 	if err != nil {
 		return registry.Lowered{}, gkePod{}, err
@@ -813,61 +775,9 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 
 	// Target-level extra plain environment variables (for example passwordless
 	// Cloud SQL IAM database URLs whose schema field is typed as Secret<string>).
-	if rawExtraEnv, ok := d.Settings["extraEnv"].(map[string]any); ok && len(rawExtraEnv) > 0 {
-		for _, k := range slices.Sorted(maps.Keys(rawExtraEnv)) {
-			if val, ok := rawExtraEnv[k].(string); ok {
-				envs = append(envs, map[string]any{"name": k, "value": val})
-			}
-		}
-	}
+	envs = cfg.appendEnv(envs, cfg.ExtraEnv, configMapName)
 
-	// Existing K8s Secrets and ConfigMaps (managed outside this stack, e.g. by a base platform stack).
-	if rawSecs, ok := d.Settings["existingSecrets"].([]any); ok {
-		for _, item := range rawSecs {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			envName, _ := m["env"].(string)
-			secName, _ := m["name"].(string)
-			keyName, _ := m["key"].(string)
-			if envName == "" || secName == "" || keyName == "" {
-				continue
-			}
-			ref := map[string]any{"name": secName, "key": keyName}
-			if opt, ok := m["optional"].(bool); ok {
-				ref["optional"] = opt
-			}
-			envs = append(envs, map[string]any{
-				"name":      envName,
-				"valueFrom": map[string]any{"secretKeyRef": ref},
-			})
-		}
-	}
-	if rawCMs, ok := d.Settings["existingConfigMaps"].([]any); ok {
-		for _, item := range rawCMs {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			envName, _ := m["env"].(string)
-			cmName, _ := m["name"].(string)
-			keyName, _ := m["key"].(string)
-			if envName == "" || cmName == "" || keyName == "" {
-				continue
-			}
-			ref := map[string]any{"name": configMapName(cmName), "key": keyName}
-			if opt, ok := m["optional"].(bool); ok {
-				ref["optional"] = opt
-			}
-			envs = append(envs, map[string]any{
-				"name":      envName,
-				"valueFrom": map[string]any{"configMapKeyRef": ref},
-			})
-		}
-	}
-
-	if podNameEnv, ok := d.Settings["podNameEnv"].(string); ok && podNameEnv != "" {
+	if podNameEnv := cfg.PodNameEnv; podNameEnv != "" {
 		envs = append(envs, map[string]any{
 			"name": podNameEnv,
 			"valueFrom": map[string]any{
@@ -882,24 +792,21 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 
 	// 4. Container spec (prebuilt image + command/args, hardened securityContext).
 	img := v.imageRepository + "/" + legacyName(d.Name)
-	if override, ok := d.Settings["image"].(string); ok && override != "" {
+	if override := cfg.Image; override != "" {
 		img = override
 	}
-	readOnlyRootFS := true
-	if ro, ok := d.Settings["readOnlyRootFilesystem"].(bool); ok {
-		readOnlyRootFS = ro
-	}
-	cpuReq := settingString(d.Settings, "cpu", defaultCPU)
-	memReq := settingString(d.Settings, "memory", defaultMemory)
+	readOnlyRootFS := cfg.ReadOnlyRootFilesystem == nil || *cfg.ReadOnlyRootFilesystem
+	cpuReq := cmp.Or(cfg.CPU, defaultCPU)
+	memReq := cmp.Or(cfg.Memory, defaultMemory)
 	requests := map[string]any{"cpu": cpuReq, "memory": memReq}
-	limits := map[string]any{"memory": settingString(d.Settings, "memoryLimit", memReq)}
-	if cpuLim, ok := d.Settings["cpuLimit"].(string); ok && cpuLim != "" {
+	limits := map[string]any{"memory": cmp.Or(cfg.MemoryLimit, memReq)}
+	if cpuLim := cfg.CPULimit; cpuLim != "" {
 		limits["cpu"] = cpuLim
 	}
-	if ephReq, ok := d.Settings["ephemeralStorage"].(string); ok && ephReq != "" {
+	if ephReq := cfg.EphemeralStorage; ephReq != "" {
 		requests["ephemeral-storage"] = ephReq
 	}
-	if ephLim, ok := d.Settings["ephemeralStorageLimit"].(string); ok && ephLim != "" {
+	if ephLim := cfg.EphemeralStorageLimit; ephLim != "" {
 		limits["ephemeral-storage"] = ephLim
 	}
 	containerSecCtx := map[string]any{
@@ -907,17 +814,17 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 		"readOnlyRootFilesystem":   readOnlyRootFS,
 		"capabilities":             map[string]any{"drop": []any{"ALL"}},
 	}
-	if sp, ok := d.Settings["seccompProfile"].(string); ok && sp != "" {
+	if sp := cfg.SeccompProfile; sp != "" {
 		containerSecCtx["seccompProfile"] = map[string]any{"type": sp}
 	}
 	container := kubernetes.MainContainer(legacyName(d.Name), img, d.Prebuilt, envs)
 	container["resources"] = map[string]any{"requests": requests, "limits": limits}
 	container["securityContext"] = containerSecCtx
-	if cmds, ok := settingStringSlice(d.Settings, "command"); ok && len(cmds) > 0 {
+	if cmds := cfg.Command; len(cmds) > 0 {
 		container["command"] = cmds
 	}
-	if args, ok := settingStringSlice(d.Settings, "args"); ok {
-		container["args"] = args
+	if cfg.Args != nil {
+		container["args"] = cfg.Args
 	}
 
 	containers := []any{container}
@@ -942,142 +849,63 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 
 	// EmptyDir scratch/spill volumes (e.g. /tmp, /tmp/datafusion-spill, /spill).
 	// mountPath is optional so a volume can be created exclusively for sidecars.
-	if rawVols, ok := d.Settings["emptyDirVolumes"].([]any); ok {
-		for _, item := range rawVols {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			vName, _ := m["name"].(string)
-			if vName == "" {
-				continue
-			}
-			emptyDir := map[string]any{}
-			if sz, ok := m["sizeLimit"].(string); ok && sz != "" {
-				emptyDir["sizeLimit"] = sz
-			}
-			if med, ok := m["medium"].(string); ok && med != "" {
-				emptyDir["medium"] = med
-			}
-			addVolume(vName, map[string]any{
-				"name":     vName,
-				"emptyDir": emptyDir,
-			})
-			if mPath, ok := m["mountPath"].(string); ok && mPath != "" {
-				mounts = append(mounts, map[string]any{
-					"name":      vName,
-					"mountPath": mPath,
-				})
-			}
+	for _, volume := range cfg.EmptyDirVolumes {
+		if volume.Name == "" {
+			continue
 		}
+		emptyDir := map[string]any{}
+		if volume.SizeLimit != "" {
+			emptyDir["sizeLimit"] = volume.SizeLimit
+		}
+		if volume.Medium != "" {
+			emptyDir["medium"] = volume.Medium
+		}
+		addVolume(volume.Name, map[string]any{"name": volume.Name, "emptyDir": emptyDir})
+		mounts = volume.appendMount(mounts, false)
 	}
 
-	// ConfigMap volumes (optional mountPath for sidecar-only mounts).
-	if rawVols, ok := d.Settings["configMapVolumes"].([]any); ok {
-		for _, item := range rawVols {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			vName, _ := m["name"].(string)
-			cmName, _ := m["configMapName"].(string)
-			if vName == "" || cmName == "" {
-				continue
-			}
-			cmSrc := map[string]any{"name": configMapName(cmName)}
-			if opt, ok := m["optional"].(bool); ok {
-				cmSrc["optional"] = opt
-			}
-			addVolume(vName, map[string]any{
-				"name":      vName,
-				"configMap": cmSrc,
-			})
-			if mPath, ok := m["mountPath"].(string); ok && mPath != "" {
-				vm := map[string]any{
-					"name":      vName,
-					"mountPath": mPath,
-					"readOnly":  true,
-				}
-				if ro, ok := m["readOnly"].(bool); ok {
-					vm["readOnly"] = ro
-				}
-				if sp, ok := m["subPath"].(string); ok && sp != "" {
-					vm["subPath"] = sp
-				}
-				mounts = append(mounts, vm)
-			}
+	for _, volume := range cfg.ConfigMapVolumes {
+		if volume.Name == "" || volume.ConfigMapName == "" {
+			continue
 		}
+		src := map[string]any{"name": configMapName(volume.ConfigMapName)}
+		if volume.Optional != nil {
+			src["optional"] = *volume.Optional
+		}
+		addVolume(volume.Name, map[string]any{"name": volume.Name, "configMap": src})
+		mounts = volume.appendMount(mounts, true)
 	}
 
-	// Secret volumes (optional mountPath for sidecar-only mounts).
-	if rawVols, ok := d.Settings["secretVolumes"].([]any); ok {
-		for _, item := range rawVols {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			vName, _ := m["name"].(string)
-			secName, _ := m["secretName"].(string)
-			if vName == "" || secName == "" {
-				continue
-			}
-			secSrc := map[string]any{"secretName": secName}
-			if opt, ok := m["optional"].(bool); ok {
-				secSrc["optional"] = opt
-			}
-			if rawItems, ok := m["items"].([]any); ok && len(rawItems) > 0 {
-				var items []any
-				for _, ri := range rawItems {
-					im, ok := ri.(map[string]any)
-					if !ok {
-						continue
-					}
-					k, _ := im["key"].(string)
-					p, _ := im["path"].(string)
-					if k != "" && p != "" {
-						items = append(items, map[string]any{"key": k, "path": p})
-					}
-				}
-				if len(items) > 0 {
-					secSrc["items"] = items
-				}
-			}
-			addVolume(vName, map[string]any{
-				"name":   vName,
-				"secret": secSrc,
-			})
-			if mPath, ok := m["mountPath"].(string); ok && mPath != "" {
-				vm := map[string]any{
-					"name":      vName,
-					"mountPath": mPath,
-					"readOnly":  true,
-				}
-				if ro, ok := m["readOnly"].(bool); ok {
-					vm["readOnly"] = ro
-				}
-				if sp, ok := m["subPath"].(string); ok && sp != "" {
-					vm["subPath"] = sp
-				}
-				mounts = append(mounts, vm)
+	for _, volume := range cfg.SecretVolumes {
+		if volume.Name == "" || volume.SecretName == "" {
+			continue
+		}
+		src := map[string]any{"secretName": volume.SecretName}
+		if volume.Optional != nil {
+			src["optional"] = *volume.Optional
+		}
+		var items []any
+		for _, item := range volume.Items {
+			if item.Key != "" && item.Path != "" {
+				items = append(items, map[string]any{"key": item.Key, "path": item.Path})
 			}
 		}
+		if len(items) > 0 {
+			src["items"] = items
+		}
+		addVolume(volume.Name, map[string]any{"name": volume.Name, "secret": src})
+		mounts = volume.appendMount(mounts, true)
 	}
 
 	// Extra sidecar containers (for example auth/TLS proxies).
 	var sidecarSvcPorts []any
-	if rawSidecars, ok := d.Settings["extraContainers"].([]any); ok {
-		for _, item := range rawSidecars {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			sc, scSvcPorts := lowerSidecarContainer(m, configMapName)
-			if sc == nil {
-				continue
-			}
-			containers = append(containers, sc)
-			sidecarSvcPorts = append(sidecarSvcPorts, scSvcPorts...)
+	for _, m := range cfg.ExtraContainers {
+		sc, scSvcPorts := lowerSidecarContainer(m, configMapName)
+		if sc == nil {
+			continue
 		}
+		containers = append(containers, sc)
+		sidecarSvcPorts = append(sidecarSvcPorts, scSvcPorts...)
 	}
 
 	// Cloud SQL Auth Proxy sidecar for stack-managed Cloud SQL databases (unix socket)
@@ -1085,30 +913,17 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	var existingCloudSQLArgs []any
 	existingCloudSQLSet := map[string]bool{}
 	existingNeedsUnixSocket := false
-	if rawConns, ok := d.Settings["cloudSqlConnections"].([]any); ok {
-		for _, item := range rawConns {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			inst, _ := m["instance"].(string)
-			if inst == "" {
-				continue
-			}
-			existingCloudSQLSet[inst] = true
-			var p int
-			switch pv := m["port"].(type) {
-			case float64:
-				p = int(pv)
-			case int:
-				p = pv
-			}
-			if p > 0 {
-				existingCloudSQLArgs = append(existingCloudSQLArgs, fmt.Sprintf("%s?port=%d", inst, p))
-			} else {
-				existingCloudSQLArgs = append(existingCloudSQLArgs, inst)
-				existingNeedsUnixSocket = true
-			}
+	for _, conn := range cfg.CloudSQLConnections {
+		inst, p := conn.Instance, conn.Port
+		if inst == "" {
+			continue
+		}
+		existingCloudSQLSet[inst] = true
+		if p > 0 {
+			existingCloudSQLArgs = append(existingCloudSQLArgs, fmt.Sprintf("%s?port=%d", inst, p))
+		} else {
+			existingCloudSQLArgs = append(existingCloudSQLArgs, inst)
+			existingNeedsUnixSocket = true
 		}
 	}
 	var managedCloudSQLInstances []any
@@ -1189,7 +1004,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 		"runAsGroup":     65532,
 		"seccompProfile": map[string]any{"type": "RuntimeDefault"},
 	}
-	if fsg, ok := settingInt(d.Settings, "fsGroup"); ok && fsg >= 1 {
+	if fsg := cfg.FSGroup; fsg >= 1 {
 		podSecCtx["fsGroup"] = fsg
 	}
 	spec := map[string]any{
@@ -1203,60 +1018,41 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	if len(volumes) > 0 {
 		spec["volumes"] = volumes
 	}
-	rbacList, _ := d.Settings["rbac"].([]any)
-	clusterRbacList, _ := d.Settings["clusterRbac"].([]any)
-	if explicitAutomount, ok := d.Settings["automountServiceAccountToken"].(bool); ok {
-		spec["automountServiceAccountToken"] = explicitAutomount
-	} else if bound.VerifiesCallers || len(rbacList) > 0 || len(clusterRbacList) > 0 {
+	if cfg.AutomountServiceAccountToken != nil {
+		spec["automountServiceAccountToken"] = *cfg.AutomountServiceAccountToken
+	} else if bound.VerifiesCallers || len(cfg.RBAC) > 0 || len(cfg.ClusterRBAC) > 0 {
 		spec["automountServiceAccountToken"] = true
 	}
-	if rc, ok := d.Settings["runtimeClassName"].(string); ok && rc != "" {
+	if rc := cfg.RuntimeClassName; rc != "" {
 		spec["runtimeClassName"] = rc
 	}
-	if ns, ok := d.Settings["nodeSelector"].(map[string]any); ok && len(ns) > 0 {
+	if ns := cfg.NodeSelector; len(ns) > 0 {
 		spec["nodeSelector"] = ns
 	}
-	if aff := lowerAffinity(env, d); aff != nil {
+	if aff := lowerAffinity(env, d, cfg); aff != nil {
 		spec["affinity"] = aff
 	}
-	if tol, ok := d.Settings["tolerations"].([]any); ok && len(tol) > 0 {
+	if tol := cfg.Tolerations; len(tol) > 0 {
 		spec["tolerations"] = tol
 	}
-	if grace, ok := d.Settings["terminationGracePeriodSeconds"]; ok {
-		spec["terminationGracePeriodSeconds"] = grace
+	if cfg.TerminationGracePeriodSeconds != nil {
+		spec["terminationGracePeriodSeconds"] = *cfg.TerminationGracePeriodSeconds
 	}
-	if rawAliases, ok := d.Settings["hostAliases"].([]any); ok && len(rawAliases) > 0 {
-		var aliases []any
-		for _, item := range rawAliases {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			ip, _ := m["ip"].(string)
-			hosts, hasHosts := settingStringSlice(m, "hostnames")
-			if ip == "" || !hasHosts || len(hosts) == 0 {
-				continue
-			}
-			aliases = append(aliases, map[string]any{
-				"ip":        ip,
-				"hostnames": hosts,
-			})
-		}
-		if len(aliases) > 0 {
-			spec["hostAliases"] = aliases
+	var aliases []any
+	for _, alias := range cfg.HostAliases {
+		if alias.IP != "" && len(alias.Hostnames) > 0 {
+			aliases = append(aliases, map[string]any{"ip": alias.IP, "hostnames": alias.Hostnames})
 		}
 	}
-
-	meta := map[string]any{"labels": labelsOf(env, d)}
+	if len(aliases) > 0 {
+		spec["hostAliases"] = aliases
+	}
+	meta := map[string]any{"labels": labelsOf(env, d, cfg)}
 	annOut := map[string]any{}
 	if configMapChecksum != "" {
 		annOut["superschematic.dev/configmap-checksum"] = configMapChecksum
 	}
-	if ann, ok := d.Settings["podAnnotations"].(map[string]any); ok && len(ann) > 0 {
-		for _, k := range slices.Sorted(maps.Keys(ann)) {
-			annOut[k] = ann[k]
-		}
-	}
+	maps.Copy(annOut, cfg.PodAnnotations)
 	maps.Copy(annOut, bound.Annotations)
 	if len(annOut) > 0 {
 		meta["annotations"] = annOut
@@ -1270,25 +1066,22 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 
 // lowerSidecarContainer lowers one of a workload's extraContainers, and the
 // Service ports it adds. configMapName is the workload's configMapNames.
-func lowerSidecarContainer(m map[string]any, configMapName func(string) any) (map[string]any, []any) {
-	cName, _ := m["name"].(string)
-	cImage, _ := m["image"].(string)
+func lowerSidecarContainer(m sidecarSettings, configMapName func(string) any) (map[string]any, []any) {
+	cName := m.Name
+	cImage := m.Image
 	if cName == "" || cImage == "" {
 		return nil, nil
 	}
-	roRootFS := true
-	if ro, ok := m["readOnlyRootFilesystem"].(bool); ok {
-		roRootFS = ro
-	}
+	roRootFS := m.ReadOnlyRootFilesystem == nil || *m.ReadOnlyRootFilesystem
 	secCtx := map[string]any{
 		"allowPrivilegeEscalation": false,
 		"readOnlyRootFilesystem":   roRootFS,
 		"capabilities":             map[string]any{"drop": []any{"ALL"}},
 	}
-	if uid, ok := settingInt(m, "runAsUser"); ok && uid > 0 {
+	if uid := m.RunAsUser; uid > 0 {
 		secCtx["runAsUser"] = uid
 	}
-	if gid, ok := settingInt(m, "runAsGroup"); ok && gid > 0 {
+	if gid := m.RunAsGroup; gid > 0 {
 		secCtx["runAsGroup"] = gid
 	}
 	sc := map[string]any{
@@ -1296,24 +1089,24 @@ func lowerSidecarContainer(m map[string]any, configMapName func(string) any) (ma
 		"image":           cImage,
 		"securityContext": secCtx,
 	}
-	if cmds, ok := settingStringSlice(m, "command"); ok && len(cmds) > 0 {
+	if cmds := m.Command; len(cmds) > 0 {
 		sc["command"] = cmds
 	}
-	if args, ok := settingStringSlice(m, "args"); ok {
-		sc["args"] = args
+	if m.Args != nil {
+		sc["args"] = m.Args
 	}
 	requests := map[string]any{}
 	limits := map[string]any{}
-	if v, ok := m["cpu"].(string); ok && v != "" {
+	if v := m.CPU; v != "" {
 		requests["cpu"] = v
 	}
-	if v, ok := m["memory"].(string); ok && v != "" {
+	if v := m.Memory; v != "" {
 		requests["memory"] = v
 	}
-	if v, ok := m["cpuLimit"].(string); ok && v != "" {
+	if v := m.CPULimit; v != "" {
 		limits["cpu"] = v
 	}
-	if v, ok := m["memoryLimit"].(string); ok && v != "" {
+	if v := m.MemoryLimit; v != "" {
 		limits["memory"] = v
 	}
 	if len(requests) > 0 || len(limits) > 0 {
@@ -1326,109 +1119,21 @@ func lowerSidecarContainer(m map[string]any, configMapName func(string) any) (ma
 		}
 		sc["resources"] = res
 	}
-	var cPorts, svcPorts []any
-	if rawPorts, ok := m["ports"].([]any); ok {
-		for _, item := range rawPorts {
-			pm, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			pName, _ := pm["name"].(string)
-			cPort, _ := settingInt(pm, "containerPort")
-			sPort, _ := settingInt(pm, "servicePort")
-			if pName == "" || cPort < 1 {
-				continue
-			}
-			cPorts = append(cPorts, map[string]any{"name": pName, "containerPort": cPort, "protocol": "TCP"})
-			if sPort > 0 {
-				svcPorts = append(svcPorts, map[string]any{"name": pName, "port": sPort, "targetPort": pName, "protocol": "TCP"})
-			}
-		}
-	}
+	cPorts, svcPorts := appendPorts(nil, m.Ports)
 	if len(cPorts) > 0 {
 		sc["ports"] = cPorts
 	}
-	var scEnvs []any
-	if rawEnv, ok := m["env"].(map[string]any); ok {
-		for _, k := range slices.Sorted(maps.Keys(rawEnv)) {
-			if val, ok := rawEnv[k].(string); ok {
-				scEnvs = append(scEnvs, map[string]any{"name": k, "value": val})
-			}
-		}
+	if envs := m.appendEnv(nil, m.Env, configMapName); len(envs) > 0 {
+		sc["env"] = envs
 	}
-	if rawSecs, ok := m["existingSecrets"].([]any); ok {
-		for _, item := range rawSecs {
-			rm, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			envName, _ := rm["env"].(string)
-			secName, _ := rm["name"].(string)
-			secKey, _ := rm["key"].(string)
-			if envName == "" || secName == "" || secKey == "" {
-				continue
-			}
-			ref := map[string]any{"name": secName, "key": secKey}
-			if opt, ok := rm["optional"].(bool); ok {
-				ref["optional"] = opt
-			}
-			scEnvs = append(scEnvs, map[string]any{
-				"name":      envName,
-				"valueFrom": map[string]any{"secretKeyRef": ref},
-			})
-		}
+	var scMounts []any
+	for _, mount := range m.VolumeMounts {
+		scMounts = mount.appendMount(scMounts, false)
 	}
-	if rawCMs, ok := m["existingConfigMaps"].([]any); ok {
-		for _, item := range rawCMs {
-			rm, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			envName, _ := rm["env"].(string)
-			cmName, _ := rm["name"].(string)
-			cmKey, _ := rm["key"].(string)
-			if envName == "" || cmName == "" || cmKey == "" {
-				continue
-			}
-			ref := map[string]any{"name": configMapName(cmName), "key": cmKey}
-			if opt, ok := rm["optional"].(bool); ok {
-				ref["optional"] = opt
-			}
-			scEnvs = append(scEnvs, map[string]any{
-				"name":      envName,
-				"valueFrom": map[string]any{"configMapKeyRef": ref},
-			})
-		}
+	if len(scMounts) > 0 {
+		sc["volumeMounts"] = scMounts
 	}
-	if len(scEnvs) > 0 {
-		sc["env"] = scEnvs
-	}
-	if rawMounts, ok := m["volumeMounts"].([]any); ok {
-		var scMounts []any
-		for _, item := range rawMounts {
-			vm, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			vName, _ := vm["name"].(string)
-			mPath, _ := vm["mountPath"].(string)
-			if vName == "" || mPath == "" {
-				continue
-			}
-			entry := map[string]any{"name": vName, "mountPath": mPath}
-			if sp, ok := vm["subPath"].(string); ok && sp != "" {
-				entry["subPath"] = sp
-			}
-			if ro, ok := vm["readOnly"].(bool); ok {
-				entry["readOnly"] = ro
-			}
-			scMounts = append(scMounts, entry)
-		}
-		if len(scMounts) > 0 {
-			sc["volumeMounts"] = scMounts
-		}
-	}
-	if tcpPort, hasTCP := m["tcpProbePort"]; hasTCP && tcpPort != nil && tcpPort != "" {
+	if tcpPort := m.TCPProbePort; tcpPort != nil && tcpPort != "" {
 		sc["readinessProbe"] = map[string]any{
 			"tcpSocket":        map[string]any{"port": tcpPort},
 			"periodSeconds":    5,
@@ -1442,13 +1147,13 @@ func lowerSidecarContainer(m map[string]any, configMapName func(string) any) (ma
 			"failureThreshold": 3,
 		}
 	} else {
-		if rPath, ok := m["readinessPath"].(string); ok && rPath != "" {
-			rPort := m["readinessPort"]
+		if rPath := m.ReadinessPath; rPath != "" {
+			rPort := m.ReadinessPort
 			if rPort == nil && len(cPorts) > 0 {
 				rPort = cPorts[0].(map[string]any)["name"]
 			}
 			hg := map[string]any{"path": rPath, "port": rPort}
-			if scheme, ok := m["readinessScheme"].(string); ok && scheme != "" {
+			if scheme := m.ReadinessScheme; scheme != "" {
 				hg["scheme"] = scheme
 			}
 			sc["readinessProbe"] = map[string]any{
@@ -1458,16 +1163,16 @@ func lowerSidecarContainer(m map[string]any, configMapName func(string) any) (ma
 				"failureThreshold": 3,
 			}
 		}
-		if lPath, ok := m["livenessPath"].(string); ok && lPath != "" {
-			lPort := m["livenessPort"]
+		if lPath := m.LivenessPath; lPath != "" {
+			lPort := m.LivenessPort
 			if lPort == nil {
-				lPort = m["readinessPort"]
+				lPort = m.ReadinessPort
 			}
 			if lPort == nil && len(cPorts) > 0 {
 				lPort = cPorts[0].(map[string]any)["name"]
 			}
 			hg := map[string]any{"path": lPath, "port": lPort}
-			if scheme, ok := m["livenessScheme"].(string); ok && scheme != "" {
+			if scheme := m.LivenessScheme; scheme != "" {
 				hg["scheme"] = scheme
 			}
 			sc["livenessProbe"] = map[string]any{
@@ -1481,197 +1186,175 @@ func lowerSidecarContainer(m map[string]any, configMapName func(string) any) (ma
 	return sc, svcPorts
 }
 
-func lowerIngressRule(env registry.StackEnvironment, rm map[string]any) map[string]any {
-	rawFrom, ok := rm["from"].([]any)
-	if !ok || len(rawFrom) == 0 {
-		return nil
+// Keep literal values before Secret and ConfigMap references. The main
+// container deduplicates this sequence along with its derived bindings.
+func (c *containerSettings) appendEnv(dst []any, literals map[string]string, configMapName func(string) any) []any {
+	for _, key := range slices.Sorted(maps.Keys(literals)) {
+		dst = append(dst, map[string]any{"name": key, "value": literals[key]})
 	}
-	var from []any
-	for _, item := range rawFrom {
-		pm, ok := item.(map[string]any)
-		if !ok {
+	appendRefs := func(kind string, refs []envRef) {
+		for _, ref := range refs {
+			if ref.Env == "" || ref.Name == "" || ref.Key == "" {
+				continue
+			}
+			var name any = ref.Name
+			if kind == "configMapKeyRef" {
+				name = configMapName(ref.Name)
+			}
+			source := map[string]any{"name": name, "key": ref.Key}
+			if ref.Optional != nil {
+				source["optional"] = *ref.Optional
+			}
+			dst = append(dst, map[string]any{
+				"name":      ref.Env,
+				"valueFrom": map[string]any{kind: source},
+			})
+		}
+	}
+	appendRefs("secretKeyRef", c.ExistingSecrets)
+	appendRefs("configMapKeyRef", c.ExistingConfigMaps)
+	return dst
+}
+
+func (v volumeSettings) appendMount(dst []any, defaultReadOnly bool) []any {
+	if v.Name == "" || v.MountPath == "" {
+		return dst
+	}
+	m := map[string]any{"name": v.Name, "mountPath": v.MountPath}
+	if v.SubPath != "" {
+		m["subPath"] = v.SubPath
+	}
+	if v.ReadOnly != nil {
+		m["readOnly"] = *v.ReadOnly
+	} else if defaultReadOnly {
+		m["readOnly"] = true
+	}
+	return append(dst, m)
+}
+
+func appendPorts(container []any, ports []extraPort) ([]any, []any) {
+	var service []any
+	for _, p := range ports {
+		if p.Name == "" || p.ContainerPort < 1 {
 			continue
 		}
+		container = append(container, map[string]any{"name": p.Name, "containerPort": p.ContainerPort, "protocol": "TCP"})
+		if p.ServicePort > 0 {
+			sp := map[string]any{"name": p.Name, "port": p.ServicePort, "targetPort": p.Name, "protocol": "TCP"}
+			if p.AppProtocol != "" {
+				sp["appProtocol"] = p.AppProtocol
+			}
+			service = append(service, sp)
+		}
+	}
+	return container, service
+}
+
+func lowerPeers(env registry.StackEnvironment, peers []networkPeer) []any {
+	var out []any
+	for _, p := range peers {
 		peer := map[string]any{}
-		if cidr, ok := pm["cidr"].(string); ok && cidr != "" {
-			ipBlock := map[string]any{"cidr": cidr}
-			if except, ok := settingStringSlice(pm, "except"); ok && len(except) > 0 {
-				ipBlock["except"] = except
+		if p.CIDR != "" {
+			block := map[string]any{"cidr": p.CIDR}
+			if len(p.Except) > 0 {
+				block["except"] = p.Except
 			}
-			peer["ipBlock"] = ipBlock
+			peer["ipBlock"] = block
 		}
-		if nsSel := lowerNamespaceSelector(pm); nsSel != nil {
-			peer["namespaceSelector"] = nsSel
+		if ns := lowerNamespaceSelector(p); ns != nil {
+			peer["namespaceSelector"] = ns
 		}
-		podSel := map[string]any{}
-		if rawLabels, ok := pm["podLabels"].(map[string]any); ok && len(rawLabels) > 0 {
-			ml := make(map[string]any, len(rawLabels))
-			for _, k := range slices.Sorted(maps.Keys(rawLabels)) {
-				if v, ok := rawLabels[k].(string); ok {
-					ml[k] = v
-				}
-			}
-			if len(ml) > 0 {
-				podSel["matchLabels"] = ml
-			}
+		pods := map[string]any{}
+		if len(p.PodLabels) > 0 {
+			pods["matchLabels"] = p.PodLabels
 		}
-		if names, ok := settingStringSlice(pm, "podNames"); ok && len(names) > 0 {
-			podSel["matchExpressions"] = []any{map[string]any{
-				"key":      kubernetes.NameLabel,
-				"operator": "In",
-				"values":   podNameValues(env, pm, names),
+		if len(p.PodNames) > 0 {
+			pods["matchExpressions"] = []any{map[string]any{
+				"key": kubernetes.NameLabel, "operator": "In", "values": podNameValues(env, p),
 			}}
 		}
-		if len(podSel) > 0 {
-			peer["podSelector"] = podSel
+		if len(pods) > 0 {
+			peer["podSelector"] = pods
 		}
 		if len(peer) > 0 {
-			from = append(from, peer)
+			out = append(out, peer)
 		}
 	}
-	if len(from) == 0 {
-		return nil
-	}
-	rule := map[string]any{"from": from}
-	if rawPorts, ok := rm["ports"].([]any); ok && len(rawPorts) > 0 {
-		var ports []any
-		for _, item := range rawPorts {
-			switch pv := item.(type) {
-			case float64:
-				if pv >= 1 {
-					ports = append(ports, map[string]any{"port": int(pv), "protocol": "TCP"})
-				}
-			case int:
-				if pv >= 1 {
-					ports = append(ports, map[string]any{"port": pv, "protocol": "TCP"})
-				}
-			}
-		}
-		if len(ports) > 0 {
-			rule["ports"] = ports
-		}
-	}
-	return rule
+	return out
 }
 
-func lowerEgressRule(env registry.StackEnvironment, rm map[string]any) map[string]any {
-	rule := map[string]any{}
-	if rawTo, ok := rm["to"].([]any); ok && len(rawTo) > 0 {
-		var to []any
-		for _, item := range rawTo {
-			pm, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			peer := map[string]any{}
-			if cidr, ok := pm["cidr"].(string); ok && cidr != "" {
-				ipBlock := map[string]any{"cidr": cidr}
-				if except, ok := settingStringSlice(pm, "except"); ok && len(except) > 0 {
-					ipBlock["except"] = except
-				}
-				peer["ipBlock"] = ipBlock
-			}
-			if nsSel := lowerNamespaceSelector(pm); nsSel != nil {
-				peer["namespaceSelector"] = nsSel
-			}
-			podSel := map[string]any{}
-			if rawLabels, ok := pm["podLabels"].(map[string]any); ok && len(rawLabels) > 0 {
-				ml := make(map[string]any, len(rawLabels))
-				for _, k := range slices.Sorted(maps.Keys(rawLabels)) {
-					if v, ok := rawLabels[k].(string); ok {
-						ml[k] = v
-					}
-				}
-				if len(ml) > 0 {
-					podSel["matchLabels"] = ml
-				}
-			}
-			if names, ok := settingStringSlice(pm, "podNames"); ok && len(names) > 0 {
-				podSel["matchExpressions"] = []any{map[string]any{
-					"key":      kubernetes.NameLabel,
-					"operator": "In",
-					"values":   podNameValues(env, pm, names),
-				}}
-			}
-			if len(podSel) > 0 {
-				peer["podSelector"] = podSel
-			}
-			if len(peer) > 0 {
-				to = append(to, peer)
-			}
-		}
-		if len(to) > 0 {
-			rule["to"] = to
-		}
+func networkPolicySpec(env registry.StackEnvironment, d ir.ResolvedDeployable, cfg *workloadSettings, exposed bool) map[string]any {
+	ingress := []any{}
+	// An explicit empty ingress list denies traffic even on an exposed service.
+	if cfg.IngressRules == nil && exposed {
+		ingress = append(ingress, map[string]any{})
 	}
-	if rawPorts, ok := rm["ports"].([]any); ok && len(rawPorts) > 0 {
-		var ports []any
-		for _, item := range rawPorts {
-			pm, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			p, ok := settingInt(pm, "port")
-			if !ok || p < 1 {
-				continue
-			}
-			proto := "TCP"
-			if pr, ok := pm["protocol"].(string); ok && pr != "" {
-				proto = pr
-			}
-			ports = append(ports, map[string]any{"port": p, "protocol": proto})
-		}
-		if len(ports) > 0 {
-			rule["ports"] = ports
-		}
-	}
-	if len(rule) == 0 {
-		return nil
-	}
-	return rule
-}
-
-func lowerEgressRules(env registry.StackEnvironment, d ir.ResolvedDeployable) ([]any, bool) {
-	rawRules, ok := d.Settings["egressRules"].([]any)
-	if !ok {
-		return nil, false
-	}
-	egress := []any{}
-	for _, item := range rawRules {
-		rm, ok := item.(map[string]any)
-		if !ok {
+	for _, in := range cfg.IngressRules {
+		from := lowerPeers(env, in.From)
+		if len(from) == 0 {
 			continue
 		}
-		if rule := lowerEgressRule(env, rm); rule != nil {
+		rule := map[string]any{"from": from}
+		var ports []any
+		for _, p := range in.Ports {
+			if p > 0 {
+				ports = append(ports, map[string]any{"port": p, "protocol": "TCP"})
+			}
+		}
+		if len(ports) > 0 {
+			rule["ports"] = ports
+		}
+		ingress = append(ingress, rule)
+	}
+	spec := map[string]any{
+		"podSelector": map[string]any{"matchLabels": cfg.selectorOf(env, d)},
+		"policyTypes": []any{"Ingress"},
+		"ingress":     ingress,
+	}
+	if cfg.EgressRules == nil {
+		return spec
+	}
+	egress := []any{}
+	for _, out := range cfg.EgressRules {
+		rule := map[string]any{}
+		if to := lowerPeers(env, out.To); len(to) > 0 {
+			rule["to"] = to
+		}
+		var ports []any
+		for _, p := range out.Ports {
+			if p.Port > 0 {
+				ports = append(ports, map[string]any{"port": p.Port, "protocol": cmp.Or(p.Protocol, "TCP")})
+			}
+		}
+		if len(ports) > 0 {
+			rule["ports"] = ports
+		}
+		if len(rule) > 0 {
 			egress = append(egress, rule)
 		}
 	}
-	return egress, true
+	spec["policyTypes"] = []any{"Ingress", "Egress"}
+	spec["egress"] = egress
+	return spec
 }
 
 // explicitEnvNamesOf returns the set of environment variable names explicitly
 // configured on a workload via literal/parameter bindings, extraEnv,
 // existingSecrets, or existingConfigMaps.
-func explicitEnvNamesOf(d ir.ResolvedDeployable) map[string]bool {
+func explicitEnvNamesOf(d ir.ResolvedDeployable, cfg *workloadSettings) map[string]bool {
 	out := map[string]bool{}
 	for _, b := range d.Bindings {
 		if b.Source == ir.BindingLiteral || b.Source == ir.BindingParameter {
 			out[b.Field] = true
 		}
 	}
-	if rawExtra, ok := d.Settings["extraEnv"].(map[string]any); ok {
-		for k := range rawExtra {
-			out[k] = true
-		}
+	for k := range cfg.ExtraEnv {
+		out[k] = true
 	}
-	for _, key := range []string{"existingSecrets", "existingConfigMaps"} {
-		if rawList, ok := d.Settings[key].([]any); ok {
-			for _, item := range rawList {
-				if m, ok := item.(map[string]any); ok {
-					if envName, _ := m["env"].(string); envName != "" {
-						out[envName] = true
-					}
-				}
+	for _, refs := range [][]envRef{cfg.ExistingSecrets, cfg.ExistingConfigMaps} {
+		for _, ref := range refs {
+			if ref.Env != "" {
+				out[ref.Env] = true
 			}
 		}
 	}
@@ -1695,14 +1378,18 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	if !isEnabled(d) {
 		return registry.Lowered{}, nil
 	}
-	if err := checkMemberHosts(ctx); err != nil {
-		return registry.Lowered{}, err
-	}
 	env := ctx.Environment
 	v := valuesOf(env)
-	port := containerPortOf(d)
+	cfg, err := decodeWorkloadSettings(d.Settings)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	if err := checkMemberHosts(ctx, cfg); err != nil {
+		return registry.Lowered{}, err
+	}
+	port := cmp.Or(cfg.Port, kubernetes.ContainerPort)
 
-	out, p, err := lowerPod(ctx, []any{map[string]any{"name": "PORT", "value": fmt.Sprint(port)}}, false)
+	out, p, err := lowerPod(ctx, cfg, []any{map[string]any{"name": "PORT", "value": fmt.Sprint(port)}}, false)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
@@ -1713,54 +1400,21 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		}
 	}
 
-	primaryPortName := primaryPortNameOf(d)
+	primaryPortName := cmp.Or(cfg.PortName, "http")
 	containerPorts := []any{map[string]any{"name": primaryPortName, "containerPort": port, "protocol": "TCP"}}
-	var extraSvcPorts []any
-	if rawExtra, ok := d.Settings["extraPorts"].([]any); ok {
-		for _, item := range rawExtra {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			pName, _ := m["name"].(string)
-			var cPort, sPort int
-			switch v := m["containerPort"].(type) {
-			case float64:
-				cPort = int(v)
-			case int:
-				cPort = v
-			}
-			switch v := m["servicePort"].(type) {
-			case float64:
-				sPort = int(v)
-			case int:
-				sPort = v
-			}
-			if pName == "" || cPort < 1 {
-				continue
-			}
-			containerPorts = append(containerPorts, map[string]any{"name": pName, "containerPort": cPort, "protocol": "TCP"})
-			if sPort > 0 {
-				sp := map[string]any{"name": pName, "port": sPort, "targetPort": pName, "protocol": "TCP"}
-				if ap, ok := m["appProtocol"].(string); ok && ap != "" {
-					sp["appProtocol"] = ap
-				}
-				extraSvcPorts = append(extraSvcPorts, sp)
-			}
-		}
-	}
+	containerPorts, extraSvcPorts := appendPorts(containerPorts, cfg.ExtraPorts)
 	p.Container["ports"] = containerPorts
-	readyPath := settingString(d.Settings, "readinessPath", probePath)
-	livePath := settingString(d.Settings, "livenessPath", kubernetes.LivenessPath)
+	readyPath := cmp.Or(cfg.ReadinessPath, probePath)
+	livePath := cmp.Or(cfg.LivenessPath, kubernetes.LivenessPath)
 	readyPort := any(primaryPortName)
-	if rp, ok := d.Settings["readinessPort"]; ok && rp != nil && rp != "" {
+	if rp := cfg.ReadinessPort; rp != nil && rp != "" {
 		readyPort = rp
 	}
 	livePort := any(primaryPortName)
-	if lp, ok := d.Settings["livenessPort"]; ok && lp != nil && lp != "" {
+	if lp := cfg.LivenessPort; lp != nil && lp != "" {
 		livePort = lp
 	}
-	if rawReady, ok := d.Settings["readinessProbe"].(map[string]any); ok {
+	if rawReady := cfg.ReadinessProbe; rawReady != nil {
 		if rp := lowerProbe(rawReady, readyPort); rp != nil {
 			p.Container["readinessProbe"] = rp
 		}
@@ -1772,7 +1426,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			"failureThreshold": 2,
 		}
 	}
-	if rawLive, ok := d.Settings["livenessProbe"].(map[string]any); ok {
+	if rawLive := cfg.LivenessProbe; rawLive != nil {
 		if lp := lowerProbe(rawLive, livePort); lp != nil {
 			p.Container["livenessProbe"] = lp
 		}
@@ -1784,20 +1438,15 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			"failureThreshold": 3,
 		}
 	}
-	if rawStart, ok := d.Settings["startupProbe"].(map[string]any); ok {
+	if rawStart := cfg.StartupProbe; rawStart != nil {
 		if sp := lowerProbe(rawStart, readyPort); sp != nil {
 			p.Container["startupProbe"] = sp
 		}
 	}
 
-	replicas := any(defaultReplicas)
-	if n, ok := d.Settings["replicas"]; ok {
-		replicas = n
-	} else if n, ok := d.Settings["minReplicas"]; ok {
-		replicas = n
-	}
-	deploySpec := p.DeploymentSpec(replicas, selectorOf(env, d))
-	if strat, ok := d.Settings["strategy"].(string); ok && strat != "" {
+	replicas := cmp.Or(cfg.Replicas, cfg.MinReplicas, defaultReplicas)
+	deploySpec := p.DeploymentSpec(replicas, cfg.selectorOf(env, d))
+	if strat := cfg.Strategy; strat != "" {
 		deploySpec["strategy"] = map[string]any{"type": strat}
 	}
 	add(&ir.Resource{
@@ -1805,17 +1454,14 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		Type:      kubernetes.TypeDeployment,
 		DependsOn: slices.Clone(p.configMapNodeIDs),
 		Properties: map[string]any{
-			"metadata": metadataOf(env, v, d, d.ResourceName),
+			"metadata": cfg.metadataOf(env, v, d, d.ResourceName),
 			"spec":     deploySpec,
 		},
 	})
 
 	// Optional HPA when minReplicas or maxReplicas is configured.
-	if maxR, hasMax := d.Settings["maxReplicas"]; hasMax {
-		minR := any(1)
-		if m, ok := d.Settings["minReplicas"]; ok {
-			minR = m
-		}
+	if maxR := cfg.MaxReplicas; maxR > 0 {
+		minR := cmp.Or(cfg.MinReplicas, 1)
 		hpaSpec := map[string]any{
 			"scaleTargetRef": map[string]any{
 				"apiVersion": "apps/v1",
@@ -1824,9 +1470,9 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			},
 			"minReplicas": minR,
 			"maxReplicas": maxR,
-			"metrics":     lowerHPAMetrics(d),
+			"metrics":     lowerHPAMetrics(cfg),
 		}
-		if beh := lowerHPABehavior(d); beh != nil {
+		if beh := lowerHPABehavior(cfg); beh != nil {
 			hpaSpec["behavior"] = beh
 		}
 		add(&ir.Resource{
@@ -1834,29 +1480,27 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 			Type:      TypeHPA,
 			DependsOn: []string{d.Name + ".deployment"},
 			Properties: map[string]any{
-				"metadata": metadataOf(env, v, d, d.ResourceName),
+				"metadata": cfg.metadataOf(env, v, d, d.ResourceName),
 				"spec":     hpaSpec,
 			},
 		})
 	}
 
 	// Optional PDB when minAvailable or maxUnavailable is configured.
-	minAvail, hasMinAvail := d.Settings["minAvailable"]
-	maxUnavail, hasMaxUnavail := d.Settings["maxUnavailable"]
-	if hasMinAvail || hasMaxUnavail {
+	if cfg.MinAvailable != nil || cfg.MaxUnavailable != nil {
 		pdbSpec := map[string]any{
-			"selector": map[string]any{"matchLabels": selectorOf(env, d)},
+			"selector": map[string]any{"matchLabels": cfg.selectorOf(env, d)},
 		}
-		if hasMinAvail {
-			pdbSpec["minAvailable"] = minAvail
+		if cfg.MinAvailable != nil {
+			pdbSpec["minAvailable"] = cfg.MinAvailable
 		} else {
-			pdbSpec["maxUnavailable"] = maxUnavail
+			pdbSpec["maxUnavailable"] = cfg.MaxUnavailable
 		}
 		add(&ir.Resource{
 			ID:   d.Name + ".pdb",
 			Type: TypePDB,
 			Properties: map[string]any{
-				"metadata": metadataOf(env, v, d, d.ResourceName),
+				"metadata": cfg.metadataOf(env, v, d, d.ResourceName),
 				"spec":     pdbSpec,
 			},
 		})
@@ -1865,23 +1509,20 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	// Service: ClusterIP when internal or behind GKE Gateway API; LoadBalancer only if exposed without Gateway
 	// (unless serviceType explicitly overrides it, e.g. ClusterIP in an environment without a Gateway).
 	svcType := "ClusterIP"
-	if explicitSvcType, ok := d.Settings["serviceType"].(string); ok && explicitSvcType != "" {
+	if explicitSvcType := cfg.ServiceType; explicitSvcType != "" {
 		svcType = explicitSvcType
 	} else if d.Exposed && v.gateway == nil {
 		svcType = "LoadBalancer"
 	}
-	headless, _ := d.Settings["headless"].(bool)
+	headless := cfg.Headless
 	if headless && svcType == "LoadBalancer" {
 		return registry.Lowered{}, fmt.Errorf("%s: headless service cannot use serviceType LoadBalancer", d.Name)
 	}
-	primarySvcName := primaryServiceNameOf(env, d)
-	primarySvcPort, explicitSvcPort := servicePortOf(d)
-	exposePrimary := true
-	if ep, ok := d.Settings["exposePrimaryPort"].(bool); ok {
-		exposePrimary = ep
-	}
+	primarySvcName := primaryServiceNameOf(env, d, cfg.ServiceName)
+	primarySvcPort, explicitSvcPort := cmp.Or(cfg.ServicePort, kubernetes.ServicePort), cfg.ServicePort > 0
+	exposePrimary := cfg.ExposePrimaryPort == nil || *cfg.ExposePrimaryPort
 	var svcPorts []any
-	primaryAppProtocol := settingString(d.Settings, "portAppProtocol", "")
+	primaryAppProtocol := cfg.PortAppProtocol
 	if exposePrimary || (len(extraSvcPorts) == 0 && len(p.extraSvcPorts) == 0) {
 		p1 := map[string]any{"name": primaryPortName, "port": primarySvcPort, "targetPort": primaryPortName, "protocol": "TCP"}
 		if primaryAppProtocol != "" {
@@ -1900,7 +1541,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	svcPorts = append(svcPorts, p.extraSvcPorts...)
 	svcSpec := map[string]any{
 		"type":     svcType,
-		"selector": selectorOf(env, d),
+		"selector": cfg.selectorOf(env, d),
 		"ports":    svcPorts,
 	}
 	if headless {
@@ -1910,43 +1551,20 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		ID:   d.Name + ".service",
 		Type: kubernetes.TypeService,
 		Properties: map[string]any{
-			"metadata": metadataOf(env, v, d, primarySvcName),
+			"metadata": cfg.metadataOf(env, v, d, primarySvcName),
 			"spec":     svcSpec,
 		},
 	})
 
 	// NetworkPolicy: deny-by-default unless exposed or explicit ingressRules are configured
 	// (in-stack callers add their own per-edge NetworkPolicy resources).
-	ingress := []any{}
-	rawIngressRules, hasExplicitIngress := d.Settings["ingressRules"].([]any)
-	if hasExplicitIngress {
-		for _, item := range rawIngressRules {
-			rm, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if rule := lowerIngressRule(env, rm); rule != nil {
-				ingress = append(ingress, rule)
-			}
-		}
-	} else if d.Exposed {
-		ingress = []any{map[string]any{}}
-	}
-	npSpec := map[string]any{
-		"podSelector": map[string]any{"matchLabels": selectorOf(env, d)},
-		"policyTypes": []any{"Ingress"},
-		"ingress":     ingress,
-	}
-	if egress, hasEgress := lowerEgressRules(env, d); hasEgress {
-		npSpec["policyTypes"] = []any{"Ingress", "Egress"}
-		npSpec["egress"] = egress
-	}
+	npSpec := networkPolicySpec(env, d, cfg, d.Exposed)
 	add(&ir.Resource{
 		ID:    d.Name + ".ingress",
 		Type:  kubernetes.TypeNetworkPolicy,
 		Phase: ir.PhaseInfrastructure,
 		Properties: map[string]any{
-			"metadata": metadataOf(env, v, d, d.ResourceName),
+			"metadata": cfg.metadataOf(env, v, d, d.ResourceName),
 			"spec":     npSpec,
 		},
 	})
@@ -1964,14 +1582,14 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		routeSpec := map[string]any{
 			"parentRefs": []any{parentRef},
 			"rules": []any{map[string]any{
-				"matches": lowerPathMatches(d.Settings),
+				"matches": lowerPathMatches(cfg.pathSettings),
 				"backendRefs": []any{map[string]any{
 					"name": primarySvcName,
 					"port": primarySvcPort,
 				}},
 			}},
 		}
-		if hosts := hostnamesOf(env, d); len(hosts) > 0 {
+		if hosts := hostnamesOf(env, d, cfg); len(hosts) > 0 {
 			routeSpec["hostnames"] = hosts
 		}
 		add(&ir.Resource{
@@ -1983,7 +1601,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 				"objs": []any{map[string]any{
 					"apiVersion": "gateway.networking.k8s.io/v1",
 					"kind":       "HTTPRoute",
-					"metadata":   metadataOf(env, v, d, resname.Join(d.ResourceName, "-route")),
+					"metadata":   cfg.metadataOf(env, v, d, resname.Join(d.ResourceName, "-route")),
 					"spec":       routeSpec,
 				}},
 			},
@@ -1992,10 +1610,10 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		if readyPath != "" {
 			hcPath = readyPath
 		}
-		if overrideHC := settingString(d.Settings, "healthCheckPath", ""); overrideHC != "" {
+		if overrideHC := cfg.HealthCheckPath; overrideHC != "" {
 			hcPath = overrideHC
 		}
-		hcPortSpec, _ := d.Settings["healthCheckPortSpecification"].(string)
+		hcPortSpec := cfg.HealthCheckPortSpecification
 		add(&ir.Resource{
 			ID:        d.Name + ".healthcheck",
 			Type:      TypeConfigGroup,
@@ -2005,7 +1623,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 				"objs": []any{map[string]any{
 					"apiVersion": "networking.gke.io/v1",
 					"kind":       "HealthCheckPolicy",
-					"metadata":   metadataOf(env, v, d, resname.Join(d.ResourceName, "-hc")),
+					"metadata":   cfg.metadataOf(env, v, d, resname.Join(d.ResourceName, "-hc")),
 					"spec": map[string]any{
 						"default": map[string]any{
 							"checkIntervalSec":   10,
@@ -2026,7 +1644,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 				}},
 			},
 		})
-		if bpDefault := lowerBackendPolicyDefault(d.Settings); bpDefault != nil {
+		if bpDefault := lowerBackendPolicyDefault(cfg.routeSettings); bpDefault != nil {
 			add(&ir.Resource{
 				ID:        d.Name + ".backendpolicy",
 				Type:      TypeConfigGroup,
@@ -2036,7 +1654,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 					"objs": []any{map[string]any{
 						"apiVersion": "networking.gke.io/v1",
 						"kind":       "GCPBackendPolicy",
-						"metadata":   metadataOf(env, v, d, resname.Join(d.ResourceName, "-bp")),
+						"metadata":   cfg.metadataOf(env, v, d, resname.Join(d.ResourceName, "-bp")),
 						"spec": map[string]any{
 							"default": bpDefault,
 							"targetRef": map[string]any{
@@ -2049,7 +1667,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 				},
 			})
 		}
-		if extraRes := lowerExtraRoutes(env, v, d, port, primaryPortName, primarySvcName, primarySvcPort, hcPath); len(extraRes) > 0 {
+		if extraRes := lowerExtraRoutes(env, v, d, cfg, port, primaryPortName, primarySvcName, primarySvcPort, hcPath); len(extraRes) > 0 {
 			add(extraRes...)
 		}
 	}
@@ -2080,46 +1698,30 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, loop kubernetes.Loo
 	d := ctx.Deployable
 	env := ctx.Environment
 	v := valuesOf(env)
-	out, p, err := lowerPod(ctx, loop.Variables, false)
+	cfg, err := decodeWorkloadSettings(d.Settings)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	out, p, err := lowerPod(ctx, cfg, loop.Variables, false)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
 	if _, set := p.Spec["terminationGracePeriodSeconds"]; !set && loop.GraceSeconds > 0 {
 		p.Spec["terminationGracePeriodSeconds"] = loop.GraceSeconds
 	}
-	replicas := any(loop.Instances)
-	if n, ok := d.Settings["replicas"]; ok && loop.Instances > 0 {
-		replicas = n
+	replicas := loop.Instances
+	if cfg.Replicas > 0 && loop.Instances > 0 {
+		replicas = cfg.Replicas
 	}
-	bgIngress := []any{}
-	if rawRules, ok := d.Settings["ingressRules"].([]any); ok {
-		for _, item := range rawRules {
-			rm, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if rule := lowerIngressRule(env, rm); rule != nil {
-				bgIngress = append(bgIngress, rule)
-			}
-		}
-	}
-	bgNPSpec := map[string]any{
-		"podSelector": map[string]any{"matchLabels": selectorOf(env, d)},
-		"policyTypes": []any{"Ingress"},
-		"ingress":     bgIngress,
-	}
-	if egress, hasEgress := lowerEgressRules(env, d); hasEgress {
-		bgNPSpec["policyTypes"] = []any{"Ingress", "Egress"}
-		bgNPSpec["egress"] = egress
-	}
+	bgNPSpec := networkPolicySpec(env, d, cfg, false)
 	bgRes := []*ir.Resource{
 		{
 			ID:        d.Name + ".deployment",
 			Type:      kubernetes.TypeDeployment,
 			DependsOn: slices.Clone(p.configMapNodeIDs),
 			Properties: map[string]any{
-				"metadata": metadataOf(env, v, d, d.ResourceName),
-				"spec":     p.DeploymentSpec(replicas, selectorOf(env, d)),
+				"metadata": cfg.metadataOf(env, v, d, d.ResourceName),
+				"spec":     p.DeploymentSpec(replicas, cfg.selectorOf(env, d)),
 			},
 		},
 		{
@@ -2127,7 +1729,7 @@ func lowerBackgroundDeployment(ctx registry.PlatformContext, loop kubernetes.Loo
 			Type:  kubernetes.TypeNetworkPolicy,
 			Phase: ir.PhaseInfrastructure,
 			Properties: map[string]any{
-				"metadata": metadataOf(env, v, d, d.ResourceName),
+				"metadata": cfg.metadataOf(env, v, d, d.ResourceName),
 				"spec":     bgNPSpec,
 			},
 		},
@@ -2168,7 +1770,11 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if !isEnabled(d) {
 		return registry.Lowered{}, nil
 	}
-	out, p, err := lowerPod(ctx, nil, true)
+	cfg, err := decodeWorkloadSettings(d.Settings)
+	if err != nil {
+		return registry.Lowered{}, err
+	}
+	out, p, err := lowerPod(ctx, cfg, nil, true)
 	if err != nil {
 		return registry.Lowered{}, err
 	}
@@ -2178,68 +1784,48 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 	}
 	// Apply GKE overrides after the resolved run. A Job-level deadline
 	// bounds the entire run, in addition to each pod's timeout.
-	if schedule, ok := d.Settings["schedule"].(string); ok && schedule != "" {
+	if schedule := cfg.Schedule; schedule != "" {
 		cronSpec["schedule"], cronSpec["suspend"] = schedule, false
 	}
-	if suspend, ok := d.Settings["suspend"].(bool); ok {
-		cronSpec["suspend"] = suspend
+	if cfg.Suspend != nil {
+		cronSpec["suspend"] = *cfg.Suspend
 	}
 	jobSpec := cronSpec["jobTemplate"].(map[string]any)["spec"].(map[string]any)
-	if deadline, ok := settingInt(d.Settings, "activeDeadlineSeconds"); ok && deadline > 0 {
+	if deadline := cfg.ActiveDeadlineSeconds; deadline > 0 {
 		jobSpec["activeDeadlineSeconds"] = deadline
 	}
-	if backoff, ok := settingInt(d.Settings, "backoffLimit"); ok {
-		jobSpec["backoffLimit"] = backoff
+	if cfg.BackoffLimit != nil {
+		jobSpec["backoffLimit"] = *cfg.BackoffLimit
 	}
-	if cp, ok := d.Settings["concurrencyPolicy"].(string); ok && cp != "" {
+	if cp := cfg.ConcurrencyPolicy; cp != "" {
 		cronSpec["concurrencyPolicy"] = cp
 	}
-	if keep, ok := settingInt(d.Settings, "successfulJobsHistoryLimit"); ok {
-		cronSpec["successfulJobsHistoryLimit"] = keep
+	if cfg.SuccessfulJobsHistoryLimit != nil {
+		cronSpec["successfulJobsHistoryLimit"] = *cfg.SuccessfulJobsHistoryLimit
 	}
-	if keep, ok := settingInt(d.Settings, "failedJobsHistoryLimit"); ok {
-		cronSpec["failedJobsHistoryLimit"] = keep
+	if cfg.FailedJobsHistoryLimit != nil {
+		cronSpec["failedJobsHistoryLimit"] = *cfg.FailedJobsHistoryLimit
 	}
 	cronRes := &ir.Resource{
 		ID:        d.Name + ".cronjob",
 		Type:      kubernetes.TypeCronJob,
 		DependsOn: slices.Clone(p.configMapNodeIDs),
 		Properties: map[string]any{
-			"metadata": metadataOf(env, v, d, d.ResourceName),
+			"metadata": cfg.metadataOf(env, v, d, d.ResourceName),
 			"spec":     cronSpec,
 		},
 	}
 	attachK8sProvider(v, cronRes)
 	out.Resources = append(out.Resources, cronRes)
 
-	rawCronIngress, hasCronIngress := d.Settings["ingressRules"].([]any)
-	cronEgress, hasCronEgress := lowerEgressRules(env, d)
-	if hasCronIngress || hasCronEgress {
-		cronIngress := []any{}
-		for _, item := range rawCronIngress {
-			rm, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if rule := lowerIngressRule(env, rm); rule != nil {
-				cronIngress = append(cronIngress, rule)
-			}
-		}
-		npSpec := map[string]any{
-			"podSelector": map[string]any{"matchLabels": selectorOf(env, d)},
-			"policyTypes": []any{"Ingress"},
-			"ingress":     cronIngress,
-		}
-		if hasCronEgress {
-			npSpec["policyTypes"] = []any{"Ingress", "Egress"}
-			npSpec["egress"] = cronEgress
-		}
+	if cfg.IngressRules != nil || cfg.EgressRules != nil {
+		npSpec := networkPolicySpec(env, d, cfg, false)
 		npRes := &ir.Resource{
 			ID:    d.Name + ".ingress",
 			Type:  kubernetes.TypeNetworkPolicy,
 			Phase: ir.PhaseInfrastructure,
 			Properties: map[string]any{
-				"metadata": metadataOf(env, v, d, d.ResourceName),
+				"metadata": cfg.metadataOf(env, v, d, d.ResourceName),
 				"spec":     npSpec,
 			},
 		}

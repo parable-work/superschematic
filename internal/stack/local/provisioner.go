@@ -175,8 +175,8 @@ type Provisioner struct {
 	Runtime string
 
 	// Workerd is the path of the `workerd` executable when Runtime is
-	// "workerd"; empty falls back to WorkerdEnv, PATH, or the repository's
-	// bundled test binary.
+	// "workerd". An empty value uses WorkerdEnv, PATH, the project's npm
+	// dependencies or the repository's test installation, in that order.
 	Workerd string
 
 	mu      sync.Mutex
@@ -185,7 +185,8 @@ type Provisioner struct {
 
 	// workerd holds the shared local workerd process per environment when
 	// Runtime is "workerd" (#1085).
-	workerd map[string]*runningWorkerd
+	workerd           map[string]*runningWorkerd
+	workerdProjectDir string
 
 	// installed are the output roots whose Bun workspace this provisioner
 	// installed: one `bun install` serves every TypeScript server of every

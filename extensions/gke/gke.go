@@ -73,7 +73,10 @@ const targetValues = `{
     "region": {"type": "string", "minLength": 1},
     "cluster": {"type": "string", "minLength": 1},
     "namespace": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
-    "createNamespace": {"type": "boolean"},
+    "createNamespace": {
+      "type": "boolean",
+      "description": "Create the namespace. A member that shares its parent's namespace inherits it and leaves it in place. If members share a different namespace, only the first can create it. Create it outside the stack when several members can run at once."
+    },
     "namespaceLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "inCluster": {"type": "boolean"},
     "kubeContext": {"type": "string", "minLength": 1},
@@ -88,7 +91,7 @@ const targetValues = `{
     "production": {"type": "boolean"},
     "mirrorImages": {"type": "boolean"},
     "cloudSqlMode": {"enum": ["proxy", "private-ip"]},
-    "cloudSqlPrivateIp": {"type": "boolean"},
+    "cloudSqlPrivateIp": {"type": "boolean", "description": "Pass --private-ip to cloud-sql-proxy for private-IP Cloud SQL instances."},
     "cloudSqlProxyImage": {"type": "string", "minLength": 1},
     "secretsMode": {"enum": ["secret-manager", "kubernetes"]},
     "gateway": {
@@ -98,7 +101,7 @@ const targetValues = `{
         "name": {"type": "string", "minLength": 1},
         "namespace": {"type": "string", "minLength": 1},
         "gatewayClassName": {"type": "string", "minLength": 1},
-        "sectionName": {"type": "string", "minLength": 1}
+        "sectionName": {"type": "string", "minLength": 1, "description": "Gateway listener name, such as https, for HTTPRoute parentRefs[0].sectionName."}
       },
       "additionalProperties": false
     }
@@ -256,7 +259,7 @@ const sidecarContainerSchema = `{
   "additionalProperties": false
 }`
 
-const ingressPeerSchema = `{
+const networkPeerSchema = `{
   "type": "object",
   "properties": {
     "cidr": {"type": "string", "minLength": 1},
@@ -264,8 +267,14 @@ const ingressPeerSchema = `{
     "namespace": {"type": "string", "minLength": 1},
     "namespaceLabels": {"type": "object", "additionalProperties": {"type": "string"}},
     "excludeNamespaces": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podNames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+    "podLabels": {
+      "type": "object", "additionalProperties": {"type": "string"},
+      "description": "Labels of the peer's pods, matched as written in every environment."
+    },
+    "podNames": {
+      "type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1},
+      "description": "Match pods by app.kubernetes.io/name using the workload's appName or resource name. A parameterized member also matches its own pods (web-api and web-api-pr123), unless namespace names a different namespace."
+    }
   },
   "additionalProperties": false
 }`
@@ -274,7 +283,7 @@ const ingressRuleSchema = `{
   "type": "object",
   "required": ["from"],
   "properties": {
-    "from": {"type": "array", "minItems": 1, "items": ` + ingressPeerSchema + `},
+    "from": {"type": "array", "minItems": 1, "items": ` + networkPeerSchema + `},
     "ports": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1, "maximum": 65535}}
   },
   "additionalProperties": false
@@ -284,7 +293,10 @@ const inlineConfigMapSchema = `{
   "type": "object",
   "required": ["name", "data"],
   "properties": {
-    "name": {"type": "string", "minLength": 1},
+    "name": {
+      "type": "string", "minLength": 1,
+      "description": "ConfigMap name. A parameterized member appends its parameters (app-config-pr123) here and in this workload's configMapVolumes and existingConfigMaps, including its sidecars. Names elsewhere, such as in args, stay as written. Other workloads cannot read a member's ConfigMap."
+    },
     "data": {"type": "object", "additionalProperties": {"type": "string"}},
     "labels": {"type": "object", "additionalProperties": {"type": "string"}}
   },
@@ -297,20 +309,6 @@ const hostAliasSchema = `{
   "properties": {
     "ip": {"type": "string", "minLength": 1},
     "hostnames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
-  },
-  "additionalProperties": false
-}`
-
-const egressPeerSchema = `{
-  "type": "object",
-  "properties": {
-    "cidr": {"type": "string", "minLength": 1},
-    "except": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-    "namespace": {"type": "string", "minLength": 1},
-    "namespaceLabels": {"type": "object", "additionalProperties": {"type": "string"}},
-    "excludeNamespaces": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podNames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
   },
   "additionalProperties": false
 }`
@@ -328,7 +326,7 @@ const egressPortSchema = `{
 const egressRuleSchema = `{
   "type": "object",
   "properties": {
-    "to": {"type": "array", "minItems": 1, "items": ` + egressPeerSchema + `},
+    "to": {"type": "array", "minItems": 1, "items": ` + networkPeerSchema + `},
     "ports": {"type": "array", "minItems": 1, "items": ` + egressPortSchema + `}
   },
   "additionalProperties": false
@@ -443,6 +441,7 @@ const hpaScalingRulesSchema = `{
 }`
 
 const hpaBehaviorSchema = `{
+  "description": "Optional autoscaling/v2 HPA scaleUp and scaleDown stabilization and rate policies.",
   "type": "object",
   "properties": {
     "scaleUp": ` + hpaScalingRulesSchema + `,
@@ -506,10 +505,19 @@ const extraRouteSchema = `{
   "type": "object",
   "required": ["name"],
   "properties": {
-    "name": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
-    "sectionName": {"type": "string", "minLength": 1},
-    "hostnames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-    "serviceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "name": {
+      "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "description": "HTTPRoute resource name. Parameterized environments append each member's parameters."
+    },
+    "sectionName": {"type": "string", "minLength": 1, "description": "Gateway listener for this route. Defaults to gke.gateway.sectionName."},
+    "hostnames": {
+      "type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1},
+      "description": "Use these hosts as written. In a parameterized environment, set extraRoutes to hosts distinct from the parent's."
+    },
+    "serviceName": {
+      "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "description": "Name of a dedicated ClusterIP Service for this workload's pods, for separate backend or health check policies."
+    },
     "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535},
     "servicePortName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,13}[a-z0-9])?$"},
     "serviceAppProtocol": {"type": "string", "minLength": 1},
@@ -527,26 +535,26 @@ const extraRouteSchema = `{
 }`
 
 const nodeAffinitySchema = `{
+  "description": "Required node affinity expressions using the In operator, keyed by node label name.",
   "type": "object",
   "additionalProperties": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
 }`
 
-const deploymentSettings = `{
-  "type": "object",
-  "properties": {
-    "disabled": {"type": "boolean"},
-    "image": {"type": "string", "minLength": 1},
-    "resourceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
-    "appName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
-    "strategy": {"enum": ["RollingUpdate", "Recreate"]},
-    "replicas": {"type": "integer", "minimum": 1, "maximum": 1000},
-    "minReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
-    "maxReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
-    "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 10, "maximum": 100},
-    "hpaMetrics": {"type": "array", "minItems": 1, "items": ` + hpaMetricSchema + `},
-    "hpaBehavior": ` + hpaBehaviorSchema + `,
-    "minAvailable": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^[0-9]+%$"}]},
-    "maxUnavailable": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string", "pattern": "^[0-9]+%$"}]},
+// The shared pod properties also define the complete settings for workers and derivers.
+const podSettingsProperties = `
+    "disabled": {
+      "type": "boolean",
+      "description": "Suppress all Kubernetes resources and connectors for this workload in this environment. APIs it calls omit it from their callers."
+    },
+    "image": {"type": "string", "minLength": 1, "description": "Override the default <imageRepository>/<workload> path for shared or multi-binary images."},
+    "resourceName": {
+      "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "description": "Override the Kubernetes resource name derived from the workload name. Must be a DNS-1123 label."
+    },
+    "appName": {
+      "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "description": "Override the app.kubernetes.io/name label and selector independently of resourceName. Must be a DNS-1123 label. A member appends its parameters (web-api-pr123) so its Service, NetworkPolicy and other selectors stay separate from its parent's."
+    },
     "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
@@ -555,14 +563,106 @@ const deploymentSettings = `{
     "ephemeralStorageLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "args": {"type": "array", "items": {"type": "string"}},
+    "runtimeClassName": {"type": "string", "minLength": 1},
+    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+    "nodeAffinity": ` + nodeAffinitySchema + `,
+    "podAntiAffinity": {"enum": ["preferred", "required"], "description": "Spread replicas across nodes. The preferred policy uses weight 100."},
+    "podAntiAffinityTopologyKey": {"type": "string", "minLength": 1, "description": "Topology key for podAntiAffinity. Defaults to kubernetes.io/hostname."},
+    "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
+    "readOnlyRootFilesystem": {"type": "boolean"},
+    "seccompProfile": {"enum": ["RuntimeDefault", "Unconfined"], "description": "Override the container's seccomp profile. The pod defaults to RuntimeDefault."},
+    "fsGroup": {"type": "integer", "minimum": 1, "description": "Set securityContext.fsGroup on the pod."},
+    "automountServiceAccountToken": {"type": "boolean", "description": "Set automountServiceAccountToken explicitly on the pod."},
+    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
+    "workloadIdentity": {
+      "type": "boolean",
+      "description": "Set to false to use a Kubernetes ServiceAccount without a Google service account or Workload Identity binding."
+    },
+    "existingGsaEmail": {
+      "type": "string", "minLength": 1,
+      "description": "Email of an existing Google service account. A member using its parent's account inherits grants for shared Cloud SQL and Memorystore instances and, when both use the same Kubernetes ServiceAccount, the Workload Identity binding. The member creates other grants, such as access to its own bucket."
+    },
+    "existingWorkloadIdentity": {
+      "type": "boolean",
+      "description": "Manage the Workload Identity binding for existingGsaEmail externally, along with access to databases that name an existingInstance."
+    },
+    "serviceAccountName": {
+      "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "description": "Override the Kubernetes ServiceAccount name independently of resourceName. Must be a DNS-1123 label. Members append their parameters (runner-pr123) unless existingServiceAccount is set. An external Workload Identity binding must name the member's account. To share the parent's account, set existingServiceAccount."
+    },
+    "existingServiceAccount": {
+      "type": "boolean",
+      "description": "Use the ServiceAccount named by serviceAccountName without creating it. All environments that take this setting, including parameterized members, use that account as written."
+    },
+    "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "selectorLabels": {
+      "type": "object", "additionalProperties": {"type": "string"},
+      "description": "Additional labels for pods and for Deployment, Service, PDB and NetworkPolicy selectors."
+    },
+    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podNameEnv": {"type": "string", "minLength": 1},
+    "fieldRefEnv": {
+      "type": "object", "additionalProperties": {"type": "string", "minLength": 1},
+      "description": "Map environment variable names to Kubernetes fieldPath values for Downward API fieldRef variables."
+    },
+    "extraEnv": {"type": "object", "additionalProperties": {"type": "string"}},
+    "configMaps": {"type": "array", "items": ` + inlineConfigMapSchema + `},
+    "hostAliases": {"type": "array", "items": ` + hostAliasSchema + `},
+    "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
+    "configMapVolumes": {"type": "array", "items": ` + configMapVolumeSchema + `},
+    "secretVolumes": {"type": "array", "items": ` + secretVolumeSchema + `},
+    "extraContainers": {"type": "array", "items": ` + sidecarContainerSchema + `},
+    "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
+    "ingressRules": {"type": "array", "items": ` + ingressRuleSchema + `},
+    "egressRules": {"type": "array", "items": ` + egressRuleSchema + `},
+    "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
+    "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}`
+
+const backgroundSettings = `{
+  "type": "object",
+  "properties": {` + podSettingsProperties + `
+  },
+  "additionalProperties": false
+}`
+
+const deploymentSettings = `{
+  "type": "object",
+  "properties": {` + podSettingsProperties + `,
+    "strategy": {"enum": ["RollingUpdate", "Recreate"]},
+    "replicas": {"type": "integer", "minimum": 1, "maximum": 1000},
+    "minReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
+    "maxReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
+    "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 10, "maximum": 100},
+    "hpaMetrics": {
+      "type": "array", "minItems": 1, "items": ` + hpaMetricSchema + `,
+      "description": "Custom autoscaling/v2 HPA metrics that replace the default CPU target."
+    },
+    "hpaBehavior": ` + hpaBehaviorSchema + `,
+    "minAvailable": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^[0-9]+%$"}]},
+    "maxUnavailable": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string", "pattern": "^[0-9]+%$"}]},
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
-    "portName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,13}[a-z0-9])?$"},
-    "portAppProtocol": {"type": "string", "minLength": 1},
-    "serviceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "portName": {
+      "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,13}[a-z0-9])?$",
+      "description": "Name of the primary container and Service port. Defaults to http."
+    },
+    "portAppProtocol": {"type": "string", "minLength": 1, "description": "Kubernetes Service port appProtocol, such as h2c or kubernetes.io/h2c."},
+    "serviceName": {
+      "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "description": "Override the primary Kubernetes Service name independently of resourceName. Must be a DNS-1123 label."
+    },
     "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535},
-    "serviceType": {"enum": ["ClusterIP", "LoadBalancer"]},
-    "headless": {"type": "boolean"},
-    "exposePrimaryPort": {"type": "boolean"},
+    "serviceType": {
+      "enum": ["ClusterIP", "LoadBalancer"],
+      "description": "Override the Service type. Use ClusterIP to keep an exposed service internal when the environment has no Gateway."
+    },
+    "headless": {"type": "boolean", "description": "Set spec.clusterIP to None for a headless ClusterIP Service with pod-level DNS discovery."},
+    "exposePrimaryPort": {
+      "type": "boolean",
+      "description": "Set to false to omit the primary container port from the Service when sidecars or extra ports declare service ports."
+    },
     "readinessPath": {"type": "string", "pattern": "^/"},
     "readinessPort": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 1, "maximum": 65535}]},
     "livenessPath": {"type": "string", "pattern": "^/"},
@@ -571,170 +671,43 @@ const deploymentSettings = `{
     "livenessProbe": ` + probeSchema + `,
     "startupProbe": ` + probeSchema + `,
     "extraPorts": {"type": "array", "items": ` + extraPortSchema + `},
-    "ingressRules": {"type": "array", "items": ` + ingressRuleSchema + `},
-    "egressRules": {"type": "array", "items": ` + egressRuleSchema + `},
-    "hostname": {"type": "string", "minLength": 1},
-    "hostnames": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "hostname": {
+      "type": "string", "minLength": 1,
+      "description": "Public host to use as written in place of <resource name>.<domain>. An exposed member cannot inherit its parent's host. Omit hostname in both environments for distinct hosts, or set a different host that members share one at a time."
+    },
+    "hostnames": {
+      "type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1},
+      "description": "Hosts for the primary Gateway HTTPRoute. These replace hostname on the route. A member cannot reuse its parent's hosts."
+    },
     "pathPrefixes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
     "exactPaths": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
     "securityPolicy": {"type": "string", "minLength": 1},
     "backendTimeoutSec": {"type": "integer", "minimum": 1, "maximum": 86400},
     "backendConnectionDrainingSec": {"type": "integer", "minimum": 0, "maximum": 3600},
     "backendLogging": ` + backendLoggingSchema + `,
-    "healthCheckPath": {"type": "string", "pattern": "^/"},
+    "healthCheckPath": {
+      "type": "string", "pattern": "^/",
+      "description": "Override the Gateway HealthCheckPolicy requestPath independently of the container's readinessPath."
+    },
     "healthCheckPortSpecification": {"enum": ["USE_FIXED_PORT", "USE_SERVING_PORT"]},
-    "extraRoutes": {"type": "array", "minItems": 1, "items": ` + extraRouteSchema + `},
-    "runtimeClassName": {"type": "string", "minLength": 1},
-    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
-    "nodeAffinity": ` + nodeAffinitySchema + `,
-    "podAntiAffinity": {"enum": ["preferred", "required"]},
-    "podAntiAffinityTopologyKey": {"type": "string", "minLength": 1},
-    "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
-    "readOnlyRootFilesystem": {"type": "boolean"},
-    "seccompProfile": {"enum": ["RuntimeDefault", "Unconfined"]},
-    "fsGroup": {"type": "integer", "minimum": 1},
-    "automountServiceAccountToken": {"type": "boolean"},
-    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
-    "workloadIdentity": {"type": "boolean"},
-    "existingGsaEmail": {"type": "string", "minLength": 1},
-    "existingWorkloadIdentity": {"type": "boolean"},
-    "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
-    "existingServiceAccount": {"type": "boolean"},
-    "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
-    "selectorLabels": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podNameEnv": {"type": "string", "minLength": 1},
-    "fieldRefEnv": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
-    "extraEnv": {"type": "object", "additionalProperties": {"type": "string"}},
-    "configMaps": {"type": "array", "items": ` + inlineConfigMapSchema + `},
-    "hostAliases": {"type": "array", "items": ` + hostAliasSchema + `},
-    "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
-    "configMapVolumes": {"type": "array", "items": ` + configMapVolumeSchema + `},
-    "secretVolumes": {"type": "array", "items": ` + secretVolumeSchema + `},
-    "extraContainers": {"type": "array", "items": ` + sidecarContainerSchema + `},
-    "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
-    "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
-    "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
-    "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
-    "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}
-  },
-  "additionalProperties": false
-}`
-
-const backgroundSettings = `{
-  "type": "object",
-  "properties": {
-    "disabled": {"type": "boolean"},
-    "image": {"type": "string", "minLength": 1},
-    "resourceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
-    "appName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
-    "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
-    "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
-    "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
-    "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
-    "ephemeralStorage": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
-    "ephemeralStorageLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
-    "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-    "args": {"type": "array", "items": {"type": "string"}},
-    "runtimeClassName": {"type": "string", "minLength": 1},
-    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
-    "nodeAffinity": ` + nodeAffinitySchema + `,
-    "podAntiAffinity": {"enum": ["preferred", "required"]},
-    "podAntiAffinityTopologyKey": {"type": "string", "minLength": 1},
-    "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
-    "readOnlyRootFilesystem": {"type": "boolean"},
-    "seccompProfile": {"enum": ["RuntimeDefault", "Unconfined"]},
-    "fsGroup": {"type": "integer", "minimum": 1},
-    "automountServiceAccountToken": {"type": "boolean"},
-    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
-    "workloadIdentity": {"type": "boolean"},
-    "existingGsaEmail": {"type": "string", "minLength": 1},
-    "existingWorkloadIdentity": {"type": "boolean"},
-    "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
-    "existingServiceAccount": {"type": "boolean"},
-    "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
-    "selectorLabels": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podNameEnv": {"type": "string", "minLength": 1},
-    "fieldRefEnv": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
-    "extraEnv": {"type": "object", "additionalProperties": {"type": "string"}},
-    "configMaps": {"type": "array", "items": ` + inlineConfigMapSchema + `},
-    "hostAliases": {"type": "array", "items": ` + hostAliasSchema + `},
-    "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
-    "configMapVolumes": {"type": "array", "items": ` + configMapVolumeSchema + `},
-    "secretVolumes": {"type": "array", "items": ` + secretVolumeSchema + `},
-    "extraContainers": {"type": "array", "items": ` + sidecarContainerSchema + `},
-    "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
-    "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
-    "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
-    "ingressRules": {"type": "array", "items": ` + ingressRuleSchema + `},
-    "egressRules": {"type": "array", "items": ` + egressRuleSchema + `},
-    "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
-    "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}
+    "extraRoutes": {
+      "type": "array", "minItems": 1, "items": ` + extraRouteSchema + `,
+      "description": "Additional Gateway HTTPRoutes for an exposed workload, with optional dedicated Services and backend or health check policies."
+    }
   },
   "additionalProperties": false
 }`
 
 const cronJobSettings = `{
   "type": "object",
-  "properties": {
-    "disabled": {"type": "boolean"},
-    "image": {"type": "string", "minLength": 1},
-    "resourceName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
-    "appName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+  "properties": {` + podSettingsProperties + `,
     "schedule": {"type": "string", "minLength": 1},
     "suspend": {"type": "boolean"},
     "concurrencyPolicy": {"enum": ["Allow", "Forbid", "Replace"]},
     "activeDeadlineSeconds": {"type": "integer", "minimum": 1, "maximum": 86400},
     "backoffLimit": {"type": "integer", "minimum": 0, "maximum": 100},
     "successfulJobsHistoryLimit": {"type": "integer", "minimum": 0, "maximum": 100},
-    "failedJobsHistoryLimit": {"type": "integer", "minimum": 0, "maximum": 100},
-    "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
-    "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
-    "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
-    "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
-    "ephemeralStorage": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
-    "ephemeralStorageLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
-    "command": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-    "args": {"type": "array", "items": {"type": "string"}},
-    "runtimeClassName": {"type": "string", "minLength": 1},
-    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
-    "nodeAffinity": ` + nodeAffinitySchema + `,
-    "podAntiAffinity": {"enum": ["preferred", "required"]},
-    "podAntiAffinityTopologyKey": {"type": "string", "minLength": 1},
-    "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
-    "readOnlyRootFilesystem": {"type": "boolean"},
-    "seccompProfile": {"enum": ["RuntimeDefault", "Unconfined"]},
-    "fsGroup": {"type": "integer", "minimum": 1},
-    "automountServiceAccountToken": {"type": "boolean"},
-    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
-    "workloadIdentity": {"type": "boolean"},
-    "existingGsaEmail": {"type": "string", "minLength": 1},
-    "existingWorkloadIdentity": {"type": "boolean"},
-    "serviceAccountName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
-    "existingServiceAccount": {"type": "boolean"},
-    "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
-    "selectorLabels": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podNameEnv": {"type": "string", "minLength": 1},
-    "fieldRefEnv": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
-    "extraEnv": {"type": "object", "additionalProperties": {"type": "string"}},
-    "configMaps": {"type": "array", "items": ` + inlineConfigMapSchema + `},
-    "hostAliases": {"type": "array", "items": ` + hostAliasSchema + `},
-    "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
-    "configMapVolumes": {"type": "array", "items": ` + configMapVolumeSchema + `},
-    "secretVolumes": {"type": "array", "items": ` + secretVolumeSchema + `},
-    "extraContainers": {"type": "array", "items": ` + sidecarContainerSchema + `},
-    "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
-    "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
-    "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
-    "ingressRules": {"type": "array", "items": ` + ingressRuleSchema + `},
-    "egressRules": {"type": "array", "items": ` + egressRuleSchema + `},
-    "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
-    "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}
+    "failedJobsHistoryLimit": {"type": "integer", "minimum": 0, "maximum": 100}
   },
   "additionalProperties": false
 }`

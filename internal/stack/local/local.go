@@ -40,6 +40,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 // The names the target registers.
@@ -280,7 +281,7 @@ const (
 
 	// WorkerdEnv overrides the `workerd` executable path for local workerd
 	// mode.
-	WorkerdEnv = "SUPERSCHEMATIC_WORKERD"
+	WorkerdEnv = workerdconfig.BinaryEnv
 
 	// WorkerdDir is the directory under an environment's state directory
 	// that holds local workerd bundles, generated config and persisted

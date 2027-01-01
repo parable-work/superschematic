@@ -303,20 +303,6 @@ func (s *session) buildsImages() bool {
 	return false
 }
 
-// keepsBundles reports whether the environment's target, or the target of
-// one of its guest providers, keeps bundles.
-func (s *session) keepsBundles() bool {
-	if s.target.Bundles != nil {
-		return true
-	}
-	for _, g := range s.guests {
-		if g.target.Bundles != nil {
-			return true
-		}
-	}
-	return false
-}
-
 func shortDigest(digest string) string {
 	if len(digest) > len("sha256:")+12 {
 		return digest[:len("sha256:")+12]
@@ -387,7 +373,7 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !s.buildsImages() && !s.publishesSites() && !s.keepsBundles() {
+	if !s.buildsImages() && !s.hasArtifactStore(siteArtifact) && !s.hasArtifactStore(bundleArtifact) {
 		return nil, fmt.Errorf("target %s builds no images; give each server's and job's image with --image", s.target.Name)
 	}
 	if s.target.State == nil {
@@ -425,11 +411,11 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 			out.Images[server] = p.images[server]
 		}
 	}
-	if s.publishesSites() {
+	if s.hasArtifactStore(siteArtifact) {
 		// A site's files go up under their digest and serve nothing until
 		// a deploy takes the digest with --site, or builds the same files
 		// and finds them there (D55).
-		sites, err := s.planSites(ctx, prev, nil, &src, o.Deployables)
+		sites, err := s.planArtifacts(ctx, siteArtifact, prev, nil, &src, o.Deployables)
 		if err != nil {
 			return nil, err
 		}
@@ -450,7 +436,7 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 				return nil, err
 			}
 			s.logf("upload site %s: files %s", site, shortDigest(req.Digest))
-			if err := s.sitesOf(site).Publish(ctx, req); err != nil {
+			if err := s.targetOf(site).Sites.Publish(ctx, req); err != nil {
 				return nil, fmt.Errorf("upload site %s: %w", site, err)
 			}
 		}
@@ -463,18 +449,18 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 			out.Sites[site] = files.Digest
 		}
 	}
-	if err := s.checkBundles(); err != nil {
+	if err := s.checkArtifactStores(bundleArtifact); err != nil {
 		return nil, err
 	}
-	if s.keepsBundles() {
+	if s.hasArtifactStore(bundleArtifact) {
 		// A bundle's files are kept under their digest and run nowhere
 		// until a deploy takes the digest with --bundle, or builds the same
 		// files (D64).
-		bundles, err := s.planBundles(ctx, prev, nil, &src, o.Deployables)
-		defer bundles.cleanup()
+		bundles, err := s.planArtifacts(ctx, bundleArtifact, prev, nil, &src, o.Deployables)
 		if err != nil {
 			return nil, err
 		}
+		defer bundles.cleanup()
 		if err := s.publishBundles(ctx, bundles, o.Force); err != nil {
 			return nil, err
 		}
@@ -494,11 +480,7 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 
 // SiteFlags returns the sites' digests as `--site` values, in site order.
 func (r *BuildResult) SiteFlags() []string {
-	var out []string
-	for _, site := range slices.Sorted(maps.Keys(r.Sites)) {
-		out = append(out, site+"="+r.Sites[site])
-	}
-	return out
+	return artifactFlags(r.Sites)
 }
 
 // ImageFlags returns the images as `--image` values, in server order.

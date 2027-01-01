@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 func TestPlanWorkerdMultiIsolateCapnp(t *testing.T) {
@@ -81,6 +83,8 @@ func TestPlanWorkerdMultiIsolateCapnp(t *testing.T) {
 
 	capnp := string(b1.Files["workerd.capnp"])
 	for _, want := range []string{
+		`compatibilityDate = "` + in.CompatibilityDate + `"`,
+		`compatibilityDate = "` + workerdconfig.InternalCompatibilityDate + `"`,
 		`name = "srv-notes-api"`,
 		`name = "srv-pricing-api"`,
 		`name = "router"`,
@@ -109,6 +113,13 @@ func TestPlanWorkerdMultiIsolateCapnp(t *testing.T) {
 	}
 }
 
+func findTestWorkerd(t *testing.T) string {
+	t.Helper()
+	// Each caller decides whether a missing runtime is a skip or a failure.
+	bin, _ := workerdconfig.FindBinary(exec.LookPath, ".")
+	return bin
+}
+
 // TestWorkerdMultiIsolateCapnpSmoke bundles two isolated servers into separate
 // V8 isolates, boots a real `workerd serve --experimental workerd.capnp`, and
 // proves:
@@ -116,21 +127,6 @@ func TestPlanWorkerdMultiIsolateCapnp(t *testing.T) {
 //     (notes-api cannot read PRICING_KEY; pricing-api cannot read NOTES_KEY).
 //  2. notes-api calls pricing-api over a Cap'n Proto service binding.
 //  3. D1 admin migration + queries work cleanly.
-func findTestWorkerd(t *testing.T) string {
-	t.Helper()
-	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err == nil {
-		cand := filepath.Join(repoRoot, "runtime", "http", "typescript", "test", "workerd", "node_modules", ".bin", "workerd")
-		if _, err := os.Stat(cand); err == nil {
-			return cand
-		}
-	}
-	if p, err := exec.LookPath("workerd"); err == nil {
-		return p
-	}
-	return ""
-}
-
 func TestWorkerdMultiIsolateCapnpSmoke(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping live workerd smoke test in -short mode")

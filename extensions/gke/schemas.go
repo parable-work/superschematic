@@ -21,25 +21,6 @@ const k8sProviderSchema = `{
   "additionalProperties": false
 }`
 
-const k8sNamespaceSchema = `{
-  "type": "object",
-  "required": ["metadata"],
-  "properties": {
-    "metadata": {"type": "object"}
-  },
-  "additionalProperties": true
-}`
-
-const k8sConfigMapSchema = `{
-  "type": "object",
-  "required": ["metadata"],
-  "properties": {
-    "metadata": {"type": "object"},
-    "data": {"type": "object"}
-  },
-  "additionalProperties": true
-}`
-
 const k8sConfigGroupSchema = `{
   "type": "object",
   "required": ["objs"],
@@ -55,27 +36,6 @@ const k8sObjectWithSpecSchema = `{
   "properties": {
     "metadata": {"type": "object"},
     "spec": {"type": "object"}
-  },
-  "additionalProperties": true
-}`
-
-const k8sRoleSchema = `{
-  "type": "object",
-  "required": ["metadata", "rules"],
-  "properties": {
-    "metadata": {"type": "object"},
-    "rules": {"type": "array"}
-  },
-  "additionalProperties": true
-}`
-
-const k8sRoleBindingSchema = `{
-  "type": "object",
-  "required": ["metadata", "subjects", "roleRef"],
-  "properties": {
-    "metadata": {"type": "object"},
-    "subjects": {"type": "array"},
-    "roleRef": {"type": "object"}
   },
   "additionalProperties": true
 }`
@@ -99,20 +59,15 @@ func resourceTypeSchemas() (map[string]json.RawMessage, error) {
 		types[k] = v
 	}
 
+	// Only the provider, config group and Gateway API resources lack core Kubernetes schemas.
 	extra := map[string]string{
-		TypeK8sProvider:        k8sProviderSchema,
-		TypeNamespace:          k8sNamespaceSchema,
-		TypeConfigMap:          k8sConfigMapSchema,
-		TypeConfigGroup:        k8sConfigGroupSchema,
-		TypeHPA:                k8sObjectWithSpecSchema,
-		TypePDB:                k8sObjectWithSpecSchema,
-		TypeRole:               k8sRoleSchema,
-		TypeRoleBinding:        k8sRoleBindingSchema,
-		TypeClusterRole:        k8sRoleSchema,
-		TypeClusterRoleBinding: k8sRoleBindingSchema,
-		TypeHTTPRoute:          k8sObjectWithSpecSchema,
-		TypeHealthCheckPolicy:  k8sObjectWithSpecSchema,
-		TypeBackendPolicy:      k8sObjectWithSpecSchema,
+		TypeK8sProvider: k8sProviderSchema,
+
+		TypeConfigGroup: k8sConfigGroupSchema,
+
+		TypeHTTPRoute:         k8sObjectWithSpecSchema,
+		TypeHealthCheckPolicy: k8sObjectWithSpecSchema,
+		TypeBackendPolicy:     k8sObjectWithSpecSchema,
 	}
 	for k, raw := range extra {
 		types[k] = json.RawMessage(raw)

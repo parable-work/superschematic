@@ -1,5 +1,5 @@
-// Package workerdconfig builds and validates wrangler.json / wrangler.jsonc
-// configuration files accepted natively by standalone workerd (#1084).
+// Package workerdconfig locates standalone workerd and builds its Cap'n
+// Proto and wrangler.json / wrangler.jsonc configurations (#1084).
 //
 // Only fields accepted by `workerd serve` and `workerd test` are modeled;
 // Cloudflare-account-only keys (account_id, routes, workers_dev,
@@ -19,8 +19,22 @@ import (
 	"strings"
 )
 
-// DefaultCompatibilityDate matches extensions/cloudflare.CompatibilityDate.
+// DefaultCompatibilityDate is the date for application Workers, including
+// local dev, matching extensions/cloudflare.CompatibilityDate.
 const DefaultCompatibilityDate = "2026-09-15"
+
+// InternalCompatibilityDate pins workerd's backing services independently
+// of the application Workers they serve.
+const InternalCompatibilityDate = "2026-01-01"
+
+// CompatibilityDate preserves an explicit application date or supplies the
+// same default for a local Worker, a deployed bundle and a managed host.
+func CompatibilityDate(configured string) string {
+	if configured != "" {
+		return configured
+	}
+	return DefaultCompatibilityDate
+}
 
 // DefaultFilename is the canonical filename read by `workerd serve` and
 // `workerd test`.

@@ -16,6 +16,32 @@ import (
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
 
+func TestStackServicesRoot(t *testing.T) {
+	services := filepath.Dir(demoTree(t))
+	t.Chdir(filepath.Dir(filepath.Dir(services)))
+	for _, command := range []string{"cost", "topology"} {
+		t.Run(command, func(t *testing.T) {
+			run := func(root ...string) string {
+				t.Helper()
+				args := []string{"stack", command}
+				if command == "cost" {
+					args = append(args, "--json")
+				}
+				var out bytes.Buffer
+				cmd := New(Config{}, &stacktest.Extension{})
+				cmd.SetOut(&out)
+				cmd.SetErr(&out)
+				cmd.SetArgs(append(args, root...))
+				require.NoError(t, cmd.Execute(), out.String())
+				return out.String()
+			}
+			implicit := run()
+			assert.Contains(t, implicit, "demo-stack")
+			assert.JSONEq(t, implicit, run(services))
+		})
+	}
+}
+
 func TestStackTopologyCLI(t *testing.T) {
 	stackDir := demoTree(t)
 	servicesRoot := filepath.Dir(stackDir)

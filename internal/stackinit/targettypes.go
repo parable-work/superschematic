@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -53,7 +54,7 @@ declare module %s {
 	if err != nil {
 		return nil, fmt.Errorf("target %s: values: %w", target.Name, err)
 	}
-	fmt.Fprintf(&b, "      values: %s;\n", values)
+	fmt.Fprintf(&b, "      values: %s;\n", indentType(values, "      "))
 	for _, kind := range deployableKinds {
 		var platforms []string
 		if platform, ok := target.Platforms[kind]; ok {
@@ -88,7 +89,7 @@ declare module %s {
 		if len(types) > 1 {
 			types = slices.DeleteFunc(types, func(t string) bool { return t == "{}" })
 		}
-		fmt.Fprintf(&b, "      %s: %s;\n", kind, strings.Join(types, " | "))
+		fmt.Fprintf(&b, "      %s: %s;\n", kind, indentType(strings.Join(types, " | "), "      "))
 	}
 	b.WriteString("    };\n  }\n}\n")
 	return b.Bytes(), nil
@@ -117,8 +118,13 @@ declare module %s {
     %s: %s;
   }
 }
-`, spec.Name, quote(names.Specifier("@superschematic/stack")), propertyName(spec.Name), values)
+`, spec.Name, quote(names.Specifier("@superschematic/stack")), propertyName(spec.Name), indentType(values, "    "))
 	return b.Bytes(), nil
+}
+
+// indentType aligns continuation lines with the property that names the type.
+func indentType(t, indent string) string {
+	return strings.ReplaceAll(t, "\n", "\n"+indent)
 }
 
 // schemaType renders a JSON Schema as a TypeScript type: an object's
@@ -140,6 +146,7 @@ func schemaType(raw json.RawMessage) (string, error) {
 // jsonSchema is the part of a JSON Schema schemaType reads. Properties
 // keeps the order the schema lists them in.
 type jsonSchema struct {
+	Description          string            `json:"description"`
 	Type                 any               `json:"type"`
 	Enum                 []any             `json:"enum"`
 	Const                any               `json:"const"`
@@ -268,8 +275,10 @@ func (s *jsonSchema) typeOf(name string) (string, error) {
 			return "{ [key: string]: unknown }", nil
 		}
 		parts := make([]string, 0, len(s.Properties.names))
+		multiline := false
 		for _, prop := range s.Properties.names {
-			t, err := s.Properties.schemas[prop].typeScript()
+			schema := s.Properties.schemas[prop]
+			t, err := schema.typeScript()
 			if err != nil {
 				return "", fmt.Errorf("property %s: %w", prop, err)
 			}
@@ -279,7 +288,17 @@ func (s *jsonSchema) typeOf(name string) (string, error) {
 					optional = ""
 				}
 			}
-			parts = append(parts, propertyName(prop)+optional+": "+t)
+			decl := propertyName(prop) + optional + ": " + t
+			if doc := codegen.JSDocText(schema.Description, " * "); doc != "" {
+				decl = "/** " + doc + " */\n" + decl
+			}
+			multiline = multiline || strings.Contains(decl, "\n")
+			parts = append(parts, decl)
+		}
+		// JSDoc must start on its own line for TypeScript to attach it
+		// to the following property. Keep undocumented types compact.
+		if multiline {
+			return "{\n  " + indentType(strings.Join(parts, ";\n"), "  ") + ";\n}", nil
 		}
 		return "{ " + strings.Join(parts, "; ") + " }", nil
 	}

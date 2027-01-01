@@ -74,3 +74,29 @@ func TestWriteFileAtomicLeavesNoTempWhenItFails(t *testing.T) {
 		t.Fatalf("a temp file was left behind: %v", entries)
 	}
 }
+
+func TestCleanDirWithKeepPreservesNamedEntriesAndSymlinkTargets(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	for _, path := range []string{filepath.Join(dir, "keep"), filepath.Join(dir, "old"), other} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "file"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(other, filepath.Join(dir, "link")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	if err := CleanDirWithKeep(dir, map[string]bool{"keep": true}); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != "keep" {
+		t.Fatalf("remaining entries: %v, %v", entries, err)
+	}
+	for _, file := range []string{filepath.Join(other, "file"), filepath.Join(dir, "keep", "file")} {
+		if _, err := os.Stat(file); err != nil {
+			t.Error(err)
+		}
+	}
+}

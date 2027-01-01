@@ -33,7 +33,6 @@ const (
 	workerdDevDefaultPort = 8080
 	workerdAdminD1Path    = "/__superschematic/admin/d1-migrate"
 	workerdDevMigrateEnv  = workerdconfig.MigrateTokenBinding
-	workerdBinaryEnvVar   = "SUPERSCHEMATIC_WORKERD"
 	workerdCapnpFile      = "workerd.capnp"
 )
 
@@ -89,7 +88,7 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	if err != nil {
 		return fmt.Errorf("bun is required on PATH to bundle %s: %w", bundleDir, err)
 	}
-	workerdBin, err := findWorkerdDevBinary(p.dir, p.outputRoot)
+	workerdBin, err := workerdconfig.FindBinary(exec.LookPath, p.dir, p.outputRoot)
 	if err != nil {
 		return err
 	}
@@ -312,39 +311,6 @@ func workerdElsewhere(env *ir.ResolvedEnvironment) string {
 		}
 	}
 	return strings.Join(out, ", ")
-}
-
-func findWorkerdDevBinary(dirs ...string) (string, error) {
-	if p := strings.TrimSpace(os.Getenv(workerdBinaryEnvVar)); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
-		}
-		return "", fmt.Errorf("%s=%q not found", workerdBinaryEnvVar, p)
-	}
-	if p, err := exec.LookPath("workerd"); err == nil {
-		return p, nil
-	}
-	for _, start := range dirs {
-		if start == "" {
-			continue
-		}
-		cur, err := filepath.Abs(start)
-		if err != nil {
-			continue
-		}
-		for {
-			cand := filepath.Join(cur, "node_modules", ".bin", "workerd")
-			if _, err := os.Stat(cand); err == nil {
-				return cand, nil
-			}
-			parent := filepath.Dir(cur)
-			if parent == cur {
-				break
-			}
-			cur = parent
-		}
-	}
-	return "", fmt.Errorf("workerd binary not found on PATH or node_modules/.bin (install workerd or set %s)", workerdBinaryEnvVar)
 }
 
 func startWorkerdDev(ctx context.Context, run *exec.Cmd, baseURL string) (*procexec.Process, error) {

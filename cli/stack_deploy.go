@@ -609,11 +609,7 @@ var gitHubRepositoryPattern = regexp.MustCompile(`^(?:https://(?:[^@/]+@)?github
 // gitHubRepository returns the GitHub repository the git remote origin of
 // dir names, or "" when there is none.
 func gitHubRepository(ctx context.Context, dir string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "remote", "get-url", "origin").Output()
-	if err != nil {
-		return ""
-	}
-	return parseGitHubRemote(strings.TrimSpace(string(out)))
+	return parseGitHubRemote(gitOriginURL(ctx, dir))
 }
 
 func parseGitHubRemote(url string) string {

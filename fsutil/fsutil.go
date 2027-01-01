@@ -33,3 +33,31 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	}
 	return os.Rename(tempName, path)
 }
+
+// CleanDirWithKeep removes the entries in dest except those named in keep.
+// A missing directory is empty. Symlink entries are removed without following them.
+func CleanDirWithKeep(dest string, keep map[string]bool) error {
+	entries, err := os.ReadDir(dest)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		if keep[entry.Name()] {
+			continue
+		}
+		path := filepath.Join(dest, entry.Name())
+		if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+			if err := os.RemoveAll(path); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -193,6 +193,19 @@ func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, erro
 	}, nil
 }
 
+// Connectors run before lowering. Project just these fields so an HTTP
+// edge never needs to decode the two endpoints' entire pod configurations.
+func endpointNames(d ir.ResolvedDeployable) workloadNaming {
+	labels, _ := d.Settings["selectorLabels"].(map[string]any)
+	existing, _ := d.Settings["existingServiceAccount"].(bool)
+	return workloadNaming{
+		AppName:                settingString(d.Settings, "appName", ""),
+		ServiceAccountName:     settingString(d.Settings, "serviceAccountName", ""),
+		ExistingServiceAccount: existing,
+		SelectorLabels:         labels,
+	}
+}
+
 // connectHTTP creates a NetworkPolicy admitting the caller pod and wires
 // in-cluster Service URL + projected service account token authentication.
 // A call from or to a disabled workload is off: it has the URL alone, and
@@ -207,15 +220,16 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 	if !isEnabled(from) || !isEnabled(to) {
 		return registry.Connected{Value: ir.ServiceEndpoint{URL: to.Address}, Off: true}, nil
 	}
-	metadata := metadataOf(ctx.Environment, v, to, resname.Join(from.ResourceName, "-calls-", to.ResourceName))
-	policy := kubernetes.CallPolicy(ctx, metadata, selectorOf(ctx.Environment, from), selectorOf(ctx.Environment, to), 0)
+	caller, callee := endpointNames(from), endpointNames(to)
+	metadata := callee.metadataOf(ctx.Environment, v, to, resname.Join(from.ResourceName, "-calls-", to.ResourceName))
+	policy := kubernetes.CallPolicy(ctx, metadata, caller.selectorOf(ctx.Environment, from), callee.selectorOf(ctx.Environment, to), 0)
 	attachK8sProvider(v, policy)
 	connResources := []*ir.Resource{k8sProviderResource(v), policy}
 	if v.createNamespace {
 		connResources = append(connResources, namespaceResource(ctx.Environment))
 	}
 	conn := kubernetes.ServiceAccountConnection(ctx, kubernetes.ServiceAccount{
-		Name: ksaNameOf(ctx.Environment, from), Namespace: v.namespace, Issuer: v.serviceAccountIssuer,
+		Name: caller.ksaNameOf(ctx.Environment, from), Namespace: v.namespace, Issuer: v.serviceAccountIssuer,
 		JWKSURL: v.jwksURL, TokenName: legacyName(to.Name),
 	})
 	conn.Resources = connResources

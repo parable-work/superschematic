@@ -172,17 +172,9 @@ func TestWorkerdComposedBundleSingleNodeSmoke(t *testing.T) {
 	if err != nil {
 		t.Skipf("bun not available: %v", err)
 	}
-	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	workerdBin := filepath.Join(repoRoot, "runtime", "http", "typescript", "test", "workerd", "node_modules", ".bin", "workerd")
-	if _, err := os.Stat(workerdBin); err != nil {
-		if p, lookErr := exec.LookPath("workerd"); lookErr == nil {
-			workerdBin = p
-		} else {
-			t.Skipf("workerd not available: %v", err)
-		}
+	workerdBin := findTestWorkerd(t)
+	if workerdBin == "" {
+		t.Skip("workerd binary not found")
 	}
 
 	tmp := t.TempDir()
