@@ -131,6 +131,9 @@ fn attempt_whole<S: Store>(
     request: &Request,
     context: &Context,
 ) -> Result<Tried, Refusal> {
+    // Each attempt (including a retry) starts with no live answer. A
+    // batch can only write rows, so all of its items see the same schema.
+    let mut handler = handler.clone();
     let settling = handler.settling();
     let items = match request {
         Request::Batch {
@@ -139,7 +142,7 @@ fn attempt_whole<S: Store>(
             total: None,
         } if items.len() > 1 || (items.len() == 1 && settling.is_some()) => items,
         _ => {
-            let mut applied = match attempt(handler, store, request, context)? {
+            let mut applied = match attempt(&mut handler, store, request, context)? {
                 Tried::Applied(applied) => applied,
                 other => return Ok(other),
             };
@@ -147,7 +150,7 @@ fn attempt_whole<S: Store>(
                 let row = answered(request, &applied.unit);
                 let answers = vec![(row, response)];
                 if !settled(
-                    handler,
+                    &handler,
                     settling,
                     store,
                     &mut applied.unit,
@@ -169,7 +172,7 @@ fn attempt_whole<S: Store>(
             offset,
             total: Some(items.len()),
         };
-        let applied = match attempt(handler, store, &one, context)? {
+        let applied = match attempt(&mut handler, store, &one, context)? {
             Tried::Applied(applied) => applied,
             other => return Ok(other),
         };
@@ -187,7 +190,7 @@ fn attempt_whole<S: Store>(
     }
     if let Some(settling) = settling {
         let answers = rows.into_iter().zip(&mut results).collect();
-        if !settled(handler, settling, store, &mut unit, answers, context)? {
+        if !settled(&handler, settling, store, &mut unit, answers, context)? {
             return Ok(Tried::Moved);
         }
     }
@@ -200,22 +203,38 @@ fn attempt_whole<S: Store>(
 // attempt runs a request once in the store's transaction: applied when its
 // unit applied, moved when a fence did not hold.
 pub(crate) fn attempt<S: Store>(
-    handler: &Handler<'_>,
+    handler: &mut Handler<'_>,
     store: &mut S,
     request: &Request,
     context: &Context,
 ) -> Result<Tried, Refusal> {
     let mut answers = StoreAnswers::new();
     for _ in 0..MAX_READ_ROUNDS {
-        match handler.run(request, context, &answers) {
+        match handler.resume(request, context, &answers) {
             HandlerStep::Read(reads) => {
                 for read in reads {
+                    if read == StoreRead::Live {
+                        if let Some(prepared) = store.prepared_live(handler) {
+                            handler.prepared = Some(prepared);
+                            continue;
+                        }
+                    }
                     let answer = store.read(&read)?;
-                    answers.answer(read, answer);
+                    match (read, answer) {
+                        (StoreRead::Live, StoreAnswer::Live(versions)) => {
+                            handler.prepared =
+                                Some(handler.prepare_versions(store.namespace(), versions));
+                        }
+                        (read, answer) => answers.answer(read, answer),
+                    }
                 }
             }
             HandlerStep::Done(Done { mut response, unit }) => {
                 if unit.is_empty() || store.apply(&unit)? {
+                    // A publish may settle formulas in the same transaction.
+                    if matches!(request, Request::Publish { .. }) {
+                        handler.prepared = None;
+                    }
                     if let Ok(response) = &mut response {
                         refresh(store, &unit.fresh, response)?;
                     }

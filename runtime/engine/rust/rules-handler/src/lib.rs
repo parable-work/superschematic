@@ -70,8 +70,10 @@ pub mod filter;
 mod formulas_rows;
 mod handler;
 pub mod http;
+pub mod hub;
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 pub mod jit;
+mod live;
 mod memory;
 mod publish;
 mod serve;
@@ -96,6 +98,7 @@ pub use handler::{
 };
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 pub use jit::{CompiledFilterKernel, CompiledModel, JitCache};
+pub use live::{LiveCache, PreparedLive};
 pub use memory::MemoryStore;
 pub use publish::linked_check;
 pub use serve::{

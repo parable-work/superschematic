@@ -109,6 +109,21 @@ impl HttpResponse {
     }
 }
 
+/// What a host hands back after serving one HTTP request. A stream and
+/// the MCP endpoint stay open for the transport, with the admitted caller.
+#[derive(Debug)]
+pub enum Served {
+    Response(HttpResponse),
+    Stream {
+        query: crate::events::EventsQuery,
+        caller: Caller,
+    },
+    Mcp {
+        namespace: String,
+        caller: Caller,
+    },
+}
+
 /// How a handler's answer to a routed request is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {

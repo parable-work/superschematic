@@ -5,18 +5,16 @@
 //! stored: a stream opened after a signal never sees it, and delivery is at
 //! most once and in no order with the events.
 //!
-//! The hub is the process's: development mode serves one store from one
-//! process, so its streams hear every signal its requests send. A second
-//! process over the same Postgres schema hears none of this one's (the
-//! engine's `pg_notify` channel is not development mode's).
+//! Each host owns its hub. A second process over the same database
+//! polls for committed events but does not receive this process's signals.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::events::EventsQuery;
+use crate::signals::SIGNAL_BUFFER;
+use crate::HostSignal;
 use superschematic_rules::Caller;
-use superschematic_rules_handler::events::EventsQuery;
-use superschematic_rules_handler::signals::SIGNAL_BUFFER;
-use superschematic_rules_handler::HostSignal;
 
 /// One stream's subscription: its caller, its filters and what it holds.
 struct Subscriber {
@@ -195,8 +193,8 @@ impl Drop for Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::After;
     use serde_json::json;
-    use superschematic_rules_handler::events::After;
 
     fn signal(schema: &str, n: i64) -> HostSignal {
         HostSignal {
@@ -211,6 +209,28 @@ mod tests {
             at: n,
             readers: None,
         }
+    }
+
+    #[test]
+    fn a_watch_only_wakes_on_its_host_until_dropped() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hub: SharedHub = Arc::default();
+        let other: SharedHub = Arc::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let watch = Watch::open(&hub, {
+            let calls = Arc::clone(&calls);
+            Arc::new(move || {
+                calls.fetch_add(1, Ordering::Relaxed);
+            })
+        });
+        other.lock().unwrap().wake();
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        hub.lock().unwrap().wake();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        drop(watch);
+        hub.lock().unwrap().wake();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]

@@ -20,6 +20,10 @@ use superschematic_rules::{Refusal, TypeSpec};
 /// A database's layout document: each table that composes behaviors, by
 /// its type's name.
 ///
+/// The adapter ignores a version graph's `members` (#1037), as the Go
+/// adapter does. A Comments reference by entity key finds no row here.
+/// The TypeScript adapter can resolve these references.
+///
 /// It also keeps the define check of every type's spec, made once per core
 /// a command runs on over the layout, as `rules.ts` keeps it per core and
 /// layout: a type whose uses or configs that core refuses is refused with
@@ -744,6 +748,32 @@ pub struct Permissions {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // The generator's contract layout includes every optional member.
+    // Round-tripping also checks flattened columns, which serde's
+    // deny_unknown_fields cannot check alongside flatten.
+    #[test]
+    fn every_generated_layout_keeps_all_but_graph_members() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../internal/generator/behaviorlayout/testdata");
+        let mut contract = false;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(".layout.json") {
+                continue;
+            }
+            contract |= name == "contract.layout.json";
+            let text = std::fs::read_to_string(&path).unwrap();
+            let layout = Layout::from_json(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut expected: serde_json::Value = serde_json::from_str(&text).unwrap();
+            expected.as_object_mut().unwrap().remove("members");
+            assert_eq!(serde_json::to_value(&layout).unwrap(), expected, "{name}");
+        }
+        assert!(contract, "missing the generator's contract.layout.json");
+    }
 
     /// An operation of a table whose `@audience` lists levels carries the
     /// one its caller needs (#1324), and reads back as it was written; any

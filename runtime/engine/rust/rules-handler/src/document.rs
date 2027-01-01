@@ -26,6 +26,8 @@
 //! is read by [`read_borrowed`]: only for what a read of a row needs, and a
 //! field with no form here is left out.
 
+use std::sync::Arc;
+
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Code, FieldSpec, Refusal, SchemaIssue, TypeSpec, UseSpec};
 
@@ -229,7 +231,7 @@ pub struct Unique {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
     pub name: String,
-    pub document: Value,
+    pub document: Arc<Value>,
     /// The pointer into the document at which the type sits.
     pub at: String,
     pub key: Key,
@@ -334,7 +336,7 @@ impl Model {
             "json_schema",
         ]
         .iter()
-        .try_fold(&self.document, |at, member| at.get(member));
+        .try_fold(self.document.as_ref(), |at, member| at.get(member));
         if field.kind == Kind::Number && !field.list && holds == Some(&Value::from("integer")) {
             output["type"] = if field.required {
                 Value::from("integer")
@@ -952,24 +954,31 @@ pub(crate) const TABLE_FEATURES: [(&str, &str); 3] = [
 /// A document whose types declare no audience, for a store that holds no
 /// row to one ([`crate::Reading::Rows`]); `None` for one that declares none.
 pub(crate) fn without_audience(document: &Value) -> Option<Value> {
+    if document.get("audience").is_none()
+        && !document
+            .get("types")
+            .and_then(Value::as_object)
+            .is_some_and(|types| types.values().any(|entry| entry.get("audience").is_some()))
+    {
+        return None;
+    }
     let mut stripped = document.clone();
-    let mut found = false;
     if let Some(type_def) = stripped.as_object_mut() {
-        found |= type_def.shift_remove("audience").is_some();
+        type_def.shift_remove("audience");
     }
     if let Some(types) = stripped.get_mut("types").and_then(Value::as_object_mut) {
         for type_def in types.values_mut().filter_map(Value::as_object_mut) {
-            found |= type_def.shift_remove("audience").is_some();
+            type_def.shift_remove("audience");
         }
     }
-    found.then_some(stripped)
+    Some(stripped)
 }
 
 /// Reads a schema document into its instance type's model, with every
 /// issue it finds; the behaviors' configs are the core's to check
 /// ([`crate::Handler`]'s define).
 pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refusal> {
-    read_as(document, declarations, false)
+    read_as(document, declarations, false, None)
 }
 
 /// Reads the document of a type another service defines
@@ -978,13 +987,29 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
 /// model, and so is what the audience says of a member the document does
 /// not hold. Its behaviors and its indexes are that service's own.
 pub fn read_borrowed(document: &Value, declarations: &Declarations) -> Result<Model, Refusal> {
-    read_as(document, declarations, true)
+    read_as(document, declarations, true, None)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LIVE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn read_live(
+    document: &Arc<Value>,
+    declarations: &Declarations,
+    borrowed: bool,
+) -> Result<Model, Refusal> {
+    #[cfg(test)]
+    LIVE_READS.set(LIVE_READS.get() + 1);
+    read_as(document, declarations, borrowed, Some(document))
 }
 
 fn read_as(
     document: &Value,
     declarations: &Declarations,
     borrowed: bool,
+    shared: Option<&Arc<Value>>,
 ) -> Result<Model, Refusal> {
     let mut issues: Vec<SchemaIssue> = Vec::new();
     let doc_name = document
@@ -1264,7 +1289,9 @@ fn read_as(
     }
     Ok(Model {
         name,
-        document: document.clone(),
+        document: shared
+            .cloned()
+            .unwrap_or_else(|| Arc::new(document.clone())),
         at,
         key,
         fields,

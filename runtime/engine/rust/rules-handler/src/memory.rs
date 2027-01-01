@@ -209,7 +209,7 @@ fn apply_one(state: &mut State, write: &StoreWrite) -> Result<(), Stop> {
                 audience: None,
                 type_name: type_name.clone(),
                 version: *version,
-                document: document.clone(),
+                document: document.clone().into(),
             });
             state.drafts.remove(type_name);
         }

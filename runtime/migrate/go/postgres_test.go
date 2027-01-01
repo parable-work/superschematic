@@ -190,3 +190,51 @@ func TestPostgresLockTimeoutGivesUp(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 }
+
+// Even independent SQL writers must not expose a later cursor ahead of
+// an earlier one that has not committed. Use different queues and leave
+// the writers' search paths at their defaults.
+func TestPostgresRuntimeEventOrder(t *testing.T) {
+	ctx := context.Background()
+	url := testdb.NewPostgres(t)
+	testdb.Exec(t, url,
+		"CREATE SCHEMA app",
+		"CREATE TABLE app.events (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), at bigint, created_at timestamptz DEFAULT now())",
+		"CREATE TABLE app.cleared (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), created_at timestamptz DEFAULT now())",
+		"INSERT INTO app.events (at, created_at) VALUES (8,'2026-01-01'),(2,'2026-01-03')",
+		"INSERT INTO app.cleared (created_at) VALUES ('2026-01-02')")
+	driver := withExtensions(t, url, "app", "public")
+	record, err := migrate.ReadRecord([]byte(`{"version":1,"service":"shop","modelHash":"v1","documents":[],"versions":{},
+        "layout":{"types":{"Book":{"events":{"table":"events","at":"at"}}},
+        "features":{"cleared":{"Book":"Gone","Note":"Gone"},"queues":{"Gone":{"table":"\"cleared\""}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := driver.Transact(ctx, migrate.TxOptions{}, func(ctx context.Context, conn migrate.Conn) error {
+			return migrate.WriteRecord(ctx, conn, migrate.Postgres, record)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const order = "SELECT string_agg(COALESCE(e.at::text, l.source), ',' ORDER BY l.seq) FROM superschematic_event_log l LEFT JOIN events e ON l.message = e.id"
+	if got := one(t, driver, order); got != "2,8,cleared" {
+		t.Fatalf("initial order = %s", got)
+	}
+	a, b := testdb.PostgresConn(t, url), testdb.PostgresConn(t, url)
+	if _, err := a.Exec(ctx, "BEGIN; INSERT INTO app.events(at) VALUES (10)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Exec(ctx, "SET lock_timeout='100ms'; INSERT INTO app.cleared DEFAULT VALUES"); err == nil || !strings.Contains(err.Error(), "55P03") {
+		t.Fatalf("second queue writer should wait for the first transaction, got %v", err)
+	}
+	if _, err := a.Exec(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Exec(ctx, "INSERT INTO app.cleared DEFAULT VALUES"); err != nil {
+		t.Fatal(err)
+	}
+	if got := one(t, driver, order); got != "2,8,cleared,cleared" {
+		t.Fatalf("order after rollback = %s", got)
+	}
+}

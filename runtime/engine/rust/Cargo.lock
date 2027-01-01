@@ -2965,9 +2965,7 @@ name = "superschematic-rules-dev"
 version = "0.0.0"
 dependencies = [
  "async-trait",
- "aws-lc-rs",
  "axum",
- "bytes",
  "futures-util",
  "http",
  "postgres",

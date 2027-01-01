@@ -3,8 +3,10 @@ package migrate
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // A runtime record (D117) is what a runtime environment's servers read the
@@ -211,6 +213,9 @@ func (r *Runner) LoadRecordedModel(ctx context.Context) (*RecordedModel, error) 
 	return out, nil
 }
 
+//go:embed runtime_events.sql
+var runtimeEventsSQL string
+
 // WriteRecord writes a record in the caller's transaction, replacing the
 // one before it, and creates the record table when it is missing.
 func WriteRecord(ctx context.Context, conn Conn, dialect Dialect, r *Record) error {
@@ -227,6 +232,21 @@ func WriteRecord(ctx context.Context, conn Conn, dialect Dialect, r *Record) err
 	if err := conn.Exec(ctx, `INSERT INTO `+table(conn, RecordTable)+` (service, model_hash, documents, layout, versions) VALUES ($1, $2, $3, $4, $5)`,
 		r.Service, r.ModelHash, string(r.Documents), string(r.Layout), string(r.Versions)); err != nil {
 		return fmt.Errorf("write the record of model %s: %w", r.ModelHash, err)
+	}
+	// Install queue triggers here, while we still hold the migrator's
+	// privileges. A server with D46's grants may only read and write rows.
+	if dialect == Postgres {
+		// Qualify the record just like its write, including with extension
+		// schemas after the target on the search path.
+		if c, ok := conn.(TargetSchemaConn); ok && c.TargetSchema() != "" {
+			if err := CheckSchema(c.TargetSchema()); err != nil {
+				return err
+			}
+		}
+		install := strings.Replace(runtimeEventsSQL, RecordTable, table(conn, RecordTable), 1)
+		if err := conn.Exec(ctx, install); err != nil {
+			return fmt.Errorf("index the runtime event queues: %w", err)
+		}
 	}
 	return nil
 }

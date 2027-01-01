@@ -11,8 +11,7 @@ use serde_json::{Map, Value};
 use superschematic_rules::{Caller, Code, Refusal};
 use superschematic_rules_handler::events::EventsQuery;
 use superschematic_rules_handler::http::{
-    caller_with_acting_for, refusal_problem, respond, route, unauthorized, HttpRequest,
-    HttpResponse, Routed,
+    caller_with_acting_for, refusal_problem, respond, route, unauthorized, HttpRequest, Routed,
 };
 use superschematic_rules_handler::{
     serve_publishing, tools, Context, Handler, QueuedEvent, Request, Store,
@@ -20,18 +19,7 @@ use superschematic_rules_handler::{
 
 use crate::Dev;
 
-/// What a request comes to.
-#[derive(Debug)]
-pub enum Served {
-    /// A response, whole.
-    Response(HttpResponse),
-    /// An event stream the caller may open: the transport sends its frames
-    /// ([`Dev::events_since`]).
-    Stream { query: EventsQuery, caller: Caller },
-    /// A request of the MCP endpoint, which the transport serves over the
-    /// caller's tools ([`Dev::tools_in`], [`Dev::call_tool_in`]).
-    Mcp { namespace: String, caller: Caller },
-}
+pub use superschematic_rules_handler::http::Served;
 
 impl<S: Store> Dev<S> {
     /// Serves one request in [`superschematic_rules_handler::access::DEFAULT_NAMESPACE`]
@@ -225,14 +213,11 @@ impl<S: Store> Dev<S> {
         arguments: &Map<String, Value>,
     ) -> Result<Option<Result<Value, Refusal>>, Refusal> {
         let offered = self.tools_in(namespace, caller)?;
-        let Some(call) = offered
-            .iter()
-            .find(|tool| tool["tool"]["name"] == name)
-            .map(|tool| tool["call"].clone())
-        else {
+        let Some(tool) = tools::offered(&offered, name) else {
             return Ok(None);
         };
-        let request = match tools::request_of(&call, arguments) {
+        let call = &tool["call"];
+        let request = match tools::request_of(call, arguments) {
             Ok(request) => request,
             Err(refusal) => return Ok(Some(Err(refusal))),
         };

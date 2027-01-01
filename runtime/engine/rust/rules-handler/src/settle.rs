@@ -267,7 +267,7 @@ pub(crate) fn ask<S: Store>(
     request: &Request,
     context: &Context,
 ) -> Result<Option<Applied>, Refusal> {
-    match attempt(handler, store, request, context)? {
+    match attempt(&mut handler.clone(), store, request, context)? {
         Tried::Applied(applied) => Ok(Some(applied)),
         Tried::Moved => Ok(None),
         Tried::Undone(refusal) => Err(refusal),

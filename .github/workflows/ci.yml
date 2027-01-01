@@ -1267,6 +1267,9 @@ jobs:
           export CGO_LDFLAGS="$(scripts/superscalar-dep.sh --print)"
           go build -o "$GITHUB_WORKSPACE/bin/superschematic-core" ./internal/cmd/superschematic-core
           (cd runtime/migrate/go && CGO_ENABLED=0 go build -o "$GITHUB_WORKSPACE/bin/superschematic-migrate" ./cmd/superschematic-migrate)
+          # This job only restores the Go cache. Once both binaries are linked,
+          # free the runner's build objects for the Rust libraries and tests.
+          go clean -cache
 
       # The reference host replays the recorded scenarios
       # (runtime/engine/testdata/scenarios) and the hand-written ones

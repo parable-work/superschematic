@@ -192,6 +192,11 @@ scenario!(
     common::audience::namespace_operations_hold_every_row
 );
 scenario!(
+    event_cursors_survive_clock_skew_and_pruning,
+    "event_cursors",
+    common::events::cursors
+);
+scenario!(
     an_audience_holds_events_signals_and_tools,
     "audience_events",
     common::audience::events_signals_and_tools_hold_every_row

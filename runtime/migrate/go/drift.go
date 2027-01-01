@@ -668,10 +668,18 @@ func readPostgres(ctx context.Context, conn Conn, m driftModel) (*liveSchema, er
 			}},
 		{1, `SELECT p.proname FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace
 			AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')`, nil,
-			func(cols []string) { live.functions[cols[0]] = true }},
+			func(cols []string) {
+				if cols[0] != "superschematic_index_event" {
+					live.functions[cols[0]] = true
+				}
+			}},
 		{2, `SELECT c.relname, t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
 			WHERE c.relnamespace = current_schema()::regnamespace AND NOT t.tgisinternal`, nil,
-			func(cols []string) { live.triggers[cols[0]+"."+cols[1]] = true }},
+			func(cols []string) {
+				if cols[1] != "superschematic_index_event" {
+					live.triggers[cols[0]+"."+cols[1]] = true
+				}
+			}},
 		{1, `SELECT extname FROM pg_extension`, nil,
 			func(cols []string) { live.extensions[cols[0]] = true }},
 	}

@@ -33,13 +33,6 @@ const TARGET_TABLE: &str = "targetTable";
 const TARGET_KEY: &str = "targetKey";
 const ROLE: &str = "role";
 
-/// An event of a cleared reference, with when its message was written.
-pub(crate) struct Cleared {
-    pub written: i64,
-    pub readable: bool,
-    pub event: QueuedEvent,
-}
-
 impl<C: Db> RuntimeStore<C> {
     /// Holds a caller to a row as a request needs it: not found for one it
     /// may not read, and forbidden for one it reads and may not write.
@@ -140,10 +133,14 @@ impl<C: Db> RuntimeStore<C> {
     /// where the policy lets it read that row's type; a type with an
     /// audience kept its rows' names to some, and no row is left to say to
     /// whom, so its are the system's alone.
-    pub(crate) fn cleared(&mut self, asking: Option<&Asking<'_>>) -> Result<Vec<Cleared>, Refusal> {
+    pub(crate) fn cleared(
+        &mut self,
+        window: &crate::events::Window,
+        asking: Option<&Asking<'_>>,
+        found: &mut Vec<QueuedEvent>,
+    ) -> Result<(), Refusal> {
         let types = self.types();
         let dialect = self.dialect();
-        let mut found = Vec::new();
         for (type_name, queue) in &types.features.cleared {
             let (Some(served), Some(queue)) =
                 (types.types.get(type_name), types.features.queues.get(queue))
@@ -158,10 +155,15 @@ impl<C: Db> RuntimeStore<C> {
                 None => None,
             }
             .unwrap_or_else(|| ("(1 = 1)".to_owned(), Vec::new()));
+            let Some(join) =
+                window.join(&crate::events::unquoted(&queue.table), dialect, &mut params)
+            else {
+                continue;
+            };
             params.push(Value::from(type_name.as_str()));
             let rows = self.db.query(
                 &format!(
-                    "SELECT q.{} AS holder_key, q.{} AS target_table, q.{} AS target_key, q.{} AS role, q.created_at AS created_at, CASE WHEN {admitted} THEN 1 ELSE 0 END AS readable FROM {} AS q WHERE q.{} = {} ORDER BY q.created_at, q.id",
+                    "SELECT q.{} AS holder_key, q.{} AS target_table, q.{} AS target_key, q.{} AS role, q.created_at AS created_at, j.seq FROM {} AS q {join} WHERE q.{} = {} AND {admitted}",
                     queue.column(HOLDER_KEY)?,
                     queue.column(TARGET_TABLE)?,
                     queue.column(TARGET_KEY)?,
@@ -188,25 +190,25 @@ impl<C: Db> RuntimeStore<C> {
                                 .get(target)
                                 .is_some_and(|model| model.audience.is_none()))
                 });
-                found.push(Cleared {
-                    written,
-                    readable: named && row.get("readable").and_then(Value::as_i64) == Some(1),
-                    event: QueuedEvent {
-                        seq: 0,
-                        type_name: type_name.clone(),
-                        id: wire(type_name, text("holder_key"))?,
-                        use_id: REFERENCES.to_owned(),
-                        kind: CLEARED.to_owned(),
-                        at: written,
-                        payload: serde_json::json!({
-                            "to": {"table": target, "key": wire(target, text("target_key"))?},
-                            "role": text("role"),
-                        }),
-                    },
+                if !named {
+                    continue;
+                }
+                found.push(QueuedEvent {
+                    seq: row["seq"]
+                        .as_i64()
+                        .ok_or_else(|| crate::values::internal("missing event cursor"))?,
+                    type_name: type_name.clone(),
+                    id: wire(type_name, text("holder_key"))?,
+                    use_id: REFERENCES.to_owned(),
+                    kind: CLEARED.to_owned(),
+                    at: written,
+                    payload: serde_json::json!({
+                        "to": {"table": target, "key": wire(target, text("target_key"))?},
+                        "role": text("role"),
+                    }),
                 });
             }
         }
-        found.sort_by_key(|cleared| cleared.written);
-        Ok(found)
+        Ok(())
     }
 }

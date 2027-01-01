@@ -408,7 +408,7 @@ pub struct Version {
     #[serde(rename = "type")]
     pub type_name: String,
     pub version: i64,
-    pub document: Value,
+    pub document: std::sync::Arc<Value>,
     /// The service that defines the type, when it is another than the one
     /// the store publishes (#1325): the types' relations and references
     /// reach its rows, and no request is of one.
@@ -893,6 +893,12 @@ pub trait Store {
     fn rollback(&mut self) -> Result<(), Refusal>;
     /// Answers one read in the transaction.
     fn read(&mut self, read: &StoreRead) -> Result<StoreAnswer, Refusal>;
+    /// A cached answer to `StoreRead::Live` for the active transaction.
+    /// Only called when the handler requests the live versions. A store
+    /// that does not track its snapshot leaves this to the host loop.
+    fn prepared_live(&self, _handler: &crate::Handler<'_>) -> Option<crate::PreparedLive> {
+        None
+    }
     /// Applies a unit in the transaction: true when every write applied,
     /// false, with none applied, when a fence did not hold (a row moved),
     /// and a refusal, with none applied, when the unit cannot apply as it
