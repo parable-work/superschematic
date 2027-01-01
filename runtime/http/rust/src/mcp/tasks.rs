@@ -654,15 +654,5 @@ pub(crate) fn system_now_ms() -> u64 {
 }
 
 pub(crate) fn rfc3339_ms(ms: u64) -> String {
-    let seconds = ms / 1000;
-    let millis = ms % 1000;
-    let of_day = seconds % 86_400;
-    let (year, month, day) =
-        crate::civil::from_days(i64::try_from(seconds / 86_400).unwrap_or(i64::MAX));
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
-        of_day / 3600,
-        of_day % 3600 / 60,
-        of_day % 60
-    )
+    crate::civil::format_rfc3339(ms.into(), crate::civil::Precision::Millis)
 }

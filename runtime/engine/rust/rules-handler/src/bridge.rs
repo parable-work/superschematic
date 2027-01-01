@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
+use superschematic_rules::ids::UUID_TYPES;
 use superschematic_rules::{
     key_of, merge_patch, Action, Answer, Answers, Caller, ChangeSet, Command, Core, DeadlineChange,
     KeyedRow, LinkedRows, Outcome, ReadRequest, Refusal, Row, RowChange, RowImage, RowWrite,
@@ -294,10 +295,6 @@ pub(crate) fn unstamped(row: &StoredRow) -> StoredRow {
     }
     live
 }
-
-// UUID_TYPES are the IR types of an own field whose values compare in
-// either written form, as an adapter binds both against a uuid column.
-const UUID_TYPES: [&str; 2] = ["Identity.UUID", "Identity.UserID"];
 
 // held_equal is whether an own field holds a value as a read across a
 // table compares it: an absent field and a null are one value, two numbers

@@ -54,7 +54,7 @@ use super::{
     conflict_of, unset, Claim, QueueDefinition, QueueError, QueueField, QueueStatements,
     CLAIM_LOST, UNREADABLE,
 };
-use crate::civil::{from_days, to_days};
+use crate::civil::{self, column_millis as epoch_millis};
 use crate::error::chain;
 use crate::uuid62::parse_uuid;
 
@@ -685,23 +685,6 @@ pub(crate) fn next_due_on(
     }
 }
 
-/// A queue row's time, RFC 3339 in UTC, in epoch milliseconds, its
-/// fraction cut to the millisecond.
-fn epoch_millis(text: &str) -> Option<i64> {
-    let utc = utc_timestamp(text).ok()?;
-    let number = |range: std::ops::Range<usize>| utc.get(range)?.parse::<i64>().ok();
-    let days = to_days(number(0..4)?, number(5..7)?, number(8..10)?);
-    let seconds = days * 86_400 + number(11..13)? * 3600 + number(14..16)? * 60 + number(17..19)?;
-    let fraction: String = utc[19..]
-        .trim_start_matches('.')
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .chain("000".chars())
-        .take(3)
-        .collect();
-    Some(seconds * 1000 + fraction.parse::<i64>().ok()?)
-}
-
 /// Runs the fail statement on the message `id` while `token` claims it:
 /// the state it leaves, or `None` for a lost claim.
 fn fail_row(
@@ -1004,70 +987,9 @@ fn member_value_with(
 /// TypeScript clients write it: `2026-10-11T09:15:00.125+02:00` is
 /// `2026-10-11T07:15:00.125Z`.
 pub(crate) fn utc_timestamp(text: &str) -> Result<String, String> {
-    let refused = || format!("{text:?} is no RFC 3339 timestamp");
-    let b = text.as_bytes();
-    if b.len() < 20
-        || b[4] != b'-'
-        || b[7] != b'-'
-        || !matches!(b[10], b'T' | b't' | b' ')
-        || b[13] != b':'
-        || b[16] != b':'
-    {
-        return Err(refused());
-    }
-    let number = |range: std::ops::Range<usize>| -> Result<i64, String> {
-        let digits = text.get(range).ok_or_else(refused)?;
-        if !digits.bytes().all(|c| c.is_ascii_digit()) {
-            return Err(refused());
-        }
-        digits.parse().map_err(|_| refused())
-    };
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
-        return Err(refused());
-    }
-    let mut rest = &text[19..];
-    let mut fraction = "";
-    if let Some(after) = rest.strip_prefix('.') {
-        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        if digits == 0 {
-            return Err(refused());
-        }
-        fraction = &rest[..=digits];
-        rest = &after[digits..];
-    }
-    let offset = match rest.as_bytes() {
-        [b'Z' | b'z'] => 0,
-        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] | [sign @ (b'+' | b'-'), h1, h2, m1, m2] => {
-            let digits = [*h1, *h2, *m1, *m2];
-            if !digits.iter().all(u8::is_ascii_digit) {
-                return Err(refused());
-            }
-            let value = |pair: &[u8]| i64::from(pair[0] - b'0') * 10 + i64::from(pair[1] - b'0');
-            let minutes = value(&digits[..2]) * 60 + value(&digits[2..]);
-            if *sign == b'+' {
-                minutes * 60
-            } else {
-                -minutes * 60
-            }
-        }
-        _ => return Err(refused()),
-    };
-    let seconds = to_days(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset;
-    let (year, month, day) = from_days(seconds.div_euclid(86_400));
-    let of_day = seconds.rem_euclid(86_400);
-    Ok(format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{fraction}Z",
-        of_day / 3600,
-        of_day % 3600 / 60,
-        of_day % 60
-    ))
+    civil::parse_timestamp(text, civil::Syntax::Column)
+        .map(|at| at.utc_text())
+        .ok_or_else(|| format!("{text:?} is no RFC 3339 timestamp"))
 }
 
 #[cfg(test)]
@@ -1107,6 +1029,10 @@ mod tests {
         assert_eq!(
             utc_timestamp("2026-10-11T09:15:00.5z").unwrap(),
             "2026-10-11T09:15:00.5Z"
+        );
+        assert_eq!(
+            utc_timestamp("1970-01-01 00:30:00.123456789000+0130").unwrap(),
+            "1969-12-31T23:00:00.123456789000Z"
         );
         assert!(utc_timestamp("yesterday").is_err());
         assert!(utc_timestamp("2026-10-11T09:15:00.Z").is_err());

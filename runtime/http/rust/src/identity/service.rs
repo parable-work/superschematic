@@ -395,14 +395,6 @@ fn transport_claim(value: Option<&Value>) -> Option<Transport> {
     }
 }
 
-/// A time as epoch milliseconds, negative before the epoch.
-fn epoch_millis(at: std::time::SystemTime) -> i64 {
-    match at.duration_since(std::time::UNIX_EPOCH) {
-        Ok(after) => i64::try_from(after.as_millis()).unwrap_or(i64::MAX),
-        Err(before) => -i64::try_from(before.duration().as_millis()).unwrap_or(i64::MAX),
-    }
-}
-
 /// `login`'s input. `session` is `bearer` (also when empty) or `cookie`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoginInput {
@@ -2141,7 +2133,7 @@ impl Service {
             api_key_id: String::new(),
             oauth_grant_id: String::new(),
             transport,
-            signed_in_at: Some(epoch_millis(session.created_at)),
+            signed_in_at: Some(crate::civil::unix_millis(session.created_at)),
             external: None,
             guest,
         })

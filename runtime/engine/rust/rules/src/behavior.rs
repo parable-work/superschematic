@@ -387,6 +387,12 @@ pub struct OperationDecl {
     /// tables of those types' rows alone.
     #[serde(default, skip_serializing_if = "is_false")]
     pub namespace: bool,
+    /// A merge that can keep its edit in a draft when the database refuses
+    /// the commit. The behavior supplies this capability at registration.
+    /// Hosts retry with [`crate::DEFER_COMMIT_REASON`] once. The public
+    /// operation schema does not expose the host-only parameter.
+    #[serde(skip)]
+    pub defers_commit: bool,
 }
 
 impl Declaration {
@@ -491,6 +497,7 @@ impl Declaration {
             beside: false,
             creates: false,
             namespace: false,
+            defers_commit: false,
         });
         self
     }
@@ -505,6 +512,7 @@ impl Declaration {
             beside: true,
             creates: false,
             namespace: false,
+            defers_commit: false,
         });
         self
     }
@@ -519,6 +527,7 @@ impl Declaration {
             beside: true,
             creates: true,
             namespace: false,
+            defers_commit: false,
         });
         self
     }
@@ -533,6 +542,7 @@ impl Declaration {
             beside: false,
             creates: false,
             namespace: true,
+            defers_commit: false,
         });
         self
     }
@@ -579,6 +589,7 @@ impl Declaration {
             beside: false,
             creates: false,
             namespace: false,
+            defers_commit: false,
         });
         self
     }
@@ -1739,6 +1750,7 @@ mod tests {
                 beside: false,
                 creates: false,
                 namespace: false,
+                defers_commit: false,
             })
         );
         assert!(declaration.find_table_operation("markOut").is_none());

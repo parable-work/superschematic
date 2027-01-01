@@ -28,11 +28,12 @@
 //! formatter of tracing-subscriber's, whose JSON names its members
 //! otherwise.
 
+use crate::civil::wire_millis as format_time;
 use std::error::Error;
 use std::fmt;
 use std::io::Write as _;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use serde_json::Value;
 use tracing::field::{Field, Visit};
@@ -369,31 +370,12 @@ fn level_name(level: Level) -> &'static str {
     }
 }
 
-/// `t` in RFC 3339 in UTC to the millisecond, as JavaScript's
-/// `toISOString` writes it: `2026-10-12T17:32:05.123Z`.
-fn format_time(t: SystemTime) -> String {
-    let millis = t
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    let seconds = millis.div_euclid(1000);
-    let days = seconds.div_euclid(86_400);
-    let of_day = seconds.rem_euclid(86_400);
-    let (year, month, day) = crate::civil::from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        of_day / 3600,
-        of_day % 3600 / 60,
-        of_day % 60,
-        millis.rem_euclid(1000)
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_log::with_default;
     use std::sync::Mutex;
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     /// 2026-10-12T17:32:05.123Z.
     fn at() -> SystemTime {

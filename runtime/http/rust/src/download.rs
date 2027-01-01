@@ -353,36 +353,16 @@ fn parse_clock(s: &str) -> Option<(i64, i64, i64)> {
     Some((hour, minute, second))
 }
 
-fn utc_seconds(
-    year: i64,
-    month: i64,
-    day: i64,
-    hour: i64,
-    minute: i64,
-    second: i64,
-) -> Option<i64> {
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 59
-    {
-        return None;
-    }
-    let days = civil::to_days(year, month, day);
-    let (check_y, check_m, check_d) = civil::from_days(days);
-    if check_y != year || check_m != month || check_d != day {
-        return None;
-    }
-    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
-}
-
 /// The time an HTTP date names, in seconds since the Unix epoch: the fixed
 /// format (`Sun, 06 Nov 1994 08:49:37 GMT`), and the two obsolete formats
 /// (`Sunday, 06-Nov-94 08:49:37 GMT`, year 1969..=2068, and
 /// `Sun Nov  6 08:49:37 1994`) (RFC 9110, 5.6.7). The day of the week is not
 /// checked against the date. Returns `None` for anything else.
 pub fn parse_http_date(value: &str) -> Option<i64> {
+    // All three forms use fixed ASCII byte positions.
+    if !value.is_ascii() {
+        return None;
+    }
     // 1. IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT" (29 bytes)
     if value.len() == 29 {
         let day_name = &value[0..3];
@@ -397,7 +377,7 @@ pub fn parse_http_date(value: &str) -> Option<i64> {
             let month = month_index(&value[8..11])?;
             let year = parse_four_digits(&value[12..16])?;
             let (hour, minute, second) = parse_clock(&value[17..25])?;
-            return utc_seconds(year, month, day, hour, minute, second);
+            return civil::utc_seconds(year, month, day, hour, minute, second);
         }
     }
 
@@ -419,7 +399,7 @@ pub fn parse_http_date(value: &str) -> Option<i64> {
                 2000 + short_year
             };
             let (hour, minute, second) = parse_clock(&rest[10..18])?;
-            return utc_seconds(year, month, day, hour, minute, second);
+            return civil::utc_seconds(year, month, day, hour, minute, second);
         }
     }
 
@@ -441,7 +421,7 @@ pub fn parse_http_date(value: &str) -> Option<i64> {
             };
             let (hour, minute, second) = parse_clock(&value[11..19])?;
             let year = parse_four_digits(&value[20..24])?;
-            return utc_seconds(year, month, day, hour, minute, second);
+            return civil::utc_seconds(year, month, day, hour, minute, second);
         }
     }
 
@@ -452,14 +432,10 @@ pub fn parse_http_date(value: &str) -> Option<i64> {
 /// `Sun, 01 Mar 2026 00:00:00 GMT`.
 pub fn format_http_date(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400);
-    let of_day = seconds.rem_euclid(86_400);
-    let (year, month, day) = civil::from_days(days);
+    let ((year, month, day), (hour, minute, second)) = civil::parts(seconds.into());
     // 1970-01-01 was Thursday (index 4 in Sun=0..Sat=6).
     let weekday = (days + 4).rem_euclid(7) as usize;
     let month_name = MONTHS[(month - 1) as usize];
-    let hour = of_day / 3600;
-    let minute = (of_day % 3600) / 60;
-    let second = of_day % 60;
     format!(
         "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
         DAYS_OF_WEEK[weekday], day, month_name, year, hour, minute, second

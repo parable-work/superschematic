@@ -7,7 +7,7 @@
 //! an integer.
 
 use serde_json::{Map, Number, Value};
-use superschematic_rules::ValidationIssue;
+use superschematic_rules::{civil, ValidationIssue};
 
 use crate::document::{Field, Kind, Model};
 use crate::values::{base62, instant_of, iso_of, uuid_of};
@@ -354,7 +354,7 @@ fn scalar(field: &Field, given: &Value, path: &str) -> Result<Value, ValidationI
             Value::String(text)
         }
         Kind::Date => {
-            let ok = given.as_str().is_some_and(is_date);
+            let ok = given.as_str().and_then(civil::date_of).is_some();
             if !ok {
                 return Err(ValidationIssue::new(
                     path,
@@ -426,27 +426,6 @@ fn scalar(field: &Field, given: &Value, path: &str) -> Result<Value, ValidationI
     Ok(stored)
 }
 
-// is_date is whether a text is a calendar date, YYYY-MM-DD, that exists.
-fn is_date(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return false;
-    }
-    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<u32>().ok();
-    let (Some(year), Some(month), Some(day)) = (number(0..4), number(5..7), number(8..10)) else {
-        return false;
-    };
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    (1..=days).contains(&day)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,6 +469,20 @@ mod tests {
         assert!(stored["owner"]
             .as_str()
             .is_some_and(|owner| owner.len() <= 22));
+    }
+
+    #[test]
+    fn date_fields_refuse_a_sign_in_any_component() {
+        for day in ["+026-01-05", "2026-+1-05", "2026-01-+5"] {
+            let (_, issues) = own_fields(
+                &model(),
+                json!({"day": day}).as_object().unwrap(),
+                Mode::Patch,
+            );
+            assert_eq!(issues.len(), 1, "{day}");
+            assert_eq!(issues[0].path, "/day");
+            assert_eq!(issues[0].rule, "format");
+        }
     }
 
     #[test]

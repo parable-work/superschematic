@@ -22,47 +22,7 @@ pub fn instant_of(value: &Value) -> Option<i64> {
 /// table's API gives one in ([`superschematic_rules::civil::iso_of`]).
 pub use superschematic_rules::civil::iso_of;
 
-const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-/// A UUID's value from its hyphenated form (36 characters, `8-4-4-4-12`
-/// hexadecimal digits of either case) or its base62 wire form (1 to 22
-/// characters, case-sensitive, at most 2^128 - 1), as the adapters read
-/// one; `None` for any other text.
-pub fn uuid_of(text: &str) -> Option<u128> {
-    if text.len() == 36 {
-        let bytes = text.as_bytes();
-        let hyphenated = bytes.iter().enumerate().all(|(i, byte)| match i {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            _ => byte.is_ascii_hexdigit(),
-        });
-        if !hyphenated {
-            return None;
-        }
-        return u128::from_str_radix(&text.replace('-', ""), 16).ok();
-    }
-    if text.is_empty() || text.len() > 22 {
-        return None;
-    }
-    text.bytes().try_fold(0u128, |n, byte| {
-        let digit = BASE62.iter().position(|c| *c == byte)?;
-        n.checked_mul(62)?.checked_add(digit as u128)
-    })
-}
-
-/// A UUID's value as its base62 text, the wire form (D79): no padding, `0`
-/// for zero.
-pub fn base62(mut n: u128) -> String {
-    let mut digits = Vec::new();
-    loop {
-        digits.push(BASE62[(n % 62) as usize]);
-        n /= 62;
-        if n == 0 {
-            break;
-        }
-    }
-    digits.reverse();
-    String::from_utf8(digits).unwrap_or_default()
-}
+pub use superschematic_rules::ids::{base62, uuid_of};
 
 /// A version 4 UUID's value from 16 bytes a host drew at random: its
 /// version and variant bits set.

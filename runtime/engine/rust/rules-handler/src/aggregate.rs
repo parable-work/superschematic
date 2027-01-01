@@ -32,7 +32,7 @@ use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Number, Value};
-use superschematic_rules::Refusal;
+use superschematic_rules::{civil, Refusal};
 pub use superschematic_rules_behaviors::calendar::Zone;
 
 use crate::document::{Kind, Model};
@@ -352,51 +352,6 @@ pub fn number(x: f64) -> Value {
     Number::from_f64(x).map_or(Value::Null, Value::Number)
 }
 
-/// The date of a day counted from 1970-01-01: its year, month and day.
-fn civil(day: i64) -> (i64, i64, i64) {
-    let z = day + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
-/// The day, counted from 1970-01-01, of a date.
-fn day_number(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// The day, counted from 1970-01-01, a date's text (`YYYY-MM-DD`) names.
-fn day_of_date(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    let digits = |range: std::ops::Range<usize>| -> Option<i64> {
-        let part = &text[range];
-        part.bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| part.parse().ok())
-            .flatten()
-    };
-    let (y, m, d) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let day = day_number(y, m, d);
-    // A day no month holds, the 31st of April, reads back as another date.
-    (civil(day) == (y, m, d)).then_some(day)
-}
-
 /// A day's bucket as its text: the day's date, the date of its week's
 /// Monday, or its year and month.
 fn bucket_text(day: i64, bucket: Bucket) -> String {
@@ -405,7 +360,7 @@ fn bucket_text(day: i64, bucket: Bucket) -> String {
         Bucket::Week => day - (day + 3).rem_euclid(7),
         _ => day,
     };
-    let (y, m, d) = civil(day);
+    let (y, m, d) = civil::from_days(day);
     match bucket {
         Bucket::Month => format!("{y:04}-{m:02}"),
         _ => format!("{y:04}-{m:02}-{d:02}"),
@@ -419,7 +374,7 @@ fn bucket_text(day: i64, bucket: Bucket) -> String {
 pub fn bucket_of(kind: &Kind, bucket: Bucket, value: &Value, zone: &Zone) -> Option<String> {
     let day = match kind {
         Kind::DateTime => zone.day_of(instant_of(value)?)?,
-        Kind::Date => day_of_date(value.as_str()?)?,
+        Kind::Date => civil::date_of(value.as_str()?)?,
         _ => return None,
     };
     Some(bucket_text(day, bucket))
@@ -670,12 +625,12 @@ mod tests {
             (19_782, (2024, 2, 29)),
             (20_513, (2026, 3, 1)),
         ] {
-            assert_eq!(civil(day), date);
-            assert_eq!(day_number(date.0, date.1, date.2), day);
+            assert_eq!(civil::from_days(day), date);
+            assert_eq!(civil::to_days(date.0, date.1, date.2), day);
         }
-        assert_eq!(day_of_date("2026-03-01"), Some(20_513));
-        assert_eq!(day_of_date("2026-04-31"), None);
-        assert_eq!(day_of_date("2026-3-1"), None);
+        assert_eq!(civil::date_of("2026-03-01"), Some(20_513));
+        assert_eq!(civil::date_of("2026-04-31"), None);
+        assert_eq!(civil::date_of("2026-3-1"), None);
     }
 
     #[test]

@@ -47,6 +47,8 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
+use superschematic_rules::ids::UUID_TYPES;
+pub use superschematic_rules::MAX_ATTEMPTS;
 use superschematic_rules::{
     diff_patch, key_of, merge_patch, Action, Answer, Answers, Caller, ChangeSet, Code, Command,
     Core, Cursor, DeadlineChange, DeadlineRef, KeyedRow, LinkedRows, LockKey, OutboxEvent, Outcome,
@@ -54,10 +56,6 @@ use superschematic_rules::{
     Side, Step, SubRow, SubRowChange, TableRef, TypeSpec, WriteKind, MAX_ROUNDS,
 };
 use superschematic_rules_behaviors::subjects::canonical_subject;
-
-/// How many times the host runs a command whose row moved before it
-/// refuses the command as `busy`.
-pub const MAX_ATTEMPTS: usize = 8;
 
 /// How many queued changes [`MemoryHost::run_changes`] runs in one call, the
 /// ones the changes it runs queue included.
@@ -1595,10 +1593,6 @@ fn walked(rows: Vec<(u32, &str, &StoredRow)>, limit: usize) -> LinkedRows {
     }
 }
 
-// UUID_TYPES are the IR types of an own field an adapter binds against a
-// uuid column, which takes a UUID in either written form.
-const UUID_TYPES: [&str; 2] = ["Identity.UUID", "Identity.UserID"];
-
 // same_value is whether an own field holds a value as a read across a table
 // compares it: an absent field and a null are one value, two numbers are
 // equal by their value, and anything else by its JSON.
@@ -2023,18 +2017,10 @@ impl MemoryHost {
                 Err(ApplyError::Refused(refusal)) => return Err(refusal),
             }
         }
-        Err(Refusal::new(
-            Code::Busy,
-            format!(
-                "{} of {type_name}{}: the row kept moving while the command ran; it ran {} times and nothing was written, so it may be tried again",
-                command.action.name(),
-                command
-                    .action
-                    .key()
-                    .map(|key| format!(" {key}"))
-                    .unwrap_or_default(),
-                self.attempts
-            ),
+        Err(superschematic_rules::busy_refusal(
+            type_name,
+            &command,
+            self.attempts,
         ))
     }
 

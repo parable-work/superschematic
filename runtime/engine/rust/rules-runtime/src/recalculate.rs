@@ -33,6 +33,14 @@ struct Left {
 }
 
 impl Recalculations {
+    /// Move the queue with its store when a server takes it or returns it.
+    #[cfg(feature = "server")]
+    pub(crate) fn take_from(&mut self, from: &mut Self, namespace: &str) {
+        if let Some((name, left)) = from.0.remove_entry(namespace) {
+            self.0.insert(name, left);
+        }
+    }
+
     /// Takes in the types a publish moved, by its summary: the ones whose
     /// document changed and the ones a behavior named stale. One already
     /// under way starts over.

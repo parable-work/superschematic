@@ -94,11 +94,13 @@ mod context;
 mod core;
 mod erased;
 pub mod formulas;
+pub mod ids;
 mod namespace;
 mod patch;
 mod permissions;
 mod reads;
 mod refusal;
+mod retry;
 mod run;
 mod spec;
 
@@ -127,5 +129,27 @@ pub use reads::{
 pub use refusal::{
     Code, ConfigIssue, ConfigIssueKind, Refusal, SchemaChange, SchemaIssue, ValidationIssue, Veto,
 };
+pub use retry::{busy_refusal, busy_request, DEFER_COMMIT_REASON, MAX_ATTEMPTS};
 pub use run::MAX_CALL_DEPTH;
 pub use spec::{Anchor, FieldSpec, RelationSpec, TypeSpec, UseSpec};
+
+use serde_json::{Number, Value};
+
+/// A double as the core's JSON holds it, as JavaScript writes one: its
+/// shortest digits, and a whole number below 1e21 with no fraction, so
+/// SQLite's `REAL` 2.0 reads back as the 2 an update gave it, as Postgres's
+/// `to_jsonb` of a `DOUBLE PRECISION` writes it, and a message shows it so
+/// (D104); zero as 0; null for one JSON cannot hold.
+pub fn real(x: f64) -> Value {
+    if x == 0.0 {
+        return Value::from(0);
+    }
+    // Display writes a double's shortest digits in full, with no exponent
+    // and no fraction for a whole number.
+    if x.fract() == 0.0 && x.abs() < 1e21 {
+        if let Ok(whole) = format!("{x}").parse::<Number>() {
+            return Value::Number(whole);
+        }
+    }
+    Number::from_f64(x).map_or(Value::Null, Value::Number)
+}

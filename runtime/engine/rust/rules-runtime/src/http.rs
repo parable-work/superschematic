@@ -366,9 +366,7 @@ impl Runtime {
             }
         };
         self.announce(published.wrote, &published.signals);
-        if self.drain == crate::Drain::AfterEachRequest {
-            self.after_request(&ns)?;
-        }
+        self.drain_after_response(&ns);
         published.response
     }
 
