@@ -306,6 +306,7 @@ func TestWorkerdMultiIsolateCapnpSmoke(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("d1-migrate status %d: %s", resp.StatusCode, string(body))
 	}
+	checkD1MigrateRunsOneBatch(t, baseURL, "iso-mig-token", "NOTES_DB")
 
 	// Verify cross-isolate service binding + strict secret isolation + D1 write.
 	resp, err = http.Get(baseURL + "/check")

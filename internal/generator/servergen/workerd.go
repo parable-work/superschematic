@@ -568,16 +568,18 @@ async function handleD1AdminMigrate(request: Request, env: Record<string, unknow
       headers: { 'content-type': 'application/json' },
     });
   }
-  const db = env[body.binding] as { prepare(sql: string): { run(): Promise<unknown> } } | undefined;
+  const db = env[body.binding] as { prepare(sql: string): unknown; batch(statements: unknown[]): Promise<unknown> } | undefined;
   if (!db || typeof db.prepare !== 'function') {
     return new Response(JSON.stringify({ error: 'unknown D1 binding ' + body.binding }), {
       status: 404,
       headers: { 'content-type': 'application/json' },
     });
   }
-  for (const stmt of body.statements) {
-    if (stmt.trim() !== '') await db.prepare(stmt).run();
-  }
+  // One batch is one transaction. A migration that fails keeps none of its
+  // statements, so it can be sent again, and a plan's PRAGMA
+  // defer_foreign_keys = ON lasts to its last statement.
+  const statements = body.statements.filter((sql) => sql.trim() !== '').map((sql) => db.prepare(sql));
+  if (statements.length > 0) await db.batch(statements);
   return new Response(JSON.stringify({ applied: body.statements.length }), {
     status: 200,
     headers: { 'content-type': 'application/json' },
