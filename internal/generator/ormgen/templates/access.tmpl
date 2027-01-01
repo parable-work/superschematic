@@ -685,21 +685,7 @@ func accessConditions(ctx context.Context, table string, args *[]any, paramNum *
 // write asks.
 func accessConditionsAt(ctx context.Context, table string, args *[]any, paramNum *int, need string) []string {
 {{- end }}
-	caller, ok := PrincipalOf(ctx)
-	if !ok {
-		return nil
-	}
-	def := accessTables[table]
-	if caller.Kind == access.KindLink && (def.effective == "" || !def.audience().Links) {
-		// A share link alone has no row of a table no link opens (#1360).
-		return []string{"FALSE"}
-	}
-{{- if .HasSeats }}
-	if table == "seatOccupant" {
-		return nil
-	}
-{{- end }}
-	var out []string
+{{- template "accessCaller" . }}
 	if def.effective != "" {
 		out = append(out, audienceCondition(def, caller, args, paramNum, {{ if .Access.Levels }}need{{ else }}write{{ end }}))
 	}
@@ -765,19 +751,7 @@ func audienceCondition(def accessTable, caller access.Principal, args *[]any, pa
 {{- else }}
 	parts := []string{audiencePart(def.effective, whom.Null(false), len(placeholders) > 0, def.effective+" && ARRAY["+strings.Join(placeholders, ", ")+"]::uuid[]")}
 {{- end }}
-	if caller.Kind == access.KindAgent {
-		if {{ if .Access.Levels }}need != accessRead{{ else }}write{{ end }} {
-			parts = append(parts, def.agents+" = 'followRole'")
-		} else {
-			parts = append(parts, def.agents+" <> 'none'")
-		}
-	}
-	text := strings.Join(parts, " AND ")
-	if def.probe != "" {
-		// A projection's rows are its source's rows the caller sees.
-		return fmt.Sprintf(def.probe, " WHERE "+text)
-	}
-	return text
+{{- template "audienceResult" . }}
 }
 
 // audiencePart is the condition of one resolved column: the rows whose null
@@ -810,20 +784,7 @@ func withAccess(ctx context.Context, table string, conditions []string, args *[]
 // that names no relation, or that ends at another table than the target's:
 // it reaches no row.
 func reachCondition(table, path, targetType, targetID string, args *[]any, paramNum *int) (string, bool) {
-	var chain []accessStep
-	at := table
-	for _, name := range strings.Split(path, ".") {
-		step, ok := accessTables[at].steps[name]
-		if !ok {
-			return "", false
-		}
-		chain = append(chain, step)
-		at = step.target
-	}
-	if at != targetType {
-		return "", false
-	}
-	target := accessTables[at]
+{{- template "reachPath" . }}
 	value, ok := accessKey(target, targetID)
 	if !ok {
 		return "", false
@@ -831,14 +792,7 @@ func reachCondition(table, path, targetType, targetID string, args *[]any, param
 	*paramNum++
 	*args = append(*args, value)
 	condition := fmt.Sprintf("%s = $%d", target.key, *paramNum)
-	for i := len(chain) - 1; i >= 0; i-- {
-		where := " WHERE " + condition
-		if chain[i].live != "" {
-			where += " AND " + chain[i].live
-		}
-		condition = fmt.Sprintf(chain[i].probe, where)
-	}
-	return condition, true
+{{- template "reachResult" . }}
 }
 
 // accessKey is a grant's target id as a statement binds def's key, and

@@ -3,6 +3,241 @@ The Rust entrypoints' shared Rust (D57, D65): main.rs.tmpl, job.rs.tmpl and
 worker.rs.tmpl each execute these with the planned RustServer.
 */ -}}
 
+{{- define "rs-api-deps" }}
+{{- if .Wiring }}
+{{ .WiringLets }}
+{{- if not .App }}
+{{- with .McpTaskPermissionsLet }}
+{{ . }}
+{{- end }}
+{{- end }}
+{{- end }}
+    let {{ .DepsVar }} = {{ .Alias }}::Deps {
+{{- if .Providers }}
+        providers: {{ if .Embedded }}{{ .Embedded.ProvidersInit }}{{ else }}{{ .ProvidersInit }}{{ end }},
+{{- end }}
+{{- if .Config }}
+        config: {{ .Config }}.clone(),
+{{- end }}
+{{- if .Database }}
+        db: {{ .Database.Var }}.clone(),
+{{- end }}
+{{- $calls := .Calls }}
+{{- if .Embedded }}{{ $calls = .Embedded.Holds }}{{ end }}
+{{- range $calls }}
+        {{ .Field }}: {{ .Client.Var }}.clone(),
+{{- end }}
+{{- range .Buckets }}
+{{ .Init "        " true }}
+{{- end }}
+{{- range .MemoryStores }}
+        {{ .Field }}: Arc::clone(&{{ .Store.Var }}),
+{{- end }}
+{{- range .WiredFields }}
+{{ . }}
+{{- end }}
+        span: logging::api_span({{ rustString .Service }}),
+    };
+{{- end }}
+
+{{- define "rs-api-implementations" }}
+{{- template "rs-api-deps" . }}
+{{- if .ManualRoutes }}
+    // The handlers of its @manualRouteRegistration operations, which its
+    // router mounts behind each one's route controls (D51).
+{{ rustLet .ManualRoutes (printf "%s::create_manual_routes(%s.clone())" .ImplAlias .Deps) ".await" (printf "map_err(|err| format!(\"manual routes of %s: {err}\"))?" .Service) }}
+{{- end }}
+{{- if .CallerProviders }}
+{{ .CallerProvidersLet }}
+{{- end }}
+{{- if .App }}
+{{ rustLet .Handlers (printf "%s::create(%s.clone())" .ImplAlias .Deps) ".await" (printf "map_err(|err| format!(\"implementation of %s: {err}\"))?" .Service) }}
+{{- else }}
+{{ .CreateLet }}
+{{- end }}
+{{- if and .Wiring .Wiring.Handlers (not .Identity) }}
+    // Its routes establish their callers in the grants' authenticator
+    // around its own, and its access log records each call (#610).
+{{ .WiredHandlersLet }}
+{{- end }}
+{{- if and .CallerProviders (not .Identity) }}
+    // A provider that calls the app with its key, its slot's CALLER_KEY,
+    // runs as the provider with its role alone, before any other
+    // authenticator (#744).
+{{ .CallerHandlersLet }}
+{{- end }}
+{{- if .Identity }}
+    // The identity runtime authenticates its callers and serves its user
+    // model's routes, with the config its identity config field holds.
+    let {{ .Identity }} = {{ .Alias }}::identity::service(
+        Arc::clone(&{{ .Database.Store }}),
+        {{ .Config }}.{{ .IdentityField }}.clone(),
+    )
+    .map_err(|err| format!("identity of {{ rustFormatText .Service }}: {err}"))?
+{{- if .IdentityVerifier }}
+    // Its email confirmation routes send and check their code through the
+    // notifier (#815).
+    .with_verifier(Arc::new({{ .Deps }}.notifier.clone()))
+{{- end }}
+{{- if .IdentityPushDevices }}
+    // Session revocation and user disable revoke bound push devices (#932).
+    .with_push_device_revoker(Arc::new({{ .Deps }}.notifier.clone()))
+{{- end }};
+{{- if .WrapsIdentity }}
+{{ .IdentityAuthenticatorLets }}
+{{- end }}
+{{- end }}
+{{- if .ServiceAuthenticator }}
+{{- with .Embedded }}
+    // It verifies a calling service's credential against its callers
+    // field, and each calling server's own against its loopback key.
+{{- range .ServiceAuthenticatorLets }}
+{{ . }}
+{{- end }}
+{{- else }}
+    // It verifies a calling service's credential against its callers
+    // field (section 9.2){{ if .Loopback }}, and the server's own against its loopback key
+    // (section 9.9){{ end }}.
+{{ .ServiceAuthenticatorLet .Loopback }}
+{{- end }}
+{{- end }}
+{{- if .TenancyVar }}
+    // Resolve the active tenant before authentication, routing, rate limiting,
+    // and MCP dispatch (#923).
+{{ .TenancyLet }}
+{{- end }}
+{{- if .Imports }}
+    // Its importers serve their start and cancel routes (#820); a worker
+    // of their queue settles the lines.
+{{ .ImportsLet }}
+{{- end }}
+{{ .ImplementationsLet }}
+{{- if and (not .App) .Wiring .Wiring.Routes }}
+    // The routes of its database's runtime parts (#620, #622, #617), beside
+    // its own, whose callers its routes establish.
+{{ .WiredRoutesLet }}
+{{- end }}
+{{- if .Webhooks }}
+{{- if .Embedded }}
+    // Api::new panics without a verifier for each webhook provider.
+{{- else }}
+    // build_router panics without a verifier for each webhook provider.
+{{- end }}
+    {{ .Implementations }}
+        .validate_implementations()
+        .map_err(|err| format!("implementation of {{ rustFormatText .Service }}: {err}"))?;
+{{- end }}
+{{- end }}
+
+{{- define "rs-sqlite-tenant-lookup" }}
+{{- if .AnySQLiteDBTenantLookup }}
+
+/// Direct SQLite lookup adapter over the database's `@tenant` table when an
+/// API has multi-tenancy without the identity runtime (#923).
+#[derive(Clone)]
+struct SqliteTenantLookup {
+    db: Arc<SqliteFile>,
+    host_query: Option<&'static str>,
+    key_query: Option<&'static str>,
+}
+
+impl TenantHostLookup for SqliteTenantLookup {
+    fn resolve_host<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        host: &'life1 str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<String>, TenantError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let host = host.to_owned();
+        Box::pin(async move {
+            let Some(query) = self.host_query else {
+                return Ok(None);
+            };
+            let Ok(normalized) = tenancy::normalize_host(&host) else {
+                return Ok(None);
+            };
+            self.db
+                .read_async(move |conn| -> Result<Option<String>, orm::Error> {
+                    let mut stmt = conn
+                        .prepare(query)
+                        .map_err(|err| orm::Error::Database(err.to_string()))?;
+                    let mut rows = stmt
+                        .query([normalized.as_str()])
+                        .map_err(|err| orm::Error::Database(err.to_string()))?;
+                    match rows
+                        .next()
+                        .map_err(|err| orm::Error::Database(err.to_string()))?
+                    {
+                        Some(row) => row
+                            .get::<_, String>(0)
+                            .map(Some)
+                            .map_err(|err| orm::Error::Database(err.to_string())),
+                        None => Ok(None),
+                    }
+                })
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))
+        })
+    }
+}
+
+impl TenantKeyLookup for SqliteTenantLookup {
+    fn resolve_key<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        key: &'life1 str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<String>, TenantError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let key = key.to_owned();
+        Box::pin(async move {
+            let Some(query) = self.key_query else {
+                return Ok(None);
+            };
+            self.db
+                .read_async(move |conn| -> Result<Option<String>, orm::Error> {
+                    let mut stmt = conn
+                        .prepare(query)
+                        .map_err(|err| orm::Error::Database(err.to_string()))?;
+                    let mut rows = stmt
+                        .query([key.as_str()])
+                        .map_err(|err| orm::Error::Database(err.to_string()))?;
+                    match rows
+                        .next()
+                        .map_err(|err| orm::Error::Database(err.to_string()))?
+                    {
+                        Some(row) => row
+                            .get::<_, String>(0)
+                            .map(Some)
+                            .map_err(|err| orm::Error::Database(err.to_string())),
+                        None => Ok(None),
+                    }
+                })
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))
+        })
+    }
+}
+{{- end }}
+{{- end }}
+
 {{- define "rs-functions" }}
 /// An API's configuration, or a failure naming the API and each variable
 /// missing or invalid.

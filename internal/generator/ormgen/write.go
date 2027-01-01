@@ -66,8 +66,20 @@ type RepositoryOutput struct {
 	// database keyring before evaluating predicates.
 	SchemaHasBlindIndexFields bool
 
+	// SQLiteDialect selects the SQLite rendering of a shared template. A
+	// repository can have a SQLite model even when rendering Postgres.
+	SQLiteDialect bool
+
 	// orm is the ORM the repository is of.
 	orm *ORMOutput
+}
+
+// ReceiverName names the repository being written.
+func (r RepositoryOutput) ReceiverName() string {
+	if r.SQLiteDialect {
+		return r.TypeName + "SQLiteRepository"
+	}
+	return r.Name
 }
 
 // SearchQueueOf returns the SearchQueue of the repository for typeName, or "".
@@ -132,9 +144,10 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 	// query.go and search.go go to the package query/ under
 	// go.orm_query_package = "on", and the files the other
 	// value wrote go.
-	queryDir, queryFile := outputDir, "query.go"
+	queryDir, queryFile, searchFile := outputDir, "query.go", "search.go"
 	if output.QueryPackage {
-		queryDir, queryFile = filepath.Join(outputDir, "query"), filepath.Join("query", "query.go")
+		queryDir = filepath.Join(outputDir, "query")
+		queryFile, searchFile = filepath.Join("query", "query.go"), filepath.Join("query", "search.go")
 		if err := os.MkdirAll(queryDir, 0o755); err != nil {
 			return fmt.Errorf("failed to create query directory: %w", err)
 		}
@@ -143,244 +156,55 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 		return err
 	}
 
-	staticFiles := []struct {
-		template string
-		filename string
-	}{
-		{"database.tmpl", "database.go"},
-		{"interfaces.tmpl", "interfaces.go"},
-		{"query.tmpl", queryFile},
-		{"utils.tmpl", "utils.go"},
-		{"upsert.tmpl", "upsert.go"},
-		{"transaction.tmpl", "transaction.go"},
-		{"module.tmpl", "go.mod"},
-		{"readme.tmpl", "README.md"},
-		{"makefile.tmpl", "Makefile"},
+	write := func(templateName, outputPath string) error {
+		return generateFile(generator, templateName, outputPath, output)
 	}
-	staticTasks := make([]func() error, 0, len(staticFiles))
-	for _, file := range staticFiles {
-		file := file
-		staticTasks = append(staticTasks, func() error {
-			if err := generateFile(generator, file.template, filepath.Join(outputDir, file.filename), output); err != nil {
-				return fmt.Errorf("failed to write %s: %w", file.filename, err)
-			}
-			return nil
-		})
+	staticFiles := []codegen.ConditionalFile{
+		{Condition: true, Template: "database.tmpl", Filename: "database.go"},
+		{Condition: true, Template: "interfaces.tmpl", Filename: "interfaces.go"},
+		{Condition: true, Template: "query.tmpl", Filename: queryFile},
+		{Condition: true, Template: "utils.tmpl", Filename: "utils.go"},
+		{Condition: true, Template: "upsert.tmpl", Filename: "upsert.go"},
+		{Condition: true, Template: "transaction.tmpl", Filename: "transaction.go"},
+		{Condition: true, Template: "module.tmpl", Filename: "go.mod"},
+		{Condition: true, Template: "readme.tmpl", Filename: "README.md"},
+		{Condition: true, Template: "makefile.tmpl", Filename: "Makefile"},
 	}
-	if err := codegen.RunParallel(staticTasks); err != nil {
+	if err := codegen.WriteConditionalFilesParallel(staticFiles, outputDir, write); err != nil {
 		return err
 	}
 
 	if err := cleanStaleRepositoryFiles(outputDir, output.Repositories); err != nil {
 		return fmt.Errorf("failed to clean stale repository files: %w", err)
 	}
-	// queues.go enqueues and claims the schema's queues' messages (D53); a
-	// schema without one has none, so a file an earlier build wrote goes.
-	queuesFile := filepath.Join(outputDir, "queues.go")
-	if len(output.Queues) > 0 {
-		if err := generateFile(generator, "queues.tmpl", queuesFile, output); err != nil {
-			return fmt.Errorf("failed to write queues.go: %w", err)
-		}
-	} else if err := os.Remove(queuesFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove queues.go: %w", err)
+	// Remove a previous build's file when the schema no longer uses its feature.
+	optionalFiles := []codegen.ConditionalFile{
+		{Condition: len(output.Queues) > 0, Template: "queues.tmpl", Filename: "queues.go"},
+		{Condition: len(output.SQLiteQueues()) > 0, Template: "queues_sqlite.tmpl", Filename: "queues_sqlite.go"},
+		{Condition: output.HasQueries(), Template: "queries.tmpl", Filename: "queries.go"},
+		{Condition: output.HasEncryptedFields, Template: "encrypted.tmpl", Filename: "encrypted.go"},
+		{Condition: output.Access != nil, Template: "access.tmpl", Filename: "access.go"},
+		{Condition: output.Access != nil && len(output.Access.Resolves) > 0, Template: "audience_resolve.tmpl", Filename: "audience_resolve.go"},
+		{Condition: output.Access != nil && output.Access.Teams != "", Template: "teams.tmpl", Filename: "teams.go"},
+		{Condition: output.HasSQLiteAccess(), Template: "access_sqlite.tmpl", Filename: "access_sqlite.go"},
+		{Condition: output.RowFeatures != nil, Template: "rowrefs.tmpl", Filename: "rowrefs.go"},
+		{Condition: output.Share != "", Template: "share.tmpl", Filename: "share.go"},
+		{Condition: output.Sharing != nil, Template: "sharing.tmpl", Filename: "sharing.go"},
+		{Condition: output.CrossTables != nil, Template: "crosstable.tmpl", Filename: "crosstable.go"},
+		{Condition: output.Notifications != nil, Template: "notifications.tmpl", Filename: "notifications.go"},
+		{Condition: output.Orchestration != nil, Template: "orchestration.tmpl", Filename: "orchestration.go"},
+		{Condition: len(output.AuditChains) > 0, Template: "audit_chain.tmpl", Filename: "audit_chain.go"},
+		{Condition: output.SQLite && output.Notifications != nil, Template: "notifications_sqlite.tmpl", Filename: "notifications_sqlite.go"},
+		{Condition: output.SQLite && output.Orchestration != nil, Template: "orchestration_sqlite.tmpl", Filename: "orchestration_sqlite.go"},
+		{Condition: output.HasFences, Template: "fences.tmpl", Filename: "fences.go"},
+		{Condition: output.HasSearch, Template: "search.tmpl", Filename: searchFile},
+		{Condition: output.HasVectors, Template: "nearest.tmpl", Filename: "nearest.go"},
+		{Condition: output.HasMergeable, Template: "merge.tmpl", Filename: "merge.go"},
+		{Condition: output.Rules != nil, Template: "rules.tmpl", Filename: "rules.go"},
+		{Condition: len(output.Projections) > 0, Template: "projections.tmpl", Filename: "projections.go"},
 	}
-	// queues_sqlite.go claims the queues on SQLite for a database that
-	// lists the sqlite dialect (D53, amended); any other has none.
-	sqliteQueuesFile := filepath.Join(outputDir, "queues_sqlite.go")
-	if len(output.SQLiteQueues()) > 0 {
-		if err := generateFile(generator, "queues_sqlite.tmpl", sqliteQueuesFile, output); err != nil {
-			return fmt.Errorf("failed to write queues_sqlite.go: %w", err)
-		}
-	} else if err := os.Remove(sqliteQueuesFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove queues_sqlite.go: %w", err)
-	}
-	// queries.go runs the declared queries (D86); a schema without one has
-	// none, so a file an earlier build wrote goes.
-	queriesFile := filepath.Join(outputDir, "queries.go")
-	if output.HasQueries() {
-		if err := generateFile(generator, "queries.tmpl", queriesFile, output); err != nil {
-			return fmt.Errorf("failed to write queries.go: %w", err)
-		}
-	} else if err := os.Remove(queriesFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove queries.go: %w", err)
-	}
-	// encrypted.go seals and opens the Encrypted<T> fields (D85); a schema
-	// without one has none, so a file an earlier build wrote goes.
-	encryptedFile := filepath.Join(outputDir, "encrypted.go")
-	if output.HasEncryptedFields {
-		if err := generateFile(generator, "encrypted.tmpl", encryptedFile, output); err != nil {
-			return fmt.Errorf("failed to write encrypted.go: %w", err)
-		}
-	} else if err := os.Remove(encryptedFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove encrypted.go: %w", err)
-	}
-	// access.go holds the caller a database's reads keep to, its grants
-	// and its access log (D156, D180); a database without them has none,
-	// so a file an earlier build wrote goes.
-	accessFile := filepath.Join(outputDir, "access.go")
-	if output.Access != nil {
-		if err := generateFile(generator, "access.tmpl", accessFile, output); err != nil {
-			return fmt.Errorf("failed to write access.go: %w", err)
-		}
-	} else if err := os.Remove(accessFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove access.go: %w", err)
-	}
-	// audience_resolve.go resolves the rows whose @audience names a queue
-	// (#734); a database with none has none, so a file an earlier build
-	// wrote goes.
-	audienceResolveFile := filepath.Join(outputDir, "audience_resolve.go")
-	if output.Access != nil && len(output.Access.Resolves) > 0 {
-		if err := generateFile(generator, "audience_resolve.tmpl", audienceResolveFile, output); err != nil {
-			return fmt.Errorf("failed to write audience_resolve.go: %w", err)
-		}
-	} else if err := os.Remove(audienceResolveFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove audience_resolve.go: %w", err)
-	}
-	// teams.go reads a caller's teams (#735); a database with none has none,
-	// so a file an earlier build wrote goes.
-	teamsFile := filepath.Join(outputDir, "teams.go")
-	if output.Access != nil && output.Access.Teams != "" {
-		if err := generateFile(generator, "teams.tmpl", teamsFile, output); err != nil {
-			return fmt.Errorf("failed to write teams.go: %w", err)
-		}
-	} else if err := os.Remove(teamsFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove teams.go: %w", err)
-	}
-	// access_sqlite.go holds the same access on SQLite (D182, #611), for a
-	// database whose repositories keep to a caller and that lists sqlite.
-	accessSQLiteFile := filepath.Join(outputDir, "access_sqlite.go")
-	if output.HasSQLiteAccess() {
-		if err := generateFile(generator, "access_sqlite.tmpl", accessSQLiteFile, output); err != nil {
-			return fmt.Errorf("failed to write access_sqlite.go: %w", err)
-		}
-	} else if err := os.Remove(accessSQLiteFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove access_sqlite.go: %w", err)
-	}
-	// rowrefs.go holds a database's references and attachments (D154,
-	// D184); a database without them has none, so a file an earlier build
-	// wrote goes.
-	rowFeaturesFile := filepath.Join(outputDir, "rowrefs.go")
-	if output.RowFeatures != nil {
-		if err := generateFile(generator, "rowrefs.tmpl", rowFeaturesFile, output); err != nil {
-			return fmt.Errorf("failed to write rowrefs.go: %w", err)
-		}
-	} else if err := os.Remove(rowFeaturesFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove rowrefs.go: %w", err)
-	}
-	// share.go holds what a database keeps of its share links, invitations
-	// and mentions (#1360); a database without them has none, so a file an
-	// earlier build wrote goes.
-	shareFile := filepath.Join(outputDir, "share.go")
-	if output.Share != "" {
-		if err := generateFile(generator, "share.tmpl", shareFile, output); err != nil {
-			return fmt.Errorf("failed to write share.go: %w", err)
-		}
-	} else if err := os.Remove(shareFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove share.go: %w", err)
-	}
-	// sharing.go makes and ends what share.go holds, and reads another
-	// person as they would call (#1360); a database whose rows open to
-	// nobody but the signed-in has none, so a file an earlier build wrote
-	// goes.
-	sharingFile := filepath.Join(outputDir, "sharing.go")
-	if output.Sharing != nil {
-		if err := generateFile(generator, "sharing.tmpl", sharingFile, output); err != nil {
-			return fmt.Errorf("failed to write sharing.go: %w", err)
-		}
-	} else if err := os.Remove(sharingFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove sharing.go: %w", err)
-	}
-	// crosstable.go holds a database's calendar sources and search index
-	// (D152, D155, D187); a database without them has none, so a file an
-	// earlier build wrote goes.
-	crossTablesFile := filepath.Join(outputDir, "crosstable.go")
-	if output.CrossTables != nil {
-		if err := generateFile(generator, "crosstable.tmpl", crossTablesFile, output); err != nil {
-			return fmt.Errorf("failed to write crosstable.go: %w", err)
-		}
-	} else if err := os.Remove(crossTablesFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove crosstable.go: %w", err)
-	}
-	if err := writeNotifications(generator, outputDir, output); err != nil {
+	if err := codegen.WriteConditionalFiles(optionalFiles, outputDir, write); err != nil {
 		return err
-	}
-	if err := writeOrchestration(generator, outputDir, output); err != nil {
-		return err
-	}
-	// audit_chain.go holds Append, VerifyChain, and ExportChain for @auditChain
-	// and chained @accessLog repositories (#925).
-	auditChainFile := filepath.Join(outputDir, "audit_chain.go")
-	if len(output.AuditChains) > 0 {
-		if err := generateFile(generator, "audit_chain.tmpl", auditChainFile, output); err != nil {
-			return fmt.Errorf("failed to write audit_chain.go: %w", err)
-		}
-	} else if err := os.Remove(auditChainFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove audit_chain.go: %w", err)
-	}
-	if err := writeNotifierSQLite(generator, outputDir, output); err != nil {
-		return err
-	}
-	// fences.go holds the fences of each table with a @fenced field and
-	// the rule by which a write advances them (D119); a schema without one
-	// has none, so a file an earlier build wrote goes.
-	fencesFile := filepath.Join(outputDir, "fences.go")
-	if output.HasFences {
-		if err := generateFile(generator, "fences.tmpl", fencesFile, output); err != nil {
-			return fmt.Errorf("failed to write fences.go: %w", err)
-		}
-	} else if err := os.Remove(fencesFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove fences.go: %w", err)
-	}
-	// search.go writes the words of a filter's SearchText and their LIKE
-	// patterns (D62, amended); a schema without search fields has none, so a
-	// file an earlier build wrote goes.
-	searchFile := filepath.Join(queryDir, "search.go")
-	if output.HasSearch {
-		if err := generateFile(generator, "search.tmpl", searchFile, output); err != nil {
-			return fmt.Errorf("failed to write search.go: %w", err)
-		}
-	} else if err := os.Remove(searchFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove search.go: %w", err)
-	}
-	// nearest.go writes a vector's text form and the Nearest of each table
-	// with a vector column (D84); a schema without one has none.
-	nearestFile := filepath.Join(outputDir, "nearest.go")
-	if output.HasVectors {
-		if err := generateFile(generator, "nearest.tmpl", nearestFile, output); err != nil {
-			return fmt.Errorf("failed to write nearest.go: %w", err)
-		}
-	} else if err := os.Remove(nearestFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove nearest.go: %w", err)
-	}
-	// merge.go holds the MergeInto of each table that implements Mergeable
-	// (D147); a schema without one has none.
-	mergeFile := filepath.Join(outputDir, "merge.go")
-	if output.HasMergeable {
-		if err := generateFile(generator, "merge.tmpl", mergeFile, output); err != nil {
-			return fmt.Errorf("failed to write merge.go: %w", err)
-		}
-	} else if err := os.Remove(mergeFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove merge.go: %w", err)
-	}
-	// rules.go embeds the layout of the tables whose fields are behaviors
-	// (D103); a schema without one has none.
-	rulesFile := filepath.Join(outputDir, "rules.go")
-	if output.Rules != nil {
-		if err := generateFile(generator, "rules.tmpl", rulesFile, output); err != nil {
-			return fmt.Errorf("failed to write rules.go: %w", err)
-		}
-	} else if err := os.Remove(rulesFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove rules.go: %w", err)
-	}
-	// projections.go reads the schema's projections with a key (D90); a
-	// schema without one has none.
-	projectionsFile := filepath.Join(outputDir, "projections.go")
-	if len(output.Projections) > 0 {
-		if err := generateFile(generator, "projections.tmpl", projectionsFile, output); err != nil {
-			return fmt.Errorf("failed to write projections.go: %w", err)
-		}
-	} else if err := os.Remove(projectionsFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove projections.go: %w", err)
 	}
 	if err := cleanStaleVersionGraphFiles(outputDir, output.VersionGraphs); err != nil {
 		return fmt.Errorf("failed to clean stale version graph files: %w", err)
@@ -405,8 +229,15 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 		}
 	}
 	repositoryTasks := make([]func() error, 0, len(output.Repositories))
+	queue := func(template, filename string, data any) {
+		repositoryTasks = append(repositoryTasks, func() error {
+			if err := generateFile(generator, template, filepath.Join(outputDir, filename), data); err != nil {
+				return fmt.Errorf("failed to write %s: %w", filename, err)
+			}
+			return nil
+		})
+	}
 	for _, repo := range output.Repositories {
-		repo := repo
 		repoOutput := RepositoryOutput{
 			Repository:            repo,
 			TypesModule:           output.TypesModule,
@@ -428,41 +259,20 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 		}
 		repoOutput.SchemaHasBlindIndexFields = output.HasBlindIndexFields
 		repoOutput.HasLinkPairs = output.HasLinkPairs()
-		repositoryTasks = append(repositoryTasks, func() error {
-			filename := fmt.Sprintf("repository_%s.go", codegen.ToSnakeCase(repo.TypeName))
-			if err := generateFile(generator, "repository.tmpl", filepath.Join(outputDir, filename), repoOutput); err != nil {
-				return fmt.Errorf("failed to write %s: %w", filename, err)
-			}
-			return nil
-		})
+		queue("repository.tmpl", fmt.Sprintf("repository_%s.go", codegen.ToSnakeCase(repo.TypeName)), repoOutput)
 		if output.HasSQLiteRepositories() && repo.SQLite != nil {
-			repositoryTasks = append(repositoryTasks, func() error {
-				filename := sqliteRepositoryFileName(repo)
-				if err := generateFile(generator, "repository_sqlite.tmpl", filepath.Join(outputDir, filename), repoOutput); err != nil {
-					return fmt.Errorf("failed to write %s: %w", filename, err)
-				}
-				return nil
-			})
+			repoOutput.SQLiteDialect = true
+			queue("repository_sqlite.tmpl", sqliteRepositoryFileName(repo), repoOutput)
 		}
 	}
-
 	for _, graph := range output.VersionGraphs {
-		graph := graph
-		repositoryTasks = append(repositoryTasks, func() error {
-			filename := versionGraphFileName(graph)
-			graphOutput := VersionGraphOutput{
-				VersionGraph: graph,
-				TypesModule:  output.TypesModule,
-				UUIDGoType:   output.UUIDGoType,
-				Naming:       output.Naming,
-			}
-			if err := generateFile(generator, "versiongraph_graph.tmpl", filepath.Join(outputDir, filename), graphOutput); err != nil {
-				return fmt.Errorf("failed to write %s: %w", filename, err)
-			}
-			return nil
+		queue("versiongraph_graph.tmpl", versionGraphFileName(graph), VersionGraphOutput{
+			VersionGraph: graph,
+			TypesModule:  output.TypesModule,
+			UUIDGoType:   output.UUIDGoType,
+			Naming:       output.Naming,
 		})
 	}
-
 	if err := codegen.RunParallel(repositoryTasks); err != nil {
 		return err
 	}
@@ -589,7 +399,7 @@ func cleanStaleRepositoryFiles(outputDir string, repositories []Repository) erro
 // outputs through gofmt.
 func generateFile(generator *codegen.FileGenerator, templateName, outputPath string, data interface{}) error {
 	return generator.GenerateFile(
-		codegen.NewGoFileConfig(templatesFS, templateName, outputPath, data, templateFuncs()),
+		codegen.NewGoFileConfig(templatesFS, templateName, outputPath, data, nil),
 	)
 }
 

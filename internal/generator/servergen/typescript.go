@@ -1668,6 +1668,9 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			api.SubscriptionsMaxQueueBytes = o.SubscriptionsMaxQueueBytes()
 		}
 		if o.HasMultiplexWebSocket() && mountRoutes {
+			if s.Workers {
+				return nil, fmt.Errorf("stack %s: server %s serves %s on Cloudflare Workers, where the generated fetch handler cannot upgrade outputs.api.subscriptions.multiplexWebSocket %q. Run the server on Bun or use SSE without multiplexWebSocket", in.Stack, in.Server, o.SchemaName, o.MultiplexWebSocketPath())
+			}
 			api.MultiplexWebSocket = o.MultiplexWebSocketPath()
 			if api.Router == "" {
 				api.Router = taken.Take(stem + "Router")

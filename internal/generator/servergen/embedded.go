@@ -366,50 +366,27 @@ func (w *EmbeddedWorker) DefinitionLet() string {
 	return rustLetChain("definition", "QueueDefinition::parse("+w.Descriptor+")", `map_err(|err| format!("queue `+w.Queue+" of "+w.Store.Service+`: {err}"))?`)
 }
 
-// DepsLet is the statement that builds the API's Deps in the variable
-// name: its configuration, its database's open file, a client per API it
-// calls and each memory store, which is off.
-func (a *EmbeddedAPI) DepsLet(name string) string {
-	const indent = "        "
-	lines := []string{"    let " + name + " = " + a.Alias + "::Deps {"}
-	if a.Providers {
-		service, config := rustString(a.Service), a.Alias+"::providers::from_config(&"+a.Config+")"
-		if line := indent + "providers: Arc::new(configure(" + service + ", " + config + ")?),"; len(line) <= rustWidth {
-			lines = append(lines, line)
-		} else {
-			lines = append(lines,
-				indent+"providers: Arc::new(configure(",
-				indent+"    "+service+",",
-				indent+"    "+config+",",
-				indent+")?),",
-			)
-		}
-	}
-	if a.Config != "" {
-		lines = append(lines, indent+"config: "+a.Config+".clone(),")
-	}
-	if a.Database != nil {
-		lines = append(lines, indent+"db: "+a.Database.Var+".clone(),")
-	}
-	for _, held := range a.Holds {
-		lines = append(lines, indent+held.Field+": "+held.Client.Var+".clone(),")
-	}
-	for _, b := range a.Buckets {
-		lines = append(lines, b.Init(indent, true))
-	}
-	for _, store := range a.MemoryStores {
-		lines = append(lines, indent+store.Field+": Arc::clone(&"+store.Store.Var+"),")
-	}
-	return strings.Join(append(lines, indent+"span: logging::api_span("+rustString(a.Service)+"),", "    };"), "\n")
+// APIWiring uses the binary's in-process clients and service credentials.
+func (a *EmbeddedAPI) APIWiring() rustAPIWiring {
+	return rustAPIWiring{RustAPI: a.RustAPI, DepsVar: a.Deps, Embedded: a}
 }
 
-// ServerDepsLet is the statement that builds the Deps the API's
-// implementation is created from.
-func (a *EmbeddedAPI) ServerDepsLet() string { return a.DepsLet(a.Deps) }
+// WorkerWiring names the second copy of the binary's dependencies.
+func (a *EmbeddedAPI) WorkerWiring() rustAPIWiring {
+	w := a.APIWiring()
+	w.DepsVar = a.WorkerDeps
+	return w
+}
 
-// WorkerDepsLet is the statement that builds the Deps the API's workers
-// are created from.
-func (a *EmbeddedAPI) WorkerDepsLet() string { return a.DepsLet(a.WorkerDeps) }
+// ProvidersInit uses the binary's imported Arc and wraps long initializers.
+func (a *EmbeddedAPI) ProvidersInit() string {
+	service, config := rustString(a.Service), a.Alias+"::providers::from_config(&"+a.Config+")"
+	init := "Arc::new(configure(" + service + ", " + config + ")?)"
+	if len("        providers: "+init+",") <= rustWidth {
+		return init
+	}
+	return "Arc::new(configure(\n            " + service + ",\n            " + config + ",\n        )?)"
+}
 
 // EmbeddedLet is the expression open returns: the binary's APIs, and its
 // workers when it has any, as rustfmt lays the struct out.
@@ -972,7 +949,11 @@ func (c *EmbeddedCrate) LibUses() []string {
 	if c.AnyIdentity() {
 		// The identity store runs on a connection of its own to a
 		// database's file, which the API crate's identity module opens.
-		uses = append(uses, "use "+runtime+"::identity::Store;")
+		identity := []string{"Store"}
+		if c.AnyIdentityTenancy() {
+			identity = append(identity, "StoreTenantHostLookup", "StoreTenantKeyLookup")
+		}
+		uses = append(uses, rustutil.UseLine(runtime+"::identity", identity))
 	}
 	if c.Calls() {
 		uses = append(uses, "use "+runtime+"::in_process;")
@@ -1001,6 +982,9 @@ func (c *EmbeddedCrate) LibUses() []string {
 		}
 		msUses = append(msUses, "MemoryStore")
 		uses = append(uses, rustutil.UseLine(runtime+"::memorystore", msUses))
+	}
+	if c.AnySQLiteDBTenantLookup() {
+		uses = append(uses, "use "+runtime+"::orm;")
 	}
 	if c.OpensFiles() {
 		uses = append(uses, "use "+runtime+"::orm::sqlite::{self, Database as SqliteFile};")
@@ -1031,6 +1015,9 @@ func (c *EmbeddedCrate) LibUses() []string {
 	}
 	if c.HasSQLiteSubscriptions() {
 		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", []string{"spawn_sqlite_subscription_bridge", "SqliteSubscriptionBridge", "SubscriptionHub"}))
+	}
+	if c.AnySQLiteDBTenantLookup() {
+		uses = append(uses, rustutil.UseLine(runtime+"::tenancy", []string{"self", "TenantError", "TenantHostLookup", "TenantKeyLookup"}))
 	}
 	var root []string
 	if slices.ContainsFunc(c.Workers, func(w *EmbeddedWorker) bool { return w.Func != "" }) {

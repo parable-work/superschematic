@@ -226,6 +226,41 @@ func TestWriteRustAPIGoldenAgents(t *testing.T) {
 	}
 }
 
+// Both kinds of row operation use the same transaction. Only the wrapper
+// accepting preconditions removes them from the serialized parameters.
+func TestRustBehaviorOperationOptions(t *testing.T) {
+	for _, dialect := range []string{"postgres", "sqlite"} {
+		t.Run(dialect, func(t *testing.T) {
+			output, deps := agentsDeps(t)
+			deps.SQLite = dialect == "sqlite"
+			if err := output.SetDeps(deps); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "behaviors.rs")
+			generateFile := newFileWriter()
+			if err := generateFile(output.BehaviorsTemplate(), path, output); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plain, rest, ok := strings.Cut(string(data), "pub async fn run_operation_with_preconditions<")
+			if !ok || !strings.Contains(plain, "let options = ExecuteOptions::default();") || !strings.Contains(plain, "run_operation_inner(") || strings.Contains(plain, "presented(&mut params)") {
+				t.Error("plain operations should pass the original parameters and default options")
+			}
+			checked, body, ok := strings.Cut(rest, "async fn run_operation_inner<")
+			if !ok || !strings.Contains(checked, "preconditions: presented(&mut params)") || !strings.Contains(checked, "run_operation_inner(") {
+				t.Error("preconditioned operations should pass the presented options to the shared runner")
+			}
+			call := dialect + "::run_operation_with("
+			if strings.Count(string(data), call) != 1 || !strings.Contains(body, call) || !strings.Contains(body, "&options,") {
+				t.Errorf("expected one call to %s with the supplied options in the shared runner", call)
+			}
+		})
+	}
+}
+
 // TestAgentsAPICrateBuilds lints fixture-agents-api's crate with clippy,
 // warnings denied: its routes of Job's Lease, Retries and status, which
 // take the caller's preconditions, Session's and Account's, and its two

@@ -26,7 +26,7 @@ import (
 {{- end }}
 )
 {{- $v := printf "%sSQLite" (lowerFirst .TypeName) }}
-{{- $repo := printf "%sSQLiteRepository" .TypeName }}
+{{- $repo := .ReceiverName }}
 
 // {{ $repo }} is {{ .TypeName }}'s repository on SQLite (D116), the
 // {{ .TypeName }}RepositoryInterface the Postgres repository is.
@@ -1102,7 +1102,7 @@ func (r *{{ $repo }}) accessWhere(ctx context.Context, filter *{{ .TypeName }}Fi
 }
 
 {{ if .HasLevels -}}
-{{ template "sqliteRequireLevel" . }}
+{{ template "requireLevel" . }}
 {{- else -}}
 // requireReach returns ErrNotFound unless the row whose key binds as key
 // is one the operation's caller sees, or with write may write (D156).
@@ -1466,76 +1466,8 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, fmt.Errorf("fields must be specified in PageOptions for performance")
 	}
-	if opts.Limit < 0 {
-		return nil, fmt.Errorf("orm: a page of {{ .TypeName }} rows holds 1 or more, not %d", opts.Limit)
-	}
-	limit := opts.Limit
-	if limit == 0 {
-		limit = {{ .SQLite.DefaultLimit }}
-	}
-	var rawSorts []{{ .TypeName }}Sort
-	if len(opts.Sorts) > 0 {
-		for _, s := range opts.Sorts {
-			rawSorts = append(rawSorts, {{ .TypeName }}Sort{Field: s.Field, Desc: s.Desc})
-			rawSorts = append(rawSorts, s.Then...)
-		}
-	} else {
-		rawSorts = append(rawSorts, {{ .TypeName }}Sort{Field: opts.Sort.Field, Desc: opts.Sort.Desc})
-		rawSorts = append(rawSorts, opts.Sort.Then...)
-	}
-	terms := make([]pageSortTerm, 0, len(rawSorts))
-	seen := make(map[{{ .TypeName }}SortField]bool, len(rawSorts))
-	keyIndex := -1
-	{{- if .KeepsDeleted }}
-	// A page of the deleted rows that names no sort reads the last deleted
-	// first (#1360).
-	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
-	if byDeletedAt {
-		terms = append(terms, pageSortTerm{sql: {{ goRawString .DeletedAtSQL }}, key: {{ goRawString .DeletedAtPageKey }}, desc: true})
-		rawSorts = nil
-	}
-	includeDeleted := opts.IncludeDeleted || opts.DeletedOnly
-	{{- end }}
-	{{- if .SQLite.TableOrder }}
-	if len(rawSorts) == 1 && rawSorts[0].Field == "" {
-		// A page that names no sort reads the rows in the order a person
-		// set (#1316), then by the key, as the repository on Postgres does.
-		for _, term := range {{ lowerFirst .TypeName }}SQLiteTableOrder {
-			term.desc = rawSorts[0].Desc
-			terms = append(terms, term)
-		}
-		rawSorts = nil
-	}
-	{{- end }}
-	for i, s := range rawSorts {
-		field := s.Field
-		if field == "" && len(rawSorts) == 1 {
-			field = {{ .TypeName }}SortBy{{ toGoName .PrimaryKeySortField.Name }}
-		}
-		column, ok := {{ lowerFirst .TypeName }}SortColumns[field]
-		if !ok {
-			return nil, fmt.Errorf("orm: {{ .TypeName }} sorts by {{ .SortFieldList }}, not %q", string(field))
-		}
-		if seen[field] {
-			return nil, fmt.Errorf("orm: {{ .TypeName }} sort repeats field %q", string(field))
-		}
-		seen[field] = true
-		if field == {{ .TypeName }}SortBy{{ toGoName .PrimaryKeySortField.Name }} {
-			keyIndex = i
-		}
-		terms = append(terms, pageSortTerm{sql: column.sql, key: column.key, nulls: column.nulls, desc: s.Desc})
-	}
-	hasKey := keyIndex >= 0
-	firstIsKey := keyIndex == 0
-	var keysetTerms []pageSortTerm
-	if len(terms) > 1 && !firstIsKey {
-		if hasKey {
-			keysetTerms = terms[:keyIndex+1]
-		} else {
-			keyCol := {{ lowerFirst .TypeName }}SortColumns[{{ .TypeName }}SortBy{{ toGoName .PrimaryKeySortField.Name }}]
-			keysetTerms = append(append([]pageSortTerm(nil), terms...), pageSortTerm{sql: keyCol.sql, key: keyCol.key, desc: terms[len(terms)-1].desc})
-		}
-	}
+	{{- $page := .PageTemplate }}
+	{{- template "pageSort" $page }}
 	var after any
 	if opts.After != nil {
 		if _, err := opts.After.arg(); err != nil {
@@ -3507,64 +3439,12 @@ func (r *{{ $repo }}) upsertManyExpr(ctx context.Context, q sqliteQuerier, recor
 {{- if .SQLite.Merge.Parts }}
 // {{ lowerFirst .TypeName }}SQLiteMergeParts are the links that a merge of {{ .TypeName }} could part, in SQLite's dialect.
 var {{ lowerFirst .TypeName }}SQLiteMergeParts = []mergePart{
-{{- range .SQLite.Merge.Parts }}
-	{
-		parted: {{ goRawString .Parted }},
-		why:    {{ printf "%q" .Why }},
-	},
-{{- end }}
+{{- template "mergeParts" .SQLite.Merge.Parts }}
 }
 {{ end }}
 // {{ lowerFirst .TypeName }}SQLiteMergeSteps are the relations of the schema that reference {{ .TypeName }}, in SQLite's dialect.
 var {{ lowerFirst .TypeName }}SQLiteMergeSteps = []mergeStep{
-{{- range .SQLite.Merge.Steps }}
-	{
-		source: {{ printf "%q" .Source }},
-		field:  {{ printf "%q" .Field }},
-		{{- if .SelfReference }}
-		selfReference: {{ goRawString .SelfReference }},
-		{{- end }}
-		{{- if .Before }}
-		before: []mergeStatement{
-			{{- range .Before }}
-			{sql: {{ goRawString .SQL }}{{ if .Actor }}, actor: true{{ end }}},
-			{{- end }}
-		},
-		{{- end }}
-		{{- with .Documents }}
-		{{- $holder := $.MergeDocumentsHolder . }}
-		documents: &mergeDocuments{
-			rows:      {{ goRawString .Rows }},
-			typeName:  {{ printf "%q" .Type }},
-			uuidKey:   {{ $holder.PrimaryKeyIsUUID }},
-			useID:     {{ printf "%q" .Use }},
-			operation: {{ printf "%q" .Operation }},
-			table:     {{ printf "%q" .Table }},
-			options: (&{{ $holder.TypeName }}SQLiteRepository{}).operationOptions,
-		},
-		{{- end }}
-		{{- if .Collisions }}
-		collisions: []mergeStatement{
-			{{- range .Collisions }}
-			{sql: {{ goRawString .SQL }}{{ if .Actor }}, actor: true{{ end }}},
-			{{- end }}
-		},
-		{{- end }}
-		{{- if .Repoint.SQL }}
-		repoint: mergeStatement{sql: {{ goRawString .Repoint.SQL }}{{ if .Repoint.Actor }}, actor: true{{ end }}},
-		{{- end }}
-		{{- if and $.HeldByAccess .Reach }}
-		reachType: {{ printf "%q" .Reach.Type }},
-		reachRows: {{ goRawString .Reach.Rows }},
-		{{- if .Reach.Into }}
-		reachInto: true,
-		{{- end }}
-		{{- end }}
-		{{- if $sq := $.SearchQueueOf .Source }}
-		searchQueue: {{ printf "%q" $sq }},
-		{{- end }}
-	},
-{{- end }}
+{{- template "mergeSteps" .SQLiteMergeTemplate }}
 }
 
 // MergeInto folds the {{ .TypeName }} row from into the row into on SQLite (D147),
@@ -3828,7 +3708,7 @@ func (r *{{ $repo }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 {{- end }}
 
 {{- define "sqliteRefused" }}
-{{- $repo := printf "%sSQLiteRepository" .TypeName }}
+{{- $repo := .ReceiverName }}
 {{- $refused := printf "sqliteRefused(%q, %q)" .TypeName .SQLite.Refusal }}
 
 func (r *{{ $repo }}) GetOne(context.Context, {{ .PrimaryKeyType }}, *{{ .TypeName }}GetOptions) (*types.{{ .TypeName }}, error) {
@@ -4029,7 +3909,7 @@ stamps, are the dialects' both; each column is then held as SQLite holds it.
 */}}
 {{- define "sqliteBehaviors" }}
 {{- $v := printf "%sSQLite" (lowerFirst .TypeName) }}
-{{- $repo := printf "%sSQLiteRepository" .TypeName }}
+{{- $repo := .ReceiverName }}
 {{- $r := . }}
 
 // pg is {{ .TypeName }}'s Postgres repository on no connection, whose
@@ -5020,74 +4900,9 @@ func (r *{{ $repo }}) RunEvent(ctx context.Context, event types.{{ . }}, claim *
 {{- end }}
 {{- end }}
 
-{{- /*
-sqliteRequireLevel, sqliteRowHolds and sqliteAudienceWrites are
-requireLevel, rowHolds and audienceWrites (repository.tmpl) on SQLite.
-*/}}
-{{- define "sqliteRequireLevel" -}}
-{{- $repo := printf "%sSQLiteRepository" .TypeName -}}
-// requireReach returns ErrNotFound unless the row whose key binds as key
-// is one the operation's caller sees, or with write may write (D156),
-// which needs the last level the table's @audience lists (#1324): a row
-// the caller sees and may not write is the *AccessRefusedError of the
-// level.
-func (r *{{ $repo }}) requireReach(ctx context.Context, key any, write bool) error {
-	return r.requireLevel(ctx, key, accessNeed(write), false)
-}
-
-// requireLevel is requireReach for need, a level of the table's @audience.
-// A row a soft delete left is not there for a caller who lacks the level,
-// unless includeDeleted. A share link alone holds no level that writes the
-// row, whatever its lists say (#1360).
-func (r *{{ $repo }}) requireLevel(ctx context.Context, key any, need string, includeDeleted bool) error {
-	if need == accessEdit {
-		if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
-			return err
-		}
-	}
-	if !accessHeld(ctx, {{ printf "%q" .TypeName }}) {
-		return nil
-	}
-	reaches := func(need string, includeDeleted bool) (bool, error) {
-		return r.rowHolds(ctx, key, includeDeleted, func(args *[]any) []string {
-			return sqliteAccessConditionsAt(ctx, {{ printf "%q" .TypeName }}, args, need)
-		})
-	}
-	if reached, err := reaches(need, true); err != nil || reached {
-		return err
-	}
-	if level, ok := accessTables[{{ printf "%q" .TypeName }}].needed(need); ok && level.name != accessRead {
-		if seen, err := reaches(accessRead, includeDeleted); err != nil {
-			return err
-		} else if seen {
-			return lacksLevel({{ printf "%q" .TypeName }}, key, level.name)
-		}
-	}
-	return ErrNotFound
-}
-
-// AccessOf is what the operation's caller may do with the live row whose key
-// is id (#1400), as the Postgres repository's says it.
-func (r *{{ $repo }}) AccessOf(ctx context.Context, id {{ .PrimaryKeyType }}) (RowAccess, error) {
-	key, err := {{ lowerFirst .TypeName }}SQLite.keyArg(id)
-	if err != nil {
-		return RowAccess{}, err
-	}
-	return rowAccess(ctx, {{ printf "%q" .TypeName }}, func(need string) (bool, error) {
-		return r.reachesRow(ctx, key, need)
-	}, func() error {
-		{{- if .AudienceWrites.Shared }}
-		return r.requireShare(ctx, key, []accessValue{ {changes: true} }{{ if .HasSoftDelete }}, false{{ end }})
-		{{- else }}
-		return nil
-		{{- end }}
-	})
-}
-{{- end }}
-
 {{- define "sqliteRowHolds" }}
 {{- $v := printf "%sSQLite" (lowerFirst .TypeName) }}
-{{- $repo := printf "%sSQLiteRepository" .TypeName }}
+{{- $repo := .ReceiverName }}
 
 // rowHolds reports whether a live row, or with includeDeleted any, holds
 // key, as SQLite holds it, and meets conditions, which appends each value
@@ -5132,19 +4947,11 @@ func (r *{{ $repo }}) reachesRow(ctx context.Context, key any, {{ if $.HasAudien
 {{- define "sqliteAudienceWrites" }}
 {{- $type := lowerFirst .TypeName }}
 {{- $v := printf "%sSQLite" $type }}
-{{- $repo := printf "%sSQLiteRepository" .TypeName }}
+{{- $repo := .ReceiverName }}
 {{- $writes := .AudienceWrites }}
 {{- with $writes.Parent }}
 
-// requireParents holds a create of rows to a caller who may write each
-// {{ .Type }} it puts one under (requireParents).
-func (r *{{ $repo }}) requireParents(ctx context.Context, rows ...*types.{{ $.TypeName }}) error {
-	keys := make([]any, len(rows))
-	for i, row := range rows {
-		keys[i] = {{ $type }}ParentKey(row)
-	}
-	return r.requireParentKeys(ctx, keys...)
-}
+{{ template "requireParents" $ }}
 
 // requireParentKeys is requireParents of keys, each as Postgres binds it
 // or nil for none.
@@ -5161,160 +4968,14 @@ func (r *{{ $repo }}) requireParentKeys(ctx context.Context, keys ...any) error 
 }
 {{- end }}
 
-// requireChange holds update, of the row whose key binds as key, to what
-// the row's audience asks beside writing the row, as the Postgres
-// repository's does.
-func (r *{{ $repo }}) requireChange(ctx context.Context, key any, update *{{ .TypeName }}Update{{ if .HasSoftDelete }}, deleted bool{{ end }}) error {
-	{{- if .NamesMembers }}
-	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, update); err != nil {
-		return err
-	}
-	{{- end }}
-	if _, ok := PrincipalOf(ctx); !ok || update == nil {
-		return nil
-	}
-	{{- with $writes.Parent }}
-	if update.{{ .GoField }} != nil{{ if .Nullable }} && !update.{{ .GoField }}SetNull{{ end }} {
-		if err := r.requireMove(ctx, key, update.{{ .GoField }}.ToUUID(){{ if $.HasSoftDelete }}, deleted{{ end }}); err != nil {
-			return err
-		}
-	}
-	{{- end }}
-	{{- if $writes.Shared }}
-	shared, err := {{ $type }}Shared(update)
-	if err != nil {
-		return fmt.Errorf("update {{ .TypeName }}: %w", err)
-	}
-	return r.requireShare(ctx, key, shared{{ if .HasSoftDelete }}, deleted{{ end }})
-	{{- else }}
-	return nil
-	{{- end }}
-}
-{{- with $writes.Parent }}
-
-// requireMove holds the row whose key binds as key, which a write puts
-// under the {{ .Type }} whose key is parent as Postgres binds it, to a caller
-// who may write that one, unless the row is under it already.
-func (r *{{ $repo }}) requireMove(ctx context.Context, key, parent any{{ if $.HasSoftDelete }}, deleted bool{{ end }}) error {
-	held, err := {{ $v }}.heldValue({{ $type }}Parent.column, parent)
-	if err != nil {
-		return err
-	}
-	same, err := r.rowHolds(ctx, key, {{ if $.HasSoftDelete }}deleted{{ else }}false{{ end }}, func(args *[]any) []string {
-		return []string{heldValues([]accessValue{ {name: {{ printf "%q" .Column }}, column: {{ goRawString .Qualified }}, value: held} }, "%s IS ?%d", args)}
-	})
-	if err != nil || same {
-		return err
-	}
-	{{- if $.HasSoftDelete }}
-	if err := r.requireThere(ctx, key, deleted); err != nil {
-		return err
-	}
-	{{- end }}
-	return r.requireParentKeys(ctx, parent)
-}
-{{- end }}
-{{- if $writes.Shared }}
-
-// requireShare holds a write of shared, the columns of whom the row whose
-// key binds as key is shared with, each as Postgres binds it, to its owner{{ if $writes.Permission }}
-// or a caller who holds the permission to share it{{ end }}, unless the row holds
-// each value already.
-func (r *{{ $repo }}) requireShare(ctx context.Context, key any, shared []accessValue{{ if .HasSoftDelete }}, deleted bool{{ end }}) error {
-	if len(shared) == 0 || accessShares(ctx, {{ printf "%q" .TypeName }}) {
-		return nil
-	}
-	values := make([]accessValue, len(shared))
-	for i, each := range shared {
-		held, err := {{ $v }}.heldValue(each.name, each.value)
-		if err != nil {
-			return err
-		}
-		each.value = held
-		values[i] = each
-	}
-	may, err := r.rowHolds(ctx, key, {{ if .HasSoftDelete }}deleted{{ else }}false{{ end }}, func(args *[]any) []string {
-		held := heldValues(values, "%s IS ?%d", args)
-		return []string{ownedOr(ctx, {{ printf "%q" .TypeName }}, held, "?%d", args)}
-	})
-	if err != nil || may {
-		return err
-	}
-	{{- if .HasSoftDelete }}
-	if err := r.requireThere(ctx, key, deleted); err != nil {
-		return err
-	}
-	{{- end }}
-	return refusesShare({{ printf "%q" (printf "%s " .TypeName) }}+accessKeyText({{ printf "%q" .TypeName }}, key), {{ $type }}SharedBy)
-}
-{{- end }}
-{{- if .HasSoftDelete }}
-
-// requireThere returns ErrNotFound unless a live row holds key, or with
-// deleted a deleted one, which a restore writes (#1360).
-func (r *{{ $repo }}) requireThere(ctx context.Context, key any, deleted bool) error {
-	there, err := r.rowHolds(ctx, key, deleted, func(*[]any) []string {
-		if deleted {
-			return []string{ {{- goRawString .IsDeleted -}} }
-		}
-		return nil
-	})
-	if err == nil && !there {
-		return ErrNotFound
-	}
-	return err
-}
-{{- end }}
-
-// requireChanges is requireChange of an update of many rows, which reads
-// none of them first, as the Postgres repository's.
-func (r *{{ $repo }}) requireChanges(ctx context.Context, update *{{ .TypeName }}Update) error {
-	{{- if .NamesMembers }}
-	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, update); err != nil {
-		return err
-	}
-	{{- end }}
-	if _, ok := PrincipalOf(ctx); !ok || update == nil {
-		return nil
-	}
-	{{- with $writes.Parent }}
-	if update.{{ .GoField }} != nil{{ if .Nullable }} && !update.{{ .GoField }}SetNull{{ end }} {
-		if err := r.requireParentKeys(ctx, update.{{ .GoField }}.ToUUID()); err != nil {
-			return err
-		}
-	}
-	{{- end }}
-	{{- if $writes.Shared }}
-	return {{ $type }}SharesMany(ctx, update)
-	{{- else }}
-	return nil
-	{{- end }}
-}
+{{ template "audienceChanges" . }}
 {{- if .HasAudienceProposals }}
 
 // requireProposal holds a proposal of a change of the row whose key binds
 // as key to what an update that makes the change asks of the row's
 // audience (requireChange), as the Postgres repository's does.
 func (r *{{ $repo }}) requireProposal(ctx context.Context, key, params any) error {
-	if _, ok := PrincipalOf(ctx); !ok {
-		return nil
-	}
-	{{ if $writes.Parent }}parent, {{ end }}{{ if $writes.Shared }}shared, {{ end }}err := {{ $type }}Proposal(params)
-	if err != nil {
-		return err
-	}
-	{{- if $writes.Parent }}
-	if parent != nil {
-		if err := r.requireMove(ctx, key, parent{{ if .HasSoftDelete }}, false{{ end }}); err != nil {
-			return err
-		}
-	}
-	{{- end }}
-	{{- if $writes.Shared }}
-	return r.requireShare(ctx, key, shared{{ if .HasSoftDelete }}, false{{ end }})
-	{{- else }}
-	return nil
-	{{- end }}
+{{- template "requireProposal" . }}
 }
 {{- end }}
 {{- end }}

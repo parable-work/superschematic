@@ -3,12 +3,9 @@ package ormgen
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -244,23 +241,6 @@ func notifierSeatsOf(schema *ir.Schema, td *ir.TypeDef, repo Repository) *Notifi
 			}
 			return out
 		}
-	}
-	return nil
-}
-
-// writeNotifications writes notifications.go for a database that uses the
-// notifier; a database that does not has none, so a file an earlier build
-// wrote goes.
-func writeNotifications(generator *codegen.FileGenerator, outputDir string, output *ORMOutput) error {
-	file := filepath.Join(outputDir, "notifications.go")
-	if output.Notifications != nil {
-		if err := generateFile(generator, "notifications.tmpl", file, output); err != nil {
-			return fmt.Errorf("failed to write notifications.go: %w", err)
-		}
-		return nil
-	}
-	if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove notifications.go: %w", err)
 	}
 	return nil
 }

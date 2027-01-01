@@ -57,9 +57,9 @@ import (
 // loop over its queue, by the descriptor its database's Rust types carry.
 // Over a database whose DB service lists sqlite first (D116), a job and a
 // worker open the database's SQLite file in a pool's place, as a server
-// does, and a worker's main.rs (worker_sqlite.rs.tmpl, and for a behavior
-// worker behavior_worker_sqlite.rs.tmpl) runs the runtime's loop over the
-// worker's drain, on connections of the worker's own to the file. A worker
+// does, and a worker's main.rs (worker.rs.tmpl or behavior_worker.rs.tmpl)
+// runs the runtime's loop over the worker's drain, on connections of its
+// own to the file. A worker
 // of a runtime part's queue (the notifier's, the dispatcher's, the run
 // requests', a @searchable declaration's) runs it through the API crate's
 // Wired on either dialect, in the claim loop (worker.rs.tmpl, #725): on the
@@ -497,7 +497,7 @@ type RustDeriver struct {
 
 // OnSQLite reports whether the deriver's tables live in a database on a
 // SQLite file (D116, D146): its main.rs then opens the file and dispatches
-// Derived operations through spawn_blocking over SqliteFile.
+// Derived operations through the file's read_async and write_async.
 func (d *RustDeriver) OnSQLite() bool {
 	return d != nil && d.Database != nil && d.Database.SQLite
 }
@@ -2821,18 +2821,10 @@ func WriteRust(s *RustServer, dir string) error {
 	switch {
 	case s.Job != nil:
 		main = "job.rs.tmpl"
-	case s.Worker != nil && s.Worker.Behavior != nil && s.Worker.OnSQLite():
-		main = "behavior_worker_sqlite.rs.tmpl"
 	case s.Worker != nil && s.Worker.Behavior != nil:
 		main = "behavior_worker.rs.tmpl"
-	case s.Worker != nil && s.Worker.OnSQLite() && s.Worker.Runtime == "":
-		// A runtime part's worker on a SQLite file runs the claim loop
-		// over the part's queue on the file (#725), as on Postgres.
-		main = "worker_sqlite.rs.tmpl"
 	case s.Worker != nil:
 		main = "worker.rs.tmpl"
-	case s.Deriver != nil && s.Deriver.OnSQLite():
-		main = "table_deriver_sqlite.rs.tmpl"
 	case s.Deriver != nil:
 		main = "table_deriver.rs.tmpl"
 	case s.App != nil:

@@ -165,6 +165,7 @@ func WriteAppScaffold(output *APIOutput, app, dir, apiDir string, names naming.N
 	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
 		return false, fmt.Errorf("create the crate of app %s: %w", app, err)
 	}
+	generateFile := newFileWriter()
 	for _, file := range []struct{ template, name string }{
 		{"app-cargo.tmpl", ImplementationManifest},
 		{"app-lib.tmpl", ImplementationLib},

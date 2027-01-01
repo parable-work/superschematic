@@ -7,11 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/mcptools"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // rustSQLiteWorkerGoldenRoot holds the Rust entrypoints of behavior
@@ -214,6 +216,10 @@ func TestARustAppOnASQLiteFileOpensItsFile(t *testing.T) {
 	in := f.workerInput(t, repoRoot, out, paths, crate, "TicketTimers", "fixture-timers-api-desk")
 	in.Worker = nil
 	in.App = &servergen.AppInput{Name: "Desk", Implementation: servergen.RustImplementation{Crate: "desk", Lib: "desk"}}
+	crate.output.Deps.MemoryStores = []rustrestgen.DepsMemoryStore{{Service: "app-cache", Field: "app_cache"}}
+	crate.config.Derived = append(crate.config.Derived, envgen.DerivedField{
+		Key: "APP_CACHE_MEMORY_STORE", Kind: ir.EdgeMemoryStore, Service: "app-cache",
+	})
 
 	planned, err := servergen.PlanRust(in)
 	if err != nil {
@@ -232,6 +238,10 @@ func TestARustAppOnASQLiteFileOpensItsFile(t *testing.T) {
 		t.Fatalf("read main.rs: %v", err)
 	}
 	main := string(mainBytes)
+	// MemoryStore::close returns (), so it cannot be matched against Err.
+	if !strings.Contains(main, "\n    app_cache_store.close().await;") {
+		t.Errorf("expected the app to await memory store shutdown after serving")
+	}
 	for _, want := range []string{
 		"use std::sync::Arc;",
 		"use superschematic_http_runtime::orm::sqlite::{self, Database as SqliteFile};",
