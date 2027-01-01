@@ -28,15 +28,16 @@ const (
 	Provider    = gcp.Provider
 	Provisioner = "pulumi"
 
-	// Platforms registered by gke. CloudSQL supports adopting existing shared
-	// instances or delegating to extensions/gcp. Other stateful platforms
-	// (Storage, Memorystore, Site) are reused directly from extensions/gcp.
-	Deployment = "gke.deployment"
-	App        = "gke.app"
-	Worker     = "gke.worker"
-	CronJob    = "gke.cronjob"
-	Deriver    = "gke.deriver"
-	CloudSQL   = "gke.cloudsql"
+	// Platforms registered by gke. CloudSQL and Memorystore support adopting
+	// existing shared instances or delegating to extensions/gcp. Other stateful
+	// platforms (Storage, Site) are reused directly from extensions/gcp.
+	Deployment  = "gke.deployment"
+	App         = "gke.app"
+	Worker      = "gke.worker"
+	CronJob     = "gke.cronjob"
+	Deriver     = "gke.deriver"
+	CloudSQL    = "gke.cloudsql"
+	Memorystore = "gke.memorystore"
 
 	// Policy rule names.
 	PolicyPublicOnlyIfExposed = "gke-public-only-if-exposed"
@@ -796,6 +797,16 @@ func (e Extension) Register(r *registry.Registry) error {
 			AddressOf: cloudSQLAddress,
 			Lower:     lowerCloudSQL,
 		},
+		{
+			Name:      Memorystore,
+			Extension: Name,
+			Provider:  Provider,
+			Kind:      ir.DeployableMemoryStore,
+			Settings:  json.RawMessage(memoryStoreSettings),
+			NameOf:    memoryStoreName,
+			AddressOf: memoryStoreAddress,
+			Lower:     lowerMemoryStore,
+		},
 	}
 	for _, spec := range platforms {
 		if spec.Kind.RunsCode() {
@@ -817,7 +828,7 @@ func (e Extension) Register(r *registry.Registry) error {
 			{Name: fmt.Sprintf("gke.%s-deployment", short), Extension: Name, Edge: ir.EdgeHTTP, From: from, To: Deployment, Connect: connectHTTP},
 			{Name: fmt.Sprintf("gke.%s-cloudsql", short), Extension: Name, Edge: ir.EdgeSQL, From: from, To: CloudSQL, Connect: connectSQL},
 			{Name: fmt.Sprintf("gke.%s-storage", short), Extension: Name, Edge: ir.EdgeBucket, From: from, To: gcp.Storage, Connect: connectStorage},
-			{Name: fmt.Sprintf("gke.%s-memorystore", short), Extension: Name, Edge: ir.EdgeMemoryStore, From: from, To: gcp.Memorystore, Connect: connectMemoryStore},
+			{Name: fmt.Sprintf("gke.%s-memorystore", short), Extension: Name, Edge: ir.EdgeMemoryStore, From: from, To: Memorystore, Connect: connectMemoryStore},
 		} {
 			if err := r.RegisterConnector(conn); err != nil {
 				return err
@@ -851,7 +862,7 @@ func (e Extension) Register(r *registry.Registry) error {
 			ir.DeployableDeriver:     Deriver,
 			ir.DeployableDatabase:    CloudSQL,
 			ir.DeployableBucket:      gcp.Storage,
-			ir.DeployableMemoryStore: gcp.Memorystore,
+			ir.DeployableMemoryStore: Memorystore,
 			ir.DeployableSite:        gcp.Site,
 		},
 		Values:        json.RawMessage(targetValues),

@@ -1,6 +1,7 @@
 package gke
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/parable-work/superschematic/extensions/gcp"
@@ -155,12 +156,61 @@ func connectStorage(ctx registry.ConnectorContext) (registry.Connected, error) {
 	}, nil
 }
 
-// connectMemoryStore grants Valkey IAM access to the workload's GSA. A member
-// of a parameterized environment shares its parent's instance, so where the
-// two adopt one GSA it inherits the parent's grant.
+// connectMemoryStore grants Valkey IAM access to the workload's GSA. When the
+// store is adopted via existingInstance, no stack-managed instance output CA is
+// referenced; plain redis:// URLs use MemoryStoreAuthNone with no IAM grant, and
+// rediss:// URLs with existingWorkloadIdentity skip emitting duplicate IAM
+// bindings. A member of a parameterized environment shares its parent's
+// instance, so where the two adopt one GSA it inherits the parent's grant.
 func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
 	v := valuesOf(ctx.Environment)
+	existingInstance, _ := to.Settings["existingInstance"].(string)
+	existingWI, _ := from.Settings["existingWorkloadIdentity"].(bool)
+
+	if existingInstance != "" {
+		urlStr, _ := to.Address.(string)
+		if urlStr == "" {
+			return registry.Connected{}, fmt.Errorf("memory store %s: existingInstance requires existingUrl (redis:// or rediss://)", to.Name)
+		}
+		if strings.HasPrefix(urlStr, "redis://") {
+			return registry.Connected{Value: ir.MemoryStoreConnection{
+				Store: ctx.Edge.Service.Name,
+				URL:   to.Address,
+				Auth:  ir.MemoryStoreAuthNone,
+			}}, nil
+		}
+		val := ir.MemoryStoreConnection{
+			Store: ctx.Edge.Service.Name,
+			URL:   to.Address,
+			Auth:  ir.MemoryStoreAuthIAM,
+		}
+		if !isEnabled(from) || existingWI {
+			return registry.Connected{Value: val}, nil
+		}
+		member, _, _ := workloadIdentityOf(ctx.Environment, from)
+		grant := accessNode(from, "memorystore", to.Name, &ir.Resource{
+			Type: gcp.TypeProjectIAMMember,
+			Properties: map[string]any{
+				"project": v.project,
+				"role":    "roles/memorystore.dbConnectionUser",
+				"member":  member,
+				"condition": map[string]any{
+					"title": resname.Join("Memorystore instance ", to.ResourceName),
+					"expression": resname.Join(
+						`resource.type == "memorystore.googleapis.com/Instance" && resource.name == "projects/`,
+						v.project, "/locations/", v.region, "/instances/", to.ResourceName, `"`,
+					),
+				},
+			},
+		})
+		return registry.Connected{
+			MayInherit: []string{grant.ID},
+			Resources:  []*ir.Resource{grant},
+			Value:      val,
+		}, nil
+	}
+
 	val := ir.MemoryStoreConnection{
 		Store: ctx.Edge.Service.Name,
 		URL:   to.Address,
