@@ -1,9 +1,6 @@
 package verify
 
 import (
-	"fmt"
-	"slices"
-
 	"github.com/parable-work/superschematic/internal/loader/erasureops"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -20,6 +17,7 @@ func checkErasureOperations(schema *ir.Schema, in Input, r *Result) {
 	if schema == nil {
 		return
 	}
+	var planned []operationPlan
 	seenRoots := map[string]string{}
 	for _, set := range schema.OperationSets {
 		if set == nil || !set.IsErasureOperations() {
@@ -72,12 +70,10 @@ func checkErasureOperations(schema *ir.Schema, in Input, r *Result) {
 			r.errorf("", "%s: @erasureOperations: %v", set.Name, err)
 			continue
 		}
-		for _, td := range plan.Types {
-			if existing := schema.Types[td.Name]; existing != nil && existing.Origin != ir.OriginErasure {
-				r.errorf("", "%s: @erasureOperations adds type %s, and %s already declares one of that name; rename it", set.Name, td.Name, schema.Name)
-			}
-		}
-		_ = fmt.Sprint
-		_ = slices.Contains(ir.ErasureOperationNames, ir.ErasureOpSubmit)
+		planned = append(planned, operationPlan{
+			set: set, decorator: "@erasureOperations",
+			types: plan.Types, operations: plan.Operations,
+		})
 	}
+	checkAddedOperations(schema, planned, "move that route (#926)", r)
 }

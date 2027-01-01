@@ -35,7 +35,7 @@ func notificationDecorators() []DecoratorSpec {
 			},
 		},
 		{
-			Name: "notifier", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "notifier", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if n.Type.Notifier != nil {
@@ -54,7 +54,7 @@ func notificationDecorators() []DecoratorSpec {
 			},
 		},
 		{
-			Name: "channelIdentities", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "channelIdentities", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if len(args) != 0 {

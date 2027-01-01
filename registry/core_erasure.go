@@ -35,7 +35,7 @@ func erasureDecorators() []DecoratorSpec {
 			},
 		},
 		{
-			Name: "erasure", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "erasure", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if n.Type.Erasure != nil {

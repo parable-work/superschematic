@@ -25,7 +25,6 @@ package accessgrantsops
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -233,10 +232,7 @@ func Expand(api, db *ir.Schema, reg *registry.Registry) ([]string, error) {
 		}
 		def := &ir.ScalarDef{Name: name}
 		if declared := db.Scalars[name]; declared != nil {
-			copied := *declared
-			copied.TypeMappings = maps.Clone(declared.TypeMappings)
-			copied.ReservedWords = slices.Clone(declared.ReservedWords)
-			def = &copied
+			def = declared.Clone()
 		}
 		api.Scalars[name] = def
 	}

@@ -14,7 +14,7 @@ import (
 // (#820), on the three classes a database's importers keep.
 func importsDecorator() DecoratorSpec {
 	return DecoratorSpec{
-		Name: "imports", Packages: []string{pkgDB}, Target: TargetType,
+		Name: "imports", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 		Kinds: []string{string(ir.SchemaKindDB)},
 		Apply: func(n Node, args []any, _ Site) error {
 			if n.Type.Imports != nil {

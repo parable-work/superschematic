@@ -656,7 +656,7 @@ func Expand(api, db *ir.Schema, reg *registry.Registry) ([]string, error) {
 		}
 		def := &ir.ScalarDef{Name: name}
 		if declared := db.Scalars[name]; declared != nil {
-			def = cloneScalar(declared)
+			def = declared.Clone()
 		}
 		api.Scalars[name] = def
 	}
@@ -1063,21 +1063,4 @@ func keyField(td *ir.TypeDef) *ir.FieldDef {
 		}
 	}
 	return key
-}
-
-// cloneScalar copies def, whose maps and lists the API's hydration may
-// write, so the database's schema, which a build caches and shares, keeps
-// its own.
-func cloneScalar(def *ir.ScalarDef) *ir.ScalarDef {
-	copied := *def
-	if def.TypeMappings != nil {
-		copied.TypeMappings = make(map[string]string, len(def.TypeMappings))
-		for k, v := range def.TypeMappings {
-			copied.TypeMappings[k] = v
-		}
-	}
-	if def.ReservedWords != nil {
-		copied.ReservedWords = append([]string(nil), def.ReservedWords...)
-	}
-	return &copied
 }

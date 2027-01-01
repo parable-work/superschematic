@@ -23,7 +23,6 @@ package webhookops
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -85,21 +84,13 @@ func RestPath(op string) string { return specs[op].path }
 // Method is the HTTP method of the operation op.
 func Method(op string) string { return specs[op].method }
 
-// Added is a type or an enum the expansion adds: its kind ("type" or "enum")
-// and its name.
-type Added struct {
-	Kind string
-	Name string
-}
-
 // Plan is what the expansion adds for the API's @webhookEndpointOperations
 // set.
 type Plan struct {
 	Operations []*ir.FieldDef
 	Types      []*ir.TypeDef
 	Enums      []*ir.EnumDef
-	// Added lists every type and enum, in the order they are first named.
-	Added []Added
+
 	// Scalars are the scalar names the operations and types name.
 	Scalars []string
 }
@@ -284,12 +275,11 @@ func (b *builder) input(op *ir.FieldDef, ref ir.TypeRef) {
 
 // claim reports whether name is one the expansion has not added yet, and
 // records it.
-func (b *builder) claim(kind, name string) bool {
+func (b *builder) claim(name string) bool {
 	if b.named[name] {
 		return false
 	}
 	b.named[name] = true
-	b.plan.Added = append(b.plan.Added, Added{Kind: kind, Name: name})
 	return true
 }
 
@@ -322,14 +312,14 @@ func (b *builder) fieldOf(name string, ref ir.TypeRef, required bool, comment st
 }
 
 func (b *builder) addType(name, comment string, role ir.Role, fields ...*ir.FieldDef) ir.TypeRef {
-	if b.claim("type", name) {
+	if b.claim(name) {
 		b.plan.Types = append(b.plan.Types, &ir.TypeDef{Name: name, Comment: comment, Role: role, Origin: ir.OriginWebhookEndpoints, Fields: fields})
 	}
 	return ir.TypeRef{Name: name}
 }
 
 func (b *builder) addEnum(name, comment string, values ...string) ir.TypeRef {
-	if b.claim("enum", name) {
+	if b.claim(name) {
 		def := &ir.EnumDef{Name: name, Comment: comment, Origin: ir.OriginWebhookEndpoints}
 		for _, value := range values {
 			def.Values = append(def.Values, ir.EnumValueDef{Name: codegen.ToPascalCase(value), SerializedAs: value})
@@ -375,10 +365,7 @@ func Expand(api, db *ir.Schema) []string {
 		}
 		def := &ir.ScalarDef{Name: name}
 		if declared := db.Scalars[name]; declared != nil {
-			copied := *declared
-			copied.TypeMappings = maps.Clone(declared.TypeMappings)
-			copied.ReservedWords = slices.Clone(declared.ReservedWords)
-			def = &copied
+			def = declared.Clone()
 		}
 		api.Scalars[name] = def
 	}

@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/loader/shareops"
 	"github.com/parable-work/superschematic/internal/loader/verify"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 const plBuildFixtures = "../internal/loader/tsreader/testdata/services/"
@@ -41,6 +43,45 @@ func plBuildFieldNames(td *ir.TypeDef) []string {
 		out = append(out, fd.Name)
 	}
 	return out
+}
+
+// A parallel build shares one cached database across the APIs it hydrates.
+func TestShareOperationsHydrateSeparateScalars(t *testing.T) {
+	db := ir.NewSchema("db", ir.SchemaKindDB)
+	const uuid = "Identity.UUID"
+	db.Scalars[uuid] = &ir.ScalarDef{Name: uuid, TypeMappings: map[string]string{"go": "database"}}
+	db.Types["Page"] = &ir.TypeDef{
+		Name: "Page", Audience: &ir.AudienceDef{},
+		Fields: []*ir.FieldDef{{Name: "id", Key: true, TypeRef: ir.TypeRef{Name: uuid}}},
+	}
+	db.Types["Links"] = &ir.TypeDef{Name: "Links", ShareLinks: &ir.ShareLinksDef{}}
+	db.Types["Invitations"] = &ir.TypeDef{Name: "Invitations", Invitations: &ir.InvitationsDef{}}
+	catalog := registry.CoreScalars()
+	for _, set := range []*ir.OperationSet{
+		{Name: "PageLinks", ShareLinkOperations: &ir.ShareLinkOperationsConfig{Type: "Page"}},
+		{Name: "PageInvitations", InvitationOperations: &ir.InvitationOperationsConfig{Type: "Page"}},
+	} {
+		t.Run(set.Name, func(t *testing.T) {
+			t.Parallel()
+			api := ir.NewSchema(set.Name, ir.SchemaKindAPI)
+			api.OperationSets = []*ir.OperationSet{set}
+			if _, err := shareops.Expand(api, db, &registry.Registry{}); err != nil {
+				t.Fatal(err)
+			}
+			if def := api.Scalars[uuid]; def == nil || def.TypeMappings["go"] != "database" {
+				t.Fatalf("missing database mapping before hydration: %+v", def)
+			}
+			if err := HydrateScalars(api, catalog); err != nil {
+				t.Fatal(err)
+			}
+			if got := api.Scalars[uuid].TypeMappings["go"]; got == "" || got == "database" {
+				t.Errorf("API mapping after hydration = %q", got)
+			}
+			if got := db.Scalars[uuid].TypeMappings["go"]; got != "database" {
+				t.Errorf("hydrating the API changed the database mapping to %q", got)
+			}
+		})
+	}
 }
 
 // TestPlBuildShareTablesFilled: the classes hold the fields the build fills,

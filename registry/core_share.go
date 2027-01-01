@@ -19,7 +19,7 @@ import (
 func shareDecorators() []DecoratorSpec {
 	return []DecoratorSpec{
 		{
-			Name: "shareLinks", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "shareLinks", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if len(args) != 0 {
@@ -30,7 +30,7 @@ func shareDecorators() []DecoratorSpec {
 			},
 		},
 		{
-			Name: "invitations", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "invitations", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if len(args) != 0 {
