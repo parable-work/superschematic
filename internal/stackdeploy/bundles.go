@@ -15,7 +15,6 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	ir "github.com/parable-work/superschematic/ir"
-	"github.com/parable-work/superschematic/registry"
 )
 
 // A deploy builds the bundle of each server, job or worker whose
@@ -44,18 +43,7 @@ const BundleScript = "bundle.ts"
 // into a map from a server, a job or a worker to the digest of its
 // bundle's files.
 func ParseBundles(values []string) (map[string]string, error) {
-	bundles := map[string]string{}
-	for _, value := range values {
-		name, digest, ok := strings.Cut(value, "=")
-		if !ok || name == "" || !digestPattern.MatchString(digest) {
-			return nil, fmt.Errorf("--bundle %q: want <deployable>=sha256:<64 hex digits>, the digest a deploy or a build of the bundle printed", value)
-		}
-		if _, dup := bundles[name]; dup {
-			return nil, fmt.Errorf("--bundle names %s twice", name)
-		}
-		bundles[name] = digest
-	}
-	return bundles, nil
+	return bundleArtifact.parse(values)
 }
 
 // Bundle is the bundle a deployable runs, as a deploy pins it and the
@@ -70,64 +58,9 @@ type Bundle struct {
 	Files map[string]string `json:"files"`
 }
 
-// bundlePlan is where each bundle comes from in one operation: the
-// digests --bundle or the manifest decided, and the builds; and the files
-// of each that this machine holds, built or fetched.
-type bundlePlan struct {
-	// digests holds, by deployable, the digest of the bundle it runs.
-	digests map[string]string
-
-	// files holds, by deployable, the files of its bundle here: the ones
-	// its build wrote, or the ones the deploy fetched under its digest.
-	files map[string]*ArtifactFiles
-
-	// built and unchanged name the deployables whose build wrote files
-	// that differ from and match the ones the manifest records.
-	built     []string
-	unchanged []string
-
-	dir string
-}
-
-func newBundlePlan() *bundlePlan {
-	return &bundlePlan{digests: map[string]string{}, files: map[string]*ArtifactFiles{}}
-}
-
-// cleanup removes the files the plan built and fetched.
-func (p *bundlePlan) cleanup() {
-	if p.dir != "" {
-		_ = os.RemoveAll(p.dir)
-	}
-}
-
-// path returns a new directory under the plan's own, named name.
-func (p *bundlePlan) path(name string) (string, error) {
-	if p.dir == "" {
-		dir, err := os.MkdirTemp("", "superschematic-bundles-")
-		if err != nil {
-			return "", err
-		}
-		p.dir = dir
-	}
-	dir := filepath.Join(p.dir, name)
-	return dir, os.MkdirAll(dir, 0o755)
-}
-
-// missing returns the deployables of env that run a bundle the plan gives
-// no digest, sorted.
-func (p *bundlePlan) missing(env *ir.ResolvedEnvironment) []string {
-	var out []string
-	for _, d := range env.Deployables {
-		if d.HasBundle() && p.digests[d.Name] == "" {
-			out = append(out, d.Name)
-		}
-	}
-	return out
-}
-
 // pins returns the bundle of each deployable whose files the plan holds,
 // as PinBundles takes it.
-func (p *bundlePlan) pins() map[string]Bundle {
+func (p *artifactPlan) pins() map[string]Bundle {
 	out := map[string]Bundle{}
 	for name, digest := range p.digests {
 		if files := p.files[name]; files != nil && files.Digest == digest {
@@ -135,102 +68,6 @@ func (p *bundlePlan) pins() map[string]Bundle {
 		}
 	}
 	return out
-}
-
-// checkBundles refuses an environment with a deployable that runs a bundle
-// on a target that keeps none: the environment's target, or for a
-// deployable of a guest provider that provider's target (D63, issue #643).
-func (s *session) checkBundles() error {
-	for _, d := range s.env.Deployables {
-		if t := s.targetOf(d.Name); d.HasBundle() && t.Bundles == nil {
-			return fmt.Errorf("%s runs a bundle, as platform %s builds one, and target %s keeps no bundles", kindOf(s.env, d.Name), d.Platform, t.Name)
-		}
-	}
-	return nil
-}
-
-// planBundles decides the bundle of each deployable that runs one: given,
-// by --bundle, first; then, when src is set and the target keeps bundles,
-// a build of each such deployable in only (every one when only is empty)
-// whose package has a bundle.ts; then the manifest's digest. A bundle is
-// built on every deploy, as a site is, and the store keeps its files when
-// their digest is new. It returns the plan also with an error, for its
-// cleanup.
-func (s *session) planBundles(ctx context.Context, prev *Manifest, given map[string]string, src *Sources, only []string) (*bundlePlan, error) {
-	p := newBundlePlan()
-	var bundled []*ir.ResolvedDeployable
-	for _, d := range s.env.Deployables {
-		if d.HasBundle() {
-			bundled = append(bundled, d)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(given)) {
-		if d := s.env.Deployable(name); d == nil || !d.HasBundle() {
-			return p, fmt.Errorf("--bundle names %s, which is no server, job or worker of environment %s that runs a bundle", name, s.env.Environment)
-		}
-	}
-	if prev != nil {
-		for name, b := range prev.Bundles {
-			if d := s.env.Deployable(name); d != nil && d.HasBundle() && b != nil {
-				p.digests[name] = b.Digest
-			}
-		}
-	}
-	maps.Copy(p.digests, given)
-	if src == nil {
-		return p, nil
-	}
-	for _, d := range bundled {
-		if _, ok := given[d.Name]; ok || (len(only) > 0 && !slices.Contains(only, d.Name)) || s.targetOf(d.Name).Bundles == nil {
-			continue
-		}
-		what := kindOf(s.env, d.Name)
-		var files *ArtifactFiles
-		if src.Prepared != nil {
-			// The bundle `stack prepare` built, with no credentials: the
-			// deploy builds nothing (D47, amended).
-			a := src.Prepared.Bundles[d.Name]
-			if a == nil {
-				if len(only) > 0 {
-					return p, fmt.Errorf("%s: %s holds no bundle of it; run `superschematic stack prepare` for its environment", what, src.Prepared.Dir)
-				}
-				s.logf("%s: %s holds no bundle of it, so its bundle comes from --bundle or the manifest", what, src.Prepared.Dir)
-				continue
-			}
-			dir, err := p.path(d.Name)
-			if err != nil {
-				return p, err
-			}
-			if files, err = src.Prepared.extract(a, "bundle", dir); err != nil {
-				return p, fmt.Errorf("%s: %w", what, err)
-			}
-		} else {
-			out, err := p.path(d.Name)
-			if err != nil {
-				return p, err
-			}
-			built, err := s.buildBundle(ctx, src, d, only, out)
-			if err != nil || !built {
-				if err != nil {
-					return p, err
-				}
-				continue
-			}
-			if files, err = DigestBundle(out); err != nil {
-				return p, fmt.Errorf("%s: %w", what, err)
-			}
-		}
-		if p.digests[d.Name] == files.Digest {
-			s.logf("%s: bundle %s, the one it runs", what, shortDigest(files.Digest))
-			p.unchanged = append(p.unchanged, d.Name)
-		} else {
-			s.logf("%s: bundle %s, %d files, %s", what, shortDigest(files.Digest), files.Files, byteSize(files.Size))
-			p.built = append(p.built, d.Name)
-		}
-		p.digests[d.Name] = files.Digest
-		p.files[d.Name] = files
-	}
-	return p, nil
 }
 
 // buildBundle builds the bundle of d with `bun bundle.ts out` in its
@@ -260,34 +97,10 @@ func (s *session) buildBundle(ctx context.Context, src *Sources, d *ir.ResolvedD
 	return true, nil
 }
 
-// planBundlesFor plans the bundles of a deploy: it refuses a deployable
-// that runs a bundle on a target that keeps none, and one the plan gives
-// no bundle.
-func (s *session) planBundlesFor(ctx context.Context, prev *Manifest, given map[string]string, src *Sources) (*bundlePlan, error) {
-	if err := s.checkBundles(); err != nil {
-		return newBundlePlan(), err
-	}
-	p, err := s.planBundles(ctx, prev, given, src, nil)
-	if err != nil {
-		return p, err
-	}
-	if missing := p.missing(s.env); len(missing) > 0 {
-		named := make([]string, len(missing))
-		for i, name := range missing {
-			named[i] = kindOf(s.env, name)
-		}
-		if src != nil {
-			return p, fmt.Errorf("no bundle for %s: the manifest records none and no build made one; run `superschematic build-all`, or give the digest of a bundle a build published with --bundle <deployable>=sha256:<digest>", strings.Join(named, ", "))
-		}
-		return p, fmt.Errorf("no bundle for %s: the manifest records none, so build it (leave out --no-build) or pass --bundle <deployable>=sha256:<digest> for each", strings.Join(named, ", "))
-	}
-	return p, nil
-}
-
 // publishBundles keeps, through the target's store, the files of each
 // bundle the plan built that the manifest does not record, and with force
 // each unchanged one too.
-func (s *session) publishBundles(ctx context.Context, p *bundlePlan, force bool) error {
+func (s *session) publishBundles(ctx context.Context, p *artifactPlan, force bool) error {
 	names := slices.Clone(p.built)
 	if force {
 		names = append(names, p.unchanged...)
@@ -305,55 +118,6 @@ func (s *session) publishBundles(ctx context.Context, p *bundlePlan, force bool)
 		}
 	}
 	return nil
-}
-
-// fetchBundles fetches, through the target's store, the files of each
-// bundle the plan gives a digest and holds no files of, and checks them
-// against the digest.
-func (s *session) fetchBundles(ctx context.Context, p *bundlePlan) error {
-	for _, name := range slices.Sorted(maps.Keys(p.digests)) {
-		if p.files[name] != nil {
-			continue
-		}
-		if err := s.checkBundles(); err != nil {
-			return err
-		}
-		dest, err := p.path(name + ".fetched")
-		if err != nil {
-			return err
-		}
-		files, err := s.fetchArtifact(ctx, s.targetOf(name), s.targetOf(name).Bundles, "bundle", name, p.digests[name], dest)
-		if err != nil {
-			return err
-		}
-		p.files[name] = files
-	}
-	return nil
-}
-
-// fetchArtifact fetches the files store keeps for a bundle or a site, what,
-// of deployable under digest into dest, and checks they are those files.
-func (s *session) fetchArtifact(ctx context.Context, target registry.TargetSpec, store any, what, deployable, digest, dest string) (*ArtifactFiles, error) {
-	fetcher, ok := store.(registry.ArtifactFetcher)
-	if !ok {
-		return nil, fmt.Errorf("the %s of %s is %s, which target %s cannot fetch to place beside the program: its store is no registry.ArtifactFetcher", what, kindOf(s.env, deployable), shortDigest(digest), target.Name)
-	}
-	run, err := s.runOf(ctx, deployable)
-	if err != nil {
-		return nil, err
-	}
-	s.logf("fetch the %s of %s: %s", what, kindOf(s.env, deployable), shortDigest(digest))
-	if err := fetcher.Fetch(ctx, run, deployable, digest, dest); err != nil {
-		return nil, fmt.Errorf("fetch the %s of %s at %s: %w", what, kindOf(s.env, deployable), digest, err)
-	}
-	files, err := digestFiles(dest, what)
-	if err != nil {
-		return nil, fmt.Errorf("the %s of %s that target %s fetched: %w", what, kindOf(s.env, deployable), s.target.Name, err)
-	}
-	if files.Digest != digest {
-		return nil, fmt.Errorf("the %s of %s that target %s fetched under %s has digest %s", what, kindOf(s.env, deployable), s.target.Name, digest, files.Digest)
-	}
-	return files, nil
 }
 
 // bundleFileToken matches an ir.BundleFileToken, its file in group 1.
@@ -483,9 +247,5 @@ func copyFiles(src, dest string) error {
 // BundleFlags returns the bundles' digests as `--bundle` values, in
 // deployable order.
 func (r *BuildResult) BundleFlags() []string {
-	var out []string
-	for _, name := range slices.Sorted(maps.Keys(r.Bundles)) {
-		out = append(out, name+"="+r.Bundles[name])
-	}
-	return out
+	return artifactFlags(r.Bundles)
 }

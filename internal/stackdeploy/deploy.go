@@ -184,18 +184,16 @@ func Deploy(ctx context.Context, o DeployOptions) (m *Manifest, err error) {
 		return nil, err
 	}
 
-	sites, err := s.planSitesFor(ctx, prev, o.Sites, o.Sources)
-	if sites != nil {
-		defer sites.cleanup()
-	}
+	sites, err := s.planDeployArtifacts(ctx, siteArtifact, prev, o.Sites, o.Sources)
 	if err != nil {
 		return nil, err
 	}
-	bundles, err := s.planBundlesFor(ctx, prev, o.Bundles, o.Sources)
+	defer sites.cleanup()
+	bundles, err := s.planDeployArtifacts(ctx, bundleArtifact, prev, o.Bundles, o.Sources)
+	if err != nil {
+		return nil, err
+	}
 	defer bundles.cleanup()
-	if err != nil {
-		return nil, err
-	}
 
 	if err := s.runBuilds(ctx, images); err != nil {
 		return nil, err
@@ -203,10 +201,10 @@ func Deploy(ctx context.Context, o DeployOptions) (m *Manifest, err error) {
 	if err := s.publishBundles(ctx, bundles, false); err != nil {
 		return nil, err
 	}
-	if err := s.fetchBundles(ctx, bundles); err != nil {
+	if err := s.fetchArtifacts(ctx, bundles); err != nil {
 		return nil, err
 	}
-	if err := s.fetchSites(ctx, sites); err != nil {
+	if err := s.fetchArtifacts(ctx, sites); err != nil {
 		return nil, err
 	}
 	pinned, err := PinImages(s.env, images.images)
@@ -265,7 +263,7 @@ type deploy struct {
 	req      registry.ProvisionRequest
 	images   map[string]string
 	contexts map[string]string
-	sites    *sitePlan
+	sites    *artifactPlan
 	bundles  map[string]Bundle
 	plans    []*DatabasePlan
 	pending  map[string][]*PendingMigration

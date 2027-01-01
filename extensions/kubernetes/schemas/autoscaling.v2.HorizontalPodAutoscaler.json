@@ -1,0 +1,422 @@
+{
+  "token": "kubernetes:autoscaling/v2:HorizontalPodAutoscaler",
+  "inputProperties": {
+    "apiVersion": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/types/kubernetes:meta/v1:ObjectMeta"
+    },
+    "spec": {
+      "$ref": "#/types/kubernetes:autoscaling/v2:HorizontalPodAutoscalerSpec"
+    }
+  },
+  "requiredInputs": [
+    "spec"
+  ],
+  "types": {
+    "kubernetes:autoscaling/v2:ContainerResourceMetricSource": {
+      "type": "object",
+      "properties": {
+        "container": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:MetricTarget"
+        }
+      },
+      "required": [
+        "container",
+        "name",
+        "target"
+      ]
+    },
+    "kubernetes:autoscaling/v2:CrossVersionObjectReference": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ]
+    },
+    "kubernetes:autoscaling/v2:ExternalMetricSource": {
+      "type": "object",
+      "properties": {
+        "metric": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:MetricIdentifier"
+        },
+        "target": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:MetricTarget"
+        }
+      },
+      "required": [
+        "metric",
+        "target"
+      ]
+    },
+    "kubernetes:autoscaling/v2:HPAScalingPolicy": {
+      "type": "object",
+      "properties": {
+        "periodSeconds": {
+          "type": "integer"
+        },
+        "type": {
+          "type": "string"
+        },
+        "value": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "periodSeconds",
+        "type",
+        "value"
+      ]
+    },
+    "kubernetes:autoscaling/v2:HPAScalingRules": {
+      "type": "object",
+      "properties": {
+        "policies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:autoscaling/v2:HPAScalingPolicy"
+          }
+        },
+        "selectPolicy": {
+          "type": "string"
+        },
+        "stabilizationWindowSeconds": {
+          "type": "integer"
+        },
+        "tolerance": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:autoscaling/v2:HorizontalPodAutoscalerBehavior": {
+      "type": "object",
+      "properties": {
+        "scaleDown": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:HPAScalingRules"
+        },
+        "scaleUp": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:HPAScalingRules"
+        }
+      }
+    },
+    "kubernetes:autoscaling/v2:HorizontalPodAutoscalerSpec": {
+      "type": "object",
+      "properties": {
+        "behavior": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:HorizontalPodAutoscalerBehavior"
+        },
+        "maxReplicas": {
+          "type": "integer"
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:autoscaling/v2:MetricSpec"
+          }
+        },
+        "minReplicas": {
+          "type": "integer"
+        },
+        "scaleTargetRef": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:CrossVersionObjectReference"
+        }
+      },
+      "required": [
+        "maxReplicas",
+        "scaleTargetRef"
+      ]
+    },
+    "kubernetes:autoscaling/v2:MetricIdentifier": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "selector": {
+          "$ref": "#/types/kubernetes:meta/v1:LabelSelector"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "kubernetes:autoscaling/v2:MetricSpec": {
+      "type": "object",
+      "properties": {
+        "containerResource": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:ContainerResourceMetricSource"
+        },
+        "external": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:ExternalMetricSource"
+        },
+        "object": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:ObjectMetricSource"
+        },
+        "pods": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:PodsMetricSource"
+        },
+        "resource": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:ResourceMetricSource"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "kubernetes:autoscaling/v2:MetricTarget": {
+      "type": "object",
+      "properties": {
+        "averageUtilization": {
+          "type": "integer"
+        },
+        "averageValue": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "kubernetes:autoscaling/v2:ObjectMetricSource": {
+      "type": "object",
+      "properties": {
+        "describedObject": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:CrossVersionObjectReference"
+        },
+        "metric": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:MetricIdentifier"
+        },
+        "target": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:MetricTarget"
+        }
+      },
+      "required": [
+        "describedObject",
+        "metric",
+        "target"
+      ]
+    },
+    "kubernetes:autoscaling/v2:PodsMetricSource": {
+      "type": "object",
+      "properties": {
+        "metric": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:MetricIdentifier"
+        },
+        "target": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:MetricTarget"
+        }
+      },
+      "required": [
+        "metric",
+        "target"
+      ]
+    },
+    "kubernetes:autoscaling/v2:ResourceMetricSource": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/types/kubernetes:autoscaling/v2:MetricTarget"
+        }
+      },
+      "required": [
+        "name",
+        "target"
+      ]
+    },
+    "kubernetes:meta/v1:LabelSelector": {
+      "type": "object",
+      "properties": {
+        "matchExpressions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:meta/v1:LabelSelectorRequirement"
+          }
+        },
+        "matchLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "kubernetes:meta/v1:LabelSelectorRequirement": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "key",
+        "operator"
+      ]
+    },
+    "kubernetes:meta/v1:ManagedFieldsEntry": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "fieldsType": {
+          "type": "string"
+        },
+        "fieldsV1": {
+          "type": "object",
+          "$ref": "pulumi.json#/Json"
+        },
+        "manager": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "subresource": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:meta/v1:ObjectMeta": {
+      "type": "object",
+      "properties": {
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "clusterName": {
+          "type": "string"
+        },
+        "creationTimestamp": {
+          "type": "string"
+        },
+        "deletionGracePeriodSeconds": {
+          "type": "integer"
+        },
+        "deletionTimestamp": {
+          "type": "string"
+        },
+        "finalizers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "generateName": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "managedFields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:meta/v1:ManagedFieldsEntry"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "ownerReferences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:meta/v1:OwnerReference"
+          }
+        },
+        "resourceVersion": {
+          "type": "string"
+        },
+        "selfLink": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:meta/v1:OwnerReference": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "blockOwnerDeletion": {
+          "type": "boolean"
+        },
+        "controller": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "name",
+        "uid"
+      ]
+    }
+  }
+}

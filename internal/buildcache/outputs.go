@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/parable-work/superschematic/fsutil"
 )
 
 // ServiceOutputsDir is the directory under an output root that records the
@@ -153,7 +155,7 @@ func WriteServiceOutputs(outputRoot, name string, currentDirs []string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomicNamed(path, append(data, '\n'), 0o644)
+	return fsutil.WriteFileAtomic(path, append(data, '\n'), 0o644)
 }
 
 // PruneStaleOutputs removes any output directory recorded by name's last build
@@ -277,35 +279,4 @@ func removeOutputRel(absRoot, realRoot, rel string) (bool, error) {
 		return false, err
 	}
 	return true, nil
-}
-
-func writeFileAtomicNamed(dest string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(dest)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dest)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, dest); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }

@@ -11,15 +11,6 @@ import (
 	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
-// workerdCompatDate is the compatibility date pinned for local workerd
-// Workers, matching stack/workerdconfig.DefaultCompatibilityDate.
-const workerdCompatDate = "2026-12-01"
-
-// workerdInternalCompatDate is the compatibility date for workerd's built-in
-// service modules (/workerd/d1.js, /workerd/r2.js, /workerd/workflows.js,
-// /workerd/cron.js, /workerd/secrets-store.js).
-const workerdInternalCompatDate = "2026-01-01"
-
 // workerdSpec describes the complete multi-worker Cap'n Proto topology for one
 // local environment running under `workerd serve --experimental`.
 type workerdSpec struct {
@@ -36,15 +27,10 @@ type workerdSpec struct {
 	HasD1          bool
 	HasR2          bool
 	HasMemoryStore bool
-	Secrets        []workerdSecret
+	Secrets        map[string]string // secret ID -> environment variable name
 	Externals      []workerdExternal
 	Workers        []workerdWorker
 	Sites          []workerdSite
-}
-
-type workerdSecret struct {
-	ID     string // e.g. "ShopConfig.STRIPE_KEY"
-	EnvVar string // e.g. "WORKERD_SECRET_SHOPCONFIG_STRIPE_KEY"
 }
 
 type workerdExternal struct {
@@ -209,132 +195,47 @@ func capnpServiceID(prefix, deployable string) string {
 // Every map iteration is sorted so the output is byte-deterministic.
 func renderWorkerdCapnp(spec workerdSpec) (string, error) {
 	var b strings.Builder
-	b.WriteString("using Workerd = import \"/workerd/workerd.capnp\";\n\n")
-	b.WriteString("const config :Workerd.Config = (\n")
+	b.WriteString(workerdconfig.ServicesHeader)
 
-	// Collect workflows and crons across all workers.
-	type wfOwner struct {
-		wf          workerdWorkflow
-		serviceName string
-	}
-	var allWorkflows []wfOwner
-	cronsMap := map[string][]string{}
+	var workflows []workerdconfig.WorkflowOwner
+	crons := map[string]workerdconfig.CronTarget{}
 	for _, w := range spec.Workers {
 		for _, wf := range w.Workflows {
-			allWorkflows = append(allWorkflows, wfOwner{wf: wf, serviceName: w.ServiceName})
+			workflows = append(workflows, workerdconfig.WorkflowOwner{Name: wf.Name, Service: w.ServiceName})
 		}
 		if len(w.Crons) > 0 {
-			cronsMap[w.ServiceName] = append([]string(nil), w.Crons...)
+			crons[w.ServiceName] = workerdconfig.CronTarget{Service: w.ServiceName, Crons: w.Crons}
 		}
 	}
 
-	b.WriteString("  services = [\n")
 	// Outbound network allowing loopback so direct Postgres TCP and native
 	// Go/Rust local processes are reachable.
 	b.WriteString("    (name = \"internet\", network = (allow = [\"public\", \"private\", \"local\"], tlsOptions = (trustBrowserCas = true))),\n")
 
-	// Built-in D1 service.
+	// The same services as a deployed bundle, with their disks in the
+	// environment's persistent state directory.
+	disk := func(dir string) string { return filepath.ToSlash(filepath.Join(spec.DataDir, dir)) }
 	if spec.HasD1 {
-		d1Dir := filepath.ToSlash(filepath.Join(spec.DataDir, "d1"))
-		fmt.Fprintf(&b, "    (name = \"d1-storage\", disk = (path = %s, writable = true)),\n", capnpQuote(d1Dir))
-		b.WriteString("    (name = \"d1\", worker = (\n")
-		b.WriteString("      modules = [(name = \"d1.js\", bundled = \"/workerd/d1.js\")],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpQuote(workerdInternalCompatDate))
-		b.WriteString("      durableObjectNamespaces = [(className = \"D1Database\", uniqueKey = \"D1Database\", enableSql = true)],\n")
-		b.WriteString("      durableObjectStorage = (localDisk = \"d1-storage\"),\n")
-		b.WriteString("      bindings = [(name = \"DATABASE\", durableObjectNamespace = \"D1Database\")],\n")
-		b.WriteString("    )),\n")
+		workerdconfig.WriteD1Service(&b, disk("d1"))
 	}
-
-	// Built-in R2 service.
 	if spec.HasR2 {
-		r2Disk := filepath.ToSlash(spec.DataDir)
-		fmt.Fprintf(&b, "    (name = \"r2-storage\", disk = (path = %s, writable = true)),\n", capnpQuote(r2Disk))
-		b.WriteString("    (name = \"r2-blobs\", bucket = (path = \"r2\", localDisk = \"r2-storage\")),\n")
-		b.WriteString("    (name = \"r2\", worker = (\n")
-		b.WriteString("      modules = [(name = \"r2.js\", bundled = \"/workerd/r2.js\")],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpQuote(workerdInternalCompatDate))
-		b.WriteString("      bindings = [(name = \"BLOBS\", service = \"r2-blobs\")],\n")
-		b.WriteString("    )),\n")
+		workerdconfig.WriteR2Service(&b, filepath.ToSlash(spec.DataDir))
 	}
-
-	// Embedded MemoryStoreObject SQLite Durable Object service.
 	if spec.HasMemoryStore {
-		doDir := filepath.ToSlash(filepath.Join(spec.DataDir, "do"))
-		fmt.Fprintf(&b, "    (name = \"do-storage\", disk = (path = %s, writable = true)),\n", capnpQuote(doDir))
-		b.WriteString("    (name = \"memorystore\", worker = (\n")
-		b.WriteString("      modules = [(name = \"memorystore-object.js\", esModule = embed \"memorystore-object.js\")],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpQuote(workerdInternalCompatDate))
-		b.WriteString("      durableObjectNamespaces = [(className = \"MemoryStoreObject\", uniqueKey = \"MemoryStoreObject\", enableSql = true)],\n")
-		b.WriteString("      durableObjectStorage = (localDisk = \"do-storage\"),\n")
-		b.WriteString("    )),\n")
+		workerdconfig.WriteMemoryStoreService(&b, disk("do"))
 	}
-
-	// Built-in Secrets Store service (reads WORKERD_SECRET_* from env; never
-	// writes secret values into config.capnp).
 	if len(spec.Secrets) > 0 {
-		b.WriteString("    (name = \"secrets\", worker = (\n")
-		b.WriteString("      modules = [(name = \"secrets-store.js\", bundled = \"/workerd/secrets-store.js\")],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpQuote(workerdInternalCompatDate))
-		b.WriteString("      bindings = [\n")
-		for _, s := range spec.Secrets {
-			fmt.Fprintf(&b, "        (name = %s, fromEnvironment = %s),\n", capnpQuote("env:"+s.ID), capnpQuote(s.EnvVar))
-		}
-		b.WriteString("      ],\n")
-		b.WriteString("    )),\n")
+		workerdconfig.WriteSecretsService(&b, spec.Secrets)
 	}
-
-	// Built-in Workflows engine service.
-	if len(allWorkflows) > 0 {
-		wfDir := filepath.ToSlash(filepath.Join(spec.DataDir, "workflows"))
-		fmt.Fprintf(&b, "    (name = \"workflows-storage\", disk = (path = %s, writable = true)),\n", capnpQuote(wfDir))
-		wfConfig := map[string]map[string]any{}
-		for _, item := range allWorkflows {
-			wfConfig[item.wf.Name] = map[string]any{}
-		}
-		wfJSON, err := json.Marshal(wfConfig)
-		if err != nil {
+	if len(workflows) > 0 {
+		if err := workerdconfig.WriteWorkflowsService(&b, disk("workflows"), workflows); err != nil {
 			return "", err
 		}
-		b.WriteString("    (name = \"workflows\", worker = (\n")
-		b.WriteString("      modules = [(name = \"workflows.js\", bundled = \"/workerd/workflows.js\")],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpQuote(workerdInternalCompatDate))
-		b.WriteString("      compatibilityFlags = [\"workflows_preserve_non_retryable_error_message\"],\n")
-		b.WriteString("      durableObjectStorage = (localDisk = \"workflows-storage\"),\n")
-		b.WriteString("      bindings = [\n")
-		for _, item := range allWorkflows {
-			fmt.Fprintf(&b, "        (name = %s, durableObjectNamespace = (className = %s, serviceName = %s)),\n",
-				capnpQuote("workflow:"+item.wf.Name),
-				capnpQuote("miniflare-workflows-"+item.wf.Name),
-				capnpQuote(item.serviceName))
-		}
-		fmt.Fprintf(&b, "        (name = \"WORKFLOWS\", json = %s),\n", capnpQuote(string(wfJSON)))
-		b.WriteString("      ],\n")
-		b.WriteString("    )),\n")
 	}
-
-	// Built-in Cron scheduler service for queue/behavior drainers.
-	if len(cronsMap) > 0 {
-		cronDir := filepath.ToSlash(filepath.Join(spec.DataDir, "cron"))
-		fmt.Fprintf(&b, "    (name = \"cron-storage\", disk = (path = %s, writable = true)),\n", capnpQuote(cronDir))
-		cronsJSON, err := json.Marshal(cronsMap)
-		if err != nil {
+	if len(crons) > 0 {
+		if err := workerdconfig.WriteCronService(&b, disk("cron"), crons); err != nil {
 			return "", err
 		}
-		b.WriteString("    (name = \"cron\", worker = (\n")
-		b.WriteString("      modules = [(name = \"cron.js\", bundled = \"/workerd/cron.js\")],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpQuote(workerdInternalCompatDate))
-		b.WriteString("      compatibilityFlags = [\"service_binding_extra_handlers\"],\n")
-		b.WriteString("      durableObjectNamespaces = [(className = \"Schedule\", uniqueKey = \"Schedule\", enableSql = true)],\n")
-		b.WriteString("      durableObjectStorage = (localDisk = \"cron-storage\"),\n")
-		b.WriteString("      bindings = [\n")
-		b.WriteString("        (name = \"SCHEDULE\", durableObjectNamespace = \"Schedule\"),\n")
-		fmt.Fprintf(&b, "        (name = \"CRONS\", json = %s),\n", capnpQuote(string(cronsJSON)))
-		for _, svc := range slices.Sorted(maps.Keys(cronsMap)) {
-			fmt.Fprintf(&b, "        (name = %s, service = %s),\n", capnpQuote(svc), capnpQuote(svc))
-		}
-		b.WriteString("      ],\n")
-		b.WriteString("    )),\n")
 	}
 
 	// External services for Go/Rust/App local processes called by TS workers.
@@ -344,10 +245,7 @@ func renderWorkerdCapnp(spec workerdSpec) (string, error) {
 
 	// TypeScript deployable workers (servers, queue/behavior workers, jobs).
 	for _, w := range spec.Workers {
-		compatDate := w.CompatDate
-		if compatDate == "" {
-			compatDate = workerdCompatDate
-		}
+		compatDate := workerdconfig.CompatibilityDate(w.CompatDate)
 		fmt.Fprintf(&b, "    (name = %s, worker = (\n", capnpQuote(w.ServiceName))
 		b.WriteString("      modules = [\n")
 		for _, mod := range w.Modules {
@@ -372,43 +270,33 @@ func renderWorkerdCapnp(spec workerdSpec) (string, error) {
 			b.WriteString("        actorClass = (name = \"workflows\", entrypoint = \"Engine\"),\n")
 			b.WriteString("        workflows = [\n")
 			for _, wf := range w.Workflows {
-				propsJSON, _ := json.Marshal(map[string]string{"workflow": wf.Name})
-				fmt.Fprintf(&b, "          (className = %s, name = %s, bindingService = (name = \"workflows\", entrypoint = \"WorkflowBinding\", props = (json = %s))),\n",
-					capnpQuote(wf.ClassName), capnpQuote(wf.Name), capnpQuote(string(propsJSON)))
+				fmt.Fprintf(&b, "          (className = %s, name = %s, bindingService = %s),\n",
+					capnpQuote(wf.ClassName), capnpQuote(wf.Name), workerdconfig.WorkflowBindingService(wf.Name))
 			}
 			b.WriteString("        ],\n")
 			b.WriteString("      ),\n")
 		}
 		b.WriteString("      bindings = [\n")
 		for _, name := range slices.Sorted(maps.Keys(w.TextBindings)) {
-			fmt.Fprintf(&b, "        (name = %s, text = %s),\n", capnpQuote(name), capnpQuote(w.TextBindings[name]))
+			fmt.Fprintf(&b, "        %s,\n", workerdconfig.TextBinding(name, w.TextBindings[name]))
 		}
 		for _, name := range slices.Sorted(maps.Keys(w.SecretBindings)) {
-			propsJSON, _ := json.Marshal(map[string]string{"secret_name": w.SecretBindings[name]})
-			fmt.Fprintf(&b, "        (name = %s, service = (name = \"secrets\", entrypoint = \"SecretsStoreSecret\", props = (json = %s))),\n",
-				capnpQuote(name), capnpQuote(string(propsJSON)))
+			workerdconfig.WriteSecretBinding(&b, name, w.SecretBindings[name])
 		}
 		for _, name := range slices.Sorted(maps.Keys(w.D1Bindings)) {
-			propsJSON, _ := json.Marshal(map[string]string{"database": w.D1Bindings[name]})
-			fmt.Fprintf(&b, "        (name = %s, wrapped = (moduleName = \"cloudflare-internal:d1-api\", innerBindings = [(name = \"fetcher\", service = (name = \"d1\", props = (json = %s)))])),\n",
-				capnpQuote(name), capnpQuote(string(propsJSON)))
+			workerdconfig.WriteD1Binding(&b, name, w.D1Bindings[name])
 		}
 		for _, name := range slices.Sorted(maps.Keys(w.R2Bindings)) {
-			propsJSON, _ := json.Marshal(map[string]string{"bucket": w.R2Bindings[name]})
-			fmt.Fprintf(&b, "        (name = %s, r2Bucket = (name = \"r2\", props = (json = %s))),\n",
-				capnpQuote(name), capnpQuote(string(propsJSON)))
+			workerdconfig.WriteR2Binding(&b, name, w.R2Bindings[name])
 		}
 		for _, name := range w.MemoryStoreBindings {
-			fmt.Fprintf(&b, "        (name = %s, durableObjectNamespace = (serviceName = \"memorystore\", className = \"MemoryStoreObject\")),\n",
-				capnpQuote(name))
+			workerdconfig.WriteMemoryStoreBinding(&b, name)
 		}
 		for _, name := range slices.Sorted(maps.Keys(w.ServiceBindings)) {
 			fmt.Fprintf(&b, "        (name = %s, service = %s),\n", capnpQuote(name), capnpQuote(w.ServiceBindings[name]))
 		}
 		for _, name := range slices.Sorted(maps.Keys(w.WorkflowBindings)) {
-			propsJSON, _ := json.Marshal(map[string]string{"workflow": w.WorkflowBindings[name]})
-			fmt.Fprintf(&b, "        (name = %s, wrapped = (moduleName = \"cloudflare-internal:workflows-api\", innerBindings = [(name = \"fetcher\", service = (name = \"workflows\", entrypoint = \"WorkflowBinding\", props = (json = %s)))])),\n",
-				capnpQuote(name), capnpQuote(string(propsJSON)))
+			workerdconfig.WriteWorkflowBinding(&b, name, w.WorkflowBindings[name])
 		}
 		b.WriteString("      ],\n")
 		b.WriteString("    )),\n")
@@ -428,7 +316,7 @@ func renderWorkerdCapnp(spec workerdSpec) (string, error) {
 		}
 		fmt.Fprintf(&b, "    (name = %s, worker = (\n", capnpQuote(s.ServiceName))
 		b.WriteString("      modules = [(name = \"site.js\", esModule = embed \"site.js\")],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpQuote(workerdCompatDate))
+		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpQuote(workerdconfig.DefaultCompatibilityDate))
 		b.WriteString("      bindings = [\n")
 		fmt.Fprintf(&b, "        (name = \"ASSETS\", service = (name = %s, entrypoint = \"AssetWorker\")),\n", capnpQuote(s.AssetsServiceName))
 		fmt.Fprintf(&b, "        (name = \"SITE_CONFIG\", text = %s),\n", capnpQuote(s.ConfigJSON))
@@ -481,7 +369,7 @@ func renderWorkerdCapnp(spec workerdSpec) (string, error) {
 		}
 		b.WriteString("    (name = \"control\", worker = (\n")
 		b.WriteString("      modules = [(name = \"control.js\", esModule = embed \"control.js\")],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpQuote(workerdCompatDate))
+		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpQuote(workerdconfig.DefaultCompatibilityDate))
 		b.WriteString("      compatibilityFlags = [\"service_binding_extra_handlers\"],\n")
 		b.WriteString("      bindings = [\n")
 		fmt.Fprintf(&b, "        (name = \"CONTROL_TOKEN\", text = %s),\n", capnpQuote(spec.ControlToken))

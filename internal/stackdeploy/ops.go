@@ -217,26 +217,26 @@ func Plan(ctx context.Context, o PlanOptions) (*PlanResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	sites, err := s.planSites(ctx, prev, o.Sites, nil, nil)
+	sites, err := s.planArtifacts(ctx, siteArtifact, prev, o.Sites, nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer sites.cleanup()
-	if err := s.fetchSites(ctx, sites); err != nil {
+	if err := s.fetchArtifacts(ctx, sites); err != nil {
 		return nil, err
 	}
 	if pinned, err = PinSites(pinned, sites.digests); err != nil {
 		return nil, err
 	}
-	if err := s.checkBundles(); err != nil {
+	if err := s.checkArtifactStores(bundleArtifact); err != nil {
 		return nil, err
 	}
-	bundles, err := s.planBundles(ctx, prev, o.Bundles, nil, nil)
-	defer bundles.cleanup()
+	bundles, err := s.planArtifacts(ctx, bundleArtifact, prev, o.Bundles, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.fetchBundles(ctx, bundles); err != nil {
+	defer bundles.cleanup()
+	if err := s.fetchArtifacts(ctx, bundles); err != nil {
 		return nil, err
 	}
 	if pinned, err = PinBundles(pinned, bundles.pins()); err != nil {
@@ -681,13 +681,13 @@ func RunQueue(ctx context.Context, o RunQueueOptions) ([]byte, error) {
 // places them, and places them beside the program, for a provisioner that
 // runs it. The cleanup it returns removes what it fetched.
 func (s *session) deployedRequest(ctx context.Context, place bool) (registry.ProvisionRequest, func(), error) {
-	sites := &sitePlan{digests: map[string]string{}, files: map[string]*ArtifactFiles{}}
-	bundles := newBundlePlan()
+	prev, err := readManifest(ctx, s.target.State, s.run)
+	sites := s.manifestPlan(siteArtifact, prev)
+	bundles := s.manifestPlan(bundleArtifact, prev)
 	cleanup := func() {
 		sites.cleanup()
 		bundles.cleanup()
 	}
-	prev, err := readManifest(ctx, s.target.State, s.run)
 	if err != nil {
 		return registry.ProvisionRequest{}, cleanup, err
 	}
@@ -703,25 +703,17 @@ func (s *session) deployedRequest(ctx context.Context, place bool) (registry.Pro
 		if env, err = PinImages(s.env, images); err != nil {
 			return registry.ProvisionRequest{}, cleanup, err
 		}
-		for site, digest := range prev.Sites {
-			if d := s.env.Deployable(site); d != nil && d.Kind == ir.DeployableSite {
-				sites.digests[site] = digest
-			}
-		}
 		if env, err = PinSites(env, sites.digests); err != nil {
 			return registry.ProvisionRequest{}, cleanup, err
 		}
-		for name, b := range prev.Bundles {
-			if d := s.env.Deployable(name); d != nil && d.HasBundle() && b != nil {
-				bundles.digests[name] = b.Digest
-				pins[name] = *b
-			}
+		for name := range bundles.digests {
+			pins[name] = *prev.Bundles[name]
 		}
 		if place {
-			if err := s.fetchSites(ctx, sites); err != nil {
+			if err := s.fetchArtifacts(ctx, sites); err != nil {
 				return registry.ProvisionRequest{}, cleanup, err
 			}
-			if err := s.fetchBundles(ctx, bundles); err != nil {
+			if err := s.fetchArtifacts(ctx, bundles); err != nil {
 				return registry.ProvisionRequest{}, cleanup, err
 			}
 			pins = bundles.pins()

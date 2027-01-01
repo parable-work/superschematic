@@ -111,9 +111,7 @@ func runLocalJob(ctx context.Context, cmd *cobra.Command, c *deployContext, para
 	if s, ok := spec.Provisioner.(outputSetter); ok {
 		s.SetOutput(cmd.OutOrStdout())
 	}
-	if s, ok := spec.Provisioner.(runtimeSetter); ok {
-		s.SetRuntime(tsRuntime)
-	}
+	p.setLocalRuntime(spec.Provisioner, tsRuntime)
 	buildEnv, err := releaseBuildEnv(ctx, p.names, env, cmd.OutOrStdout())
 	if err != nil {
 		return err

@@ -73,6 +73,13 @@ func (p *Provisioner) SetRuntime(runtime string) {
 	p.mu.Unlock()
 }
 
+// SetWorkerdProjectDir starts npm binary discovery at the stack's sources.
+func (p *Provisioner) SetWorkerdProjectDir(dir string) {
+	p.mu.Lock()
+	p.workerdProjectDir = dir
+	p.mu.Unlock()
+}
+
 // effectiveRuntime resolves the active TypeScript runtime for env in
 // precedence order: Provisioner.Runtime > SUPERSCHEMATIC_LOCAL_RUNTIME >
 // env.Values["runtime"] > RuntimeBun.
@@ -198,40 +205,15 @@ func deployablesByName(env *ir.ResolvedEnvironment) map[string]*ir.ResolvedDeplo
 	return out
 }
 
-// workerdBinary locates the `workerd` executable: Provisioner.Workerd,
-// SUPERSCHEMATIC_WORKERD, PATH, or a repository-local fallback under
-// runtime/http/typescript/test/workerd/node_modules/.bin/workerd.
-func (p *Provisioner) workerdBinary(repoRoot string) (string, error) {
+// An explicit provisioner override takes priority over normal discovery.
+func (p *Provisioner) workerdBinary(dirs ...string) (string, error) {
 	if p.Workerd != "" {
 		return p.Workerd, nil
 	}
-	if envPath := strings.TrimSpace(os.Getenv(WorkerdEnv)); envPath != "" {
-		return envPath, nil
-	}
-	if found, err := p.runner().LookPath("workerd"); err == nil {
-		return found, nil
-	}
-	var candidates []string
-	if repoRoot != "" {
-		candidates = append(candidates, filepath.Join(repoRoot, "runtime", "http", "typescript", "test", "workerd", "node_modules", ".bin", "workerd"))
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		dir := cwd
-		for i := 0; i < 6; i++ {
-			candidates = append(candidates, filepath.Join(dir, "runtime", "http", "typescript", "test", "workerd", "node_modules", ".bin", "workerd"))
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
-			}
-			dir = parent
-		}
-	}
-	for _, c := range candidates {
-		if info, err := os.Stat(c); err == nil && !info.IsDir() {
-			return c, nil
-		}
-	}
-	return "", fmt.Errorf("local: workerd is not on PATH and %s is not set; install workerd (https://workerd.dev) or set %s to its binary path to run stack dev with --runtime workerd", WorkerdEnv, WorkerdEnv)
+	p.mu.Lock()
+	projectDir := p.workerdProjectDir
+	p.mu.Unlock()
+	return workerdconfig.FindBinary(p.runner().LookPath, append([]string{projectDir}, dirs...)...)
 }
 
 // workerdD1Path returns the materialized D1 SQLite file path for service under
@@ -298,7 +280,7 @@ func (p *Provisioner) ensureWorkerdD1Files(ctx context.Context, req registry.Pro
 		return nil
 	}
 
-	workerdBin, err := p.workerdBinary(req.RepositoryRoot)
+	workerdBin, err := p.workerdBinary(req.RepositoryRoot, req.OutputRoot)
 	if err != nil {
 		return err
 	}
@@ -331,30 +313,18 @@ func (p *Provisioner) ensureWorkerdD1Files(ctx context.Context, req registry.Pro
 
 	for _, db := range missing {
 		before := listD1Files()
-		propsJSON, _ := json.Marshal(map[string]string{"database": db.Service})
-		capnp := fmt.Sprintf(`using Workerd = import "/workerd/workerd.capnp";
-const config :Workerd.Config = (
-  services = [
-    (name = "d1-storage", disk = (path = %s, writable = true)),
-    (name = "d1", worker = (
-      modules = [(name = "d1.js", bundled = "/workerd/d1.js")],
-      compatibilityDate = %s,
-      durableObjectNamespaces = [(className = "D1Database", uniqueKey = "D1Database", enableSql = true)],
-      durableObjectStorage = (localDisk = "d1-storage"),
-      bindings = [(name = "DATABASE", durableObjectNamespace = "D1Database")],
-    )),
-    (name = "probe", worker = (
+		var capnp strings.Builder
+		capnp.WriteString(workerdconfig.ServicesHeader)
+		workerdconfig.WriteD1Service(&capnp, filepath.ToSlash(d1DataDir))
+		capnp.WriteString(`    (name = "probe", worker = (
       modules = [(name = "probe.js", esModule = embed "probe.js")],
-      compatibilityDate = %s,
-      bindings = [
-        (name = "DB", wrapped = (moduleName = "cloudflare-internal:d1-api", innerBindings = [(name = "fetcher", service = (name = "d1", props = (json = %s)))])),
-      ],
-    )),
-  ],
-);
-`, capnpQuote(filepath.ToSlash(d1DataDir)), capnpQuote(workerdInternalCompatDate), capnpQuote(workerdCompatDate), capnpQuote(string(propsJSON)))
+`)
+		fmt.Fprintf(&capnp, "      compatibilityDate = %s,\n", capnpQuote(workerdconfig.DefaultCompatibilityDate))
+		capnp.WriteString("      bindings = [\n")
+		workerdconfig.WriteD1Binding(&capnp, "DB", db.Service)
+		capnp.WriteString("      ],\n    )),\n  ],\n);\n")
 		cfgPath := filepath.Join(probeDir, "init.capnp")
-		if err := os.WriteFile(cfgPath, []byte(capnp), 0o644); err != nil {
+		if err := os.WriteFile(cfgPath, []byte(capnp.String()), 0o644); err != nil {
 			return err
 		}
 		if _, err := p.runner().Run(ctx, Command{
@@ -686,7 +656,7 @@ func (p *Provisioner) syncWorkerd(ctx context.Context, req registry.ProvisionReq
 	if err := p.InstallWorkspace(ctx, req.OutputRoot, bun); err != nil {
 		return err
 	}
-	workerdBin, err := p.workerdBinary(req.RepositoryRoot)
+	workerdBin, err := p.workerdBinary(req.RepositoryRoot, req.OutputRoot)
 	if err != nil {
 		return err
 	}
@@ -867,6 +837,7 @@ func buildWorkerdSpec(
 		DataDir:      dataDir,
 		ControlPort:  controlPort,
 		ControlToken: controlToken,
+		Secrets:      make(map[string]string),
 	}
 
 	byName := deployablesByName(env)
@@ -885,7 +856,6 @@ func buildWorkerdSpec(
 		}
 	}
 
-	secretSet := map[string]workerdSecret{}
 	secretEnvMap := map[string]string{}
 	externalSet := map[string]workerdExternal{}
 
@@ -944,7 +914,6 @@ func buildWorkerdSpec(
 			Kind:             kind,
 			Port:             port,
 			Modules:          modulesByDeployable[deployable],
-			CompatDate:       workerdCompatDate,
 			CompatFlags:      []string{"nodejs_compat"},
 			TextBindings:     map[string]string{},
 			SecretBindings:   map[string]string{},
@@ -960,7 +929,7 @@ func buildWorkerdSpec(
 			if v.Secret != "" {
 				w.SecretBindings[v.Name] = v.Secret
 				envVar := workerdconfig.SecretEnvVar(v.Secret)
-				secretSet[v.Secret] = workerdSecret{ID: v.Secret, EnvVar: envVar}
+				spec.Secrets[v.Secret] = envVar
 				secretEnvMap[envVar] = secrets[v.Secret]
 				continue
 			}
@@ -1144,9 +1113,6 @@ func buildWorkerdSpec(
 		})
 	}
 
-	for _, id := range slices.Sorted(maps.Keys(secretSet)) {
-		spec.Secrets = append(spec.Secrets, secretSet[id])
-	}
 	for _, name := range slices.Sorted(maps.Keys(externalSet)) {
 		spec.Externals = append(spec.Externals, externalSet[name])
 	}
@@ -1325,7 +1291,7 @@ func (p *Provisioner) runStandaloneWorkerdJob(ctx context.Context, req registry.
 	if err := p.InstallWorkspace(ctx, req.OutputRoot, bun); err != nil {
 		return err
 	}
-	workerdBin, err := p.workerdBinary(req.RepositoryRoot)
+	workerdBin, err := p.workerdBinary(req.RepositoryRoot, req.OutputRoot)
 	if err != nil {
 		return err
 	}
@@ -1376,7 +1342,6 @@ func (p *Provisioner) runStandaloneWorkerdJob(ctx context.Context, req registry.
 		Deployable:      "job-runner",
 		Kind:            "test",
 		Modules:         []workerdModule{{Name: runnerFile, Path: runnerFile}},
-		CompatDate:      workerdCompatDate,
 		CompatFlags:     []string{"service_binding_extra_handlers"},
 		ServiceBindings: map[string]string{"TARGET_JOB": jobSvcName},
 	})

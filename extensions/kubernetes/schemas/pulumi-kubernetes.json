@@ -11,11 +11,19 @@
   ],
   "types": [
     "kubernetes:apps/v1:Deployment",
+    "kubernetes:autoscaling/v2:HorizontalPodAutoscaler",
     "kubernetes:batch/v1:CronJob",
+    "kubernetes:core/v1:ConfigMap",
+    "kubernetes:core/v1:Namespace",
     "kubernetes:core/v1:PersistentVolumeClaim",
     "kubernetes:core/v1:Secret",
     "kubernetes:core/v1:Service",
     "kubernetes:core/v1:ServiceAccount",
-    "kubernetes:networking.k8s.io/v1:NetworkPolicy"
+    "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+    "kubernetes:policy/v1:PodDisruptionBudget",
+    "kubernetes:rbac.authorization.k8s.io/v1:ClusterRole",
+    "kubernetes:rbac.authorization.k8s.io/v1:ClusterRoleBinding",
+    "kubernetes:rbac.authorization.k8s.io/v1:Role",
+    "kubernetes:rbac.authorization.k8s.io/v1:RoleBinding"
   ]
 }

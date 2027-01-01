@@ -221,21 +221,15 @@ func TestWorkerdD1FileUnderWorkerd(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs workerd")
 	}
-	repo, err := filepath.Abs("..")
+	workerd, err := workerdconfig.FindBinary(exec.LookPath, ".")
 	if err != nil {
-		t.Fatal(err)
-	}
-	workerd := filepath.Join(repo, "runtime", "http", "typescript", "test", "workerd", "node_modules", ".bin", "workerd")
-	if _, err := os.Stat(workerd); err != nil {
-		if workerd, err = exec.LookPath("workerd"); err != nil {
-			t.Skipf("workerd not available: %v", err)
-		}
+		t.Skipf("workerd not available: %v", err)
 	}
 	bundle, data := t.TempDir(), t.TempDir()
 	cfg := `{
   "name": "notes-stack-edge",
   "main": "worker.js",
-  "compatibility_date": "2026-09-15",
+  "compatibility_date": "` + workerdconfig.DefaultCompatibilityDate + `",
   "no_bundle": true,
   "d1_databases": [{"binding": "NOTES_DB_DATABASE", "database_name": "notes-db", "database_id": "notes-stack-edge-notes-db"}]
 }`

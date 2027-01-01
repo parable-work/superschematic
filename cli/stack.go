@@ -94,6 +94,45 @@ func defaultServicesRoot(cwd string) string {
 	return filepath.Join(cwd, defaultSchemasRoot, initServicesDir)
 }
 
+// servicesRoot is a directory of schema services and its parent.
+type servicesRoot struct {
+	dir, schemasRoot string
+}
+
+// openServicesRoot resolves an optional services path before a command
+// opens naming, so it can check its other inputs before resolving imports.
+func openServicesRoot(dir string) (*servicesRoot, error) {
+	if dir == "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("reading working directory: %w", err)
+		}
+		dir = defaultServicesRoot(cwd)
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolving services root: %w", err)
+	}
+	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("services root not found: %s", abs)
+	}
+	return &servicesRoot{dir: abs, schemasRoot: filepath.Dir(abs)}, nil
+}
+
+// openNaming resolves imports referenced by the services under this root.
+// Stack init opens naming with all imports, before adding a new service.
+func (r *servicesRoot) openNaming(ctx context.Context, a *app, namingPath string) (naming.Naming, *registry.Registry, map[string]*imports.ResolvedImport, error) {
+	var dirs []string
+	if entries, err := os.ReadDir(r.dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				dirs = append(dirs, filepath.Join(r.dir, e.Name()))
+			}
+		}
+	}
+	return a.openNamingForServices(ctx, namingPath, r.schemasRoot, dirs)
+}
+
 // openStackProject opens the stack service at dir, or, when dir is empty,
 // the one Stack service of the working directory or of its default
 // services root (./services when the working directory holds
@@ -506,17 +545,31 @@ func (p *stackProject) writeModels(env *ir.ResolvedEnvironment, dir string) (map
 // The local provisioner's optional methods stack dev uses: where it
 // writes, the wait on its servers, and the removal of the containers.
 type (
-	outputSetter      interface{ SetOutput(io.Writer) }
-	siteBuilder       interface{ SetBuildSites(bool) }
-	rustCodegenSetter interface{ SetRustCodegen(string) }
-	runtimeSetter     interface{ SetRuntime(string) }
-	waiter            interface {
+	outputSetter         interface{ SetOutput(io.Writer) }
+	siteBuilder          interface{ SetBuildSites(bool) }
+	rustCodegenSetter    interface{ SetRustCodegen(string) }
+	runtimeSetter        interface{ SetRuntime(string) }
+	workerdProjectSetter interface{ SetWorkerdProjectDir(string) }
+	waiter               interface {
 		Wait(context.Context, registry.ProvisionRequest) error
 	}
 	purger interface {
 		Purge(context.Context, registry.ProvisionRequest) error
 	}
 )
+
+// The stack source directory can contain its own npm dependencies even
+// when --out puts the generated workspace outside the repository.
+func (p *stackProject) setLocalRuntime(prov registry.Provisioner, runtime string) {
+	if s, ok := prov.(runtimeSetter); ok {
+		s.SetRuntime(runtime)
+	}
+	if runtime == local.RuntimeWorkerd {
+		if s, ok := prov.(workerdProjectSetter); ok {
+			s.SetWorkerdProjectDir(p.dir)
+		}
+	}
+}
 
 // cleanupTimeout bounds stopping an environment after Ctrl-C or a failure.
 const cleanupTimeout = 2 * time.Minute
@@ -644,9 +697,7 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 		}
 	}
 	if tsRuntime != "" {
-		if s, ok := prov.(runtimeSetter); ok {
-			s.SetRuntime(tsRuntime)
-		}
+		p.setLocalRuntime(prov, tsRuntime)
 	}
 	buildEnv, err := releaseBuildEnv(cmd.Context(), p.names, env, out)
 	if err != nil {

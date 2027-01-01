@@ -56,21 +56,11 @@ Pass --rates <file.json> to supply custom SKU unit prices.`,
 }
 
 func runStackCost(cmd *cobra.Command, a *app, flags *stackCostFlags, servicesRootArg string) error {
-	if servicesRootArg == "" {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return fmt.Errorf("reading working directory: %w", err)
-		}
-		servicesRootArg = defaultServicesRoot(cwd)
-	}
-	servicesRoot, err := filepath.Abs(servicesRootArg)
+	root, err := openServicesRoot(servicesRootArg)
 	if err != nil {
-		return fmt.Errorf("resolving services root: %w", err)
+		return err
 	}
-	if info, err := os.Stat(servicesRoot); err != nil || !info.IsDir() {
-		return fmt.Errorf("services root not found: %s", servicesRoot)
-	}
-	schemasRoot := filepath.Dir(servicesRoot)
+	servicesRoot, schemasRoot := root.dir, root.schemasRoot
 
 	rc := stackcost.DefaultRateCard()
 	if flags.ratesPath != "" {
@@ -80,16 +70,7 @@ func runStackCost(cmd *cobra.Command, a *app, flags *stackCostFlags, servicesRoo
 		}
 	}
 
-	var discoveredDirs []string
-	if entries, readErr := os.ReadDir(servicesRoot); readErr == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				discoveredDirs = append(discoveredDirs, filepath.Join(servicesRoot, e.Name()))
-			}
-		}
-	}
-
-	activeNaming, reg, resolvedImports, err := a.openNamingForServices(cmd.Context(), flags.namingPath, schemasRoot, discoveredDirs)
+	activeNaming, reg, resolvedImports, err := root.openNaming(cmd.Context(), a, flags.namingPath)
 	if err != nil {
 		return err
 	}

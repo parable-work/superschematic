@@ -18,10 +18,19 @@ const cloudSQLSettings = `{
     "diskSize": {"type": "integer", "minimum": 10},
     "existingInstance": {"type": "string", "minLength": 1},
     "existingDatabase": {"type": "string", "minLength": 1},
-    "externalMigrations": {"type": "boolean"},
-    "migrationSecretName": {"type": "string", "minLength": 1},
-    "migrationSecretKey": {"type": "string", "minLength": 1},
-    "migrationServiceAccountName": {"type": "string", "minLength": 1}
+    "externalMigrations": {
+      "type": "boolean",
+      "description": "Skip migration planning and execution during stack plan and stack deploy. An external tool or release Job manages this database's schema migrations."
+    },
+    "migrationSecretName": {
+      "type": "string", "minLength": 1,
+      "description": "Existing Kubernetes Secret in the environment namespace. Pair with migrationSecretKey to inject DATABASE_URL via secretKeyRef into the GKE migration Job for a direct private IP connection without Cloud SQL IAM authentication."
+    },
+    "migrationSecretKey": {"type": "string", "minLength": 1, "description": "Key in migrationSecretName containing the Postgres connection URL."},
+    "migrationServiceAccountName": {
+      "type": "string", "minLength": 1,
+      "description": "Kubernetes ServiceAccount for the temporary GKE migration Job pod. Defaults to the first connecting workload's ServiceAccount."
+    }
   },
   "additionalProperties": false
 }`

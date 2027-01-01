@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parable-work/superschematic/fsutil"
 	"github.com/parable-work/superschematic/internal/buildplan"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	ir "github.com/parable-work/superschematic/ir"
@@ -787,29 +788,7 @@ func CleanOutputDir(dest string) error {
 
 // CleanOutputDirWithKeep removes dest contents except keep entries.
 func CleanOutputDirWithKeep(dest string, keep map[string]bool) error {
-	entries, err := os.ReadDir(dest)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	for _, entry := range entries {
-		if keep[entry.Name()] {
-			continue
-		}
-		path := filepath.Join(dest, entry.Name())
-		if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
-			if err := os.RemoveAll(path); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := os.Remove(path); err != nil {
-			return err
-		}
-	}
-	return nil
+	return fsutil.CleanDirWithKeep(dest, keep)
 }
 
 func transferTree(src, dst, repoRoot string, storing bool, inLinkZone bool) (int, error) {

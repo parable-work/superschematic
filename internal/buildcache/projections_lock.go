@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/parable-work/superschematic/fsutil"
 )
 
 // ProjectionsLockFile matches generator.ProjectionsLockFile: the record
@@ -165,7 +167,7 @@ func writeStagedProjectionsLock(repoRoot string, staged *stagedProjectionsLock) 
 	if info, err := os.Lstat(staged.dest); err == nil && info.IsDir() {
 		return fmt.Errorf("restoring %s: destination %s is a directory", ProjectionsLockFile, staged.dest)
 	}
-	return writeFileAtomic(staged.dest, staged.data, 0o644)
+	return fsutil.WriteFileAtomic(staged.dest, staged.data, 0o644)
 }
 
 func ensureDirWithinRoot(absRoot, realRoot, dir string) error {
@@ -216,36 +218,5 @@ func ensureDirWithinRoot(absRoot, realRoot, dir string) error {
 	if !within(realDir, realRoot) {
 		return fmt.Errorf("restoring %s: destination directory %s escapes repository root", ProjectionsLockFile, dir)
 	}
-	return nil
-}
-
-func writeFileAtomic(dest string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(dest)
-	tmp, err := os.CreateTemp(dir, "."+ProjectionsLockFile+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, dest); err != nil {
-		return err
-	}
-	cleanup = false
 	return nil
 }

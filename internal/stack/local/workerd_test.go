@@ -12,6 +12,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 type workerdBundleRunner struct {
@@ -82,6 +83,35 @@ func TestValidateRuntime(t *testing.T) {
 			t.Errorf("ValidateRuntime(%q) = %q; want %q", tc.in, got, tc.want)
 		}
 	}
+}
+
+func TestWorkerdBinaryFindsProjectAndOutputDependencies(t *testing.T) {
+	t.Setenv(workerdconfig.BinaryEnv, "")
+	t.Setenv("PATH", "")
+	repo, output := t.TempDir(), t.TempDir()
+	stack := filepath.Join(repo, "schemas", "services", "notes")
+	p := &Provisioner{}
+	p.SetWorkerdProjectDir(stack)
+	check := func(want string) {
+		t.Helper()
+		got, err := p.workerdBinary(repo, output)
+		if err != nil || got != want {
+			t.Fatalf("workerdBinary = %q, %v, want %q", got, err, want)
+		}
+	}
+	for _, root := range []string{output, repo, stack} {
+		file := filepath.Join(root, "node_modules", ".bin", "workerd")
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		check(file)
+	}
+	t.Setenv(workerdconfig.BinaryEnv, "missing")
+	p.Workerd = "/explicit/workerd"
+	check(p.Workerd)
 }
 
 func TestWorkerdContainerSkipping(t *testing.T) {
@@ -309,6 +339,16 @@ func TestBuildAndRenderWorkerdSpecDeterministicAndNoSecretsOnDisk(t *testing.T) 
 	}
 	if capnp1 != capnp2 {
 		t.Fatal("renderWorkerdCapnp output is not deterministic")
+	}
+	// Workers, sites and the control Worker use the deployed application's
+	// default. The six backing services keep their independent date.
+	for date, want := range map[string]int{
+		workerdconfig.DefaultCompatibilityDate:  len(spec1.Workers) + len(spec1.Sites) + 1,
+		workerdconfig.InternalCompatibilityDate: 6,
+	} {
+		if got := strings.Count(capnp1, `compatibilityDate = "`+date+`"`); got != want {
+			t.Errorf("got %d Workers using %s, want %d", got, date, want)
+		}
 	}
 
 	// Secret value MUST NEVER appear in config.capnp, only in secretEnv.

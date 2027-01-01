@@ -104,13 +104,11 @@ func (c *sharedSchemaCache) set(name string, schema *ir.Schema) {
 }
 
 func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootArg string) error {
-	servicesRoot, err := filepath.Abs(servicesRootArg)
+	root, err := openServicesRoot(filepath.Clean(servicesRootArg))
 	if err != nil {
-		return fmt.Errorf("resolving services root: %w", err)
+		return err
 	}
-	if info, err := os.Stat(servicesRoot); err != nil || !info.IsDir() {
-		return fmt.Errorf("services root not found: %s", servicesRoot)
-	}
+	servicesRoot, schemasRoot := root.dir, root.schemasRoot
 
 	outputRoot := flags.out
 	if outputRoot == "" {
@@ -120,21 +118,12 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 	if err != nil {
 		return fmt.Errorf("resolving output root: %w", err)
 	}
-	schemasRoot := filepath.Dir(servicesRoot)
 	repoRoot := filepath.Dir(schemasRoot)
 	cacheConfig := buildcache.Config{SchemasRoot: schemasRoot, OutputRoot: outputRoot, ToolDigest: a.toolDigest}
 
 	// Resolved before any schema loads: the loader and generators take it as
 	// an option; schemadeps (EmitFromDist, below) reads the active value.
-	var discoveredDirs []string
-	if entries, readErr := os.ReadDir(servicesRoot); readErr == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				discoveredDirs = append(discoveredDirs, filepath.Join(servicesRoot, e.Name()))
-			}
-		}
-	}
-	activeNaming, reg, resolvedImports, err := a.openNamingForServices(cmd.Context(), flags.namingPath, filepath.Join(servicesRoot, ".."), discoveredDirs)
+	activeNaming, reg, resolvedImports, err := root.openNaming(cmd.Context(), a, flags.namingPath)
 	if err != nil {
 		return err
 	}
