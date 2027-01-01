@@ -256,7 +256,7 @@ public `tasks` package):
   a trailing newline.
 
 Keep content-keyed `paths` outputs on clean subtrees. `build-all` writes
-`<schemas-root>/dist/.build-stamps/<service>`, holding each service's
+`<output-root>/.build-stamps/<service>`, holding each service's
 build input hash, which changes whenever any schema input changes even
 when generated files are byte-for-byte identical. Point a content-keyed
 `paths` output at the generated subdirectories downstream tasks read

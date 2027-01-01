@@ -18,7 +18,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/parable-work/superschematic/internal/buildcache"
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/release"
 	"github.com/parable-work/superschematic/registry"
@@ -39,7 +38,7 @@ type Config struct {
 	// same digest then share cache entries even when their executables
 	// differ, as builds from two checkouts do. A digest that misses a
 	// changed input hands out stale entries. Empty keeps the executable
-	// hash. The value applies to the whole process: New sets it.
+	// hash. The value applies only to this command tree.
 	// docs/extension-model.md section 7.4.
 	ToolDigest string
 }
@@ -56,7 +55,8 @@ type CommandProvider interface {
 // app is what every command closes over: the extensions to link when it
 // assembles its registry.
 type app struct {
-	exts []registry.Extension
+	exts       []registry.Extension
+	toolDigest string
 }
 
 // New builds the root command with check, build, build-all, migrate,
@@ -80,8 +80,7 @@ schema's kind and the config's outputs block select. Names and paths come from
 superschematic.toml at the schemas root; extensions linked into the binary add
 kinds, decorators, documents, generators, auth providers and subcommands.`, name)
 	}
-	buildcache.SetToolDigest(cfg.ToolDigest)
-	a := &app{exts: exts}
+	a := &app{exts: exts, toolDigest: cfg.ToolDigest}
 	root := &cobra.Command{
 		Use:           name,
 		Short:         short,

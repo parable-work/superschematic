@@ -823,8 +823,6 @@ func runTasksInputs(cmd *cobra.Command, a *app, flags *tasksInputsFlags, service
 		return fmt.Errorf("tasks inputs: HEAD holds no schema service under %s; commit the schemas root first", path.Join(rootDir, "services"))
 	}
 
-	buildcache.SetSchemasRoot(schemasRoot)
-	repoRoot := filepath.Dir(schemasRoot)
 	type namedInputs struct {
 		name   string
 		inputs []tasks.Input
@@ -892,7 +890,7 @@ func runTasksInputs(cmd *cobra.Command, a *app, flags *tasksInputsFlags, service
 				return fmt.Errorf("tasks inputs: task %s: schema input %s: %w", taskName, spec.Service, err)
 			}
 			checked++
-			reads := schemaReadsOf(opened.version.services, repoRoot, spec.Service)
+			reads := schemaReadsOf(opened.version.services, schemasRoot, spec.Service)
 			for _, problem := range reads.outside(set, *root) {
 				problems = append(problems, fmt.Sprintf("task %s: schema input %s: %s", taskName, spec.Service, problem))
 			}
@@ -960,7 +958,7 @@ type schemaReads struct {
 // services its schema files reference and the files its documents import,
 // from the depfiles its last build wrote, and the same of each service it
 // reaches. A stack with a generated workflow reads every other stack too.
-func schemaReadsOf(services []buildplan.Service, repoRoot, name string) schemaReads {
+func schemaReadsOf(services []buildplan.Service, schemasRoot, name string) schemaReads {
 	byName := make(map[string]buildplan.Service, len(services))
 	for _, service := range services {
 		byName[service.Name] = service
@@ -1007,14 +1005,14 @@ func schemaReadsOf(services []buildplan.Service, repoRoot, name string) schemaRe
 				}
 			}
 		}
-		refs := buildcache.ReadSchemaReferences(repoRoot, current)
+		refs := buildcache.ReadSchemaReferences(schemasRoot, current)
 		for _, ref := range refs.References {
 			reach(ref, "a schema file of "+current+" references it")
 		}
 		for _, rel := range refs.Identities {
 			reads.files[rel] = "a schema file of " + current + " names its service"
 		}
-		for _, rel := range buildcache.ReadAuthoringImports(repoRoot, current) {
+		for _, rel := range buildcache.ReadAuthoringImports(schemasRoot, current) {
 			reads.files[rel] = "a document of " + current + " imports it"
 		}
 	}

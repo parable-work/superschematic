@@ -12,6 +12,19 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
+func TestCanonicalSchema(t *testing.T) {
+	if got, err := CanonicalSchema(nil); err != nil || got != nil {
+		t.Fatalf("absent schema: got %s, %v", got, err)
+	}
+	got, err := CanonicalSchema(json.RawMessage(`{"z":{"b":1.2300,"a":9007199254740993}, "a":"<x>&"}`))
+	if err != nil || string(got) != `{"a":"<x>&","z":{"a":9007199254740993,"b":1.2300}}` {
+		t.Fatalf("canonical schema: got %s, %v", got, err)
+	}
+	if _, err := CanonicalSchema(json.RawMessage(`{} []`)); err == nil {
+		t.Error("accepted trailing JSON")
+	}
+}
+
 // declaration builds a behavior declaration from a name and the members a
 // test sets, with one well-formed operation unless the test gives its own.
 func declaration(name string, members map[string]any) json.RawMessage {

@@ -3,7 +3,6 @@ package buildcache
 import (
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -53,13 +52,13 @@ func TestStoreRestoreRoundTrip(t *testing.T) {
 	require.NoError(t, os.Symlink(filepath.Join(repoA, "vendor", "scalars"), filepath.Join(out, "node_modules", "linked-pkg")))
 	require.NoError(t, os.Symlink("../dep/index.js", filepath.Join(out, "node_modules", "rel-link")))
 
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "demo", stringsOf("f", 64), repoA, []string{rel}, "", ""))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "demo", stringsOf("f", 64), filepath.Join(repoA, "schemas"), []string{rel}, "", ""))
 	entry := FindEntry(cacheRoot, "schemas", "demo", stringsOf("f", 64))
 	require.NotEmpty(t, entry)
 	assert.NoDirExists(t, filepath.Join(entry, "outputs", "0", "target"))
 	assert.True(t, sameInode(t, filepath.Join(out, "node_modules", "dep", "index.js"), filepath.Join(entry, "outputs", "0", "node_modules", "dep", "index.js")))
 
-	_, err := RestoreEntry(entry, repoB)
+	_, err := RestoreEntry(entry, filepath.Join(repoB, "schemas"))
 	require.NoError(t, err)
 	restored := filepath.Join(repoB, filepath.FromSlash(rel))
 	assert.Equal(t, "export const x = 1;", mustRead(t, filepath.Join(restored, "src", "index.ts")))
@@ -75,12 +74,12 @@ func TestRestoreRejectsDamagedEntry(t *testing.T) {
 	rel := filepath.ToSlash(filepath.Join("schemas", "dist", "types", "go", "demo"))
 	writeFile(t, filepath.Join(repo, filepath.FromSlash(rel), "types.go"), "package demo")
 
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "demo", stringsOf("a", 64), repo, []string{rel}, "", ""))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "demo", stringsOf("a", 64), filepath.Join(repo, "schemas"), []string{rel}, "", ""))
 	entry := FindEntry(cacheRoot, "schemas", "demo", stringsOf("a", 64))
 	require.NotEmpty(t, entry)
 	require.NoError(t, os.Remove(filepath.Join(entry, "outputs", "0", "types.go")))
 
-	_, err := RestoreEntry(entry, filepath.Join(base, "other-repo"))
+	_, err := RestoreEntry(entry, filepath.Join(base, "other-repo", "schemas"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "damaged")
 }
@@ -278,7 +277,7 @@ func TestCallsJoinTheKey(t *testing.T) {
 	assert.NotEqual(t, before["orders"], after["orders"], "orders calls catalog")
 	assert.Equal(t, before["audit"], after["audit"], "audit calls orders, whose SDK does not change with catalog")
 
-	hasher := NewInputHasher(services, repo, naming.Naming{})
+	hasher := NewInputHasher(services, Config{SchemasRoot: filepath.Join(repo, "schemas")}, naming.Naming{})
 	keys := hasher.HashAll(services)
 	assert.Equal(t, keys["orders"], hasher.Recompute(services[2]), "Recompute after a build that wrote nothing agrees with HashAll")
 }
@@ -308,7 +307,7 @@ func TestAuthoringImportsInvalidateInputHash(t *testing.T) {
 	// directory: the service's own files and the tool are covered
 	// by the service and toolchain digests.
 	require.NoError(t, WriteAuthoringImports(schemasRoot, "env", envDir, []string{modelFile, ownFile, outsideFile}, true))
-	assert.Equal(t, []string{"schemas/services/model/workloads.ts"}, ReadAuthoringImports(repo, "env"))
+	assert.Equal(t, []string{"schemas/services/model/workloads.ts"}, ReadAuthoringImports(schemasRoot, "env"))
 
 	before, err := ComputeInputHashes(services, repo, naming.Naming{})
 	require.NoError(t, err)
@@ -320,7 +319,7 @@ func TestAuthoringImportsInvalidateInputHash(t *testing.T) {
 	// A schema without deploy documents removes its stale depfile, and the
 	// hash returns to the import-free form.
 	require.NoError(t, WriteAuthoringImports(schemasRoot, "env", envDir, nil, false))
-	assert.Nil(t, ReadAuthoringImports(repo, "env"))
+	assert.Nil(t, ReadAuthoringImports(schemasRoot, "env"))
 	writeFile(t, modelFile, "export const a = 3")
 	first, err := ComputeInputHashes(services, repo, naming.Naming{})
 	require.NoError(t, err)
@@ -389,7 +388,7 @@ func TestTheKeyCoversTheNamingKeysItsKindReads(t *testing.T) {
 	reg := registry.New(naming.Default())
 	hash := func(names naming.Naming, reg *registry.Registry) map[string]string {
 		t.Helper()
-		return NewInputHasher(services, repo, names).WithRegistry(reg).HashAll(services)
+		return NewInputHasher(services, Config{SchemasRoot: filepath.Join(repo, "schemas")}, names).WithRegistry(reg).HashAll(services)
 	}
 	base := hash(naming.Default(), reg)
 
@@ -468,73 +467,31 @@ func TestComputeInputHashesFollowCacheInputs(t *testing.T) {
 	assert.NotEqual(t, withInputAfter["svc"], missing["svc"], "a missing declared input hashes as missing, not as its last contents")
 }
 
-// useExecutable makes path the running executable ToolDigest hashes, and
-// clears any SetToolDigest pin, for the rest of the test.
-func useExecutable(t *testing.T, path string) {
-	t.Helper()
-	savedExecutable, savedOverride := executable, toolDigestOverride
-	t.Cleanup(func() {
-		executable, toolDigestOverride = savedExecutable, savedOverride
-		toolDigestOnce, toolDigestValue = sync.Once{}, ""
-	})
-	executable = func() (string, error) { return path, nil }
-	toolDigestOverride = ""
-	toolDigestOnce, toolDigestValue = sync.Once{}, ""
-}
-
-// TestSetToolDigestReplacesExecutableHash: a distribution that pins the tool
-// digest shares keys across executables that differ byte for byte (two
-// builds from different checkout paths); different digests never share; and
-// without a pin the key follows the executable, as it always has.
-func TestSetToolDigestReplacesExecutableHash(t *testing.T) {
-	repo := t.TempDir()
-	svcDir := filepath.Join(repo, "schemas", "services", "svc")
+func TestInputHasherToolDigest(t *testing.T) {
+	schemasRoot := filepath.Join(t.TempDir(), "schemas")
+	svcDir := filepath.Join(schemasRoot, "services", "svc")
 	writeFile(t, filepath.Join(svcDir, "src", "svc.schema.ts"), "export class Svc {}")
 	services := []buildplan.Service{
 		{Name: "svc", Dir: svcDir, Config: &schemaconfig.SchemaConfig{Name: "svc", Kind: ir.SchemaKindGeneral}},
 	}
-	exeA := filepath.Join(t.TempDir(), "checkout-a", "superschematic")
-	exeB := filepath.Join(t.TempDir(), "checkout-b", "superschematic")
-	writeFile(t, exeA, "binary built in checkout a")
-	writeFile(t, exeB, "binary built in checkout b")
-
-	key := func(exe, digest string) string {
-		t.Helper()
-		useExecutable(t, exe)
-		SetToolDigest(digest)
-		hashes, err := ComputeInputHashes(services, repo, naming.Naming{})
-		require.NoError(t, err)
-		return hashes["svc"]
+	key := func(digest string, names naming.Naming) string {
+		cfg := Config{SchemasRoot: schemasRoot, ToolDigest: digest}
+		return NewInputHasher(services, cfg, names).HashAll(services)["svc"]
 	}
 
-	sumA, err := fileSHA256(exeA)
+	exe, err := os.Executable()
 	require.NoError(t, err)
-	useExecutable(t, exeA)
-	assert.Equal(t, sumA, ToolDigest(), "without a pin the tool digest is the executable's hash")
-	SetToolDigest("sources-1")
-	assert.Equal(t, "sources-1", ToolDigest())
-	SetToolDigest("")
-	assert.Equal(t, sumA, ToolDigest(), "an empty pin restores the executable's hash")
-
-	assert.Equal(t, key(exeA, ""), key(exeA, ""), "the same executable keeps its keys")
-	assert.NotEqual(t, key(exeA, ""), key(exeB, ""), "without a pin a different executable changes the key")
-	assert.Equal(t, key(exeA, "sources-1"), key(exeB, "sources-1"), "the same pinned digest shares keys across executables")
-	assert.NotEqual(t, key(exeA, "sources-1"), key(exeA, "sources-2"), "a different pinned digest changes the key")
-	assert.NotEqual(t, key(exeA, "sources-1"), key(exeA, ""), "a pinned digest and the executable hash never share keys")
-
-	// The pin replaces only the tool component: naming and inputs still
-	// reach the key.
-	useExecutable(t, exeA)
-	SetToolDigest("sources-1")
-	plain, err := ComputeInputHashes(services, repo, naming.Naming{})
+	sum, err := fileSHA256(exe)
 	require.NoError(t, err)
-	scoped, err := ComputeInputHashes(services, repo, naming.Naming{NpmScope: "@acme"})
-	require.NoError(t, err)
-	assert.NotEqual(t, plain["svc"], scoped["svc"], "naming still changes a pinned key")
+	names := naming.Default()
+	assert.Equal(t, key(sum, names), key("", names), "the default digest is the executable's hash")
+	plain := key("sources-1", names)
+	assert.NotEqual(t, plain, key("", names))
+	assert.NotEqual(t, plain, key("sources-2", names))
+	assert.Equal(t, plain, key("sources-1", names))
+	assert.NotEqual(t, plain, key("sources-1", naming.Naming{NpmScope: "@acme"}), "naming still changes a pinned key")
 	writeFile(t, filepath.Join(svcDir, "src", "svc.schema.ts"), "export class Svc2 {}")
-	edited, err := ComputeInputHashes(services, repo, naming.Naming{})
-	require.NoError(t, err)
-	assert.NotEqual(t, plain["svc"], edited["svc"], "a schema edit still changes a pinned key")
+	assert.NotEqual(t, plain, key("sources-1", names), "a schema edit still changes a pinned key")
 }
 
 func TestDefaultRootPrecedence(t *testing.T) {

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 )
 
 // The Cargo workspace of the Rust servers, jobs and workers (D57, D65;
@@ -103,13 +105,13 @@ resolver = "2"
 members = [
 `)
 	for _, m := range members {
-		fmt.Fprintf(&b, "    %s,\n", quoteToml(m))
+		fmt.Fprintf(&b, "    %s,\n", codegen.QuoteTOML(m))
 	}
 	b.WriteString("]\n")
 	b.WriteString("# The generated crates under the output root build on their own too, and\n# the mirrors are path dependencies, whose dev-dependencies the lockfile\n# leaves out.\n")
 	quoted := make([]string, len(rustWorkspaceExclude))
 	for i, e := range rustWorkspaceExclude {
-		quoted[i] = quoteToml(e)
+		quoted[i] = codegen.QuoteTOML(e)
 	}
 	fmt.Fprintf(&b, "exclude = [%s]\n", strings.Join(quoted, ", "))
 	return b.String()

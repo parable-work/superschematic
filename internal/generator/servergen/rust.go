@@ -1722,22 +1722,22 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 		return fmt.Errorf("stack %s: %s %s is a Rust %s, whose crate depends on the HTTP runtime's checkout, and the naming file's [paths] http_runtime_rust is unset", in.Stack, s.Kind, in.Server, s.Kind)
 	}
 	registry := []CargoDependency{
-		{"axum", quoteToml(rustAxumVersion)},
-		{"serde_json", quoteToml(rustSerdeJSONVersion)},
-		{"tokio", fmt.Sprintf(`{ version = %s, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }`, quoteToml(rustTokioVersion))},
+		{"axum", codegen.QuoteTOML(rustAxumVersion)},
+		{"serde_json", codegen.QuoteTOML(rustSerdeJSONVersion)},
+		{"tokio", fmt.Sprintf(`{ version = %s, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }`, codegen.QuoteTOML(rustTokioVersion))},
 	}
 	if s.Background() || s.App != nil {
 		// An app's main.rs serves nothing itself either: its program does
 		// (D78).
-		registry = []CargoDependency{{"tokio", fmt.Sprintf(`{ version = %s, features = ["macros", "rt-multi-thread"] }`, quoteToml(rustTokioVersion))}}
+		registry = []CargoDependency{{"tokio", fmt.Sprintf(`{ version = %s, features = ["macros", "rt-multi-thread"] }`, codegen.QuoteTOML(rustTokioVersion))}}
 		if s.Deriver != nil {
 			// A deriver of tables passes its operations' parameters and
 			// results as JSON (D146).
-			registry = append([]CargoDependency{{"serde_json", quoteToml(rustSerdeJSONVersion)}}, registry...)
+			registry = append([]CargoDependency{{"serde_json", codegen.QuoteTOML(rustSerdeJSONVersion)}}, registry...)
 		}
 	}
 	if len(s.APIs) > 1 {
-		registry = append(registry, CargoDependency{"tower", fmt.Sprintf(`{ version = %s, features = ["util"] }`, quoteToml(rustTowerVersion))})
+		registry = append(registry, CargoDependency{"tower", fmt.Sprintf(`{ version = %s, features = ["util"] }`, codegen.QuoteTOML(rustTowerVersion))})
 	}
 	// Every server, job and worker exports its traces when the environment
 	// names an OTLP endpoint (D67).
@@ -1771,7 +1771,7 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 		features["gcs"] = true
 		runtimeCrate := s.Naming.HTTPRuntimeRustCrate
 		for _, f := range []string{"bucket-all", "bucket-azure", "bucket-local", "bucket-s3"} {
-			s.Features = append(s.Features, CargoDependency{f, "[" + quoteToml(runtimeCrate+"/"+f) + "]"})
+			s.Features = append(s.Features, CargoDependency{f, "[" + codegen.QuoteTOML(runtimeCrate+"/"+f) + "]"})
 		}
 	}
 	if len(s.MemoryStores) > 0 && !in.Embedded {
@@ -1796,11 +1796,11 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 		if err != nil {
 			return "", err
 		}
-		spec := "{ path = " + quoteToml(r)
+		spec := "{ path = " + codegen.QuoteTOML(r)
 		if len(features) > 0 {
 			quoted := make([]string, len(features))
 			for i, f := range features {
-				quoted[i] = quoteToml(f)
+				quoted[i] = codegen.QuoteTOML(f)
 			}
 			spec += ", features = [" + strings.Join(quoted, ", ") + "]"
 		}
@@ -1868,11 +1868,6 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 		s.Dependencies = append(s.Dependencies, CargoDependency{name, local[name]})
 	}
 	return nil
-}
-
-// quoteToml is s as a TOML basic string (codegen.QuoteTOML).
-func quoteToml(s string) string {
-	return codegen.QuoteTOML(s)
 }
 
 // planRustDocker plans the Dockerfile, or says why there is none. The image

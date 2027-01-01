@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/extensions/lake"
 	"github.com/parable-work/superschematic/generator"
+	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -173,6 +175,78 @@ func TestEndToEndGenerateLakeArtifacts(t *testing.T) {
 	}
 	if !strings.Contains(string(rsBytes), "pub fn app_lake_router") || !strings.Contains(string(rsBytes), "superschematic_http_runtime::lake") {
 		t.Fatalf("unexpected lake.rs:\n%s", string(rsBytes))
+	}
+}
+
+func TestManifestMatchesDDL(t *testing.T) {
+	schema := ir.NewSchema("events-db", ir.SchemaKindDB)
+	updated := &ir.FieldDef{Name: "updatedAt", SQLName: "last_change", TypeRef: ir.TypeRef{Name: "string"}}
+	schema.Types["BaseRecord"] = &ir.TypeDef{
+		Name: "BaseRecord", Role: ir.RoleDBTable, Fields: []*ir.FieldDef{updated},
+	}
+	schema.Types["EventRecord"] = &ir.TypeDef{
+		Name: "EventRecord", Role: ir.RoleDBTable, Extends: "BaseRecord", SQLName: "events",
+		Fields: []*ir.FieldDef{
+			{Name: "id", SQLName: "event_key", TypeRef: ir.TypeRef{Name: "string"}, Key: true, Required: true},
+			updated,
+		},
+	}
+	schema.Types["HTTPRequestLog"] = &ir.TypeDef{
+		Name: "HTTPRequestLog", Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Key: true, Required: true},
+			{Name: "rawHTTPHeader", TypeRef: ir.TypeRef{Name: "string"}},
+			{Name: "event", TypeRef: ir.TypeRef{Name: "EventRecord"}},
+			{Name: "previous", SQLName: "prior_key", TypeRef: ir.TypeRef{Name: "EventRecord"}},
+		},
+	}
+	ddl, err := sqlgen.Generate(schema, sqlgen.Options{SchemaName: schema.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := lake.BuildManifest(schema, lake.DefaultConfig()).Tables
+	if len(tables) != 2 || len(tables) != len(ddl.Tables) {
+		t.Fatalf("expected both concrete tables, got %+v", tables)
+	}
+	for i, table := range tables {
+		want := ddl.Tables[i]
+		if table.SQLTable != want.Name || len(table.Columns) != len(want.Columns) {
+			t.Fatalf("manifest %+v disagrees with DDL table %q (%d columns)", table, want.Name, len(want.Columns))
+		}
+		for j, column := range table.Columns {
+			if column.SQLColumn != want.Columns[j].Name {
+				t.Errorf("%s.%s reads %q, DDL has %q", table.Name, column.Name, column.SQLColumn, want.Columns[j].Name)
+			}
+		}
+	}
+	event := tables[0]
+	if event.Name != "event_record" || !slices.Equal(event.PrimaryKey, []string{"id"}) ||
+		event.UpdatedAtColumn == nil || *event.UpdatedAtColumn != "updated_at" ||
+		event.Columns[0].Name != "id" || event.Columns[1].Name != "updated_at" {
+		t.Errorf("SQL overrides changed query names: %+v", event)
+	}
+}
+
+func TestManifestExclusionsWithSQLNames(t *testing.T) {
+	schema := ir.NewSchema("events-db", ir.SchemaKindDB)
+	schema.Types["InternalAPIKeys"] = &ir.TypeDef{
+		Name: "InternalAPIKeys", Role: ir.RoleDBTable, SQLName: "stored_keys",
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Key: true},
+			{Name: "token", SQLName: "value", TypeRef: ir.TypeRef{Name: "string"}, Secret: true},
+			{Name: "computed", Virtual: true},
+			{Name: "children", HasMany: true},
+			{Name: "links", ManyToMany: true},
+		},
+	}
+	tables := lake.BuildManifest(schema, lake.DefaultConfig()).Tables
+	if len(tables) != 1 || len(tables[0].Columns) != 1 || tables[0].Columns[0].Name != "id" {
+		t.Fatalf("expected only id to be exposed, got %+v", tables)
+	}
+	for _, name := range []string{"InternalAPIKeys", "internal_apikeys", "internal_api_keys", " STORED_KEYS "} {
+		if got := lake.BuildManifest(schema, lake.Config{ExcludeTables: []string{name}}).Tables; len(got) != 0 {
+			t.Errorf("excludeTables %q still exposed %+v", name, got)
+		}
 	}
 }
 

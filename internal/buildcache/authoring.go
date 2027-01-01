@@ -101,8 +101,8 @@ func WriteAuthoringImports(schemasRoot, name, servicePath string, imports []stri
 // ReadAuthoringImports returns the recorded repo-relative import paths for a
 // schema, or nil when no depfile exists (fresh worktree, or a schema without
 // deploy documents).
-func ReadAuthoringImports(repoRoot, name string) []string {
-	data, err := os.ReadFile(authoringImportsPath(filepath.Join(repoRoot, SchemasDir), name))
+func ReadAuthoringImports(schemasRoot, name string) []string {
+	data, err := os.ReadFile(authoringImportsPath(schemasRoot, name))
 	if err != nil {
 		return nil
 	}

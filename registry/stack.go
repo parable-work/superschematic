@@ -1285,7 +1285,7 @@ func (r *Registry) compileResourceTypes(owner string, schemas map[string]json.Ra
 		if typ == "" {
 			return nil, fmt.Errorf("registry: %s registers a resource type with no name", owner)
 		}
-		canonical, err := canonicalJSON(schemas[typ])
+		canonical, err := CanonicalSchema(schemas[typ])
 		if err != nil {
 			return nil, fmt.Errorf("registry: %s resource type %s: %w", owner, typ, err)
 		}
@@ -1725,14 +1725,6 @@ func validateValue(schema *validator.Schema, v map[string]any) error {
 		return err
 	}
 	return errors.New(strings.Join(findings, "; "))
-}
-
-func canonicalJSON(data []byte) ([]byte, error) {
-	var v any
-	if err := json.Unmarshal(data, &v); err != nil {
-		return nil, err
-	}
-	return json.Marshal(v)
 }
 
 func keysOf[V any](m map[string]V) []string {

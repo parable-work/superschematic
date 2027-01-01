@@ -13,7 +13,7 @@ import (
 )
 
 func (tree referenceTree) cachedHashes(cacheRoot string) (*InputHasher, map[string]string) {
-	hasher := NewInputHasher(tree.services, tree.repo, naming.Naming{}).WithCache(cacheRoot)
+	hasher := NewInputHasher(tree.services, Config{SchemasRoot: tree.schemasRoot}, naming.Naming{}).WithCache(cacheRoot)
 	return hasher, hasher.HashAll(tree.services)
 }
 
@@ -45,8 +45,8 @@ func TestAFreshDistHashesWithTheDepfileItsEntryKept(t *testing.T) {
 
 	hasher, hashes := tree.cachedHashes(cacheRoot)
 	built := hashes["shop-api"]
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "shop-api", built, tree.repo, []string{rel}, hasher.Tree("shop-api"), ""))
-	require.NoError(t, WriteStamp(tree.repo, "shop-api", built))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "shop-api", built, tree.schemasRoot, []string{rel}, hasher.Tree("shop-api"), ""))
+	require.NoError(t, WriteStamp(dist, "shop-api", built))
 
 	require.NoError(t, os.RemoveAll(dist))
 	assert.NotEqual(t, built, tree.hashes(t)["shop-api"], "without its depfile, shop-api's key covered the sentinel")
@@ -55,11 +55,11 @@ func TestAFreshDistHashesWithTheDepfileItsEntryKept(t *testing.T) {
 
 	entry := FindEntry(cacheRoot, "schemas", "shop-api", built)
 	require.NotEmpty(t, entry)
-	_, err := RestoreEntry(entry, tree.repo)
+	_, err := RestoreEntry(entry, tree.schemasRoot)
 	require.NoError(t, err)
 	assert.Equal(t, "package api", mustRead(t, filepath.Join(tree.repo, rel, "server.go")))
 	assert.Equal(t, depfile, mustRead(t, schemaReferencesPath(tree.schemasRoot, "shop-api")), "the restore left the depfile out")
-	require.NoError(t, WriteStamp(tree.repo, "shop-api", built))
+	require.NoError(t, WriteStamp(dist, "shop-api", built))
 	assert.Equal(t, built, tree.hashes(t)["shop-api"], "the restored dist hashes to another key than its stamp")
 
 	require.NoError(t, os.RemoveAll(dist))
@@ -78,14 +78,21 @@ func TestTheCacheFillsInOnlyForADistWithNoBuildOfTheService(t *testing.T) {
 	require.NoError(t, WriteSchemaReferences(tree.schemasRoot, "shop-api", nil, []string{tree.sentinel("orders")}))
 	hasher, hashes := tree.cachedHashes(cacheRoot)
 	built := hashes["shop-api"]
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "shop-api", built, tree.repo, nil, hasher.Tree("shop-api"), ""))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "shop-api", built, tree.schemasRoot, nil, hasher.Tree("shop-api"), ""))
 	require.NoError(t, os.Remove(schemaReferencesPath(tree.schemasRoot, "shop-api")))
 	unreferenced := tree.hashes(t)["shop-api"]
 	require.NotEqual(t, built, unreferenced)
 
-	require.NoError(t, WriteStamp(tree.repo, "shop-api", unreferenced))
+	require.NoError(t, WriteStamp(filepath.Join(tree.schemasRoot, "dist"), "shop-api", unreferenced))
 	_, hashes = tree.cachedHashes(cacheRoot)
 	assert.Equal(t, unreferenced, hashes["shop-api"], "a stamped dist read its depfiles from the cache")
+
+	// The default stamp does not describe a build in another output root.
+	cfg := Config{SchemasRoot: tree.schemasRoot, OutputRoot: t.TempDir()}
+	other := NewInputHasher(tree.services, cfg, naming.Naming{}).WithCache(cacheRoot)
+	assert.NotEmpty(t, other.depfiles("shop-api", true)["schema-references"])
+	require.NoError(t, WriteStamp(cfg.OutputRoot, "shop-api", unreferenced))
+	assert.Empty(t, other.depfiles("shop-api", true))
 
 	require.NoError(t, os.RemoveAll(filepath.Join(tree.schemasRoot, "dist")))
 	hasher, hashes = tree.cachedHashes(cacheRoot)
@@ -108,21 +115,21 @@ func TestRestoreLeavesTheDepfilesAsTheEntrysBuildDid(t *testing.T) {
 
 	require.NoError(t, WriteSchemaReferences(tree.schemasRoot, "orders", nil, []string{tree.sentinel("shop-api")}))
 	before := tree.hashes(t)["orders"]
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "orders", before, tree.repo, nil, "", ""))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "orders", before, tree.schemasRoot, nil, "", ""))
 	require.NoError(t, os.Remove(depfile))
 	_, hashes := tree.cachedHashes(cacheRoot)
 	assert.NotEqual(t, before, hashes["orders"], "an entry with no tree gave its depfiles")
 
 	require.NoError(t, WriteSchemaReferences(tree.schemasRoot, "orders", nil, []string{tree.sentinel("shop-api")}))
-	_, err := RestoreEntry(FindEntry(cacheRoot, "schemas", "orders", before), tree.repo)
+	_, err := RestoreEntry(FindEntry(cacheRoot, "schemas", "orders", before), tree.schemasRoot)
 	require.NoError(t, err)
 	assert.FileExists(t, depfile, "an entry with no tree removed dist's depfile")
 
 	unreferenced := stringsOf("b", 64)
 	require.NoError(t, os.Remove(depfile))
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "orders", unreferenced, tree.repo, nil, stringsOf("c", 64), ""))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "orders", unreferenced, tree.schemasRoot, nil, stringsOf("c", 64), ""))
 	require.NoError(t, WriteSchemaReferences(tree.schemasRoot, "orders", nil, []string{tree.sentinel("shop-api")}))
-	_, err = RestoreEntry(FindEntry(cacheRoot, "schemas", "orders", unreferenced), tree.repo)
+	_, err = RestoreEntry(FindEntry(cacheRoot, "schemas", "orders", unreferenced), tree.schemasRoot)
 	require.NoError(t, err)
 	assert.NoFileExists(t, depfile, "the restore kept a depfile the entry's build did not write")
 }

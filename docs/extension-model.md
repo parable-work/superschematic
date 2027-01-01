@@ -524,11 +524,11 @@ official extensions, and the core-only `internal/cmd/superschematic-core`
 passes none.
 
 `cli.Config.ToolDigest` replaces the hash of the running executable in
-every `build-all` cache key and stamp (section 7.4). `cli.New` applies it
-for the whole process through `buildcache.SetToolDigest`; empty keeps the
-executable hash. It is a config field rather than an `-ldflags -X` target
-because a renamed field fails to compile, while an `-X` flag naming a
-renamed variable is silently ignored.
+every `build-all` cache key and stamp (section 7.4). Each command tree
+created by `cli.New` keeps its own digest. An empty value keeps the
+executable hash. Renaming a config field produces a compile error at
+the call site. The linker silently ignores an `-ldflags -X` flag that
+names a renamed variable.
 
 `json-schema` emits the data-form schema for the binary's registry
 (section 5). `format` reads and writes the file with the binary's registry,

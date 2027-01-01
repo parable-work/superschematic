@@ -16,7 +16,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/parable-work/superschematic/internal/buildcache"
 	"github.com/parable-work/superschematic/internal/buildplan"
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -513,7 +512,6 @@ func (c *checker) run(changed []string) checkReport {
 // a config may import (D34), and discovers the services, as build-all does
 // before it loads any.
 func (c *checker) discover() error {
-	buildcache.SetSchemasRoot(c.schemasRoot)
 	names, reg, err := c.app.openNaming(c.namingPath, c.schemasRoot)
 	if err != nil {
 		return err

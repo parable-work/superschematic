@@ -172,7 +172,7 @@ func TestBuildAllCacheBackfillPreservesProjectionsLockAndDetectsManualEdit(t *te
 	assert.NotContains(t, stdout, "(built")
 
 	// Confirm the backfilled cache entry staged projections.lock.
-	stamp := buildcache.ReadStamp(filepath.Dir(schemasRoot), "fixture-queries-db")
+	stamp := buildcache.ReadStamp(filepath.Join(schemasRoot, "dist"), "fixture-queries-db")
 	require.NotEmpty(t, stamp)
 	entry := buildcache.FindEntry(cacheRoot, "schemas", "fixture-queries-db", stamp)
 	require.NotEmpty(t, entry)
