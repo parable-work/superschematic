@@ -297,6 +297,75 @@ func TestSchemaVersionReads(t *testing.T) {
 	assert.Empty(t, reads, "an empty database has no readers")
 }
 
+// TestSchemaVersionLoadsImportedDBAndReaders verifies that schemaVersion
+// resolves database schemas and source readers exported by [imports.<alias>]
+// bundles when those services do not exist locally under servicesRoot.
+func TestSchemaVersionLoadsImportedDBAndReaders(t *testing.T) {
+	// Build a real upstream bundle from a temporary producer schemas root.
+	producerRoot := t.TempDir()
+	producerServices := writeSchemasRoot(t, producerRoot, map[string]map[string]string{
+		"shop-db":  migrateDB(orderIDField, orderTotalField),
+		"shop-api": migrateReader("shop-api", "OrderView", "id", "total"),
+	})
+	producerNames := naming.Default()
+	producerVer, err := openSchemaVersion(producerServices, producerNames, generator.CoreRegistry(producerNames))
+	require.NoError(t, err)
+	defer producerVer.close()
+
+	dbSchema, dbCfg, err := producerVer.load("shop-db")
+	require.NoError(t, err)
+	apiSchema, apiCfg, err := producerVer.load("shop-api")
+	require.NoError(t, err)
+
+	// Export the upstream bundle into a consumer schemas root that holds no local
+	// shop-db or shop-api directories.
+	consumerRoot := t.TempDir()
+	consumerServices := writeSchemasRoot(t, consumerRoot, map[string]map[string]string{
+		"local-common": migrateGeneral(),
+	})
+	bundleDir := filepath.Join(consumerRoot, "imports", "shop")
+	require.NoError(t, os.MkdirAll(bundleDir, 0o755))
+	bundleBytes, err := json.Marshal(map[string]any{
+		"version": 1,
+		"source": map[string]any{
+			"npmScope": "@shop",
+			"derivedFields": map[string]string{
+				"createdAt": "createdAt",
+				"updatedAt": "updatedAt",
+				"deletedAt": "deletedAt",
+			},
+		},
+		"services": map[string]any{
+			"shop-db":  map[string]any{"schema": dbSchema, "config": dbCfg},
+			"shop-api": map[string]any{"schema": apiSchema, "config": apiCfg},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, "bundle.json"), bundleBytes, 0o644))
+
+	consumerNames := naming.Default()
+	consumerNames.Imports = map[string]naming.ImportConfig{
+		"shop": {Path: "imports/shop"},
+	}
+	consumerVer, err := openSchemaVersion(consumerServices, consumerNames, generator.CoreRegistry(consumerNames))
+	require.NoError(t, err)
+	defer consumerVer.close()
+
+	// Loading and building the SQL model of the imported DB succeeds without a local directory.
+	model, err := consumerVer.model("shop-db", sqlmigrate.Postgres)
+	require.NoError(t, err)
+	require.NotNil(t, model)
+	assert.Equal(t, "shop-db", model.Service)
+
+	// Imported API readers over shop-db are included in reads().
+	reads, err := consumerVer.reads("shop-db", model)
+	require.NoError(t, err)
+	assert.Equal(t, []sqlmigrate.Read{
+		{Reader: "shop-api", Via: "OrderView.id", Table: "order", Column: "id"},
+		{Reader: "shop-api", Via: "OrderView.total", Table: "order", Column: "total"},
+	}, reads)
+}
+
 func TestLoadReader(t *testing.T) {
 	servicesRoot := writeSchemasRoot(t, t.TempDir(), map[string]map[string]string{
 		"shop-db": migrateDB(orderIDField, orderTotalField),
