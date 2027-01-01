@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -23,20 +22,21 @@ const orderedBehavior = "Ordered"
 // problem is `type <T>: field <f>: behavior Ordered config: <reason>`. A
 // config the configSchema refuses is reported by checkTypeBehaviors and
 // left alone here.
-func checkOrderedConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
+func (checks *behaviorChecks) checkOrderedConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 	var config struct {
 		Within *string `json:"within"`
 	}
 	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil || config.Within == nil {
 		return
 	}
-	if why := orderedProblem(schema, td, *config.Within); why != "" {
+	if why := checks.orderedProblem(td, *config.Within); why != "" {
 		r.errorf(td.Owner, "type %s: field %s: behavior %s config: %s", td.Name, ref.Field, ref.Name, why)
 	}
 }
 
 // orderedProblem is the problem of a table's Ordered within, or "".
-func orderedProblem(schema *ir.Schema, td *ir.TypeDef, within string) string {
+func (checks *behaviorChecks) orderedProblem(td *ir.TypeDef, within string) string {
+	schema := checks.schema
 	for _, fd := range td.Fields {
 		if fd == nil || fd.Owned() || fd.Name != within {
 			continue
@@ -51,7 +51,7 @@ func orderedProblem(schema *ir.Schema, td *ir.TypeDef, within string) string {
 			return ""
 		}
 	}
-	for _, column := range behaviorlayout.SpecFields(schema, td) {
+	for _, column := range checks.specFields(td) {
 		if column.Field != within {
 			continue
 		}

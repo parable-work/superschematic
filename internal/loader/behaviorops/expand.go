@@ -266,6 +266,19 @@ func RunsOnTheTable(op registry.BehaviorOperation) bool {
 	return op.Scope == registry.OperationScopeSchema
 }
 
+// Planner shares the database models while planning a single verification
+// or expansion pass. The API changes during expansion, the database does not.
+type Planner struct {
+	db     *ir.Schema
+	reg    *registry.Registry
+	models *behaviorlayout.Models
+}
+
+// NewPlanner plans operations and workers over db as it stands now.
+func NewPlanner(db *ir.Schema, reg *registry.Registry) *Planner {
+	return &Planner{db: db, reg: reg, models: behaviorlayout.NewModels(db)}
+}
+
 // PlanSet works out what the expansion adds for set, a @behaviorOperations
 // set whose table db, the API's database, declares, reading the behaviors' declarations
 // from reg. It assumes the table is one (verify.CheckBehaviorOperations):
@@ -274,6 +287,12 @@ func RunsOnTheTable(op registry.BehaviorOperation) bool {
 // one of a namespace), of which the build warns. It fails only when a
 // declaration does not narrow.
 func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan, error) {
+	return NewPlanner(db, reg).PlanSet(set)
+}
+
+// PlanSet is [PlanSet] using this pass's database models.
+func (planner *Planner) PlanSet(set *ir.OperationSet) (*Plan, error) {
+	db, reg := planner.db, planner.reg
 	td := db.Types[set.BehaviorOperations.Type]
 	if td == nil {
 		return nil, fmt.Errorf("behaviorops: %s: %s declares no type %s", set.Name, db.Name, set.BehaviorOperations.Type)
@@ -297,7 +316,7 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan
 		use := behaviorlayout.UseMember(ref)
 		base := Base(td.Name, use)
 		narrowed, err := behaviortypes.Narrow(declaration, ref.Config, behaviortypes.Target{
-			Schema: db.Name, Base: base, Document: db, Instance: td,
+			Schema: db.Name, Base: base, Document: db, Instance: td, SpecFields: planner.models.SpecFields,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("behaviorops: %s: %s's %s, %s: %w", set.Name, td.Name, use, behaviortypes.An(ref.Name), err)
@@ -621,8 +640,9 @@ func Expand(api, db *ir.Schema, reg *registry.Registry) ([]string, error) {
 		return nil, nil
 	}
 	var scalars []string
+	planner := NewPlanner(db, reg)
 	for _, set := range sets {
-		plan, err := PlanSet(set, db, reg)
+		plan, err := planner.PlanSet(set)
 		if err != nil {
 			return nil, err
 		}

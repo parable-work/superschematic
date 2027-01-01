@@ -160,6 +160,7 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 		return
 	}
 	reg := in.registry()
+	planner := behaviorops.NewPlanner(in.Database, reg)
 	served := map[string]*ir.OperationSet{}
 	var planned []plannedSet
 	for _, set := range formed {
@@ -184,7 +185,7 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 		if set.BehaviorOperations.MCP != nil && !checkBehaviorOperationsMCPTargets(set, td, reg, r) {
 			continue
 		}
-		plan, err := behaviorops.PlanSet(set, in.Database, reg)
+		plan, err := planner.PlanSet(set)
 		if err != nil {
 			r.errorf("", "%s: @behaviorOperations(%s): %v", set.Name, typeName, err)
 			continue

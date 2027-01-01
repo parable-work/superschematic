@@ -359,10 +359,10 @@ var plaidItemSQLite = &sqliteTable{
 		{name: "item_id", quoted: `"item_id"`, member: "itemId"},
 		{name: "institution", quoted: `"institution"`, member: "institution"},
 		{name: "access_token", quoted: `"access_token"`, member: "accessToken", encrypted: true},
-		{name: "webhook_secret", quoted: `"webhook_secret"`, member: "webhookSecret", encrypted: true},
+		{name: "webhook_secret", quoted: `"webhook_secret"`, member: "webhookSecret", nullZero: true, encrypted: true},
 		{name: "created_at", quoted: `"created_at"`, member: "createdAt", timestamp: true, auto: true},
 		{name: "updated_at", quoted: `"updated_at"`, member: "updatedAt", timestamp: true, auto: true},
-		{name: "deleted_at", quoted: `"deleted_at"`, member: "deletedAt", timestamp: true},
+		{name: "deleted_at", quoted: `"deleted_at"`, member: "deletedAt", timestamp: true, nullZero: true},
 	},
 	st: sqliteStatements{
 		columns:             `"id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at"`,
@@ -465,7 +465,7 @@ func plaidItemSQLiteMembers(fields PlaidItemFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *PlaidItemSQLiteRepository) decode(ctx context.Context, records []sqliteRecord, fields PlaidItemFields, selected bool) ([]*types.PlaidItem, error) {
+func (r *PlaidItemSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields PlaidItemFields, selected bool) ([]*types.PlaidItem, error) {
 	var keep map[string]bool
 	if selected {
 		keep = plaidItemSQLiteMembers(fields)
@@ -503,7 +503,7 @@ func (r *PlaidItemSQLiteRepository) sealUpdate(id any, update *PlaidItemUpdate) 
 
 // record is input's members, with its key, generated when unset, and each
 // encrypted member's envelope, sealed under it (D85).
-func (r *PlaidItemSQLiteRepository) record(input *types.PlaidItem) (sqliteRecord, error) {
+func (r *PlaidItemSQLiteRepository) record(input *types.PlaidItem) (*sqliteRow, error) {
 	sealed, err := r.seal(input)
 	if err != nil {
 		return nil, err
@@ -562,7 +562,7 @@ func (r *PlaidItemSQLiteRepository) GetOne(ctx context.Context, id types.Identit
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -590,7 +590,7 @@ func (r *PlaidItemSQLiteRepository) GetManyByIDs(ctx context.Context, ids []type
 		}
 		keys = append(keys, key)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -648,7 +648,7 @@ func (r *PlaidItemSQLiteRepository) FindOne(ctx context.Context, filter *PlaidIt
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -780,7 +780,7 @@ func (r *PlaidItemSQLiteRepository) FindPage(ctx context.Context, filter *PlaidI
 	if opts.DeletedOnly {
 		conditions = append(conditions, plaidItemSQLite.st.deletedCondition)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	var err error
 	if len(terms) == 1 {
 		records, err = plaidItemSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, includeDeleted, pageKeyTenant)
@@ -891,7 +891,7 @@ func (r *PlaidItemSQLiteRepository) CreateOne(ctx context.Context, input *types.
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{written}, PlaidItemFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{written}, PlaidItemFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -907,7 +907,7 @@ func (r *PlaidItemSQLiteRepository) CreateMany(ctx context.Context, inputs []*ty
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]sqliteRecord, len(inputs))
+	records := make([]*sqliteRow, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
@@ -1034,7 +1034,7 @@ func (r *PlaidItemSQLiteRepository) updateOne(ctx context.Context, id types.Iden
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, PlaidItemFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{record}, PlaidItemFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1144,7 +1144,7 @@ func (r *PlaidItemSQLiteRepository) restore(ctx context.Context, id types.Identi
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, PlaidItemFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{record}, PlaidItemFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1211,7 +1211,7 @@ func (r *PlaidItemSQLiteRepository) UpsertOneResult(ctx context.Context, input *
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []sqliteRecord{upserted.record}, PlaidItemFields{}, false)
+		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, PlaidItemFields{}, false)
 		if err != nil {
 			return err
 		}
@@ -1279,7 +1279,7 @@ func (r *PlaidItemSQLiteRepository) UpsertMany(ctx context.Context, inputs []*ty
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]sqliteRecord, len(inputs))
+		records := make([]*sqliteRow, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
@@ -1296,7 +1296,7 @@ func (r *PlaidItemSQLiteRepository) UpsertMany(ctx context.Context, inputs []*ty
 		if err != nil {
 			return err
 		}
-		written := make([]sqliteRecord, len(upserted))
+		written := make([]*sqliteRow, len(upserted))
 		for i, u := range upserted {
 			written[i] = u.record
 		}

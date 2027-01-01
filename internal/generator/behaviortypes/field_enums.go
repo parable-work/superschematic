@@ -26,8 +26,16 @@ func FieldEnums(schema *ir.Schema, reg *registry.Registry) (map[string]map[strin
 		return nil, nil
 	}
 	layout, err := behaviorlayout.Of(schema, reg)
-	if err != nil || layout == nil {
+	if err != nil {
 		return nil, err
+	}
+	return FieldEnumsOf(schema, reg, layout)
+}
+
+// FieldEnumsOf is [FieldEnums] using the layout of this generator pass.
+func FieldEnumsOf(schema *ir.Schema, reg *registry.Registry, layout *behaviorlayout.Layout) (map[string]map[string]Enum, error) {
+	if layout == nil {
+		return nil, nil
 	}
 	out := map[string]map[string]Enum{}
 	for _, name := range SortedKeys(layout.Types) {
@@ -59,7 +67,8 @@ func FieldEnums(schema *ir.Schema, reg *registry.Registry) (map[string]map[strin
 					continue
 				}
 				if !narrowedOnce {
-					if narrowed, err = Narrow(declaration, ref.Config, Target{Schema: schema.Name, Base: base, Document: schema, Instance: td}); err != nil {
+					var err error
+					if narrowed, err = Narrow(declaration, ref.Config, Target{Schema: schema.Name, Base: base, Document: schema, Instance: td, SpecFields: layout.SpecFields}); err != nil {
 						return nil, fmt.Errorf("table %s: use %s: behavior %s: %w", name, use.ID, use.Behavior, err)
 					}
 					narrowedOnce = true

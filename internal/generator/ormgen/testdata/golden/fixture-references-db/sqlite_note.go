@@ -392,6 +392,7 @@ func (f *NoteFilter) sqliteConditions(args *[]any) []string {
 // holds each, and sqlutil's statements.
 var noteSQLite = &sqliteTable{
 	typeName:   "Note",
+	plan:       sqliteScalarPlan[types.Note](),
 	quoted:     `note`,
 	key:        0,
 	softDelete: false,
@@ -403,9 +404,9 @@ var noteSQLite = &sqliteTable{
 		{name: "owner", quoted: `"owner"`, member: "owner", uuid: true},
 		{name: "created_at", quoted: `"created_at"`, member: "createdAt", timestamp: true, auto: true},
 		{name: "audience", quoted: `"audience"`, member: "audience"},
-		{name: "audience_named", quoted: `"audience_named"`, member: "audienceNamed", uuid: true, list: true},
+		{name: "audience_named", quoted: `"audience_named"`, member: "audienceNamed", uuid: true, list: true, nullZero: true},
 		{name: "agent_access", quoted: `"agent_access"`, member: "agentAccess"},
-		{name: "effective_audience", quoted: `"effective_audience"`, member: "effectiveAudience", uuid: true, list: true},
+		{name: "effective_audience", quoted: `"effective_audience"`, member: "effectiveAudience", uuid: true, list: true, nullZero: true},
 		{name: "effective_agents", quoted: `"effective_agents"`, member: "effectiveAgents"},
 	},
 	st: sqliteStatements{
@@ -503,7 +504,7 @@ func noteSQLiteMembers(fields NoteFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *NoteSQLiteRepository) decode(ctx context.Context, records []sqliteRecord, fields NoteFields, selected bool) ([]*types.Note, error) {
+func (r *NoteSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields NoteFields, selected bool) ([]*types.Note, error) {
 	var keep map[string]bool
 	if selected {
 		keep = noteSQLiteMembers(fields)
@@ -532,7 +533,7 @@ func (r *NoteSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUID
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -560,7 +561,7 @@ func (r *NoteSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.Ide
 		}
 		keys = append(keys, key)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	// The access conditions bind their own parameters after the keys
 	// (D156): as many as the caller's audience and grants take.
 	var held []any
@@ -670,7 +671,7 @@ func (r *NoteSQLiteRepository) FindOne(ctx context.Context, filter *NoteFilter, 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -783,7 +784,7 @@ func (r *NoteSQLiteRepository) FindPage(ctx context.Context, filter *NoteFilter,
 	var args []any
 	conditions := r.accessConditions(ctx, filter, &args, false)
 	pageKeyTenant := ""
-	var records []sqliteRecord
+	var records []*sqliteRow
 	var err error
 	if len(terms) == 1 {
 		records, err = noteSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
@@ -887,7 +888,7 @@ func (r *NoteSQLiteRepository) CreateOne(ctx context.Context, input *types.Note)
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
-	record, err := sqliteMembersOf(input)
+	record, err := noteSQLite.inputOf(input)
 	if err != nil {
 		return nil, fmt.Errorf("create Note: %w", err)
 	}
@@ -897,7 +898,7 @@ func (r *NoteSQLiteRepository) CreateOne(ctx context.Context, input *types.Note)
 		if err != nil {
 			return err
 		}
-		if rows, err = r.decode(ctx, []sqliteRecord{written}, NoteFields{}, false); err != nil {
+		if rows, err = r.decode(ctx, []*sqliteRow{written}, NoteFields{}, false); err != nil {
 			return err
 		}
 		return r.requireCreated(ctx, q, rows)
@@ -925,12 +926,12 @@ func (r *NoteSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.N
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]sqliteRecord, len(inputs))
+	records := make([]*sqliteRow, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
 		}
-		record, err := sqliteMembersOf(input)
+		record, err := noteSQLite.inputOf(input)
 		if err != nil {
 			return nil, fmt.Errorf("create Note %d: %w", i, err)
 		}
@@ -1230,7 +1231,7 @@ func (r *NoteSQLiteRepository) updateOne(ctx context.Context, id types.IdentityU
 		}
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, NoteFields{}, false)
+	rows, err := r.decode(ctx, []*sqliteRow{record}, NoteFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1342,7 +1343,7 @@ func (r *NoteSQLiteRepository) UpsertOneResult(ctx context.Context, input *types
 			return err
 		}
 		plainUpdate := update
-		record, err := sqliteMembersOf(input)
+		record, err := noteSQLite.inputOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert Note: %w", err)
 		}
@@ -1360,7 +1361,7 @@ func (r *NoteSQLiteRepository) UpsertOneResult(ctx context.Context, input *types
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []sqliteRecord{upserted.record}, NoteFields{}, false)
+		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, NoteFields{}, false)
 		if err != nil {
 			return err
 		}
@@ -1417,7 +1418,7 @@ func (r *NoteSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.N
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]sqliteRecord, len(inputs))
+		records := make([]*sqliteRow, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
@@ -1434,7 +1435,7 @@ func (r *NoteSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.N
 		if err != nil {
 			return err
 		}
-		written := make([]sqliteRecord, len(upserted))
+		written := make([]*sqliteRow, len(upserted))
 		for i, u := range upserted {
 			written[i] = u.record
 		}

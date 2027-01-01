@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/permcatalog"
@@ -93,14 +94,13 @@ type BehaviorStamp struct {
 // (`stamped`), as the repositories' operation and the Go and TypeScript
 // ORMs stamp the row. Empty for an API whose tables keep neither.
 func (o *APIOutput) BehaviorStamps() []BehaviorStamp {
-	db := o.databases[o.BehaviorDatabase()]
-	if db == nil {
+	stamps := o.databaseStamps()
+	if len(stamps) == 0 {
 		return nil
 	}
-	tables, _ := sqlutil.TablesModelled(db, o.databases)
 	var out []BehaviorStamp
 	for _, name := range o.BehaviorTypes() {
-		stamp := stampOf(tables, name)
+		stamp := stamps[name]
 		if !o.behaviorCreates(name) {
 			stamp.CreatedBy = ""
 		}
@@ -140,25 +140,42 @@ func (o *APIOutput) behaviorCreates(name string) bool {
 	})
 }
 
-// stampOf is the stamp of the table of type name among tables, empty for
-// one it lacks.
-func stampOf(tables []sqlutil.TableModel, name string) BehaviorStamp {
-	stamp := BehaviorStamp{Type: name}
-	for i := range tables {
-		if tables[i].Type != name {
-			continue
-		}
-		if c := tables[i].AuditColumn(sqlutil.AuditUpdatedAt); c != nil {
-			stamp.UpdatedAt = c.Name
-		}
-		if c := tables[i].AuditColumn(sqlutil.AuditUpdatedBy); c != nil {
-			stamp.UpdatedBy = c.Name
-		}
-		if c := tables[i].AuditColumn(sqlutil.AuditCreatedBy); c != nil {
-			stamp.CreatedBy = c.Name
-		}
+// planBehaviorStamps lets all worker and router templates for this output
+// share the database's stamps. SetDeps can select the worker's database
+// after generation, so resolve only the database a template actually uses.
+func (o *APIOutput) planBehaviorStamps() {
+	if len(o.BehaviorWorkers) == 0 && !o.HasBehaviorOperations() {
+		return
 	}
-	return stamp
+	o.stamps = make(map[string]func() map[string]BehaviorStamp, len(o.databases))
+	for name, db := range o.databases {
+		o.stamps[name] = sync.OnceValue(func() map[string]BehaviorStamp {
+			tables, _ := sqlutil.TablesModelled(db, o.databases)
+			stamps := make(map[string]BehaviorStamp, len(tables))
+			for i := range tables {
+				t := &tables[i]
+				stamp := BehaviorStamp{Type: t.Type}
+				if c := t.AuditColumn(sqlutil.AuditUpdatedAt); c != nil {
+					stamp.UpdatedAt = c.Name
+				}
+				if c := t.AuditColumn(sqlutil.AuditUpdatedBy); c != nil {
+					stamp.UpdatedBy = c.Name
+				}
+				if c := t.AuditColumn(sqlutil.AuditCreatedBy); c != nil {
+					stamp.CreatedBy = c.Name
+				}
+				stamps[t.Type] = stamp
+			}
+			return stamps
+		})
+	}
+}
+
+func (o *APIOutput) databaseStamps() map[string]BehaviorStamp {
+	if stamps := o.stamps[o.BehaviorDatabase()]; stamps != nil {
+		return stamps()
+	}
+	return nil
 }
 
 // WorkerNowColumn is the updatedAt column of the table whose behavior
@@ -168,12 +185,10 @@ func stampOf(tables []sqlutil.TableModel, name string) BehaviorStamp {
 // clock, as the Go and TypeScript workers' NowColumns do. A worker's
 // caller is no user, so it stamps no updatedBy.
 func (o *APIOutput) WorkerNowColumn(w WorkerInfo) string {
-	db := o.databases[o.BehaviorDatabase()]
-	if db == nil || w.Behavior == nil {
+	if w.Behavior == nil {
 		return ""
 	}
-	tables, _ := sqlutil.TablesModelled(db, o.databases)
-	return stampOf(tables, w.Behavior.Table).UpdatedAt
+	return o.databaseStamps()[w.Behavior.Table].UpdatedAt
 }
 
 // HasWorkerStamps says whether a behavior worker's table keeps updatedAt

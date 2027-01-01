@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -189,8 +190,8 @@ type ormRules struct {
 }
 
 // typeScriptRules builds ormRules for schema, whose behaviors reg declares.
-func typeScriptRules(schema *ir.Schema, reg *registry.Registry) (*ormRules, error) {
-	layout, err := behaviorlayout.Of(schema, reg)
+func typeScriptRules(schema *ir.Schema, reg *registry.Registry, tables []sqlutil.TableModel) (*ormRules, error) {
+	layout, err := behaviorlayout.OfTables(schema, reg, tables)
 	if err != nil || layout == nil {
 		return nil, err
 	}
@@ -229,10 +230,11 @@ func typeScriptRules(schema *ir.Schema, reg *registry.Registry) (*ormRules, erro
 				return nil, fmt.Errorf("tsgen: table %s: %s: behavior %s is not registered", name, where, use.Behavior)
 			}
 			narrowed, err := behaviortypes.Narrow(declaration, ref.Config, behaviortypes.Target{
-				Schema:   schema.Name,
-				Base:     td.Name + codegen.ToPascalCase(member),
-				Document: schema,
-				Instance: td,
+				Schema:     schema.Name,
+				Base:       td.Name + codegen.ToPascalCase(member),
+				Document:   schema,
+				Instance:   td,
+				SpecFields: layout.SpecFields,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("tsgen: table %s: %s: behavior %s: %w", name, where, use.Behavior, err)

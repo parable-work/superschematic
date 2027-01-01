@@ -16,6 +16,30 @@ import (
 	"github.com/parable-work/superschematic/registry"
 )
 
+// behaviorChecks shares table models across the config checks of one
+// read-only pass. FormulaSources starts its own pass: the loader may have
+// expanded the schema since the checks.
+type behaviorChecks struct {
+	schema *ir.Schema
+	models *behaviorlayout.Models
+	specs  map[*ir.TypeDef][]behaviorlayout.Column
+}
+
+func newBehaviorChecks(schema *ir.Schema) *behaviorChecks {
+	return &behaviorChecks{schema: schema, models: behaviorlayout.NewModels(schema), specs: make(map[*ir.TypeDef][]behaviorlayout.Column)}
+}
+
+// specFields returns a read-only slice shared by every input of a formula
+// and every use referring to the same table in this pass.
+func (checks *behaviorChecks) specFields(td *ir.TypeDef) []behaviorlayout.Column {
+	if fields, ok := checks.specs[td]; ok {
+		return fields
+	}
+	fields := checks.models.SpecFields(td)
+	checks.specs[td] = fields
+	return fields
+}
+
 // checkBehaviors holds every type's behaviors to their declarations in the
 // registry (D16): each behavior is registered, each use's id is listed
 // once, its config passes its config schema, what it requires is on the
@@ -34,6 +58,7 @@ import (
 // table form instead (D103). A declaration's own field and operation names
 // are checked when it registers.
 func checkBehaviors(schema *ir.Schema, reg *registry.Registry, r *Result) {
+	checks := newBehaviorChecks(schema)
 	bases := codegen.BaseTypeNames(schema)
 	kind, ok := reg.Kind(string(schema.Kind))
 	tables := ok && kind.StructRole == ir.RoleDBTable
@@ -46,7 +71,7 @@ func checkBehaviors(schema *ir.Schema, reg *registry.Registry, r *Result) {
 			if tables && refuseTypeBehaviors(td, reg, r) {
 				continue
 			}
-			checkTypeBehaviors(schema, td, bases, reg, r)
+			checks.checkTypeBehaviors(td, bases, reg, r)
 		}
 	}
 }
@@ -70,7 +95,8 @@ func refuseTypeBehaviors(td *ir.TypeDef, reg *registry.Registry, r *Result) bool
 	return len(uses) > 0
 }
 
-func checkTypeBehaviors(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, reg *registry.Registry, r *Result) {
+func (checks *behaviorChecks) checkTypeBehaviors(td *ir.TypeDef, bases map[string]bool, reg *registry.Registry, r *Result) {
+	schema := checks.schema
 	if onType := td.TypeBehaviors(); len(onType) > 0 {
 		if implemented := td.ImplementsBehaviors(); len(implemented) > 0 {
 			r.errorf(td.Owner, "type %s composes behavior %s on the type (@behavior) and behavior %s by implements: a type composes its behaviors with @behavior, a General schema's (D16), or on a table, by implements and field types (D103), never both", td.Name, onType[0].Name, implemented[0].Name)
@@ -132,7 +158,7 @@ func checkTypeBehaviors(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool
 		}
 	}
 	if len(uses) > 0 {
-		checkTableUses(schema, td, bases, uses, reg, r)
+		checks.checkTableUses(td, bases, uses, reg, r)
 		// A table's Holds is held to the tables its holds name, whose
 		// behaviors' declarations say which implements Supply (D103's
 		// step 4), so it reads the registry.
@@ -249,7 +275,8 @@ var fieldName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // (checkCommentsConfig, D103's step 4), and a Derived or Provenance use's
 // fields, inputs, sources, states and gates to the table and its Workflow
 // (checkDerivedConfig, checkProvenanceConfig, D73 on D103's step 4).
-func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, uses map[string]registry.Behavior, reg *registry.Registry, r *Result) {
+func (checks *behaviorChecks) checkTableUses(td *ir.TypeDef, bases map[string]bool, uses map[string]registry.Behavior, reg *registry.Registry, r *Result) {
+	schema := checks.schema
 	if schema.Kind != ir.SchemaKindDB || !hasTable(td, bases) {
 		if implemented := td.ImplementsBehaviors(); len(implemented) > 0 {
 			r.errorf(td.Owner, "type %s implements %s, and a type implements a behavior on a DB table, which %s is not (D103)", td.Name, implemented[0].Name, td.Name)
@@ -323,7 +350,7 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				continue
 			}
 			if ref.Name == workflowBehavior && behavior.ValidateConfig(ref.Config) == nil {
-				checkWorkflowConfig(schema, td, ref, r)
+				checks.checkWorkflowConfig(td, ref, r)
 			}
 			if ref.Name == reconcileBehavior && behavior.ValidateConfig(ref.Config) == nil {
 				checkReconcileConfig(td, ref, r)
@@ -332,7 +359,7 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				checkNumberingConfig(schema, td, ref, r)
 			}
 			if ref.Name == orderedBehavior && behavior.ValidateConfig(ref.Config) == nil {
-				checkOrderedConfig(schema, td, ref, r)
+				checks.checkOrderedConfig(td, ref, r)
 			}
 		} else {
 			where = fmt.Sprintf("type %s: implements %s", td.Name, ref.Name)
@@ -341,7 +368,7 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 			// (D103's step 5), holds first; a behavior's own check of what
 			// no declaration states runs once they do.
 			name := ref.Name
-			if !configReferencesHold(schema, td, ref, behavior, r) {
+			if !checks.configReferencesHold(td, ref, behavior, r) {
 				name = ""
 			}
 			switch name {
@@ -352,7 +379,7 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				continue
 			case "Waitlist":
 				if behavior.ValidateConfig(ref.Config) == nil {
-					if why := waitlistProblem(schema, td, ref, uses); why != "" {
+					if why := checks.waitlistProblem(td, ref, uses); why != "" {
 						r.errorf(td.Owner, "type %s: behavior Waitlist config: %s", td.Name, why)
 					}
 				}
@@ -360,11 +387,11 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				checkTimersConfig(td, ref, r)
 			case reactionsBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
-					checkReactionsConfig(schema, td, ref, reg, r)
+					checks.checkReactionsConfig(td, ref, reg, r)
 				}
 			case rollupsBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
-					checkRollupsConfig(schema, td, ref, r)
+					checks.checkRollupsConfig(td, ref, r)
 				}
 			case dependenciesBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
@@ -372,7 +399,7 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				}
 			case blueprintBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
-					checkBlueprintConfig(schema, td, ref, r)
+					checks.checkBlueprintConfig(td, ref, r)
 				}
 			case treeBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
@@ -384,11 +411,11 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				}
 			case derivedBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
-					checkDerivedConfig(schema, td, ref, r)
+					checks.checkDerivedConfig(td, ref, r)
 				}
 			case formulasBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
-					checkFormulasConfig(schema, td, ref, r)
+					checks.checkFormulasConfig(td, ref, r)
 				}
 			case collaborativeBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
@@ -396,7 +423,7 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				}
 			case provenanceBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
-					checkProvenanceConfig(schema, td, ref, r)
+					checks.checkProvenanceConfig(td, ref, r)
 				}
 			case constantsBehavior, stateRulesBehavior, approvalsBehavior, leaseBehavior, retriesBehavior, presenceBehavior, budgetBehavior, seatsBehavior, schedulesBehavior, poolBehavior, recurrenceBehavior, "Checklist", "Evidence", "ServiceClock":
 				if behavior.ValidateConfig(ref.Config) != nil {
@@ -404,33 +431,33 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				}
 				switch ref.Name {
 				case "Checklist":
-					checkChecklistConfig(schema, td, ref, uses, r)
+					checks.checkChecklistConfig(td, ref, uses, r)
 				case "Evidence":
 					checkEvidenceConfig(schema, td, ref, r)
 				case "ServiceClock":
 					checkServiceClock(td, ref.Config, r)
 				case seatsBehavior:
-					checkSeatsConfig(schema, td, ref, uses, r)
+					checks.checkSeatsConfig(td, ref, uses, r)
 				case schedulesBehavior:
 					checkSchedulesConfig(schema, td, ref, uses, r)
 				case recurrenceBehavior:
 					checkRecurrenceConfig(schema, td, ref, uses, r)
 				case poolBehavior:
-					checkPoolConfig(schema, td, ref, uses, r)
+					checks.checkPoolConfig(td, ref, uses, r)
 				case constantsBehavior:
-					checkConstantsConfig(schema, td, ref, uses, r)
+					checks.checkConstantsConfig(td, ref, uses, r)
 				case stateRulesBehavior:
-					checkStateRulesConfig(schema, td, ref, uses, r)
+					checks.checkStateRulesConfig(td, ref, uses, r)
 				case approvalsBehavior:
-					checkApprovalsConfig(schema, td, ref, uses, r)
+					checks.checkApprovalsConfig(td, ref, uses, r)
 				case leaseBehavior:
-					checkLeaseConfig(schema, td, ref, uses, r)
+					checks.checkLeaseConfig(td, ref, uses, r)
 				case retriesBehavior:
-					checkRetriesConfig(schema, td, ref, uses, r)
+					checks.checkRetriesConfig(td, ref, uses, r)
 				case presenceBehavior:
-					checkPresenceConfig(schema, td, ref, uses, r)
+					checks.checkPresenceConfig(td, ref, uses, r)
 				default:
-					checkBudgetConfig(schema, td, ref, uses, r)
+					checks.checkBudgetConfig(td, ref, uses, r)
 				}
 			}
 		}

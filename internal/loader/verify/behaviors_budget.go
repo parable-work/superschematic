@@ -64,7 +64,7 @@ func budgetMeters(config json.RawMessage) map[string]budgetMeter {
 // the core it reports the first: each meter in the canonical config's
 // order, then onExceeded, then escalate. A config the configSchema refuses
 // is reported by checkTypeBehaviors and left alone here.
-func checkBudgetConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+func (checks *behaviorChecks) checkBudgetConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
 	var config struct {
 		Meters     map[string]budgetMeter `json:"meters"`
 		OnExceeded json.RawMessage        `json:"onExceeded"`
@@ -74,14 +74,15 @@ func checkBudgetConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, us
 	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
 		return
 	}
-	if why := budgetProblem(schema, td, uses, config.Meters, len(config.OnExceeded) > 0, config.Escalate, config.Status); why != "" {
+	if why := checks.budgetProblem(td, uses, config.Meters, len(config.OnExceeded) > 0, config.Escalate, config.Status); why != "" {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 
 // budgetProblem is the first problem of a table's Budget config, or "".
-func budgetProblem(schema *ir.Schema, td *ir.TypeDef, uses map[string]registry.Behavior, meters map[string]budgetMeter, onExceeded bool, escalate *statusMove, status *string) string {
-	fields := tableFieldsOf(schema, td, uses)
+func (checks *behaviorChecks) budgetProblem(td *ir.TypeDef, uses map[string]registry.Behavior, meters map[string]budgetMeter, onExceeded bool, escalate *statusMove, status *string) string {
+	schema := checks.schema
+	fields := checks.tableFieldsOf(td, uses)
 	for _, name := range slices.Sorted(maps.Keys(meters)) {
 		meter := meters[name]
 		for _, field := range []struct {

@@ -287,7 +287,7 @@ func ticketSQLiteMembers(fields TicketFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *TicketSQLiteRepository) decode(ctx context.Context, records []sqliteRecord, fields TicketFields, selected bool) ([]*types.Ticket, error) {
+func (r *TicketSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields TicketFields, selected bool) ([]*types.Ticket, error) {
 	var keep map[string]bool
 	if selected {
 		keep = ticketSQLiteMembers(fields)
@@ -316,7 +316,7 @@ func (r *TicketSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUU
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +344,7 @@ func (r *TicketSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.I
 		}
 		keys = append(keys, key)
 	}
-	var records []sqliteRecord
+	var records []*sqliteRow
 	// The access conditions bind their own parameters after the keys
 	// (D156): as many as the caller's audience and grants take.
 	var held []any
@@ -454,7 +454,7 @@ func (r *TicketSQLiteRepository) FindOne(ctx context.Context, filter *TicketFilt
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +567,7 @@ func (r *TicketSQLiteRepository) FindPage(ctx context.Context, filter *TicketFil
 	var args []any
 	conditions := r.accessConditions(ctx, filter, &args, false)
 	pageKeyTenant := ""
-	var records []sqliteRecord
+	var records []*sqliteRow
 	var err error
 	if len(terms) == 1 {
 		records, err = ticketSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)

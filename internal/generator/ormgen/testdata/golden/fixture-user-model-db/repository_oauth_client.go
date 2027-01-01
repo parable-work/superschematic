@@ -150,204 +150,22 @@ func oAuthClientUUIDPtr(value types.IdentityUUID) *types.IdentityUUID {
 
 // GetOne retrieves a single OAuthClient by ID
 func (r *OAuthClientRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *OAuthClientGetOptions) (*types.OAuthClient, error) {
-	// Determine if we're using partial field selection
+	var fields OAuthClientFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.ClientId {
-			fieldStrings = append(fieldStrings, "client_id")
-		}
-		if opts.Fields.Kind {
-			fieldStrings = append(fieldStrings, "kind")
-		}
-		if opts.Fields.Name {
-			fieldStrings = append(fieldStrings, "name")
-		}
-		if opts.Fields.Uri {
-			fieldStrings = append(fieldStrings, "uri")
-		}
-		if opts.Fields.RedirectUris {
-			fieldStrings = append(fieldStrings, "redirect_uris")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.RefreshedAt {
-			fieldStrings = append(fieldStrings, "refreshed_at")
-		}
-		if opts.Fields.FreshUntil {
-			fieldStrings = append(fieldStrings, "fresh_until")
-		}
-		if opts.Fields.LastUsedAt {
-			fieldStrings = append(fieldStrings, "last_used_at")
-		}
-		// Validate fields
+	query := `SELECT "id", "client_id", "kind", "name", "uri", "redirect_uris", "created_at", "refreshed_at", "fresh_until", "last_used_at" FROM oauth_client WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = oAuthClientFieldStrings(fields)
 		if err := validateFields(fieldStrings, OAuthClientAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "oauth_client")
 		query = fmt.Sprintf(`SELECT %s FROM oauth_client WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "client_id", "kind", "name", "uri", "redirect_uris", "created_at", "refreshed_at", "fresh_until", "last_used_at" FROM oauth_client WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.OAuthClient{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempUri sql.NullString
-	var tempRedirectUris []*string
-	var tempRefreshedAt *types.TemporalDateTime
-	var tempFreshUntil *types.TemporalDateTime
-	var tempLastUsedAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedUri bool
-		var selectedRefreshedAt bool
-		var selectedFreshUntil bool
-		var selectedLastUsedAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "client_id":
-				scanDest[i] = &result.ClientId
-			case "kind":
-				scanDest[i] = &result.Kind
-			case "name":
-				scanDest[i] = &result.Name
-			case "uri":
-				scanDest[i] = &tempUri
-				selectedUri = true
-			case "redirect_uris":
-				scanDest[i] = &tempRedirectUris
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "refreshed_at":
-				scanDest[i] = &tempRefreshedAt
-				selectedRefreshedAt = true
-			case "fresh_until":
-				scanDest[i] = &tempFreshUntil
-				selectedFreshUntil = true
-			case "last_used_at":
-				scanDest[i] = &tempLastUsedAt
-				selectedLastUsedAt = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for OAuthClient.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedUri && tempUri.Valid {
-				result.Uri = tempUri.String
-			}
-			if err := copyListElements("redirectUris", tempRedirectUris, &result.RedirectUris); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode field redirectUris: %w", err)
-			}
-			if selectedRefreshedAt && tempRefreshedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RefreshedAt = tempRefreshedAt
-			}
-			if selectedFreshUntil && tempFreshUntil != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.FreshUntil = tempFreshUntil
-			}
-			if selectedLastUsedAt && tempLastUsedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LastUsedAt = tempLastUsedAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.ClientId,
-
-			&result.Kind,
-
-			&result.Name,
-
-			&tempUri,
-
-			&tempRedirectUris,
-
-			&result.CreatedAt,
-
-			&tempRefreshedAt,
-
-			&tempFreshUntil,
-
-			&tempLastUsedAt,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempUri.Valid {
-				result.Uri = tempUri.String
-			}
-			if err := copyListElements("redirectUris", tempRedirectUris, &result.RedirectUris); err != nil {
-				return nil, fmt.Errorf("failed to decode field redirectUris: %w", err)
-			}
-			if tempRefreshedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RefreshedAt = tempRefreshedAt
-			}
-			if tempFreshUntil != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.FreshUntil = tempFreshUntil
-			}
-			if tempLastUsedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LastUsedAt = tempLastUsedAt
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple OAuthClient records by their IDs: a query
@@ -410,64 +228,10 @@ func (r *OAuthClientRepository) getManyByIDs(ctx context.Context, uniqueIDs []ty
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.OAuthClient, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.OAuthClient{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempUri sql.NullString
-		var tempRedirectUris []*string
-		var tempRefreshedAt *types.TemporalDateTime
-		var tempFreshUntil *types.TemporalDateTime
-		var tempLastUsedAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.ClientId,
-
-			&entity.Kind,
-
-			&entity.Name,
-
-			&tempUri,
-
-			&tempRedirectUris,
-
-			&entity.CreatedAt,
-
-			&tempRefreshedAt,
-
-			&tempFreshUntil,
-
-			&tempLastUsedAt,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-
-		if tempUri.Valid {
-			entity.Uri = tempUri.String
-		}
-		if err := copyListElements("redirectUris", tempRedirectUris, &entity.RedirectUris); err != nil {
-			return nil, fmt.Errorf("failed to decode field redirectUris: %w", err)
-		}
-		if tempRefreshedAt != nil {
-			entity.RefreshedAt = tempRefreshedAt
-		}
-		if tempFreshUntil != nil {
-			entity.FreshUntil = tempFreshUntil
-		}
-		if tempLastUsedAt != nil {
-			entity.LastUsedAt = tempLastUsedAt
-		}
-
-		// Set relationship IDs from scanned FK values
 
 		entityID, ok := oAuthClientUUIDValue(entity.Id)
 		if !ok {
@@ -484,54 +248,18 @@ func (r *OAuthClientRepository) getManyByIDs(ctx context.Context, uniqueIDs []ty
 
 // FindOne retrieves the first OAuthClient matching the filter
 func (r *OAuthClientRepository) FindOne(ctx context.Context, filter *OAuthClientFilter, opts *OAuthClientFindOptions) (*types.OAuthClient, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &OAuthClientFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "client_id", "kind", "name", "uri", "redirect_uris", "created_at", "refreshed_at", "fresh_until", "last_used_at"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.ClientId {
-			fieldStrings = append(fieldStrings, "client_id")
-		}
-		if opts.Fields.Kind {
-			fieldStrings = append(fieldStrings, "kind")
-		}
-		if opts.Fields.Name {
-			fieldStrings = append(fieldStrings, "name")
-		}
-		if opts.Fields.Uri {
-			fieldStrings = append(fieldStrings, "uri")
-		}
-		if opts.Fields.RedirectUris {
-			fieldStrings = append(fieldStrings, "redirect_uris")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.RefreshedAt {
-			fieldStrings = append(fieldStrings, "refreshed_at")
-		}
-		if opts.Fields.FreshUntil {
-			fieldStrings = append(fieldStrings, "fresh_until")
-		}
-		if opts.Fields.LastUsedAt {
-			fieldStrings = append(fieldStrings, "last_used_at")
-		}
-		// Validate fields
+		fieldStrings = oAuthClientFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, OAuthClientAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "oauth_client")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "client_id", "kind", "name", "uri", "redirect_uris", "created_at", "refreshed_at", "fresh_until", "last_used_at"`
-		if opts == nil {
-			opts = &OAuthClientFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -546,157 +274,20 @@ func (r *OAuthClientRepository) FindOne(ctx context.Context, filter *OAuthClient
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM oauth_client%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.OAuthClient{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempUri sql.NullString
-	var tempRedirectUris []*string
-	var tempRefreshedAt *types.TemporalDateTime
-	var tempFreshUntil *types.TemporalDateTime
-	var tempLastUsedAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedUri bool
-		var selectedRefreshedAt bool
-		var selectedFreshUntil bool
-		var selectedLastUsedAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "client_id":
-				scanDest[i] = &result.ClientId
-			case "kind":
-				scanDest[i] = &result.Kind
-			case "name":
-				scanDest[i] = &result.Name
-			case "uri":
-				scanDest[i] = &tempUri
-				selectedUri = true
-			case "redirect_uris":
-				scanDest[i] = &tempRedirectUris
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "refreshed_at":
-				scanDest[i] = &tempRefreshedAt
-				selectedRefreshedAt = true
-			case "fresh_until":
-				scanDest[i] = &tempFreshUntil
-				selectedFreshUntil = true
-			case "last_used_at":
-				scanDest[i] = &tempLastUsedAt
-				selectedLastUsedAt = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for OAuthClient.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedUri && tempUri.Valid {
-				result.Uri = tempUri.String
-			}
-			if err := copyListElements("redirectUris", tempRedirectUris, &result.RedirectUris); err != nil {
-				jsonFieldDecodeErr = fmt.Errorf("failed to decode field redirectUris: %w", err)
-			}
-			if selectedRefreshedAt && tempRefreshedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RefreshedAt = tempRefreshedAt
-			}
-			if selectedFreshUntil && tempFreshUntil != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.FreshUntil = tempFreshUntil
-			}
-			if selectedLastUsedAt && tempLastUsedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LastUsedAt = tempLastUsedAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.ClientId,
-
-			&result.Kind,
-
-			&result.Name,
-
-			&tempUri,
-
-			&tempRedirectUris,
-
-			&result.CreatedAt,
-
-			&tempRefreshedAt,
-
-			&tempFreshUntil,
-
-			&tempLastUsedAt,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempUri.Valid {
-				result.Uri = tempUri.String
-			}
-			if err := copyListElements("redirectUris", tempRedirectUris, &result.RedirectUris); err != nil {
-				return nil, fmt.Errorf("failed to decode field redirectUris: %w", err)
-			}
-			if tempRefreshedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.RefreshedAt = tempRefreshedAt
-			}
-			if tempFreshUntil != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.FreshUntil = tempFreshUntil
-			}
-			if tempLastUsedAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.LastUsedAt = tempLastUsedAt
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *OAuthClientRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields OAuthClientFields) (*types.OAuthClient, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	if len(results) == 0 {
+		return nil, ErrNotFound
+	}
+	return results[0], nil
 }
 
 // FindMany retrieves multiple OAuthClient records matching the filter, and how
@@ -856,11 +447,43 @@ func oAuthClientFieldStrings(fields OAuthClientFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *OAuthClientRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields OAuthClientFields) ([]*types.OAuthClient, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "client_id":
+				projection[i] = 1
+			case "kind":
+				projection[i] = 2
+			case "name":
+				projection[i] = 3
+			case "uri":
+				projection[i] = 4
+			case "redirect_uris":
+				projection[i] = 5
+			case "created_at":
+				projection[i] = 6
+			case "refreshed_at":
+				projection[i] = 7
+			case "fresh_until":
+				projection[i] = 8
+			case "last_used_at":
+				projection[i] = 9
+			default:
+				return nil, fmt.Errorf("unexpected field %q for OAuthClient.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -873,91 +496,12 @@ func (r *OAuthClientRepository) findRows(ctx context.Context, method, query stri
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.OAuthClient{}
 	for rows.Next() {
-		result := &types.OAuthClient{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempUri sql.NullString
-		var tempRedirectUris []*string
-		var tempRefreshedAt *types.TemporalDateTime
-		var tempFreshUntil *types.TemporalDateTime
-		var tempLastUsedAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedUri bool
-		var selectedRefreshedAt bool
-		var selectedFreshUntil bool
-		var selectedLastUsedAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "client_id":
-				scanDest[i] = &result.ClientId
-			case "kind":
-				scanDest[i] = &result.Kind
-			case "name":
-				scanDest[i] = &result.Name
-			case "uri":
-				scanDest[i] = &tempUri
-				selectedUri = true
-			case "redirect_uris":
-				scanDest[i] = &tempRedirectUris
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "refreshed_at":
-				scanDest[i] = &tempRefreshedAt
-				selectedRefreshedAt = true
-			case "fresh_until":
-				scanDest[i] = &tempFreshUntil
-				selectedFreshUntil = true
-			case "last_used_at":
-				scanDest[i] = &tempLastUsedAt
-				selectedLastUsedAt = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for OAuthClient.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedUri && tempUri.Valid {
-			result.Uri = tempUri.String
-		}
-		if err := copyListElements("redirectUris", tempRedirectUris, &result.RedirectUris); err != nil {
-			jsonFieldDecodeErr = fmt.Errorf("failed to decode field redirectUris: %w", err)
-		}
-		if selectedRefreshedAt && tempRefreshedAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.RefreshedAt = tempRefreshedAt
-		}
-		if selectedFreshUntil && tempFreshUntil != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.FreshUntil = tempFreshUntil
-		}
-		if selectedLastUsedAt && tempLastUsedAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.LastUsedAt = tempLastUsedAt
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-
 		results = append(results, result)
 	}
 
@@ -1154,84 +698,147 @@ func (r *OAuthClientRepository) pageKeyExists(ctx context.Context, key any) erro
 	return nil
 }
 
-// CreateOne inserts a new OAuthClient record
-func (r *OAuthClientRepository) CreateOne(ctx context.Context, input *types.OAuthClient) (*types.OAuthClient, error) {
-	// Set audit fields
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *OAuthClientRepository) insertColumns(input *types.OAuthClient) (*types.OAuthClient, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := oAuthClientUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: clientId
-	fields = append(fields, `client_id`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.ClientId)
-	// Required field: kind
-	fields = append(fields, `kind`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Kind)
-	// Required field: name
-	fields = append(fields, `"name"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Name)
-	// Optional field: uri - only add if set
 	{
+		cell := batchInsertCell{column: `client_id`}
+		cell.value = input.ClientId
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `kind`}
+		cell.value = input.Kind
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `"name"`}
+		cell.value = input.Name
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `uri`}
 		if !reflect.ValueOf(input.Uri).IsZero() {
-			fields = append(fields, `uri`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Uri)
+			cell.value = input.Uri
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Required field: redirectUris
-	fields = append(fields, `redirect_uris`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.RedirectUris)
-	// Optional field: refreshedAt - only add if set
 	{
+		cell := batchInsertCell{column: `redirect_uris`}
+		cell.value = input.RedirectUris
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `refreshed_at`}
 		if input.RefreshedAt != nil {
-			fields = append(fields, `refreshed_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.RefreshedAt))
+			cell.value = time.Time(*input.RefreshedAt)
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: freshUntil - only add if set
 	{
+		cell := batchInsertCell{column: `fresh_until`}
 		if input.FreshUntil != nil {
-			fields = append(fields, `fresh_until`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.FreshUntil))
+			cell.value = time.Time(*input.FreshUntil)
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: lastUsedAt - only add if set
 	{
+		cell := batchInsertCell{column: `last_used_at`}
 		if input.LastUsedAt != nil {
-			fields = append(fields, `last_used_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.LastUsedAt))
+			cell.value = time.Time(*input.LastUsedAt)
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *OAuthClientRepository) updateSets(ctx context.Context, update *OAuthClientUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.ClientId != nil {
+		out.set(`client_id = $%d`, `oauth_client.client_id`, `$%d`, *update.ClientId)
+	}
+	if update.Kind != nil {
+		out.set(`kind = $%d`, `oauth_client.kind`, `$%d`, *update.Kind)
+	}
+	if update.Name != nil {
+		out.set(`"name" = $%d`, `oauth_client."name"`, `$%d`, *update.Name)
+	}
+	if update.Uri != nil && update.UriSetNull {
+		return nil, fmt.Errorf("uri cannot be updated with both value and null assignment")
+	}
+	if update.UriSetNull {
+		out.setNull(`uri = NULL`, `oauth_client.uri`, `NULL`)
+	} else if update.Uri != nil {
+		out.set(`uri = $%d`, `oauth_client.uri`, `$%d`, *update.Uri)
+	}
+	if update.RedirectUris != nil {
+		out.set(`redirect_uris = $%d`, `oauth_client.redirect_uris`, `$%d`, *update.RedirectUris)
+	}
+	if update.RefreshedAt != nil && update.RefreshedAtSetNull {
+		return nil, fmt.Errorf("refreshed_at cannot be updated with both value and null assignment")
+	}
+	if update.RefreshedAtSetNull {
+		out.setNull(`refreshed_at = NULL`, `oauth_client.refreshed_at`, `NULL`)
+	} else if update.RefreshedAt != nil {
+		out.set(`refreshed_at = $%d`, `oauth_client.refreshed_at`, `$%d`, time.Time(*update.RefreshedAt))
+	}
+	if update.FreshUntil != nil && update.FreshUntilSetNull {
+		return nil, fmt.Errorf("fresh_until cannot be updated with both value and null assignment")
+	}
+	if update.FreshUntilSetNull {
+		out.setNull(`fresh_until = NULL`, `oauth_client.fresh_until`, `NULL`)
+	} else if update.FreshUntil != nil {
+		out.set(`fresh_until = $%d`, `oauth_client.fresh_until`, `$%d`, time.Time(*update.FreshUntil))
+	}
+	if update.LastUsedAt != nil && update.LastUsedAtSetNull {
+		return nil, fmt.Errorf("last_used_at cannot be updated with both value and null assignment")
+	}
+	if update.LastUsedAtSetNull {
+		out.setNull(`last_used_at = NULL`, `oauth_client.last_used_at`, `NULL`)
+	} else if update.LastUsedAt != nil {
+		out.set(`last_used_at = $%d`, `oauth_client.last_used_at`, `$%d`, time.Time(*update.LastUsedAt))
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new OAuthClient record
+func (r *OAuthClientRepository) CreateOne(ctx context.Context, input *types.OAuthClient) (*types.OAuthClient, error) {
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "client_id", "kind", "name", "uri", "redirect_uris", "created_at", "refreshed_at", "fresh_until", "last_used_at"`
@@ -1250,66 +857,10 @@ func (r *OAuthClientRepository) CreateOne(ctx context.Context, input *types.OAut
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.OAuthClient{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempUri sql.NullString
-	var tempRedirectUris []*string
-	var tempRefreshedAt *types.TemporalDateTime
-	var tempFreshUntil *types.TemporalDateTime
-	var tempLastUsedAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.ClientId,
-
-		&result.Kind,
-
-		&result.Name,
-
-		&tempUri,
-
-		&tempRedirectUris,
-
-		&result.CreatedAt,
-
-		&tempRefreshedAt,
-
-		&tempFreshUntil,
-
-		&tempLastUsedAt,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
-
-	// Copy nullable fields when present
-
-	if tempUri.Valid {
-		result.Uri = tempUri.String
-	}
-	if err := copyListElements("redirectUris", tempRedirectUris, &result.RedirectUris); err != nil {
-		return nil, fmt.Errorf("failed to decode field redirectUris: %w", err)
-	}
-	if tempRefreshedAt != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.RefreshedAt = tempRefreshedAt
-	}
-	if tempFreshUntil != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.FreshUntil = tempFreshUntil
-	}
-	if tempLastUsedAt != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.LastUsedAt = tempLastUsedAt
-	}
-
-	// Set relationship IDs from scanned FK values
 
 	return result, nil
 }
@@ -1350,10 +901,11 @@ func (r *OAuthClientRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of OAuthClient in OAuthClientSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *OAuthClientRepository) scanReturned(row pgx.Row, extra ...any) (*types.OAuthClient, error) {
+// scanReturned reads a row in OAuthClientSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *OAuthClientRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.OAuthClient, error) {
 	result := &types.OAuthClient{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1388,9 +940,14 @@ func (r *OAuthClientRepository) scanReturned(row pgx.Row, extra ...any) (*types.
 
 		&tempLastUsedAt,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1439,7 +996,7 @@ func (r *OAuthClientRepository) QueryRows(ctx context.Context, query string, arg
 	defer rows.Close()
 	results := []*types.OAuthClient{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan OAuthClient row: %w", err)
 		}
@@ -1510,182 +1067,24 @@ func oAuthClientUpdateSetsField(update *OAuthClientUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *OAuthClientRepository) upsertRow(ctx context.Context, input *types.OAuthClient, on OAuthClientUniqueKey, update *OAuthClientUpdate, onlyIfChanged bool) (*UpsertResult[*types.OAuthClient], error) {
 	key := oAuthClientUniqueKeys[on]
-	// Set audit fields
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := oAuthClientUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: clientId
-	fields = append(fields, `client_id`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.ClientId)
-	// Required field: kind
-	fields = append(fields, `kind`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Kind)
-	// Required field: name
-	fields = append(fields, `"name"`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Name)
-	// Optional field: uri - only add if set
-	{
-		if !reflect.ValueOf(input.Uri).IsZero() {
-			fields = append(fields, `uri`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Uri)
-		}
-	}
-	// Required field: redirectUris
-	fields = append(fields, `redirect_uris`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.RedirectUris)
-	// Optional field: refreshedAt - only add if set
-	{
-		if input.RefreshedAt != nil {
-			fields = append(fields, `refreshed_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.RefreshedAt))
-		}
-	}
-	// Optional field: freshUntil - only add if set
-	{
-		if input.FreshUntil != nil {
-			fields = append(fields, `fresh_until`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.FreshUntil))
-		}
-	}
-	// Optional field: lastUsedAt - only add if set
-	{
-		if input.LastUsedAt != nil {
-			fields = append(fields, `last_used_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.LastUsedAt))
-		}
-	}
-
-	// Handle relationship foreign key columns
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.ClientId != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`client_id = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `oauth_client.client_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.ClientId)
-	}
-	if update.Kind != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`kind = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `oauth_client.kind`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Kind)
-	}
-	if update.Name != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"name" = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `oauth_client."name"`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Name)
-	}
-	if update.Uri != nil && update.UriSetNull {
-		return nil, fmt.Errorf("uri cannot be updated with both value and null assignment")
-	}
-	if update.UriSetNull {
-		setClauses = append(setClauses, `uri = NULL`)
-		compareCurrent = append(compareCurrent, `oauth_client.uri`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Uri != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`uri = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `oauth_client.uri`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Uri)
-	}
-	if update.RedirectUris != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`redirect_uris = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `oauth_client.redirect_uris`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.RedirectUris)
-	}
-	if update.RefreshedAt != nil && update.RefreshedAtSetNull {
-		return nil, fmt.Errorf("refreshed_at cannot be updated with both value and null assignment")
-	}
-	if update.RefreshedAtSetNull {
-		setClauses = append(setClauses, `refreshed_at = NULL`)
-		compareCurrent = append(compareCurrent, `oauth_client.refreshed_at`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.RefreshedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`refreshed_at = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `oauth_client.refreshed_at`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, time.Time(*update.RefreshedAt))
-	}
-	if update.FreshUntil != nil && update.FreshUntilSetNull {
-		return nil, fmt.Errorf("fresh_until cannot be updated with both value and null assignment")
-	}
-	if update.FreshUntilSetNull {
-		setClauses = append(setClauses, `fresh_until = NULL`)
-		compareCurrent = append(compareCurrent, `oauth_client.fresh_until`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.FreshUntil != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`fresh_until = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `oauth_client.fresh_until`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, time.Time(*update.FreshUntil))
-	}
-	if update.LastUsedAt != nil && update.LastUsedAtSetNull {
-		return nil, fmt.Errorf("last_used_at cannot be updated with both value and null assignment")
-	}
-	if update.LastUsedAtSetNull {
-		setClauses = append(setClauses, `last_used_at = NULL`)
-		compareCurrent = append(compareCurrent, `oauth_client.last_used_at`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.LastUsedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`last_used_at = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `oauth_client.last_used_at`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, time.Time(*update.LastUsedAt))
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -1705,7 +1104,7 @@ func (r *OAuthClientRepository) upsertRow(ctx context.Context, input *types.OAut
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.OAuthClient]
 	switch {
 	case err == nil:
@@ -1725,7 +1124,7 @@ func (r *OAuthClientRepository) upsertRow(ctx context.Context, input *types.OAut
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no OAuthClient row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1786,8 +1185,6 @@ func (r *OAuthClientRepository) UpsertMany(ctx context.Context, inputs []*types.
 func (r *OAuthClientRepository) upsertBatches(ctx context.Context, inputs []*types.OAuthClient, on OAuthClientUniqueKey, update OAuthClientFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.OAuthClient], error) {
 	key := oAuthClientUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -1836,84 +1233,13 @@ func (r *OAuthClientRepository) upsertBatches(ctx context.Context, inputs []*typ
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := oAuthClientUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: clientId
-			{
-				cell := batchInsertCell{column: `client_id`, set: true}
-				cell.value = input.ClientId
-				row = append(row, cell)
-			}
-			// Required field: kind
-			{
-				cell := batchInsertCell{column: `kind`, set: true}
-				cell.value = input.Kind
-				row = append(row, cell)
-			}
-			// Required field: name
-			{
-				cell := batchInsertCell{column: `"name"`, set: true}
-				cell.value = input.Name
-				row = append(row, cell)
-			}
-			// Optional field: uri
-			{
-				cell := batchInsertCell{column: `uri`}
-				if !reflect.ValueOf(input.Uri).IsZero() {
-					cell.value = input.Uri
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: redirectUris
-			{
-				cell := batchInsertCell{column: `redirect_uris`, set: true}
-				cell.value = input.RedirectUris
-				row = append(row, cell)
-			}
-			// Optional field: refreshedAt
-			{
-				cell := batchInsertCell{column: `refreshed_at`}
-				if input.RefreshedAt != nil {
-					cell.value = time.Time(*input.RefreshedAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: freshUntil
-			{
-				cell := batchInsertCell{column: `fresh_until`}
-				if input.FreshUntil != nil {
-					cell.value = time.Time(*input.FreshUntil)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Optional field: lastUsedAt
-			{
-				cell := batchInsertCell{column: `last_used_at`}
-				if input.LastUsedAt != nil {
-					cell.value = time.Time(*input.LastUsedAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -2017,7 +1343,7 @@ func (r *OAuthClientRepository) upsertReturned(ctx context.Context, query string
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2051,7 +1377,7 @@ func (r *OAuthClientRepository) rowsOfKeys(ctx context.Context, on OAuthClientUn
 	defer rows.Close()
 	found := map[string]*types.OAuthClient{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2094,7 +1420,7 @@ func (r *OAuthClientRepository) heldOfKey(ctx context.Context, on OAuthClientUni
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the OAuthClient row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2111,89 +1437,13 @@ func (r *OAuthClientRepository) CreateMany(ctx context.Context, inputs []*types.
 	if len(inputs) == 0 {
 		return []*types.OAuthClient{}, nil
 	}
-
-	// Set audit fields
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := oAuthClientUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Required field: clientId
-		{
-			cell := batchInsertCell{column: `client_id`, set: true}
-			cell.value = input.ClientId
-			row = append(row, cell)
-		}
-		// Required field: kind
-		{
-			cell := batchInsertCell{column: `kind`, set: true}
-			cell.value = input.Kind
-			row = append(row, cell)
-		}
-		// Required field: name
-		{
-			cell := batchInsertCell{column: `"name"`, set: true}
-			cell.value = input.Name
-			row = append(row, cell)
-		}
-		// Optional field: uri
-		{
-			cell := batchInsertCell{column: `uri`}
-			if !reflect.ValueOf(input.Uri).IsZero() {
-				cell.value = input.Uri
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: redirectUris
-		{
-			cell := batchInsertCell{column: `redirect_uris`, set: true}
-			cell.value = input.RedirectUris
-			row = append(row, cell)
-		}
-		// Optional field: refreshedAt
-		{
-			cell := batchInsertCell{column: `refreshed_at`}
-			if input.RefreshedAt != nil {
-				cell.value = time.Time(*input.RefreshedAt)
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Optional field: freshUntil
-		{
-			cell := batchInsertCell{column: `fresh_until`}
-			if input.FreshUntil != nil {
-				cell.value = time.Time(*input.FreshUntil)
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Optional field: lastUsedAt
-		{
-			cell := batchInsertCell{column: `last_used_at`}
-			if input.LastUsedAt != nil {
-				cell.value = time.Time(*input.LastUsedAt)
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -2242,7 +1492,7 @@ func (r *OAuthClientRepository) createBatch(ctx context.Context, batch [][]batch
 	defer rows.Close()
 	results := make([]*types.OAuthClient, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2259,78 +1509,16 @@ func (r *OAuthClientRepository) UpdateOne(ctx context.Context, id types.Identity
 	if update == nil {
 		update = &OAuthClientUpdate{}
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.ClientId != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`client_id = $%d`, paramNum))
-		values = append(values, *update.ClientId)
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.Kind != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`kind = $%d`, paramNum))
-		values = append(values, *update.Kind)
-	}
-	if update.Name != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"name" = $%d`, paramNum))
-		values = append(values, *update.Name)
-	}
-	if update.Uri != nil && update.UriSetNull {
-		return nil, fmt.Errorf("uri cannot be updated with both value and null assignment")
-	}
-	if update.UriSetNull {
-		setClauses = append(setClauses, `uri = NULL`)
-	} else if update.Uri != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`uri = $%d`, paramNum))
-		values = append(values, *update.Uri)
-	}
-	if update.RedirectUris != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`redirect_uris = $%d`, paramNum))
-		values = append(values, *update.RedirectUris)
-	}
-	if update.RefreshedAt != nil && update.RefreshedAtSetNull {
-		return nil, fmt.Errorf("refreshed_at cannot be updated with both value and null assignment")
-	}
-	if update.RefreshedAtSetNull {
-		setClauses = append(setClauses, `refreshed_at = NULL`)
-	} else if update.RefreshedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`refreshed_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.RefreshedAt))
-	}
-	if update.FreshUntil != nil && update.FreshUntilSetNull {
-		return nil, fmt.Errorf("fresh_until cannot be updated with both value and null assignment")
-	}
-	if update.FreshUntilSetNull {
-		setClauses = append(setClauses, `fresh_until = NULL`)
-	} else if update.FreshUntil != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`fresh_until = $%d`, paramNum))
-		values = append(values, time.Time(*update.FreshUntil))
-	}
-	if update.LastUsedAt != nil && update.LastUsedAtSetNull {
-		return nil, fmt.Errorf("last_used_at cannot be updated with both value and null assignment")
-	}
-	if update.LastUsedAtSetNull {
-		setClauses = append(setClauses, `last_used_at = NULL`)
-	} else if update.LastUsedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`last_used_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.LastUsedAt))
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2352,69 +1540,13 @@ func (r *OAuthClientRepository) UpdateOne(ctx context.Context, id types.Identity
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.OAuthClient{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempUri sql.NullString
-	var tempRedirectUris []*string
-	var tempRefreshedAt *types.TemporalDateTime
-	var tempFreshUntil *types.TemporalDateTime
-	var tempLastUsedAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&result.ClientId,
-
-		&result.Kind,
-
-		&result.Name,
-
-		&tempUri,
-
-		&tempRedirectUris,
-
-		&result.CreatedAt,
-
-		&tempRefreshedAt,
-
-		&tempFreshUntil,
-
-		&tempLastUsedAt,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
 	}
-
-	// Copy nullable fields when present
-
-	if tempUri.Valid {
-		result.Uri = tempUri.String
-	}
-	if err := copyListElements("redirectUris", tempRedirectUris, &result.RedirectUris); err != nil {
-		return nil, fmt.Errorf("failed to decode field redirectUris: %w", err)
-	}
-	if tempRefreshedAt != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.RefreshedAt = tempRefreshedAt
-	}
-	if tempFreshUntil != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.FreshUntil = tempFreshUntil
-	}
-	if tempLastUsedAt != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.LastUsedAt = tempLastUsedAt
-	}
-
-	// Set relationship IDs from scanned FK values
 
 	return result, nil
 }
@@ -2422,74 +1554,12 @@ func (r *OAuthClientRepository) UpdateOne(ctx context.Context, id types.Identity
 // UpdateMany updates multiple OAuthClient records matching the filter
 func (r *OAuthClientRepository) UpdateMany(ctx context.Context, filter *OAuthClientFilter, update *OAuthClientUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.ClientId != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`client_id = $%d`, paramNum))
-		values = append(values, *update.ClientId)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Kind != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`kind = $%d`, paramNum))
-		values = append(values, *update.Kind)
-	}
-	if update.Name != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"name" = $%d`, paramNum))
-		values = append(values, *update.Name)
-	}
-	if update.Uri != nil && update.UriSetNull {
-		return 0, fmt.Errorf("uri cannot be updated with both value and null assignment")
-	}
-	if update.UriSetNull {
-		setClauses = append(setClauses, `uri = NULL`)
-	} else if update.Uri != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`uri = $%d`, paramNum))
-		values = append(values, *update.Uri)
-	}
-	if update.RedirectUris != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`redirect_uris = $%d`, paramNum))
-		values = append(values, *update.RedirectUris)
-	}
-	if update.RefreshedAt != nil && update.RefreshedAtSetNull {
-		return 0, fmt.Errorf("refreshed_at cannot be updated with both value and null assignment")
-	}
-	if update.RefreshedAtSetNull {
-		setClauses = append(setClauses, `refreshed_at = NULL`)
-	} else if update.RefreshedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`refreshed_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.RefreshedAt))
-	}
-	if update.FreshUntil != nil && update.FreshUntilSetNull {
-		return 0, fmt.Errorf("fresh_until cannot be updated with both value and null assignment")
-	}
-	if update.FreshUntilSetNull {
-		setClauses = append(setClauses, `fresh_until = NULL`)
-	} else if update.FreshUntil != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`fresh_until = $%d`, paramNum))
-		values = append(values, time.Time(*update.FreshUntil))
-	}
-	if update.LastUsedAt != nil && update.LastUsedAtSetNull {
-		return 0, fmt.Errorf("last_used_at cannot be updated with both value and null assignment")
-	}
-	if update.LastUsedAtSetNull {
-		setClauses = append(setClauses, `last_used_at = NULL`)
-	} else if update.LastUsedAt != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`last_used_at = $%d`, paramNum))
-		values = append(values, time.Time(*update.LastUsedAt))
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

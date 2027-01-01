@@ -407,181 +407,23 @@ func noteUUIDPtr(value types.IdentityUUID) *types.IdentityUUID {
 
 // GetOne retrieves a single Note by ID
 func (r *NoteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *NoteGetOptions) (*types.Note, error) {
-	// Determine if we're using partial field selection
+	var fields NoteFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Slug {
-			fieldStrings = append(fieldStrings, "slug")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Body {
-			fieldStrings = append(fieldStrings, "body")
-		}
-		if opts.Fields.Author {
-			fieldStrings = append(fieldStrings, "author")
-		}
-		if opts.Fields.Pinned {
-			fieldStrings = append(fieldStrings, "pinned")
-		}
-		if opts.Fields.Views {
-			fieldStrings = append(fieldStrings, "views")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "deleted_at")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "slug", "title", "body", "author", "pinned", "views", "created_by", "deleted_at", "status", "status_entered_at", "_version" FROM note WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = noteFieldStrings(fields)
 		if err := validateFields(fieldStrings, NoteAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "note")
 		query = fmt.Sprintf(`SELECT %s FROM note WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "slug", "title", "body", "author", "pinned", "views", "created_by", "deleted_at", "status", "status_entered_at", "_version" FROM note WHERE id = $1`
 	}
 	query += " AND deleted_at IS NULL"
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Note{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "slug":
-				scanDest[i] = &result.Slug
-			case "title":
-				scanDest[i] = &result.Title
-			case "body":
-				scanDest[i] = &result.Body
-			case "author":
-				scanDest[i] = &result.Author
-			case "pinned":
-				scanDest[i] = &result.Pinned
-			case "views":
-				scanDest[i] = &result.Views
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Note.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Slug,
-
-			&result.Title,
-
-			&result.Body,
-
-			&result.Author,
-
-			&result.Pinned,
-
-			&result.Views,
-
-			&result.CreatedBy,
-
-			&result.DeletedAt,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Note records by their IDs: a query
@@ -645,52 +487,10 @@ func (r *NoteRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Ide
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Note, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Note{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Slug,
-
-			&entity.Title,
-
-			&entity.Body,
-
-			&entity.Author,
-
-			&entity.Pinned,
-
-			&entity.Views,
-
-			&entity.CreatedBy,
-
-			&entity.DeletedAt,
-
-			&entity.Status,
-
-			&tempStatusEnteredAt,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-
-		if tempStatusEnteredAt != nil {
-			entity.StatusEnteredAt = tempStatusEnteredAt
-		}
-
-		// Set relationship IDs from scanned FK values
 
 		entityID, ok := noteUUIDValue(entity.Id)
 		if !ok {
@@ -707,60 +507,18 @@ func (r *NoteRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Ide
 
 // FindOne retrieves the first Note matching the filter
 func (r *NoteRepository) FindOne(ctx context.Context, filter *NoteFilter, opts *NoteFindOptions) (*types.Note, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &NoteFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "slug", "title", "body", "author", "pinned", "views", "created_by", "deleted_at", "status", "status_entered_at", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Slug {
-			fieldStrings = append(fieldStrings, "slug")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Body {
-			fieldStrings = append(fieldStrings, "body")
-		}
-		if opts.Fields.Author {
-			fieldStrings = append(fieldStrings, "author")
-		}
-		if opts.Fields.Pinned {
-			fieldStrings = append(fieldStrings, "pinned")
-		}
-		if opts.Fields.Views {
-			fieldStrings = append(fieldStrings, "views")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		if opts.Fields.DeletedAt {
-			fieldStrings = append(fieldStrings, "deleted_at")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = noteFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, NoteAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "note")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "slug", "title", "body", "author", "pinned", "views", "created_by", "deleted_at", "status", "status_entered_at", "_version"`
-		if opts == nil {
-			opts = &NoteFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -787,127 +545,20 @@ func (r *NoteRepository) FindOne(ctx context.Context, filter *NoteFilter, opts *
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM note%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Note{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "slug":
-				scanDest[i] = &result.Slug
-			case "title":
-				scanDest[i] = &result.Title
-			case "body":
-				scanDest[i] = &result.Body
-			case "author":
-				scanDest[i] = &result.Author
-			case "pinned":
-				scanDest[i] = &result.Pinned
-			case "views":
-				scanDest[i] = &result.Views
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Note.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Slug,
-
-			&result.Title,
-
-			&result.Body,
-
-			&result.Author,
-
-			&result.Pinned,
-
-			&result.Views,
-
-			&result.CreatedBy,
-
-			&result.DeletedAt,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *NoteRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields NoteFields) (*types.Note, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-
-	return result, nil
+	if len(results) == 0 {
+		return nil, ErrNotFound
+	}
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Note records matching the filter, and how
@@ -1091,11 +742,47 @@ func noteFieldStrings(fields NoteFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *NoteRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields NoteFields) ([]*types.Note, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "slug":
+				projection[i] = 1
+			case "title":
+				projection[i] = 2
+			case "body":
+				projection[i] = 3
+			case "author":
+				projection[i] = 4
+			case "pinned":
+				projection[i] = 5
+			case "views":
+				projection[i] = 6
+			case "created_by":
+				projection[i] = 7
+			case "deleted_at":
+				projection[i] = 8
+			case "status":
+				projection[i] = 9
+			case "status_entered_at":
+				projection[i] = 10
+			case "_version":
+				projection[i] = 11
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Note.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1108,71 +795,12 @@ func (r *NoteRepository) findRows(ctx context.Context, method, query string, arg
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Note{}
 	for rows.Next() {
-		result := &types.Note{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "slug":
-				scanDest[i] = &result.Slug
-			case "title":
-				scanDest[i] = &result.Title
-			case "body":
-				scanDest[i] = &result.Body
-			case "author":
-				scanDest[i] = &result.Author
-			case "pinned":
-				scanDest[i] = &result.Pinned
-			case "views":
-				scanDest[i] = &result.Views
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "deleted_at":
-				scanDest[i] = &result.DeletedAt
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Note.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.StatusEnteredAt = tempStatusEnteredAt
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-
 		results = append(results, result)
 	}
 
@@ -1387,6 +1015,133 @@ func (r *NoteRepository) pageKeyExists(ctx context.Context, key any, deleted boo
 	return nil
 }
 
+// Validate all inputs before stamping audit fields or sending the first batch.
+func (r *NoteRepository) prepareInserts(ctx context.Context, inputs []*types.Note, operation string, batch bool) error {
+	if !HasUserID(ctx) {
+		return ErrNoUserInContext
+	}
+	for _, input := range inputs {
+		input.CreatedBy = GetUserID(ctx)
+	}
+	return nil
+}
+
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *NoteRepository) insertColumns(input *types.Note) (*types.Note, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
+	{
+		cell := batchInsertCell{column: `id`}
+		var zeroPrimaryKey types.IdentityUUID
+		if primaryKey, ok := noteUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
+			cell.value, cell.set = primaryKey.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `slug`}
+		cell.value = input.Slug
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `title`}
+		cell.value = input.Title
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `body`}
+		cell.value = input.Body
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `author`}
+		cell.value = input.Author.ToUUID()
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `pinned`}
+		cell.value = input.Pinned
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `views`}
+		cell.value = input.Views
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `created_by`}
+		cell.value = input.CreatedBy.ToUUID()
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `deleted_at`}
+		if input.DeletedAt != nil {
+			cell.value = time.Time(*input.DeletedAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status`}
+		cell.value = input.Status
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status_entered_at`}
+		if input.StatusEnteredAt != nil {
+			cell.value = time.Time(*input.StatusEnteredAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+
+	// Relationship foreign key columns, matching CreateOne
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *NoteRepository) updateSets(ctx context.Context, update *NoteUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Slug != nil {
+		out.set(`slug = $%d`, `note.slug`, `$%d`, *update.Slug)
+	}
+	if update.Title != nil {
+		out.set(`title = $%d`, `note.title`, `$%d`, *update.Title)
+	}
+	if update.Body != nil {
+		out.set(`body = $%d`, `note.body`, `$%d`, *update.Body)
+	}
+	if update.Author != nil {
+		out.set(`author = $%d`, `note.author`, `$%d`, (*update.Author).ToUUID())
+	}
+	if update.Pinned != nil {
+		out.set(`pinned = $%d`, `note.pinned`, `$%d`, *update.Pinned)
+	}
+	if update.Views != nil {
+		out.set(`views = $%d`, `note.views`, `$%d`, *update.Views)
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate {
+		return out, nil
+	}
+	return out, nil
+}
+
 // CreateOne inserts a new Note row through the behaviors' core (D103), in a
 // transaction: each behavior's create initializes the fields it owns, and the
 // row is read back. A refusal of the core's is returned as the *rules.Refusal
@@ -1433,10 +1188,11 @@ func (r *NoteRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Note in NoteSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *NoteRepository) scanReturned(row pgx.Row, extra ...any) (*types.Note, error) {
+// scanReturned reads a row in NoteSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *NoteRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Note, error) {
 	result := &types.Note{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1471,9 +1227,14 @@ func (r *NoteRepository) scanReturned(row pgx.Row, extra ...any) (*types.Note, e
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1508,7 +1269,7 @@ func (r *NoteRepository) QueryRows(ctx context.Context, query string, args ...an
 	defer rows.Close()
 	results := []*types.Note{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Note row: %w", err)
 		}
@@ -1658,7 +1419,7 @@ func (r *NoteRepository) upsertChanged(ctx context.Context, id types.IdentityUUI
 		return false, nil
 	}
 	query := `SELECT "id", "slug", "title", "body", "author", "pinned", "views", "created_by", "deleted_at", "status", "status_entered_at", "_version" FROM note WHERE id = $1` + ` AND ` + fmt.Sprintf(`(%s) IS DISTINCT FROM (%s)`, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
-	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...)); {
+	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...), nil); {
 	case err == nil:
 		return true, nil
 	case err == pgx.ErrNoRows:
@@ -1674,141 +1435,27 @@ func (r *NoteRepository) upsertChanged(ctx context.Context, id types.IdentityUUI
 // (D104), unless only if changed finds it holding update's values.
 func (r *NoteRepository) upsertRow(ctx context.Context, input *types.Note, on NoteUniqueKey, update *NoteUpdate, onlyIfChanged bool) (*UpsertResult[*types.Note], error) {
 	key := noteUniqueKeys[on]
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, []*types.Note{input}, "upsert", false); err != nil {
+		return nil, err
 	}
-	input.CreatedBy = GetUserID(ctx)
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := noteUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
 	}
-	// Required field: slug
-	fields = append(fields, `slug`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Slug)
-	// Required field: title
-	fields = append(fields, `title`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Title)
-	// Required field: body
-	fields = append(fields, `body`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Body)
-	// Required field: author
-	fields = append(fields, `author`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Author.ToUUID())
-	// Required field: pinned
-	fields = append(fields, `pinned`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Pinned)
-	// Required field: views
-	fields = append(fields, `views`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Views)
-	// Required field: createdBy
-	fields = append(fields, `created_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.CreatedBy.ToUUID())
-	// Optional field: deletedAt - only add if set
-	{
-		if input.DeletedAt != nil {
-			fields = append(fields, `deleted_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.DeletedAt))
-		}
-	}
-	// Required field: status
-	fields = append(fields, `status`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Status)
-	// Optional field: statusEnteredAt - only add if set
-	{
-		if input.StatusEnteredAt != nil {
-			fields = append(fields, `status_entered_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.StatusEnteredAt))
-		}
-	}
-
-	// Handle relationship foreign key columns
+	fields, placeholders, values := bindInsert(cells)
 
 	// inserts is how many values the insert binds, every value the
 	// statement binds when update sets a field, whose values the core's
 	// update binds.
 	inserts := len(values)
 
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Slug != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`slug = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `note.slug`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Slug)
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `note.title`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Title)
-	}
-	if update.Body != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`body = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `note.body`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Body)
-	}
-	if update.Author != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`author = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `note.author`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, (*update.Author).ToUUID())
-	}
-	if update.Pinned != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`pinned = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `note.pinned`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Pinned)
-	}
-	if update.Views != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`views = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `note.views`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Views)
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	// sets is whether update sets a field, whose update of the row the key
 	// holds runs through the core's update, as UpdateOne's does (D104).
 	sets := assigned > 0
@@ -1843,7 +1490,7 @@ func (r *NoteRepository) upsertRow(ctx context.Context, input *types.Note, on No
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Note]
 	switch {
 	case err == nil:
@@ -1854,7 +1501,7 @@ func (r *NoteRepository) upsertRow(ctx context.Context, input *types.Note, on No
 	default:
 		// The row the key conflicts with, which the statement left as it
 		// was, read back by its key: a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Note row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1979,13 +1626,8 @@ func (r *NoteRepository) upsertUpdate(input *types.Note, fields NoteFields) *Not
 // only if changed finds it holding the input's values.
 func (r *NoteRepository) upsertBatches(ctx context.Context, inputs []*types.Note, on NoteUniqueKey, update NoteFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Note], error) {
 	key := noteUniqueKeys[on]
-
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
+	if err := r.prepareInserts(ctx, inputs, "upsert", true); err != nil {
+		return nil, err
 	}
 
 	// Each field update names takes the value the input would have
@@ -2037,90 +1679,13 @@ func (r *NoteRepository) upsertBatches(ctx context.Context, inputs []*types.Note
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := noteUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: slug
-			{
-				cell := batchInsertCell{column: `slug`, set: true}
-				cell.value = input.Slug
-				row = append(row, cell)
-			}
-			// Required field: title
-			{
-				cell := batchInsertCell{column: `title`, set: true}
-				cell.value = input.Title
-				row = append(row, cell)
-			}
-			// Required field: body
-			{
-				cell := batchInsertCell{column: `body`, set: true}
-				cell.value = input.Body
-				row = append(row, cell)
-			}
-			// Required field: author
-			{
-				cell := batchInsertCell{column: `author`, set: true}
-				cell.value = input.Author.ToUUID()
-				row = append(row, cell)
-			}
-			// Required field: pinned
-			{
-				cell := batchInsertCell{column: `pinned`, set: true}
-				cell.value = input.Pinned
-				row = append(row, cell)
-			}
-			// Required field: views
-			{
-				cell := batchInsertCell{column: `views`, set: true}
-				cell.value = input.Views
-				row = append(row, cell)
-			}
-			// Required field: createdBy
-			{
-				cell := batchInsertCell{column: `created_by`, set: true}
-				cell.value = input.CreatedBy.ToUUID()
-				row = append(row, cell)
-			}
-			// Optional field: deletedAt
-			{
-				cell := batchInsertCell{column: `deleted_at`}
-				if input.DeletedAt != nil {
-					cell.value = time.Time(*input.DeletedAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: status
-			{
-				cell := batchInsertCell{column: `status`, set: true}
-				cell.value = input.Status
-				row = append(row, cell)
-			}
-			// Optional field: statusEnteredAt
-			{
-				cell := batchInsertCell{column: `status_entered_at`}
-				if input.StatusEnteredAt != nil {
-					cell.value = time.Time(*input.StatusEnteredAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		// The statement's update of each row a key holds sets nothing.
@@ -2221,7 +1786,7 @@ func (r *NoteRepository) upsertReturned(ctx context.Context, query string, value
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2255,7 +1820,7 @@ func (r *NoteRepository) rowsOfKeys(ctx context.Context, on NoteUniqueKey, keys 
 	defer rows.Close()
 	found := map[string]*types.Note{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2298,7 +1863,7 @@ func (r *NoteRepository) heldOfKey(ctx context.Context, on NoteUniqueKey, keyVal
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows || (err == nil && upsertHolds(row.DeletedAt)) {
 		return nil, fmt.Errorf("the Note row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2369,44 +1934,12 @@ func (r *NoteRepository) behaviorUpdateOne(ctx context.Context, id types.Identit
 // UpdateMany updates multiple Note records matching the filter
 func (r *NoteRepository) UpdateMany(ctx context.Context, filter *NoteFilter, update *NoteUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Slug != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`slug = $%d`, paramNum))
-		values = append(values, *update.Slug)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		values = append(values, *update.Title)
-	}
-	if update.Body != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`body = $%d`, paramNum))
-		values = append(values, *update.Body)
-	}
-	if update.Author != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`author = $%d`, paramNum))
-		values = append(values, (*update.Author).ToUUID())
-	}
-	if update.Pinned != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`pinned = $%d`, paramNum))
-		values = append(values, *update.Pinned)
-	}
-	if update.Views != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`views = $%d`, paramNum))
-		values = append(values, *update.Views)
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

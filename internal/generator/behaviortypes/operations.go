@@ -67,8 +67,16 @@ type Operation struct {
 // behaviors.
 func Operations(schema *ir.Schema, reg *registry.Registry) ([]TableOperations, error) {
 	layout, err := behaviorlayout.Of(schema, reg)
-	if err != nil || layout == nil {
+	if err != nil {
 		return nil, err
+	}
+	return OperationsOf(schema, reg, layout)
+}
+
+// OperationsOf is [Operations] using the layout of this generator pass.
+func OperationsOf(schema *ir.Schema, reg *registry.Registry, layout *behaviorlayout.Layout) ([]TableOperations, error) {
+	if layout == nil {
+		return nil, nil
 	}
 	var out []TableOperations
 	for _, name := range SortedKeys(layout.Types) {
@@ -101,7 +109,7 @@ func Operations(schema *ir.Schema, reg *registry.Registry) ([]TableOperations, e
 				return nil, fmt.Errorf("table %s: use %s: behavior %s is not registered", name, use.ID, use.Behavior)
 			}
 			base := name + MemberName(member)
-			narrowed, err := Narrow(declaration, ref.Config, Target{Schema: schema.Name, Base: base, Document: schema, Instance: td})
+			narrowed, err := Narrow(declaration, ref.Config, Target{Schema: schema.Name, Base: base, Document: schema, Instance: td, SpecFields: layout.SpecFields})
 			if err != nil {
 				return nil, fmt.Errorf("table %s: use %s: behavior %s: %w", name, use.ID, use.Behavior, err)
 			}

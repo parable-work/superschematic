@@ -93,7 +93,7 @@ type relativeConfig struct {
 // the schema and that has a change queue, sorted by target and recurring
 // table. A target outside the schema has none: the app's setRecurrence
 // with the same rule follows its date.
-func buildTargetChangeTriggers(tableTypes []*ir.TypeDef, tables []Table, changes []ChangeTrigger, schema *ir.Schema) ([]TargetChangeTrigger, error) {
+func buildTargetChangeTriggers(tableTypes []*ir.TypeDef, tables []Table, changes []ChangeTrigger, schema *ir.Schema, models *behaviorlayout.Models) ([]TargetChangeTrigger, error) {
 	byName := map[string]*Table{}
 	for i := range tables {
 		byName[tables[i].OriginalName+"/"+tables[i].Name] = &tables[i]
@@ -155,7 +155,7 @@ func buildTargetChangeTriggers(tableTypes []*ir.TypeDef, tables []Table, changes
 					TargetKey:    refColumn,
 					Via:          via,
 					HearerKey:    sqlutil.Unquote(hearer.PrimaryKey),
-					Live:         behaviorlayout.LiveColumn(schema, targetDef),
+					Live:         models.LiveColumn(targetDef),
 					HearerLive:   change.Live,
 					TenantScoped: change.TenantScoped,
 					SameTenant:   target.TenantScoped && hearer.TenantScoped,

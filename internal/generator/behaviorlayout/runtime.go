@@ -43,20 +43,16 @@ func RuntimeOf(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	if schema == nil {
 		return layout, nil
 	}
-	tables, err := sqlutil.TablesOf(schema, nil)
+	models, err := sqlutil.TablesOf(schema, nil)
 	if err != nil {
 		return nil, err
 	}
+	tables := indexTables(models)
 	for _, td := range sqlutil.TableTypes(schema) {
 		if td.BehaviorTable != nil || td.BehaviorQueue != nil || td.RowTable != nil || td.SearchIndex {
 			continue
 		}
-		var model *sqlutil.TableModel
-		for i := range tables {
-			if tables[i].Type == td.Name {
-				model = &tables[i]
-			}
-		}
+		model := tables[td.Name]
 		if model == nil {
 			return nil, fmt.Errorf("behaviorlayout: %s is not a table of schema %s", td.Name, schema.Name)
 		}

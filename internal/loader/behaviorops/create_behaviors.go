@@ -185,7 +185,8 @@ type CreateBehaviorsPlan struct {
 // PlanCreateBehaviors builds the API input types and narrowed enums for the
 // create behavior parameters of td, a table of db. Returns (nil, nil) when no
 // use of td has create parameters.
-func PlanCreateBehaviors(td *ir.TypeDef, db *ir.Schema, reg *registry.Registry) (*CreateBehaviorsPlan, error) {
+func (planner *Planner) PlanCreateBehaviors(td *ir.TypeDef) (*CreateBehaviorsPlan, error) {
+	db, reg := planner.db, planner.reg
 	if td == nil || db == nil || reg == nil {
 		return nil, nil
 	}
@@ -201,7 +202,7 @@ func PlanCreateBehaviors(td *ir.TypeDef, db *ir.Schema, reg *registry.Registry) 
 		use := behaviorlayout.UseMember(ref)
 		base := Base(td.Name, use)
 		narrowed, err := behaviortypes.Narrow(declaration, ref.Config, behaviortypes.Target{
-			Schema: db.Name, Base: base, Document: db, Instance: td,
+			Schema: db.Name, Base: base, Document: db, Instance: td, SpecFields: planner.models.SpecFields,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("behaviorops: create behaviors of %s's %s, %s: %w", td.Name, use, behaviortypes.An(ref.Name), err)
@@ -288,13 +289,14 @@ func ExpandCreateBehaviors(api, db *ir.Schema, reg *registry.Registry) ([]string
 	if err := checkCreateBehaviorTargets(api, targets); err != nil {
 		return nil, err
 	}
+	planner := NewPlanner(db, reg)
 	plans := map[string]*CreateBehaviorsPlan{}
 	var tableOrder []string
 	for _, target := range targets {
 		if _, seen := plans[target.Table.Name]; seen {
 			continue
 		}
-		plan, err := PlanCreateBehaviors(target.Table, db, reg)
+		plan, err := planner.PlanCreateBehaviors(target.Table)
 		if err != nil {
 			return nil, err
 		}

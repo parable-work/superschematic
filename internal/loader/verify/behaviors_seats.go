@@ -98,7 +98,7 @@ func takelessSeat(td *ir.TypeDef, entry string) (string, bool) {
 // <reason>`, and like the core it reports the first. A config the
 // configSchema refuses is reported by checkTypeBehaviors and left alone
 // here.
-func checkSeatsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+func (checks *behaviorChecks) checkSeatsConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
 	var config struct {
 		Seats map[string]seatsSeat `json:"seats"`
 	}
@@ -116,7 +116,7 @@ func checkSeatsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, use
 			continue
 		}
 		if fields == nil {
-			fields = tableFieldsOf(schema, td, uses)
+			fields = checks.tableFieldsOf(td, uses)
 		}
 		if why := fromFieldProblem(fields, name, seat.FromField); why != "" {
 			r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)

@@ -697,7 +697,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			keyTypes[t.Type] = qualifyTypes(fieldType(info, key.Field), known)
 		}
 	}
-	rules, err := typeScriptRules(schema, opts.Registry)
+	rules, err := typeScriptRules(schema, opts.Registry, tables)
 	if err != nil {
 		return nil, err
 	}

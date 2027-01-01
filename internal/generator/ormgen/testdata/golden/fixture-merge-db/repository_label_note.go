@@ -230,158 +230,22 @@ func (r *LabelNoteRepository) batchLabelByIDs(ctx context.Context, ids []types.I
 
 // GetOne retrieves a single LabelNote by ID
 func (r *LabelNoteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *LabelNoteGetOptions) (*types.LabelNote, error) {
-	// Determine if we're using partial field selection
+	var fields LabelNoteFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Label || !opts.Fields.LabelNested.IsZero() {
-			fieldStrings = append(fieldStrings, "label_id")
-		}
-		if opts.Fields.Text {
-			fieldStrings = append(fieldStrings, "text")
-		}
-		if opts.Fields.Revision {
-			fieldStrings = append(fieldStrings, "revision")
-		}
-		if opts.Fields.UpdatedAt {
-			fieldStrings = append(fieldStrings, "updated_at")
-		}
-		if opts.Fields.UpdatedBy {
-			fieldStrings = append(fieldStrings, "updated_by")
-		}
-		// Validate fields
+	query := `SELECT "id", "label_id", "text", "revision", "updated_at", "updated_by" FROM label_note WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = labelNoteFieldStrings(fields)
 		if err := validateFields(fieldStrings, LabelNoteAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "label_note")
 		query = fmt.Sprintf(`SELECT %s FROM label_note WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "label_id", "text", "revision", "updated_at", "updated_by" FROM label_note WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.LabelNote{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelLabel *types.IdentityUUID
-	var selectedRelLabel bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "text":
-				scanDest[i] = &result.Text
-			case "revision":
-				scanDest[i] = &result.Revision
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "label_id":
-				scanDest[i] = &tempRelLabel
-				selectedRelLabel = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LabelNote.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelLabel = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelLabel,
-
-			&result.Text,
-
-			&result.Revision,
-
-			&result.UpdatedAt,
-
-			&result.UpdatedBy,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelLabel && tempRelLabel != nil {
-		relRequested := opts != nil && (opts.Fields.Label || !opts.Fields.LabelNested.IsZero())
-		if relRequested {
-			childFields := (LabelFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.LabelNested.IsZero() {
-				childFields = opts.Fields.LabelNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch label: %w", err)
-			}
-			if rel, ok := relMap[*tempRelLabel]; ok {
-				result.Label = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Label.Id = labelNoteUUIDPtr(*tempRelLabel)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Label.Id = labelNoteUUIDPtr(*tempRelLabel)
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple LabelNote records by their IDs: a query
@@ -444,37 +308,9 @@ func (r *LabelNoteRepository) getManyByIDs(ctx context.Context, uniqueIDs []type
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.LabelNote, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.LabelNote{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelLabel *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&tempRelLabel,
-
-			&entity.Text,
-
-			&entity.Revision,
-
-			&entity.UpdatedAt,
-
-			&entity.UpdatedBy,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		// Set relationship IDs from scanned FK values
-		if tempRelLabel != nil {
-			entity.Label.Id = labelNoteUUIDPtr(*tempRelLabel)
 		}
 
 		entityID, ok := labelNoteUUIDValue(entity.Id)
@@ -492,42 +328,18 @@ func (r *LabelNoteRepository) getManyByIDs(ctx context.Context, uniqueIDs []type
 
 // FindOne retrieves the first LabelNote matching the filter
 func (r *LabelNoteRepository) FindOne(ctx context.Context, filter *LabelNoteFilter, opts *LabelNoteFindOptions) (*types.LabelNote, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &LabelNoteFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "label_id", "text", "revision", "updated_at", "updated_by"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Label || !opts.Fields.LabelNested.IsZero() {
-			fieldStrings = append(fieldStrings, "label_id")
-		}
-		if opts.Fields.Text {
-			fieldStrings = append(fieldStrings, "text")
-		}
-		if opts.Fields.Revision {
-			fieldStrings = append(fieldStrings, "revision")
-		}
-		if opts.Fields.UpdatedAt {
-			fieldStrings = append(fieldStrings, "updated_at")
-		}
-		if opts.Fields.UpdatedBy {
-			fieldStrings = append(fieldStrings, "updated_by")
-		}
-		// Validate fields
+		fieldStrings = labelNoteFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, LabelNoteAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "label_note")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "label_id", "text", "revision", "updated_at", "updated_by"`
-		if opts == nil {
-			opts = &LabelNoteFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -542,126 +354,20 @@ func (r *LabelNoteRepository) FindOne(ctx context.Context, filter *LabelNoteFilt
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM label_note%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.LabelNote{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelLabel *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelLabel bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "text":
-				scanDest[i] = &result.Text
-			case "revision":
-				scanDest[i] = &result.Revision
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "label_id":
-				scanDest[i] = &tempRelLabel
-				selectedRelLabel = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LabelNote.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelLabel && tempRelLabel != nil {
-				result.Label.Id = labelNoteUUIDPtr(*tempRelLabel)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelLabel,
-
-			&result.Text,
-
-			&result.Revision,
-
-			&result.UpdatedAt,
-
-			&result.UpdatedBy,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *LabelNoteRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields LabelNoteFields) (*types.LabelNote, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelLabel != nil {
-		relRequested := opts != nil && (opts.Fields.Label || !opts.Fields.LabelNested.IsZero())
-		if relRequested {
-			childFields := (LabelFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.LabelNested.IsZero() {
-				childFields = opts.Fields.LabelNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch label: %w", err)
-			}
-			if rel, ok := relMap[*tempRelLabel]; ok {
-				result.Label = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Label.Id = labelNoteUUIDPtr(*tempRelLabel)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Label.Id = labelNoteUUIDPtr(*tempRelLabel)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple LabelNote records matching the filter, and how
@@ -809,11 +515,35 @@ func labelNoteFieldStrings(fields LabelNoteFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *LabelNoteRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields LabelNoteFields) ([]*types.LabelNote, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "label_id":
+				projection[i] = 1
+			case "text":
+				projection[i] = 2
+			case "revision":
+				projection[i] = 3
+			case "updated_at":
+				projection[i] = 4
+			case "updated_by":
+				projection[i] = 5
+			default:
+				return nil, fmt.Errorf("unexpected field %q for LabelNote.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -826,57 +556,12 @@ func (r *LabelNoteRepository) findRows(ctx context.Context, method, query string
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.LabelNote{}
 	for rows.Next() {
-		result := &types.LabelNote{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelLabel *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedRelLabel bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "text":
-				scanDest[i] = &result.Text
-			case "revision":
-				scanDest[i] = &result.Revision
-			case "updated_at":
-				scanDest[i] = &result.UpdatedAt
-			case "updated_by":
-				scanDest[i] = &result.UpdatedBy
-			case "label_id":
-				scanDest[i] = &tempRelLabel
-				selectedRelLabel = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for LabelNote.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelLabel && tempRelLabel != nil {
-			result.Label.Id = labelNoteUUIDPtr(*tempRelLabel)
-		}
-
 		results = append(results, result)
 	}
 
@@ -1113,61 +798,112 @@ func (r *LabelNoteRepository) pageKeyExists(ctx context.Context, key any) error 
 	return nil
 }
 
-// CreateOne inserts a new LabelNote record
-func (r *LabelNoteRepository) CreateOne(ctx context.Context, input *types.LabelNote) (*types.LabelNote, error) {
-	// Set audit fields
+// Validate all inputs before stamping audit fields or sending the first batch.
+func (r *LabelNoteRepository) prepareInserts(ctx context.Context, inputs []*types.LabelNote, operation string, batch bool) error {
 	if HasUserID(ctx) {
-		userID := GetUserID(ctx)
-		input.UpdatedBy = &userID
+		for _, input := range inputs {
+			userID := GetUserID(ctx)
+			input.UpdatedBy = &userID
+		}
 	}
+	return nil
+}
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *LabelNoteRepository) insertColumns(input *types.LabelNote) (*types.LabelNote, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := labelNoteUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Required field: text
-	fields = append(fields, `text`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Text)
-	// Required field: revision
-	fields = append(fields, `revision`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Revision)
-	// Optional field: updatedBy - only add if set
 	{
+		cell := batchInsertCell{column: `text`}
+		cell.value = input.Text
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `revision`}
+		cell.value = input.Revision
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `updated_by`}
 		if input.UpdatedBy != nil {
-			fields = append(fields, `updated_by`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.UpdatedBy.ToUUID())
+			cell.value = input.UpdatedBy.ToUUID()
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
 	// Relationship: label (FK: label_id)
 	{
+		cell := batchInsertCell{column: `label_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := labelNoteUUIDValue(input.Label.Id); ok && relID != zeroId {
-			fields = append(fields, `label_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *LabelNoteRepository) updateSets(ctx context.Context, update *LabelNoteUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Text != nil {
+		out.set(`text = $%d`, `label_note.text`, `$%d`, *update.Text)
+	}
+	if update.Revision != nil {
+		out.set(`revision = $%d`, `label_note.revision`, `$%d`, *update.Revision)
+	}
+	// Handle relationship foreign key: label
+	if update.LabelID != nil {
+		out.set(`label_id = $%d`, `label_note.label_id`, `$%d`, update.LabelID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	// Restoring without a patch keeps the original stamps.
+	if mode != restoreUpdate || out.assigned > 0 {
+		out.clauses = append(out.clauses, "updated_at = statement_timestamp()")
+		if update.UpdatedBy != nil {
+			out.values = append(out.values, *update.UpdatedBy)
+			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+		} else if HasUserID(ctx) {
+			out.values = append(out.values, GetUserID(ctx))
+			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
 		}
 	}
+	out.clauses = append(out.clauses, fenceBumps(labelNoteFences, out.clauses)...)
+	return out, nil
+}
+
+// CreateOne inserts a new LabelNote record
+func (r *LabelNoteRepository) CreateOne(ctx context.Context, input *types.LabelNote) (*types.LabelNote, error) {
+	if err := r.prepareInserts(ctx, []*types.LabelNote{input}, "create", false); err != nil {
+		return nil, err
+	}
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "label_id", "text", "revision", "updated_at", "updated_by"`
@@ -1186,36 +922,9 @@ func (r *LabelNoteRepository) CreateOne(ctx context.Context, input *types.LabelN
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.LabelNote{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelLabel *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelLabel,
-
-		&result.Text,
-
-		&result.Revision,
-
-		&result.UpdatedAt,
-
-		&result.UpdatedBy,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelLabel != nil {
-		result.Label.Id = labelNoteUUIDPtr(*tempRelLabel)
 	}
 
 	return result, nil
@@ -1254,10 +963,11 @@ func (r *LabelNoteRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of LabelNote in LabelNoteSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *LabelNoteRepository) scanReturned(row pgx.Row, extra ...any) (*types.LabelNote, error) {
+// scanReturned reads a row in LabelNoteSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *LabelNoteRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.LabelNote, error) {
 	result := &types.LabelNote{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1279,9 +989,14 @@ func (r *LabelNoteRepository) scanReturned(row pgx.Row, extra ...any) (*types.La
 
 		&result.UpdatedBy,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1314,7 +1029,7 @@ func (r *LabelNoteRepository) QueryRows(ctx context.Context, query string, args 
 	defer rows.Close()
 	results := []*types.LabelNote{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan LabelNote row: %w", err)
 		}
@@ -1385,110 +1100,27 @@ func labelNoteUpdateSetsField(update *LabelNoteUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *LabelNoteRepository) upsertRow(ctx context.Context, input *types.LabelNote, on LabelNoteUniqueKey, update *LabelNoteUpdate, onlyIfChanged bool) (*UpsertResult[*types.LabelNote], error) {
 	key := labelNoteUniqueKeys[on]
-	// Set audit fields
-	if HasUserID(ctx) {
-		userID := GetUserID(ctx)
-		input.UpdatedBy = &userID
+	if err := r.prepareInserts(ctx, []*types.LabelNote{input}, "upsert", false); err != nil {
+		return nil, err
 	}
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := labelNoteUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Required field: text
-	fields = append(fields, `text`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Text)
-	// Required field: revision
-	fields = append(fields, `revision`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Revision)
-	// Optional field: updatedBy - only add if set
-	{
-		if input.UpdatedBy != nil {
-			fields = append(fields, `updated_by`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.UpdatedBy.ToUUID())
-		}
-	}
-
-	// Handle relationship foreign key columns
-	// Relationship: label (FK: label_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := labelNoteUUIDValue(input.Label.Id); ok && relID != zeroId {
-			fields = append(fields, `label_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Text != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`text = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `label_note.text`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Text)
-	}
-	if update.Revision != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`revision = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `label_note.revision`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Revision)
-	}
-	// Handle relationship foreign key: label
-	if update.LabelID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("label_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `label_note.label_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.LabelID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-		setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-		// Set updated_by
-		if update.UpdatedBy != nil {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-			values = append(values, *update.UpdatedBy)
-		} else if HasUserID(ctx) {
-			paramNum++
-			setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-			values = append(values, GetUserID(ctx))
-		}
-
-		// Each fence the update's columns advance moves on by one (D119).
-		setClauses = append(setClauses, fenceBumps(labelNoteFences, setClauses)...)
-
 	}
 
 	query := fmt.Sprintf(
@@ -1508,7 +1140,7 @@ func (r *LabelNoteRepository) upsertRow(ctx context.Context, input *types.LabelN
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.LabelNote]
 	switch {
 	case err == nil:
@@ -1528,7 +1160,7 @@ func (r *LabelNoteRepository) upsertRow(ctx context.Context, input *types.LabelN
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no LabelNote row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -1591,13 +1223,8 @@ func (r *LabelNoteRepository) UpsertMany(ctx context.Context, inputs []*types.La
 // of each encrypted field.
 func (r *LabelNoteRepository) upsertBatches(ctx context.Context, inputs []*types.LabelNote, on LabelNoteUniqueKey, update LabelNoteFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.LabelNote], error) {
 	key := labelNoteUniqueKeys[on]
-
-	// Set audit fields
-	if HasUserID(ctx) {
-		for _, input := range inputs {
-			userID := GetUserID(ctx)
-			input.UpdatedBy = &userID
-		}
+	if err := r.prepareInserts(ctx, inputs, "upsert", true); err != nil {
+		return nil, err
 	}
 
 	// Each field update names takes the value the input would have
@@ -1623,54 +1250,13 @@ func (r *LabelNoteRepository) upsertBatches(ctx context.Context, inputs []*types
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := labelNoteUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: text
-			{
-				cell := batchInsertCell{column: `text`, set: true}
-				cell.value = input.Text
-				row = append(row, cell)
-			}
-			// Required field: revision
-			{
-				cell := batchInsertCell{column: `revision`, set: true}
-				cell.value = input.Revision
-				row = append(row, cell)
-			}
-			// Optional field: updatedBy
-			{
-				cell := batchInsertCell{column: `updated_by`}
-				if input.UpdatedBy != nil {
-					cell.value = input.UpdatedBy.ToUUID()
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: label (FK: label_id)
-			{
-				cell := batchInsertCell{column: `label_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := labelNoteUUIDValue(input.Label.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -1782,7 +1368,7 @@ func (r *LabelNoteRepository) upsertReturned(ctx context.Context, query string, 
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1816,7 +1402,7 @@ func (r *LabelNoteRepository) rowsOfKeys(ctx context.Context, on LabelNoteUnique
 	defer rows.Close()
 	found := map[string]*types.LabelNote{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -1859,7 +1445,7 @@ func (r *LabelNoteRepository) heldOfKey(ctx context.Context, on LabelNoteUniqueK
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the LabelNote row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -1876,65 +1462,16 @@ func (r *LabelNoteRepository) CreateMany(ctx context.Context, inputs []*types.La
 	if len(inputs) == 0 {
 		return []*types.LabelNote{}, nil
 	}
-
-	// Set audit fields
-	if HasUserID(ctx) {
-		for _, input := range inputs {
-			userID := GetUserID(ctx)
-			input.UpdatedBy = &userID
-		}
+	if err := r.prepareInserts(ctx, inputs, "create", true); err != nil {
+		return nil, err
 	}
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := labelNoteUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Required field: text
-		{
-			cell := batchInsertCell{column: `text`, set: true}
-			cell.value = input.Text
-			row = append(row, cell)
-		}
-		// Required field: revision
-		{
-			cell := batchInsertCell{column: `revision`, set: true}
-			cell.value = input.Revision
-			row = append(row, cell)
-		}
-		// Optional field: updatedBy
-		{
-			cell := batchInsertCell{column: `updated_by`}
-			if input.UpdatedBy != nil {
-				cell.value = input.UpdatedBy.ToUUID()
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: label (FK: label_id)
-		{
-			cell := batchInsertCell{column: `label_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := labelNoteUUIDValue(input.Label.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -1983,7 +1520,7 @@ func (r *LabelNoteRepository) createBatch(ctx context.Context, batch [][]batchIn
 	defer rows.Close()
 	results := make([]*types.LabelNote, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2047,50 +1584,19 @@ func (r *LabelNoteRepository) updateOne(ctx context.Context, id types.IdentityUU
 	if update == nil {
 		update = &LabelNoteUpdate{}
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Text != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`text = $%d`, paramNum))
-		values = append(values, *update.Text)
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.Revision != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`revision = $%d`, paramNum))
-		values = append(values, *update.Revision)
-	}
-	// Handle relationship foreign key: label
-	if update.LabelID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("label_id = $%d", paramNum))
-		values = append(values, update.LabelID.ToUUID())
-	}
-
-	// Set updated_at
-	setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-	// Set updated_by
-	if update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, GetUserID(ctx))
-	}
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
-
-	// Each fence the update's columns advance moves on by one (D119).
-	setClauses = append(setClauses, fenceBumps(labelNoteFences, setClauses)...)
 	if fence != nil && !fenceAssigned(setClauses, fence.column) {
 		setClauses = append(setClauses, fence.bump)
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2117,28 +1623,8 @@ func (r *LabelNoteRepository) updateOne(ctx context.Context, id types.IdentityUU
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.LabelNote{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelLabel *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelLabel,
-
-		&result.Text,
-
-		&result.Revision,
-
-		&result.UpdatedAt,
-
-		&result.UpdatedBy,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			if fence != nil {
 				return nil, r.fenceMiss(ctx, id)
@@ -2146,13 +1632,6 @@ func (r *LabelNoteRepository) updateOne(ctx context.Context, id types.IdentityUU
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	// Set relationship IDs from scanned FK values
-	if tempRelLabel != nil {
-		result.Label.Id = labelNoteUUIDPtr(*tempRelLabel)
 	}
 
 	return result, nil
@@ -2164,43 +1643,12 @@ func (r *LabelNoteRepository) updateOne(ctx context.Context, id types.IdentityUU
 // it stands (D119), so a filter on that field compares what a caller read.
 func (r *LabelNoteRepository) UpdateMany(ctx context.Context, filter *LabelNoteFilter, update *LabelNoteUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Text != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`text = $%d`, paramNum))
-		values = append(values, *update.Text)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Revision != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`revision = $%d`, paramNum))
-		values = append(values, *update.Revision)
-	}
-	// Handle relationship foreign key: label
-	if update.LabelID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("label_id = $%d", paramNum))
-		values = append(values, update.LabelID.ToUUID())
-	}
-
-	// Set updated_at
-	setClauses = append(setClauses, "updated_at = statement_timestamp()")
-
-	// Set updated_by
-	if update.UpdatedBy != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, *update.UpdatedBy)
-	} else if HasUserID(ctx) {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
-		values = append(values, GetUserID(ctx))
-	}
-
-	// Each fence the update's columns advance moves on by one (D119).
-	setClauses = append(setClauses, fenceBumps(labelNoteFences, setClauses)...)
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

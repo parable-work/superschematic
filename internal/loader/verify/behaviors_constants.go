@@ -47,16 +47,16 @@ const (
 // td's uses own by name, with the behavior of each, which the loader's pass
 // adds after the checks (an IR read back holds them as owned fields too).
 type tableFields struct {
-	schema *ir.Schema
-	td     *ir.TypeDef
-	spec   []behaviorlayout.Column
-	owned  map[string]string
+	*behaviorChecks
+	td    *ir.TypeDef
+	spec  []behaviorlayout.Column
+	owned map[string]string
 }
 
 // tableFieldsOf reads td's fields for the config checks, uses being the
 // registered behavior of each of its table uses by id.
-func tableFieldsOf(schema *ir.Schema, td *ir.TypeDef, uses map[string]registry.Behavior) *tableFields {
-	f := &tableFields{schema: schema, td: td, spec: behaviorlayout.SpecFields(schema, td), owned: map[string]string{}}
+func (checks *behaviorChecks) tableFieldsOf(td *ir.TypeDef, uses map[string]registry.Behavior) *tableFields {
+	f := &tableFields{behaviorChecks: checks, td: td, spec: checks.specFields(td), owned: map[string]string{}}
 	for _, ref := range td.TableBehaviors() {
 		behavior, ok := uses[ref.UseID()]
 		if !ok {
@@ -81,7 +81,7 @@ func tableFieldsOf(schema *ir.Schema, td *ir.TypeDef, uses map[string]registry.B
 // ...".
 func (f *tableFields) names() string {
 	if len(f.spec) == 0 {
-		if err := behaviorlayout.Unmodelled(f.schema, f.td); err != nil {
+		if err := f.models.Unmodelled(f.td); err != nil {
 			return "none, as the build refuses the table: " + err.Error()
 		}
 		return "none"
@@ -172,7 +172,7 @@ func (f *tableFields) unreadFields() []string {
 // each oneWay member in the canonical config's order. A config the
 // configSchema refuses is reported by checkTypeBehaviors and left alone
 // here.
-func checkConstantsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+func (checks *behaviorChecks) checkConstantsConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
 	var config struct {
 		Fields []string          `json:"fields"`
 		OneWay map[string]string `json:"oneWay"`
@@ -190,7 +190,7 @@ func checkConstantsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 		fail("fields: Constants keeps no field: name one in fields, or in oneWay one that moves one way")
 		return
 	}
-	fields := tableFieldsOf(schema, td, uses)
+	fields := checks.tableFieldsOf(td, uses)
 	// kept is why name, at the config's place at, is no own field a
 	// Constants rule holds, or "".
 	kept := func(at, name string) (string, *behaviorlayout.Column, *ir.FieldDef) {

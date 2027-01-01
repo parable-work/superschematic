@@ -844,6 +844,7 @@ type APIOutput struct {
 	// databases are the DB schemas the API reads, by name, which SetDeps
 	// reads the wiring of its database from (wiringOf).
 	databases map[string]*ir.Schema
+	stamps    map[string]func() map[string]BehaviorStamp
 	// moderationOperations are the API's moderation operations (#931), by
 	// which SetDeps reads what their service runs on.
 	moderationOperations []*ir.ModerationOperation
@@ -1606,6 +1607,7 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		output.MCP.Bridged = bridgedEventsOf(schema)
 	}
 
+	output.planBehaviorStamps()
 	return output, nil
 }
 

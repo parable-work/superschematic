@@ -434,275 +434,22 @@ func (r *RecipeCommitRepository) batchParentCommitByIDs(ctx context.Context, ids
 
 // GetOne retrieves a single RecipeCommit by ID
 func (r *RecipeCommitRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *RecipeCommitGetOptions) (*types.RecipeCommit, error) {
-	// Determine if we're using partial field selection
+	var fields RecipeCommitFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Root || !opts.Fields.RootNested.IsZero() {
-			fieldStrings = append(fieldStrings, "root_id")
-		}
-		if opts.Fields.Ref || (opts.Fields.RefNested != nil && !opts.Fields.RefNested.IsZero()) {
-			fieldStrings = append(fieldStrings, "ref_id")
-		}
-		if opts.Fields.ParentCommit || (opts.Fields.ParentCommitNested != nil && !opts.Fields.ParentCommitNested.IsZero()) {
-			fieldStrings = append(fieldStrings, "parent_commit_id")
-		}
-		if opts.Fields.Message {
-			fieldStrings = append(fieldStrings, "message")
-		}
-		if opts.Fields.SchemaEpoch {
-			fieldStrings = append(fieldStrings, "schema_epoch")
-		}
-		if opts.Fields.ContentHash {
-			fieldStrings = append(fieldStrings, "content_hash")
-		}
-		if opts.Fields.Sequence {
-			fieldStrings = append(fieldStrings, "sequence")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		// Validate fields
+	query := `SELECT "id", "root_id", "ref_id", "parent_commit_id", "message", "schema_epoch", "content_hash", "sequence", "created_at", "created_by" FROM recipe_commit WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = recipeCommitFieldStrings(fields)
 		if err := validateFields(fieldStrings, RecipeCommitAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_commit")
 		query = fmt.Sprintf(`SELECT %s FROM recipe_commit WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "root_id", "ref_id", "parent_commit_id", "message", "schema_epoch", "content_hash", "sequence", "created_at", "created_by" FROM recipe_commit WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.RecipeCommit{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempMessage sql.NullString
-	var tempSequence *types.GenericInt64
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRoot *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-	var tempRelParentCommit *types.IdentityUUID
-	var selectedRelRoot bool
-	var selectedRelRef bool
-	var selectedRelParentCommit bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedMessage bool
-		var selectedSequence bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "message":
-				scanDest[i] = &tempMessage
-				selectedMessage = true
-			case "schema_epoch":
-				scanDest[i] = &result.SchemaEpoch
-			case "content_hash":
-				scanDest[i] = &result.ContentHash
-			case "sequence":
-				scanDest[i] = &tempSequence
-				selectedSequence = true
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "root_id":
-				scanDest[i] = &tempRelRoot
-				selectedRelRoot = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			case "parent_commit_id":
-				scanDest[i] = &tempRelParentCommit
-				selectedRelParentCommit = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for RecipeCommit.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedMessage && tempMessage.Valid {
-				result.Message = tempMessage.String
-			}
-			if selectedSequence && tempSequence != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Sequence = tempSequence
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelRoot = true
-		selectedRelRef = true
-		selectedRelParentCommit = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelRoot,
-
-			&tempRelRef,
-
-			&tempRelParentCommit,
-
-			&tempMessage,
-
-			&result.SchemaEpoch,
-
-			&result.ContentHash,
-
-			&tempSequence,
-
-			&result.CreatedAt,
-
-			&result.CreatedBy,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempMessage.Valid {
-				result.Message = tempMessage.String
-			}
-			if tempSequence != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Sequence = tempSequence
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelRoot && tempRelRoot != nil {
-		relRequested := opts != nil && (opts.Fields.Root || !opts.Fields.RootNested.IsZero())
-		if relRequested {
-			childFields := (RecipeFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RootNested.IsZero() {
-				childFields = opts.Fields.RootNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRootByIDs(ctx, []types.IdentityUUID{*tempRelRoot}, &RecipeFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RootIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch root: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRoot]; ok {
-				result.Root = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Root.Id = recipeCommitUUIDPtr(*tempRelRoot)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Root.Id = recipeCommitUUIDPtr(*tempRelRoot)
-		}
-	}
-	if selectedRelRef && tempRelRef != nil {
-		relRequested := opts != nil && (opts.Fields.Ref || (opts.Fields.RefNested != nil && !opts.Fields.RefNested.IsZero()))
-		if relRequested {
-			childFields := (RecipeRefFields{}).All()
-			childFieldsAreDefault := true
-			if opts.Fields.RefNested != nil && !opts.Fields.RefNested.IsZero() {
-				childFields = *opts.Fields.RefNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RefIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch ref: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRef]; ok {
-				result.Ref = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Ref.Id = recipeCommitUUIDPtr(*tempRelRef)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Ref.Id = recipeCommitUUIDPtr(*tempRelRef)
-		}
-	}
-	if selectedRelParentCommit && tempRelParentCommit != nil {
-		relRequested := opts != nil && (opts.Fields.ParentCommit || (opts.Fields.ParentCommitNested != nil && !opts.Fields.ParentCommitNested.IsZero()))
-		if relRequested {
-			childFields := (RecipeCommitFields{}).All()
-			childFieldsAreDefault := true
-			if opts.Fields.ParentCommitNested != nil && !opts.Fields.ParentCommitNested.IsZero() {
-				childFields = *opts.Fields.ParentCommitNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchParentCommitByIDs(ctx, []types.IdentityUUID{*tempRelParentCommit}, &RecipeCommitFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.ParentCommitIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch parentCommit: %w", err)
-			}
-			if rel, ok := relMap[*tempRelParentCommit]; ok {
-				result.ParentCommit = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.ParentCommit = &types.RecipeCommit{Id: recipeCommitUUIDPtr(*tempRelParentCommit)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.ParentCommit = &types.RecipeCommit{Id: recipeCommitUUIDPtr(*tempRelParentCommit)}
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple RecipeCommit records by their IDs: a query
@@ -765,64 +512,9 @@ func (r *RecipeCommitRepository) getManyByIDs(ctx context.Context, uniqueIDs []t
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.RecipeCommit, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.RecipeCommit{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempMessage sql.NullString
-		var tempSequence *types.GenericInt64
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelRoot *types.IdentityUUID
-		var tempRelRef *types.IdentityUUID
-		var tempRelParentCommit *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&tempRelRoot,
-
-			&tempRelRef,
-
-			&tempRelParentCommit,
-
-			&tempMessage,
-
-			&entity.SchemaEpoch,
-
-			&entity.ContentHash,
-
-			&tempSequence,
-
-			&entity.CreatedAt,
-
-			&entity.CreatedBy,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if tempMessage.Valid {
-			entity.Message = tempMessage.String
-		}
-		if tempSequence != nil {
-			entity.Sequence = tempSequence
-		}
-
-		// Set relationship IDs from scanned FK values
-		if tempRelRoot != nil {
-			entity.Root.Id = recipeCommitUUIDPtr(*tempRelRoot)
-		}
-		if tempRelRef != nil {
-			entity.Ref.Id = recipeCommitUUIDPtr(*tempRelRef)
-		}
-		if tempRelParentCommit != nil {
-			// Initialize pointer for optional relationship before setting ID
-			entity.ParentCommit = &types.RecipeCommit{Id: recipeCommitUUIDPtr(*tempRelParentCommit)}
 		}
 
 		entityID, ok := recipeCommitUUIDValue(entity.Id)
@@ -840,54 +532,18 @@ func (r *RecipeCommitRepository) getManyByIDs(ctx context.Context, uniqueIDs []t
 
 // FindOne retrieves the first RecipeCommit matching the filter
 func (r *RecipeCommitRepository) FindOne(ctx context.Context, filter *RecipeCommitFilter, opts *RecipeCommitFindOptions) (*types.RecipeCommit, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &RecipeCommitFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "root_id", "ref_id", "parent_commit_id", "message", "schema_epoch", "content_hash", "sequence", "created_at", "created_by"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Root || !opts.Fields.RootNested.IsZero() {
-			fieldStrings = append(fieldStrings, "root_id")
-		}
-		if opts.Fields.Ref || (opts.Fields.RefNested != nil && !opts.Fields.RefNested.IsZero()) {
-			fieldStrings = append(fieldStrings, "ref_id")
-		}
-		if opts.Fields.ParentCommit || (opts.Fields.ParentCommitNested != nil && !opts.Fields.ParentCommitNested.IsZero()) {
-			fieldStrings = append(fieldStrings, "parent_commit_id")
-		}
-		if opts.Fields.Message {
-			fieldStrings = append(fieldStrings, "message")
-		}
-		if opts.Fields.SchemaEpoch {
-			fieldStrings = append(fieldStrings, "schema_epoch")
-		}
-		if opts.Fields.ContentHash {
-			fieldStrings = append(fieldStrings, "content_hash")
-		}
-		if opts.Fields.Sequence {
-			fieldStrings = append(fieldStrings, "sequence")
-		}
-		if opts.Fields.CreatedAt {
-			fieldStrings = append(fieldStrings, "created_at")
-		}
-		if opts.Fields.CreatedBy {
-			fieldStrings = append(fieldStrings, "created_by")
-		}
-		// Validate fields
+		fieldStrings = recipeCommitFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, RecipeCommitAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "recipe_commit")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "root_id", "ref_id", "parent_commit_id", "message", "schema_epoch", "content_hash", "sequence", "created_at", "created_by"`
-		if opts == nil {
-			opts = &RecipeCommitFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -902,238 +558,20 @@ func (r *RecipeCommitRepository) FindOne(ctx context.Context, filter *RecipeComm
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM recipe_commit%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.RecipeCommit{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempMessage sql.NullString
-	var tempSequence *types.GenericInt64
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRoot *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-	var tempRelParentCommit *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedMessage bool
-		var selectedSequence bool
-		var selectedRelRoot bool
-		var selectedRelRef bool
-		var selectedRelParentCommit bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "message":
-				scanDest[i] = &tempMessage
-				selectedMessage = true
-			case "schema_epoch":
-				scanDest[i] = &result.SchemaEpoch
-			case "content_hash":
-				scanDest[i] = &result.ContentHash
-			case "sequence":
-				scanDest[i] = &tempSequence
-				selectedSequence = true
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "root_id":
-				scanDest[i] = &tempRelRoot
-				selectedRelRoot = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			case "parent_commit_id":
-				scanDest[i] = &tempRelParentCommit
-				selectedRelParentCommit = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for RecipeCommit.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedMessage && tempMessage.Valid {
-				result.Message = tempMessage.String
-			}
-			if selectedSequence && tempSequence != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Sequence = tempSequence
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelRoot && tempRelRoot != nil {
-				result.Root.Id = recipeCommitUUIDPtr(*tempRelRoot)
-			}
-			if selectedRelRef && tempRelRef != nil {
-				result.Ref.Id = recipeCommitUUIDPtr(*tempRelRef)
-			}
-			if selectedRelParentCommit && tempRelParentCommit != nil {
-				// Initialize pointer for optional relationship before setting ID
-				if result.ParentCommit == nil {
-					result.ParentCommit = &types.RecipeCommit{}
-				}
-				result.ParentCommit.Id = recipeCommitUUIDPtr(*tempRelParentCommit)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&tempRelRoot,
-
-			&tempRelRef,
-
-			&tempRelParentCommit,
-
-			&tempMessage,
-
-			&result.SchemaEpoch,
-
-			&result.ContentHash,
-
-			&tempSequence,
-
-			&result.CreatedAt,
-
-			&result.CreatedBy,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempMessage.Valid {
-				result.Message = tempMessage.String
-			}
-			if tempSequence != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Sequence = tempSequence
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *RecipeCommitRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields RecipeCommitFields) (*types.RecipeCommit, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelRoot != nil {
-		relRequested := opts != nil && (opts.Fields.Root || !opts.Fields.RootNested.IsZero())
-		if relRequested {
-			childFields := (RecipeFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.RootNested.IsZero() {
-				childFields = opts.Fields.RootNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRootByIDs(ctx, []types.IdentityUUID{*tempRelRoot}, &RecipeFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RootIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch root: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRoot]; ok {
-				result.Root = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Root.Id = recipeCommitUUIDPtr(*tempRelRoot)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Root.Id = recipeCommitUUIDPtr(*tempRelRoot)
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-	if tempRelRef != nil {
-		relRequested := opts != nil && (opts.Fields.Ref || (opts.Fields.RefNested != nil && !opts.Fields.RefNested.IsZero()))
-		if relRequested {
-			childFields := (RecipeRefFields{}).All()
-			childFieldsAreDefault := true
-			if opts.Fields.RefNested != nil && !opts.Fields.RefNested.IsZero() {
-				childFields = *opts.Fields.RefNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.RefIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch ref: %w", err)
-			}
-			if rel, ok := relMap[*tempRelRef]; ok {
-				result.Ref = *rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Ref.Id = recipeCommitUUIDPtr(*tempRelRef)
-			}
-		} else {
-			// Just set the ID when not including full entity
-			result.Ref.Id = recipeCommitUUIDPtr(*tempRelRef)
-		}
-	}
-	if tempRelParentCommit != nil {
-		relRequested := opts != nil && (opts.Fields.ParentCommit || (opts.Fields.ParentCommitNested != nil && !opts.Fields.ParentCommitNested.IsZero()))
-		if relRequested {
-			childFields := (RecipeCommitFields{}).All()
-			childFieldsAreDefault := true
-			if opts.Fields.ParentCommitNested != nil && !opts.Fields.ParentCommitNested.IsZero() {
-				childFields = *opts.Fields.ParentCommitNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchParentCommitByIDs(ctx, []types.IdentityUUID{*tempRelParentCommit}, &RecipeCommitFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.ParentCommitIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch parentCommit: %w", err)
-			}
-			if rel, ok := relMap[*tempRelParentCommit]; ok {
-				result.ParentCommit = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.ParentCommit = &types.RecipeCommit{Id: recipeCommitUUIDPtr(*tempRelParentCommit)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.ParentCommit = &types.RecipeCommit{Id: recipeCommitUUIDPtr(*tempRelParentCommit)}
-		}
-	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple RecipeCommit records matching the filter, and how
@@ -1293,11 +731,43 @@ func recipeCommitFieldStrings(fields RecipeCommitFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *RecipeCommitRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields RecipeCommitFields) ([]*types.RecipeCommit, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "root_id":
+				projection[i] = 1
+			case "ref_id":
+				projection[i] = 2
+			case "parent_commit_id":
+				projection[i] = 3
+			case "message":
+				projection[i] = 4
+			case "schema_epoch":
+				projection[i] = 5
+			case "content_hash":
+				projection[i] = 6
+			case "sequence":
+				projection[i] = 7
+			case "created_at":
+				projection[i] = 8
+			case "created_by":
+				projection[i] = 9
+			default:
+				return nil, fmt.Errorf("unexpected field %q for RecipeCommit.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1310,92 +780,12 @@ func (r *RecipeCommitRepository) findRows(ctx context.Context, method, query str
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.RecipeCommit{}
 	for rows.Next() {
-		result := &types.RecipeCommit{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempMessage sql.NullString
-		var tempSequence *types.GenericInt64
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelRoot *types.IdentityUUID
-		var tempRelRef *types.IdentityUUID
-		var tempRelParentCommit *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedMessage bool
-		var selectedSequence bool
-		var selectedRelRoot bool
-		var selectedRelRef bool
-		var selectedRelParentCommit bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "message":
-				scanDest[i] = &tempMessage
-				selectedMessage = true
-			case "schema_epoch":
-				scanDest[i] = &result.SchemaEpoch
-			case "content_hash":
-				scanDest[i] = &result.ContentHash
-			case "sequence":
-				scanDest[i] = &tempSequence
-				selectedSequence = true
-			case "created_at":
-				scanDest[i] = &result.CreatedAt
-			case "created_by":
-				scanDest[i] = &result.CreatedBy
-			case "root_id":
-				scanDest[i] = &tempRelRoot
-				selectedRelRoot = true
-			case "ref_id":
-				scanDest[i] = &tempRelRef
-				selectedRelRef = true
-			case "parent_commit_id":
-				scanDest[i] = &tempRelParentCommit
-				selectedRelParentCommit = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for RecipeCommit.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedMessage && tempMessage.Valid {
-			result.Message = tempMessage.String
-		}
-		if selectedSequence && tempSequence != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.Sequence = tempSequence
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelRoot && tempRelRoot != nil {
-			result.Root.Id = recipeCommitUUIDPtr(*tempRelRoot)
-		}
-		if selectedRelRef && tempRelRef != nil {
-			result.Ref.Id = recipeCommitUUIDPtr(*tempRelRef)
-		}
-		if selectedRelParentCommit && tempRelParentCommit != nil {
-			// Initialize pointer for optional relationship before setting ID
-			result.ParentCommit = &types.RecipeCommit{Id: recipeCommitUUIDPtr(*tempRelParentCommit)}
-		}
-
 		results = append(results, result)
 	}
 
@@ -1718,98 +1108,163 @@ func (r *RecipeCommitRepository) pageKeyExists(ctx context.Context, key any) err
 	return nil
 }
 
-// CreateOne inserts a new RecipeCommit record
-func (r *RecipeCommitRepository) CreateOne(ctx context.Context, input *types.RecipeCommit) (*types.RecipeCommit, error) {
-	// Set audit fields
+// Validate all inputs before stamping audit fields or sending the first batch.
+func (r *RecipeCommitRepository) prepareInserts(ctx context.Context, inputs []*types.RecipeCommit, operation string, batch bool) error {
 	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+		return ErrNoUserInContext
 	}
-	input.CreatedBy = GetUserID(ctx)
+	for _, input := range inputs {
+		input.CreatedBy = GetUserID(ctx)
+	}
+	return nil
+}
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *RecipeCommitRepository) insertColumns(input *types.RecipeCommit) (*types.RecipeCommit, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
+		cell := batchInsertCell{column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := recipeCommitUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
+			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
-	// Optional field: message - only add if set
 	{
+		cell := batchInsertCell{column: `message`}
 		if !reflect.ValueOf(input.Message).IsZero() {
-			fields = append(fields, `message`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Message)
+			cell.value = input.Message
+			cell.set = true
 		}
+		row = append(row, cell)
 	}
-	// Required field: schemaEpoch
-	fields = append(fields, `schema_epoch`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.SchemaEpoch)
-	// Required field: contentHash
-	fields = append(fields, `content_hash`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.ContentHash)
-	// Optional field: sequence - only add if set
 	{
-		if input.Sequence != nil {
-			fields = append(fields, `"sequence"`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.Sequence)
-		}
+		cell := batchInsertCell{column: `schema_epoch`}
+		cell.value = input.SchemaEpoch
+		cell.set = true
+		row = append(row, cell)
 	}
-	// Required field: createdBy
-	fields = append(fields, `created_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.CreatedBy.ToUUID())
+	{
+		cell := batchInsertCell{column: `content_hash`}
+		cell.value = input.ContentHash
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `"sequence"`}
+		if input.Sequence != nil {
+			cell.value = *input.Sequence
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `created_by`}
+		cell.value = input.CreatedBy.ToUUID()
+		cell.set = true
+		row = append(row, cell)
+	}
 
-	// Handle relationship foreign key columns
+	// Relationship foreign key columns, matching CreateOne
 	// Relationship: root (FK: root_id)
 	{
+		cell := batchInsertCell{column: `root_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := recipeCommitUUIDValue(input.Root.Id); ok && relID != zeroId {
-			fields = append(fields, `root_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
 	// Relationship: ref (FK: ref_id)
 	{
+		cell := batchInsertCell{column: `ref_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := recipeCommitUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			fields = append(fields, `ref_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
+			cell.value, cell.set = relID.ToUUID(), true
 		}
+		row = append(row, cell)
 	}
 	// Relationship: parentCommit (FK: parent_commit_id)
 	{
+		cell := batchInsertCell{column: `parent_commit_id`}
 		var zeroId types.IdentityUUID
 		if input.ParentCommit != nil {
 			if relID, ok := recipeCommitUUIDValue(input.ParentCommit.Id); ok && relID != zeroId {
-				fields = append(fields, `parent_commit_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
+				cell.value, cell.set = relID.ToUUID(), true
 			}
 		}
+		row = append(row, cell)
 	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *RecipeCommitRepository) updateSets(ctx context.Context, update *RecipeCommitUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Message != nil && update.MessageSetNull {
+		return nil, fmt.Errorf("message cannot be updated with both value and null assignment")
+	}
+	if update.MessageSetNull {
+		out.setNull(`message = NULL`, `recipe_commit.message`, `NULL`)
+	} else if update.Message != nil {
+		out.set(`message = $%d`, `recipe_commit.message`, `$%d`, *update.Message)
+	}
+	if update.SchemaEpoch != nil {
+		out.set(`schema_epoch = $%d`, `recipe_commit.schema_epoch`, `$%d`, *update.SchemaEpoch)
+	}
+	if update.ContentHash != nil {
+		out.set(`content_hash = $%d`, `recipe_commit.content_hash`, `$%d`, *update.ContentHash)
+	}
+	if update.Sequence != nil && update.SequenceSetNull {
+		return nil, fmt.Errorf("sequence cannot be updated with both value and null assignment")
+	}
+	if update.SequenceSetNull {
+		out.setNull(`"sequence" = NULL`, `recipe_commit."sequence"`, `NULL`)
+	} else if update.Sequence != nil {
+		out.set(`"sequence" = $%d`, `recipe_commit."sequence"`, `$%d`, *update.Sequence)
+	}
+	// Handle relationship foreign key: root
+	if update.RootID != nil {
+		out.set(`root_id = $%d`, `recipe_commit.root_id`, `$%d`, update.RootID.ToUUID())
+	}
+	// Handle relationship foreign key: ref
+	if update.RefID != nil {
+		out.set(`ref_id = $%d`, `recipe_commit.ref_id`, `$%d`, update.RefID.ToUUID())
+	}
+	// Handle relationship foreign key: parentCommit
+	if update.ParentCommitID != nil && update.ParentCommitIDSetNull {
+		return nil, fmt.Errorf("parent_commit_id cannot be updated with both value and null assignment")
+	}
+	if update.ParentCommitIDSetNull {
+		out.setNull(`parent_commit_id = NULL`, `recipe_commit.parent_commit_id`, `NULL`)
+	} else if update.ParentCommitID != nil {
+		out.set(`parent_commit_id = $%d`, `recipe_commit.parent_commit_id`, `$%d`, update.ParentCommitID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate && out.assigned == 0 {
+		return out, nil
+	}
+	return out, nil
+}
+
+// CreateOne inserts a new RecipeCommit record
+func (r *RecipeCommitRepository) CreateOne(ctx context.Context, input *types.RecipeCommit) (*types.RecipeCommit, error) {
+	if err := r.prepareInserts(ctx, []*types.RecipeCommit{input}, "create", false); err != nil {
+		return nil, err
+	}
+	_, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "root_id", "ref_id", "parent_commit_id", "message", "schema_epoch", "content_hash", "sequence", "created_at", "created_by"`
@@ -1828,64 +1283,9 @@ func (r *RecipeCommitRepository) CreateOne(ctx context.Context, input *types.Rec
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.RecipeCommit{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempMessage sql.NullString
-	var tempSequence *types.GenericInt64
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRoot *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-	var tempRelParentCommit *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelRoot,
-
-		&tempRelRef,
-
-		&tempRelParentCommit,
-
-		&tempMessage,
-
-		&result.SchemaEpoch,
-
-		&result.ContentHash,
-
-		&tempSequence,
-
-		&result.CreatedAt,
-
-		&result.CreatedBy,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if tempMessage.Valid {
-		result.Message = tempMessage.String
-	}
-	if tempSequence != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.Sequence = tempSequence
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelRoot != nil {
-		result.Root.Id = recipeCommitUUIDPtr(*tempRelRoot)
-	}
-	if tempRelRef != nil {
-		result.Ref.Id = recipeCommitUUIDPtr(*tempRelRef)
-	}
-	if tempRelParentCommit != nil {
-		// Initialize pointer for optional relationship before setting ID
-		result.ParentCommit = &types.RecipeCommit{Id: recipeCommitUUIDPtr(*tempRelParentCommit)}
 	}
 
 	return result, nil
@@ -1927,10 +1327,11 @@ func (r *RecipeCommitRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of RecipeCommit in RecipeCommitSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *RecipeCommitRepository) scanReturned(row pgx.Row, extra ...any) (*types.RecipeCommit, error) {
+// scanReturned reads a row in RecipeCommitSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *RecipeCommitRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.RecipeCommit, error) {
 	result := &types.RecipeCommit{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1965,9 +1366,14 @@ func (r *RecipeCommitRepository) scanReturned(row pgx.Row, extra ...any) (*types
 
 		&result.CreatedBy,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -2015,7 +1421,7 @@ func (r *RecipeCommitRepository) QueryRows(ctx context.Context, query string, ar
 	defer rows.Close()
 	results := []*types.RecipeCommit{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan RecipeCommit row: %w", err)
 		}
@@ -2086,185 +1492,27 @@ func recipeCommitUpdateSetsField(update *RecipeCommitUpdate) bool {
 // only if changed, and the second statement of an encrypted field.
 func (r *RecipeCommitRepository) upsertRow(ctx context.Context, input *types.RecipeCommit, on RecipeCommitUniqueKey, update *RecipeCommitUpdate, onlyIfChanged bool) (*UpsertResult[*types.RecipeCommit], error) {
 	key := recipeCommitUniqueKeys[on]
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, []*types.RecipeCommit{input}, "upsert", false); err != nil {
+		return nil, err
 	}
-	input.CreatedBy = GetUserID(ctx)
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
+	}
+	fields, placeholders, values := bindInsert(cells)
 
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := recipeCommitUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	// Optional field: message - only add if set
-	{
-		if !reflect.ValueOf(input.Message).IsZero() {
-			fields = append(fields, `message`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, input.Message)
-		}
-	}
-	// Required field: schemaEpoch
-	fields = append(fields, `schema_epoch`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.SchemaEpoch)
-	// Required field: contentHash
-	fields = append(fields, `content_hash`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.ContentHash)
-	// Optional field: sequence - only add if set
-	{
-		if input.Sequence != nil {
-			fields = append(fields, `"sequence"`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.Sequence)
-		}
-	}
-	// Required field: createdBy
-	fields = append(fields, `created_by`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.CreatedBy.ToUUID())
-
-	// Handle relationship foreign key columns
-	// Relationship: root (FK: root_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := recipeCommitUUIDValue(input.Root.Id); ok && relID != zeroId {
-			fields = append(fields, `root_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-	// Relationship: ref (FK: ref_id)
-	{
-		var zeroId types.IdentityUUID
-		if relID, ok := recipeCommitUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			fields = append(fields, `ref_id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, relID.ToUUID())
-		}
-	}
-	// Relationship: parentCommit (FK: parent_commit_id)
-	{
-		var zeroId types.IdentityUUID
-		if input.ParentCommit != nil {
-			if relID, ok := recipeCommitUUIDValue(input.ParentCommit.Id); ok && relID != zeroId {
-				fields = append(fields, `parent_commit_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
-			}
-		}
-	}
-
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Message != nil && update.MessageSetNull {
-		return nil, fmt.Errorf("message cannot be updated with both value and null assignment")
-	}
-	if update.MessageSetNull {
-		setClauses = append(setClauses, `message = NULL`)
-		compareCurrent = append(compareCurrent, `recipe_commit.message`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Message != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`message = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `recipe_commit.message`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Message)
-	}
-	if update.SchemaEpoch != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`schema_epoch = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `recipe_commit.schema_epoch`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.SchemaEpoch)
-	}
-	if update.ContentHash != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`content_hash = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `recipe_commit.content_hash`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.ContentHash)
-	}
-	if update.Sequence != nil && update.SequenceSetNull {
-		return nil, fmt.Errorf("sequence cannot be updated with both value and null assignment")
-	}
-	if update.SequenceSetNull {
-		setClauses = append(setClauses, `"sequence" = NULL`)
-		compareCurrent = append(compareCurrent, `recipe_commit."sequence"`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Sequence != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"sequence" = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `recipe_commit."sequence"`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Sequence)
-	}
-	// Handle relationship foreign key: root
-	if update.RootID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("root_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `recipe_commit.root_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.RootID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `recipe_commit.ref_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-	// Handle relationship foreign key: parentCommit
-	if update.ParentCommitID != nil && update.ParentCommitIDSetNull {
-		return nil, fmt.Errorf("parent_commit_id cannot be updated with both value and null assignment")
-	}
-	if update.ParentCommitIDSetNull {
-		setClauses = append(setClauses, "parent_commit_id = NULL")
-		compareCurrent = append(compareCurrent, `recipe_commit.parent_commit_id`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.ParentCommitID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("parent_commit_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `recipe_commit.parent_commit_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.ParentCommitID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
 		// and reads it back below.
 		setClauses = append(setClauses, key.keep)
-	} else {
-		// Set updated_at
-
-		// Set updated_by
-
 	}
 
 	query := fmt.Sprintf(
@@ -2284,7 +1532,7 @@ func (r *RecipeCommitRepository) upsertRow(ctx context.Context, input *types.Rec
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.RecipeCommit]
 	switch {
 	case err == nil:
@@ -2304,7 +1552,7 @@ func (r *RecipeCommitRepository) upsertRow(ctx context.Context, input *types.Rec
 		// The row the key conflicts with, which the update sets no field of
 		// or which already held the update's values, read back by its key:
 		// a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no RecipeCommit row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2367,13 +1615,8 @@ func (r *RecipeCommitRepository) UpsertMany(ctx context.Context, inputs []*types
 // of each encrypted field.
 func (r *RecipeCommitRepository) upsertBatches(ctx context.Context, inputs []*types.RecipeCommit, on RecipeCommitUniqueKey, update RecipeCommitFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.RecipeCommit], error) {
 	key := recipeCommitUniqueKeys[on]
-
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
-	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
+	if err := r.prepareInserts(ctx, inputs, "upsert", true); err != nil {
+		return nil, err
 	}
 
 	// Each field update names takes the value the input would have
@@ -2419,90 +1662,13 @@ func (r *RecipeCommitRepository) upsertBatches(ctx context.Context, inputs []*ty
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := recipeCommitUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Optional field: message
-			{
-				cell := batchInsertCell{column: `message`}
-				if !reflect.ValueOf(input.Message).IsZero() {
-					cell.value = input.Message
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: schemaEpoch
-			{
-				cell := batchInsertCell{column: `schema_epoch`, set: true}
-				cell.value = input.SchemaEpoch
-				row = append(row, cell)
-			}
-			// Required field: contentHash
-			{
-				cell := batchInsertCell{column: `content_hash`, set: true}
-				cell.value = input.ContentHash
-				row = append(row, cell)
-			}
-			// Optional field: sequence
-			{
-				cell := batchInsertCell{column: `"sequence"`}
-				if input.Sequence != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.Sequence
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: createdBy
-			{
-				cell := batchInsertCell{column: `created_by`, set: true}
-				cell.value = input.CreatedBy.ToUUID()
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: root (FK: root_id)
-			{
-				cell := batchInsertCell{column: `root_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := recipeCommitUUIDValue(input.Root.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			// Relationship: ref (FK: ref_id)
-			{
-				cell := batchInsertCell{column: `ref_id`}
-				var zeroId types.IdentityUUID
-				if relID, ok := recipeCommitUUIDValue(input.Ref.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-				row = append(row, cell)
-			}
-			// Relationship: parentCommit (FK: parent_commit_id)
-			{
-				cell := batchInsertCell{column: `parent_commit_id`}
-				var zeroId types.IdentityUUID
-				if input.ParentCommit != nil {
-					if relID, ok := recipeCommitUUIDValue(input.ParentCommit.Id); ok && relID != zeroId {
-						cell.value, cell.set = relID.ToUUID(), true
-					}
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		assignments := append([]string(nil), setClauses...)
@@ -2606,7 +1772,7 @@ func (r *RecipeCommitRepository) upsertReturned(ctx context.Context, query strin
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2640,7 +1806,7 @@ func (r *RecipeCommitRepository) rowsOfKeys(ctx context.Context, on RecipeCommit
 	defer rows.Close()
 	found := map[string]*types.RecipeCommit{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2683,7 +1849,7 @@ func (r *RecipeCommitRepository) heldOfKey(ctx context.Context, on RecipeCommitU
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the RecipeCommit row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2700,101 +1866,16 @@ func (r *RecipeCommitRepository) CreateMany(ctx context.Context, inputs []*types
 	if len(inputs) == 0 {
 		return []*types.RecipeCommit{}, nil
 	}
-
-	// Set audit fields
-	if !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+	if err := r.prepareInserts(ctx, inputs, "create", true); err != nil {
+		return nil, err
 	}
-	for _, input := range inputs {
-		input.CreatedBy = GetUserID(ctx)
-	}
-
-	// Build the batch INSERT in one pass over the fields. Each row records every
-	// candidate column in the same order, with the value it binds or no value
-	// when it leaves an optional column unset; buildBatchInsert inserts the
-	// columns any row sets and writes DEFAULT for a row that leaves one unset.
-	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
-		var row []batchInsertCell
-		// Primary key: id. Schema-owned identities may supply a stable
-		// UUID, matching CreateOne; a row without one takes the generated default.
-		{
-			cell := batchInsertCell{column: `id`}
-			var zeroPrimaryKey types.IdentityUUID
-			if primaryKey, ok := recipeCommitUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-				cell.value, cell.set = primaryKey.ToUUID(), true
-			}
-			row = append(row, cell)
+	batch := make([][]batchInsertCell, len(inputs))
+	for i, input := range inputs {
+		_, row, err := r.insertColumns(input)
+		if err != nil {
+			return nil, err
 		}
-		// Optional field: message
-		{
-			cell := batchInsertCell{column: `message`}
-			if !reflect.ValueOf(input.Message).IsZero() {
-				cell.value = input.Message
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: schemaEpoch
-		{
-			cell := batchInsertCell{column: `schema_epoch`, set: true}
-			cell.value = input.SchemaEpoch
-			row = append(row, cell)
-		}
-		// Required field: contentHash
-		{
-			cell := batchInsertCell{column: `content_hash`, set: true}
-			cell.value = input.ContentHash
-			row = append(row, cell)
-		}
-		// Optional field: sequence
-		{
-			cell := batchInsertCell{column: `"sequence"`}
-			if input.Sequence != nil {
-				// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-				cell.value = *input.Sequence
-				cell.set = true
-			}
-			row = append(row, cell)
-		}
-		// Required field: createdBy
-		{
-			cell := batchInsertCell{column: `created_by`, set: true}
-			cell.value = input.CreatedBy.ToUUID()
-			row = append(row, cell)
-		}
-
-		// Relationship foreign key columns, matching CreateOne
-		// Relationship: root (FK: root_id)
-		{
-			cell := batchInsertCell{column: `root_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := recipeCommitUUIDValue(input.Root.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		// Relationship: ref (FK: ref_id)
-		{
-			cell := batchInsertCell{column: `ref_id`}
-			var zeroId types.IdentityUUID
-			if relID, ok := recipeCommitUUIDValue(input.Ref.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
-			}
-			row = append(row, cell)
-		}
-		// Relationship: parentCommit (FK: parent_commit_id)
-		{
-			cell := batchInsertCell{column: `parent_commit_id`}
-			var zeroId types.IdentityUUID
-			if input.ParentCommit != nil {
-				if relID, ok := recipeCommitUUIDValue(input.ParentCommit.Id); ok && relID != zeroId {
-					cell.value, cell.set = relID.ToUUID(), true
-				}
-			}
-			row = append(row, cell)
-		}
-		batch = append(batch, row)
+		batch[i] = row
 	}
 	// More than one statement runs in a transaction of its own when none is
 	// open.
@@ -2843,7 +1924,7 @@ func (r *RecipeCommitRepository) createBatch(ctx context.Context, batch [][]batc
 	defer rows.Close()
 	results := make([]*types.RecipeCommit, 0, len(batch))
 	for rows.Next() {
-		result, err := r.scanReturned(rows)
+		result, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2860,71 +1941,16 @@ func (r *RecipeCommitRepository) UpdateOne(ctx context.Context, id types.Identit
 	if update == nil {
 		update = &RecipeCommitUpdate{}
 	}
-	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Message != nil && update.MessageSetNull {
-		return nil, fmt.Errorf("message cannot be updated with both value and null assignment")
+	mode := singleUpdate
+	assignments, setErr := r.updateSets(ctx, update, mode, nil)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.MessageSetNull {
-		setClauses = append(setClauses, `message = NULL`)
-	} else if update.Message != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`message = $%d`, paramNum))
-		values = append(values, *update.Message)
-	}
-	if update.SchemaEpoch != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`schema_epoch = $%d`, paramNum))
-		values = append(values, *update.SchemaEpoch)
-	}
-	if update.ContentHash != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`content_hash = $%d`, paramNum))
-		values = append(values, *update.ContentHash)
-	}
-	if update.Sequence != nil && update.SequenceSetNull {
-		return nil, fmt.Errorf("sequence cannot be updated with both value and null assignment")
-	}
-	if update.SequenceSetNull {
-		setClauses = append(setClauses, `"sequence" = NULL`)
-	} else if update.Sequence != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"sequence" = $%d`, paramNum))
-		values = append(values, *update.Sequence)
-	}
-	// Handle relationship foreign key: root
-	if update.RootID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("root_id = $%d", paramNum))
-		values = append(values, update.RootID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-	// Handle relationship foreign key: parentCommit
-	if update.ParentCommitID != nil && update.ParentCommitIDSetNull {
-		return nil, fmt.Errorf("parent_commit_id cannot be updated with both value and null assignment")
-	}
-	if update.ParentCommitIDSetNull {
-		setClauses = append(setClauses, "parent_commit_id = NULL")
-	} else if update.ParentCommitID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("parent_commit_id = $%d", paramNum))
-		values = append(values, update.ParentCommitID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
+	paramNum := len(values)
 
 	paramNum++
 	values = append(values, id.ToUUID())
@@ -2946,67 +1972,12 @@ func (r *RecipeCommitRepository) UpdateOne(ctx context.Context, id types.Identit
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 
-	// Scan result
-	result := &types.RecipeCommit{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempMessage sql.NullString
-	var tempSequence *types.GenericInt64
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelRoot *types.IdentityUUID
-	var tempRelRef *types.IdentityUUID
-	var tempRelParentCommit *types.IdentityUUID
-
-	// Scan all fields in schema order (matches DDL column order)
-	if err := row.Scan(
-
-		&result.Id,
-
-		&tempRelRoot,
-
-		&tempRelRef,
-
-		&tempRelParentCommit,
-
-		&tempMessage,
-
-		&result.SchemaEpoch,
-
-		&result.ContentHash,
-
-		&tempSequence,
-
-		&result.CreatedAt,
-
-		&result.CreatedBy,
-	); err != nil {
+	result, err := r.scanReturned(row, nil)
+	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to scan result: %w", err)
-	}
-
-	// Copy nullable fields when present
-
-	if tempMessage.Valid {
-		result.Message = tempMessage.String
-	}
-	if tempSequence != nil {
-		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-		result.Sequence = tempSequence
-	}
-
-	// Set relationship IDs from scanned FK values
-	if tempRelRoot != nil {
-		result.Root.Id = recipeCommitUUIDPtr(*tempRelRoot)
-	}
-	if tempRelRef != nil {
-		result.Ref.Id = recipeCommitUUIDPtr(*tempRelRef)
-	}
-	if tempRelParentCommit != nil {
-		// Initialize pointer for optional relationship before setting ID
-		result.ParentCommit = &types.RecipeCommit{Id: recipeCommitUUIDPtr(*tempRelParentCommit)}
 	}
 
 	return result, nil
@@ -3015,67 +1986,12 @@ func (r *RecipeCommitRepository) UpdateOne(ctx context.Context, id types.Identit
 // UpdateMany updates multiple RecipeCommit records matching the filter
 func (r *RecipeCommitRepository) UpdateMany(ctx context.Context, filter *RecipeCommitFilter, update *RecipeCommitUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Message != nil && update.MessageSetNull {
-		return 0, fmt.Errorf("message cannot be updated with both value and null assignment")
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.MessageSetNull {
-		setClauses = append(setClauses, `message = NULL`)
-	} else if update.Message != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`message = $%d`, paramNum))
-		values = append(values, *update.Message)
-	}
-	if update.SchemaEpoch != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`schema_epoch = $%d`, paramNum))
-		values = append(values, *update.SchemaEpoch)
-	}
-	if update.ContentHash != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`content_hash = $%d`, paramNum))
-		values = append(values, *update.ContentHash)
-	}
-	if update.Sequence != nil && update.SequenceSetNull {
-		return 0, fmt.Errorf("sequence cannot be updated with both value and null assignment")
-	}
-	if update.SequenceSetNull {
-		setClauses = append(setClauses, `"sequence" = NULL`)
-	} else if update.Sequence != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`"sequence" = $%d`, paramNum))
-		values = append(values, *update.Sequence)
-	}
-	// Handle relationship foreign key: root
-	if update.RootID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("root_id = $%d", paramNum))
-		values = append(values, update.RootID.ToUUID())
-	}
-	// Handle relationship foreign key: ref
-	if update.RefID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		values = append(values, update.RefID.ToUUID())
-	}
-	// Handle relationship foreign key: parentCommit
-	if update.ParentCommitID != nil && update.ParentCommitIDSetNull {
-		return 0, fmt.Errorf("parent_commit_id cannot be updated with both value and null assignment")
-	}
-	if update.ParentCommitIDSetNull {
-		setClauses = append(setClauses, "parent_commit_id = NULL")
-	} else if update.ParentCommitID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("parent_commit_id = $%d", paramNum))
-		values = append(values, update.ParentCommitID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

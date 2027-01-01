@@ -29,14 +29,14 @@ var orderTypes = []string{"number", "Generic.Int64", "Generic.Float64"}
 // other behavior that implements Capacity, is taken: its members have room
 // by Capacity's rule. A config the configSchema refuses is reported by
 // checkTypeBehaviors and left alone here.
-func checkPoolConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+func (checks *behaviorChecks) checkPoolConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
 	var config struct {
 		Order string `json:"order"`
 	}
 	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
 		return
 	}
-	if why := poolProblem(tableFieldsOf(schema, td, uses), config.Order); why != "" {
+	if why := poolProblem(checks.tableFieldsOf(td, uses), config.Order); why != "" {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }

@@ -836,20 +836,32 @@ func StorageKey(behavior string) string {
 // table that composes a behavior as a table, by its type's name. It
 // returns nil for a schema with none.
 func Of(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
+	return OfTables(schema, reg, nil)
+}
+
+// OfTables builds [Of] from the strict models a generator already made
+// with sqlutil.TablesOf. A nil slice requests fresh models. When the
+// schema imports types, a generator may have resolved additional enums
+// and unions from dependencies; keep the layout's own resolution there.
+func OfTables(schema *ir.Schema, reg *registry.Registry, models []sqlutil.TableModel) (*Layout, error) {
 	if schema == nil {
 		return nil, nil
 	}
-	var tables []sqlutil.TableModel
+	var tables tableModels
 	var layout *Layout
 	for _, td := range sqlutil.TableTypes(schema) {
 		if len(td.TableBehaviors()) == 0 {
 			continue
 		}
 		if tables == nil {
-			var err error
-			if tables, err = sqlutil.TablesOf(schema, nil); err != nil {
-				return nil, err
+			if models == nil || len(schema.Imports) != 0 {
+				var err error
+				models, err = sqlutil.TablesOf(schema, nil)
+				if err != nil {
+					return nil, err
+				}
 			}
+			tables = indexTables(models)
 		}
 		table, err := tableOf(schema, td, tables, reg)
 		if err != nil {
@@ -907,6 +919,16 @@ func Of(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	attachUpdatedAt(schema, layout, tables, reg)
 	layout.TenantTables = tenantTablesOf(schema)
 	return layout, nil
+}
+
+// SpecFields returns the same fields as [SpecFields] for a table in this
+// build layout. Operation and field narrowing can read the layout directly.
+func (l *Layout) SpecFields(td *ir.TypeDef) []Column {
+	if td == nil || l.Types[td.Name] == nil {
+		return nil
+	}
+	t := l.Types[td.Name]
+	return slices.Concat(t.Own, t.Audit)
 }
 
 // tenantTablesOf returns the sorted, deduplicated SQL table names of every
@@ -1061,7 +1083,7 @@ func attachHeardBy(schema *ir.Schema, layout *Layout, reg *registry.Registry) {
 // repository's update would: each table a Reactions rule writes
 // (reactionsWritten, #818), and each table whose behavior's operations a
 // rule of another row calls (calledOn, #587).
-func attachUpdatedAt(schema *ir.Schema, layout *Layout, tables []sqlutil.TableModel, reg *registry.Registry) {
+func attachUpdatedAt(schema *ir.Schema, layout *Layout, tables tableModels, reg *registry.Registry) {
 	for _, td := range sqlutil.TableTypes(schema) {
 		var written []string
 		for _, ref := range td.TableBehaviors() {
@@ -1077,11 +1099,8 @@ func attachUpdatedAt(schema *ir.Schema, layout *Layout, tables []sqlutil.TableMo
 			if table == nil || table.UpdatedAt != "" {
 				continue
 			}
-			for i := range tables {
-				if tables[i].Type != name {
-					continue
-				}
-				c := tables[i].AuditColumn(sqlutil.AuditUpdatedAt)
+			if model := tables[name]; model != nil {
+				c := model.AuditColumn(sqlutil.AuditUpdatedAt)
 				if c != nil && c.Def != nil && c.Relation == "" && !c.Def.TypeRef.IsArray && !c.Def.TypeRef.IsMap {
 					table.UpdatedAt = c.Name
 				}
@@ -1208,13 +1227,8 @@ func declarationsOf(schema *ir.Schema, reg *registry.Registry) ([]json.RawMessag
 // no behavior and a use reads (D152): its key, its own columns, its audit
 // columns and its live condition, no use and no version column, which an
 // adapter reads as version 0. No command writes it.
-func readTableOf(schema *ir.Schema, name string, tables []sqlutil.TableModel) (*Table, error) {
-	var model *sqlutil.TableModel
-	for i := range tables {
-		if tables[i].Type == name {
-			model = &tables[i]
-		}
-	}
+func readTableOf(schema *ir.Schema, name string, tables tableModels) (*Table, error) {
+	model := tables[name]
 	td := schema.Types[name]
 	if model == nil || td == nil {
 		return nil, fmt.Errorf("%s is not a table of schema %s", name, schema.Name)
@@ -1252,20 +1266,15 @@ func TableOf(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry) (*Table,
 	if err != nil {
 		return nil, err
 	}
-	return tableOf(schema, td, tables, reg)
+	return tableOf(schema, td, indexTables(tables), reg)
 }
 
 // tableOf is TableOf over the tables sqlutil models of schema.
-func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg *registry.Registry) (*Table, error) {
+func tableOf(schema *ir.Schema, td *ir.TypeDef, tables tableModels, reg *registry.Registry) (*Table, error) {
 	if reg == nil {
 		return nil, fmt.Errorf("behaviorlayout: table %s composes behaviors, and no registry declares them", td.Name)
 	}
-	var model *sqlutil.TableModel
-	for i := range tables {
-		if tables[i].Type == td.Name {
-			model = &tables[i]
-		}
-	}
+	model := tables[td.Name]
 	if model == nil {
 		return nil, fmt.Errorf("behaviorlayout: %s is not a table of schema %s", td.Name, schema.Name)
 	}
@@ -1472,11 +1481,16 @@ func ownColumnsOf(schema *ir.Schema, model *sqlutil.TableModel) ([]Column, []*Re
 // when td cannot be modelled ([Unmodelled]), which the build reports
 // elsewhere.
 func OwnFields(schema *ir.Schema, td *ir.TypeDef) []Column {
-	model := modelOf(schema, td)
+	return NewModels(schema).OwnFields(td)
+}
+
+// OwnFields is [OwnFields] using the models of this pass.
+func (m *Models) OwnFields(td *ir.TypeDef) []Column {
+	model := m.modelOf(td)
 	if model == nil {
 		return nil
 	}
-	return ownColumns(schema, model)
+	return ownColumns(m.schema, model)
 }
 
 // SpecFields are the fields of td, a table of schema, the core's spec of
@@ -1487,11 +1501,16 @@ func OwnFields(schema *ir.Schema, td *ir.TypeDef) []Column {
 // It is nil when td cannot be modelled ([Unmodelled]), which the build
 // reports elsewhere.
 func SpecFields(schema *ir.Schema, td *ir.TypeDef) []Column {
-	model := modelOf(schema, td)
+	return NewModels(schema).SpecFields(td)
+}
+
+// SpecFields is [SpecFields] using the models of this pass.
+func (m *Models) SpecFields(td *ir.TypeDef) []Column {
+	model := m.modelOf(td)
 	if model == nil {
 		return nil
 	}
-	return append(ownColumns(schema, model), readAudit(td, model)...)
+	return append(ownColumns(m.schema, model), readAudit(td, model)...)
 }
 
 // auditColumn is the audit field name of the table model holds as the core
@@ -1656,7 +1675,12 @@ func readsCreatedBy(ref ir.BehaviorRef) bool {
 // for a table without one, and when td cannot be modelled ([Unmodelled]),
 // which the build reports elsewhere.
 func AuditFields(schema *ir.Schema, td *ir.TypeDef) []Column {
-	model := modelOf(schema, td)
+	return NewModels(schema).AuditFields(td)
+}
+
+// AuditFields is [AuditFields] using the models of this pass.
+func (m *Models) AuditFields(td *ir.TypeDef) []Column {
+	model := m.modelOf(td)
 	if model == nil {
 		return nil
 	}
@@ -2131,7 +2155,12 @@ func fieldSpecs(own []Column, relations []*RelationSpec) []FieldSpec {
 // geometric column left out. It is nil when td cannot be modelled
 // ([Unmodelled]).
 func ImageColumns(schema *ir.Schema, td *ir.TypeDef) []string {
-	model := modelOf(schema, td)
+	return NewModels(schema).ImageColumns(td)
+}
+
+// ImageColumns is [ImageColumns] using the models of this pass.
+func (m *Models) ImageColumns(td *ir.TypeDef) []string {
+	model := m.modelOf(td)
 	if model == nil {
 		return nil
 	}
@@ -2152,7 +2181,7 @@ func ImageColumns(schema *ir.Schema, td *ir.TypeDef) []string {
 		return !sqlutil.IsBinaryType(c.Type) && (c.Def == nil || c.Def.TypeRef.Name != ir.VectorScalarName) && !sqlutil.IsVectorType(c.Type) && sqlutil.HasEquality(c.Type)
 	}
 	columns := []string{}
-	for _, c := range ownColumns(schema, model) {
+	for _, c := range ownColumns(m.schema, model) {
 		if imaged(c.Column) {
 			columns = append(columns, c.Column)
 		}
@@ -2171,7 +2200,12 @@ func ImageColumns(schema *ir.Schema, td *ir.TypeDef) []string {
 // The change trigger hears a write that moves it alone (D103): a soft
 // delete, or a restore.
 func LiveColumn(schema *ir.Schema, td *ir.TypeDef) string {
-	model := modelOf(schema, td)
+	return NewModels(schema).LiveColumn(td)
+}
+
+// LiveColumn is [LiveColumn] using the models of this pass.
+func (m *Models) LiveColumn(td *ir.TypeDef) string {
+	model := m.modelOf(td)
 	if model == nil || !model.SoftDelete {
 		return ""
 	}
@@ -2181,38 +2215,18 @@ func LiveColumn(schema *ir.Schema, td *ir.TypeDef) string {
 	return ""
 }
 
-// modelOf is the table model of td, a table of schema, or nil when it is
-// none or it cannot be modelled (Unmodelled). Another table that cannot be
-// modelled leaves td's model as it is, but for a relation to that table.
-func modelOf(schema *ir.Schema, td *ir.TypeDef) *sqlutil.TableModel {
-	if schema == nil || td == nil {
-		return nil
-	}
-	tables, _ := sqlutil.TablesModelled(schema, nil)
-	for i := range tables {
-		if tables[i].Type == td.Name {
-			return &tables[i]
-		}
-	}
-	return nil
-}
-
 // Unmodelled is why td, a table of schema, has no table model, so that
 // [OwnFields], [SpecFields] and [AuditFields] are nil: the build's refusal
 // of the table (an index or unique key that names no column of it), or nil
 // when td has a model.
 func Unmodelled(schema *ir.Schema, td *ir.TypeDef) error {
-	if schema == nil || td == nil {
-		return nil
-	}
-	_, refused := sqlutil.TablesModelled(schema, nil)
-	return refused[td.Name]
+	return NewModels(schema).Unmodelled(td)
 }
 
 // subTableOf is the layout of the sub-table declared for the use ref on
 // td: the type the loader added for it (ir.TypeDef.BehaviorTable), its
 // row's column and each declared field's column.
-func subTableOf(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, declared registry.BehaviorTable, tables []sqlutil.TableModel) (SubTable, error) {
+func subTableOf(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, declared registry.BehaviorTable, tables tableModels) (SubTable, error) {
 	var sub *ir.TypeDef
 	for _, other := range schema.Types {
 		if m := other.BehaviorTable; m != nil && m.Row == td.Name && m.Use == ref.UseID() && m.Table == declared.Name {
@@ -2222,12 +2236,7 @@ func subTableOf(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, declared 
 	if sub == nil {
 		return SubTable{}, fmt.Errorf("behavior %s's table %s has no sub-table in the schema", ref.Name, declared.Name)
 	}
-	var model *sqlutil.TableModel
-	for i := range tables {
-		if tables[i].Type == sub.Name {
-			model = &tables[i]
-		}
-	}
+	model := tables[sub.Name]
 	if model == nil {
 		return SubTable{}, fmt.Errorf("behavior %s's table %s is the type %s, which is no table of the schema", ref.Name, declared.Name, sub.Name)
 	}
@@ -2270,7 +2279,7 @@ func subTableOf(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, declared 
 // loader added for it (ir.TypeDef.BehaviorTable, with no row field), each
 // declared field's column, the key's the primary key, and the version
 // column @optimistic gives it.
-func sharedTableOf(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, declared registry.BehaviorTable, tables []sqlutil.TableModel) (SharedTable, error) {
+func sharedTableOf(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, declared registry.BehaviorTable, tables tableModels) (SharedTable, error) {
 	var shared *ir.TypeDef
 	for _, other := range schema.Types {
 		if m := other.BehaviorTable; m != nil && m.Row == td.Name && m.Use == ref.UseID() && m.Table == declared.Name {
@@ -2280,12 +2289,7 @@ func sharedTableOf(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, declar
 	if shared == nil {
 		return SharedTable{}, fmt.Errorf("behavior %s's table %s has no shared table in the schema", ref.Name, declared.Name)
 	}
-	var model *sqlutil.TableModel
-	for i := range tables {
-		if tables[i].Type == shared.Name {
-			model = &tables[i]
-		}
-	}
+	model := tables[shared.Name]
 	if model == nil {
 		return SharedTable{}, fmt.Errorf("behavior %s's table %s is the type %s, which is no table of the schema", ref.Name, declared.Name, shared.Name)
 	}

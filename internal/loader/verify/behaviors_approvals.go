@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -41,7 +40,8 @@ const approvalsBehavior = "Approvals"
 // gate in the canonical config's order, its state, its from, its resetOn,
 // its pinOn, its requirements, then its creator. A config the configSchema
 // refuses is reported by checkTypeBehaviors and left alone here.
-func checkApprovalsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+func (checks *behaviorChecks) checkApprovalsConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+	schema := checks.schema
 	var config struct {
 		Status *string                               `json:"status"`
 		Gates  map[string]map[string]json.RawMessage `json:"gates"`
@@ -61,7 +61,7 @@ func checkApprovalsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 	var fields *tableFields
 	ownField := func(state, member, name string) bool {
 		if fields == nil {
-			fields = tableFieldsOf(schema, td, uses)
+			fields = checks.tableFieldsOf(td, uses)
 		}
 		class, owner, column, fd := fields.classify(name, false)
 		switch class {
@@ -225,7 +225,7 @@ func checkApprovalsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 		}
 		if excludeCreator == nil || *excludeCreator {
 			if !creatorRead {
-				creator, creatorRead = len(behaviorlayout.AuditFields(schema, td)) > 0, true
+				creator, creatorRead = len(checks.models.AuditFields(td)) > 0, true
 			}
 			if !creator {
 				fail("gate %q excludes the creator (excludeCreator is true when absent), and %s has no field createdBy to read the creator from: give %s a createdBy field, or set excludeCreator to false", state, td.Name, td.Name)

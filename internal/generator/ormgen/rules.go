@@ -383,13 +383,20 @@ func (c CoreOwnColumn) Value(variable string) string {
 // FieldAt is a field with the variable whose member holds it, which a
 // template that writes the field's value reads it from.
 type FieldAt struct {
-	Field Field
-	Var   string
+	Field  Field
+	Var    string
+	Update bool
 }
 
 // At is the field held by variable's member.
 func (f Field) At(variable string) FieldAt {
 	return FieldAt{Field: f, Var: variable}
+}
+
+// UpdateMember reads the replacement on an update, where each assigned
+// value is held by a pointer regardless of the column's nullability.
+func (f Field) UpdateMember() FieldAt {
+	return FieldAt{Field: f, Var: "update", Update: true}
 }
 
 // Member is the Go expression of the field's member of the variable.
@@ -729,7 +736,7 @@ var packageNames = []string{
 // fails for a table whose behaviors no registry declares, and for a use
 // whose method or a type its operations name would take a name the
 // package already holds.
-func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Registry) (*Rules, error) {
+func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Registry, models []sqlutil.TableModel) (*Rules, error) {
 	var tables []*ir.TypeDef
 	for _, repo := range repositories {
 		if td := schema.Types[repo.TypeName]; td != nil && len(td.TableBehaviors()) > 0 {
@@ -742,7 +749,7 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 	if reg == nil {
 		return nil, fmt.Errorf("ormgen: table %s composes behaviors, and no registry declares them", tables[0].Name)
 	}
-	layout, err := behaviorlayout.Of(schema, reg)
+	layout, err := behaviorlayout.OfTables(schema, reg, models)
 	if err != nil {
 		return nil, fmt.Errorf("ormgen: %w", err)
 	}
@@ -790,7 +797,7 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 	}
 	// The owned fields a behavior narrows to a named enum are typed as the
 	// types package's enum of it (D104), as typegen types them.
-	stateEnums, err := behaviortypes.FieldEnums(schema, reg)
+	stateEnums, err := behaviortypes.FieldEnumsOf(schema, reg, layout)
 	if err != nil {
 		return nil, fmt.Errorf("ormgen: %w", err)
 	}
@@ -801,7 +808,7 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 			continue
 		}
 		repo.Preconditions = preconditions
-		if err := attachTableRules(schema, repo, table, reg, names, stateEnums[repo.TypeName]); err != nil {
+		if err := attachTableRules(schema, repo, layout, reg, names, stateEnums[repo.TypeName]); err != nil {
 			return nil, err
 		}
 	}
@@ -842,8 +849,9 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 // its uses, its owned fields, its own columns as the core reads them, and
 // its deadline queue. names holds the names the package declares, which
 // each name a use adds joins.
-func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout.Table, reg *registry.Registry, names map[string]string, stateEnums map[string]behaviortypes.Enum) error {
+func attachTableRules(schema *ir.Schema, repo *Repository, layout *behaviorlayout.Layout, reg *registry.Registry, names map[string]string, stateEnums map[string]behaviortypes.Enum) error {
 	td := schema.Types[repo.TypeName]
+	table := layout.Types[repo.TypeName]
 	repo.HasBehaviors = true
 	// A sealed encrypted field's optional insert falls back to reflect on
 	// a table that composes behaviors (computeImportNeeds ran before).
@@ -977,10 +985,11 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 		}
 		base := repo.TypeName + goName
 		narrowed, err := behaviortypes.Narrow(declaration, ref.Config, behaviortypes.Target{
-			Schema:   schema.Name,
-			Base:     base,
-			Document: schema,
-			Instance: td,
+			Schema:     schema.Name,
+			Base:       base,
+			Document:   schema,
+			Instance:   td,
+			SpecFields: layout.SpecFields,
 		})
 		if err != nil {
 			return fmt.Errorf("ormgen: table %s: use %s: behavior %s: %w", repo.TypeName, use.ID, use.Behavior, err)

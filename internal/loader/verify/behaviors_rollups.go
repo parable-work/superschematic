@@ -46,7 +46,7 @@ type rollupSpec struct {
 // core says. The gates' rules (a state of td's one Workflow) are the core's
 // define check's. A config the configSchema refuses is reported by
 // checkTypeBehaviors and left alone here.
-func checkRollupsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
+func (checks *behaviorChecks) checkRollupsConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 	var config struct {
 		Rollups json.RawMessage `json:"rollups"`
 	}
@@ -58,7 +58,7 @@ func checkRollupsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r
 		return
 	}
 	for i, name := range names {
-		if why := rollupProblem(schema, td, specs[i]); why != "" {
+		if why := checks.rollupProblem(td, specs[i]); why != "" {
 			r.errorf(td.Owner, "type %s: behavior %s config: rollup %s: %s", td.Name, ref.Name, name, why)
 			return
 		}
@@ -90,7 +90,8 @@ func orderedRollups(raw json.RawMessage) ([]string, []rollupSpec, error) {
 }
 
 // rollupProblem is why one rollup cannot read its table on td, or "".
-func rollupProblem(schema *ir.Schema, td *ir.TypeDef, spec rollupSpec) string {
+func (checks *behaviorChecks) rollupProblem(td *ir.TypeDef, spec rollupSpec) string {
+	schema := checks.schema
 	if spec.Function == "latest" {
 		return "latest reads the linked row created last, and a table's row carries no time of its creation the core reads: latest waits for a later step (D104's step 4)"
 	}
@@ -141,7 +142,7 @@ func rollupProblem(schema *ir.Schema, td *ir.TypeDef, spec rollupSpec) string {
 		if slices.Contains(workflows, spec.Field) {
 			return ""
 		}
-		column := rollupColumn(schema, linking, spec.Field)
+		column := checks.rollupColumn(linking, spec.Field)
 		switch {
 		case column == nil:
 			return fmt.Sprintf("%s has no field %s; countBy takes a string, enum or boolean field of its type, or %s when it composes Workflow", spec.Schema, spec.Field, rollupsWorkflowStatus)
@@ -149,7 +150,7 @@ func rollupProblem(schema *ir.Schema, td *ir.TypeDef, spec rollupSpec) string {
 			return fmt.Sprintf("countBy takes a string, enum or boolean field, and %s's %s holds %s", spec.Schema, spec.Field, rollupKind(column))
 		}
 	case "sum", "min", "max":
-		column := rollupColumn(schema, linking, spec.Field)
+		column := checks.rollupColumn(linking, spec.Field)
 		switch {
 		case column == nil:
 			return fmt.Sprintf("%s has no field %s; %s takes a number or integer field of its type", spec.Schema, spec.Field, spec.Function)
@@ -163,8 +164,8 @@ func rollupProblem(schema *ir.Schema, td *ir.TypeDef, spec rollupSpec) string {
 // rollupColumn is the own field of the linking table a rollup's field
 // names, as the core's spec holds it: a list, a map and a field encrypted
 // at rest are none a rollup reads.
-func rollupColumn(schema *ir.Schema, linking *ir.TypeDef, name string) *behaviorlayout.Column {
-	for _, column := range behaviorlayout.SpecFields(schema, linking) {
+func (checks *behaviorChecks) rollupColumn(linking *ir.TypeDef, name string) *behaviorlayout.Column {
+	for _, column := range checks.specFields(linking) {
 		if column.Field != name {
 			continue
 		}

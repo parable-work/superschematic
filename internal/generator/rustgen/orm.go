@@ -920,21 +920,21 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 	if err != nil {
 		return nil, err
 	}
-	layout, err := behaviorlayout.Of(schema, opts.Registry)
+	layout, err := behaviorlayout.OfTables(schema, opts.Registry, tables)
 	if err != nil {
 		return nil, err
 	}
 	operations := map[string]behaviortypes.TableOperations{}
 	var fieldEnums map[string]map[string]behaviortypes.Enum
 	if layout != nil {
-		all, err := behaviortypes.Operations(schema, opts.Registry)
+		all, err := behaviortypes.OperationsOf(schema, opts.Registry, layout)
 		if err != nil {
 			return nil, fmt.Errorf("rustgen: the operations of %s's behaviors: %w", schema.Name, err)
 		}
 		for _, table := range all {
 			operations[table.Type] = table
 		}
-		if fieldEnums, err = behaviortypes.FieldEnums(schema, opts.Registry); err != nil {
+		if fieldEnums, err = behaviortypes.FieldEnumsOf(schema, opts.Registry, layout); err != nil {
 			return nil, fmt.Errorf("rustgen: the states of %s's behaviors' fields: %w", schema.Name, err)
 		}
 	}

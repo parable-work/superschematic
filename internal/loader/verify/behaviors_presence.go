@@ -26,7 +26,7 @@ import (
 // the core it reports the first, in the core's order, then releaseLeases.
 // A config the configSchema refuses is reported by checkTypeBehaviors and
 // left alone here.
-func checkPresenceConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
+func (checks *behaviorChecks) checkPresenceConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
 	var config struct {
 		PrincipalField string           `json:"principalField"`
 		OnMissed       *statusMove      `json:"onMissed"`
@@ -39,20 +39,21 @@ func checkPresenceConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, 
 	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
 		return
 	}
-	if why := presenceProblem(schema, td, uses, config.PrincipalField, config.OnMissed, config.OnBeat, config.ReleaseLeases, len(config.SweepMs) > 0, config.TTLByState, config.Status); why != "" {
+	if why := checks.presenceProblem(td, uses, config.PrincipalField, config.OnMissed, config.OnBeat, config.ReleaseLeases, len(config.SweepMs) > 0, config.TTLByState, config.Status); why != "" {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 
 // presenceProblem is the first problem of a table's Presence config, or "".
-func presenceProblem(schema *ir.Schema, td *ir.TypeDef, uses map[string]registry.Behavior, principalField string,
+func (checks *behaviorChecks) presenceProblem(td *ir.TypeDef, uses map[string]registry.Behavior, principalField string,
 	onMissed, onBeat *statusMove, releaseLeases []string, sweepMs bool, ttlByState map[string]int64, status *string) string {
+	schema := checks.schema
 	if sweepMs {
 		return "sweepMs is how often a sweep missed the instances past their deadline: on a table the API's @behaviorWorker runs each row's miss as its deadline falls due, so a table's Presence takes no sweepMs (D104)"
 	}
 	rule := fieldRule{at: "principalField", member: "principalField", names: "the table's own field that holds the principal", operations: true, holds: "one subject",
 		types: func(t string) bool { return slices.Contains(subjectTypes, t) }, wrong: "is not a string field"}
-	if why := fieldProblem(tableFieldsOf(schema, td, uses), rule, principalField); why != "" {
+	if why := fieldProblem(checks.tableFieldsOf(td, uses), rule, principalField); why != "" {
 		return why
 	}
 	// The Workflow is read only when a move, ttlByState or status needs it,

@@ -16,11 +16,10 @@ import (
 // statements with, and sqlite_<table>.go each table's repository, which
 // implements the table's <Type>RepositoryInterface as the Postgres one
 // does. The statements are sqlutil's SQLite statements, the ones the Rust
-// repositories run (sqlutil.SQLiteTableStatementsOf); a value crosses to
-// its column through its JSON form, as the TypeScript and Rust
-// repositories' values do: a UUID as its lowercase hyphenated text, a
-// timestamp in RFC 3339 in UTC to the millisecond, a boolean as 1 or 0, a
-// list and a JSON value as JSON text, and a decimal as its text.
+// repositories run (sqlutil.SQLiteTableStatementsOf). The storage format
+// matches TypeScript and Rust, with lowercase hyphenated UUIDs, RFC 3339
+// timestamps in UTC to the millisecond, booleans as 1 or 0, lists and JSON
+// values as JSON text, and decimals as text.
 
 // SQLiteTable is a repository's table as sqlite_<table>.go writes it.
 type SQLiteTable struct {
@@ -150,6 +149,10 @@ type SQLiteColumn struct {
 	Auto        bool
 	ZeroUnset   bool
 	EnumDefault string
+
+	// NullZero is an optional field with no default. A native scan can
+	// leave it at its zero value when SQLite returns NULL.
+	NullZero bool
 
 	// Encrypted is an Encrypted<T> field's column (D85), which holds its
 	// envelope as text: TypeTag is its v2 type tag, "" for a string's v1
@@ -352,6 +355,7 @@ func sqliteTableOf(schema *ir.Schema, tables []sqlutil.TableModel, repo *Reposit
 			f := member.Field
 			column.Auto = f.IsAuditTimestamp || f.IsInternalMetadata
 			column.ZeroUnset = f.DefaultsToNow
+			column.NullZero = !f.IsRequired && !f.HasDefault
 			column.JSONNull = f.PreservesExplicitJSONNull && f.IsRequired
 			if c.Link != nil {
 				// A plain ID that a foreign key holds.

@@ -483,190 +483,22 @@ func (r *IssueRepository) batchCycleByIDs(ctx context.Context, ids []types.Ident
 
 // GetOne retrieves a single Issue by ID
 func (r *IssueRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *IssueGetOptions) (*types.Issue, error) {
-	// Determine if we're using partial field selection
+	var fields IssueFields
+	if opts != nil {
+		fields = opts.Fields
+	}
 	var fieldStrings []string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
-	// Build query - if no fields specified, select all in scan order
-	var query string
-	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Carried {
-			fieldStrings = append(fieldStrings, "carried")
-		}
-		if opts.Fields.Cycle || !opts.Fields.CycleNested.IsZero() {
-			fieldStrings = append(fieldStrings, "cycle_id")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+	query := `SELECT "id", "title", "carried", "cycle_id", "status", "status_entered_at", "_version" FROM issue WHERE id = $1`
+	if !fields.IsZero() {
+		fieldStrings = issueFieldStrings(fields)
 		if err := validateFields(fieldStrings, IssueAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields := buildSelectFieldsTyped(fieldStrings, "issue")
 		query = fmt.Sprintf(`SELECT %s FROM issue WHERE id = $1`, selectFields)
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "title", "carried", "cycle_id", "status", "status_entered_at", "_version" FROM issue WHERE id = $1`
 	}
-
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, id.ToUUID())
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, id.ToUUID())
-	}
-
-	// Scan result - when selecting all fields, scan directly into struct
-	result := &types.Issue{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempCarried *bool
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelCycle *types.IdentityUUID
-	var selectedRelCycle bool
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedCarried bool
-		var selectedStatusEnteredAt bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "carried":
-				scanDest[i] = &tempCarried
-				selectedCarried = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "cycle_id":
-				scanDest[i] = &tempRelCycle
-				selectedRelCycle = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Issue.GetOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedCarried && tempCarried != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Carried = tempCarried
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-		}
-	} else {
-		selectedRelCycle = true
-
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&tempCarried,
-
-			&tempRelCycle,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempCarried != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Carried = tempCarried
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if selectedRelCycle && tempRelCycle != nil {
-		relRequested := opts != nil && (opts.Fields.Cycle || !opts.Fields.CycleNested.IsZero())
-		if relRequested {
-			childFields := (CycleFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.CycleNested.IsZero() {
-				childFields = opts.Fields.CycleNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchCycleByIDs(ctx, []types.IdentityUUID{*tempRelCycle}, &CycleFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.CycleIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch cycle: %w", err)
-			}
-			if rel, ok := relMap[*tempRelCycle]; ok {
-				result.Cycle = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Cycle = &types.Cycle{Id: issueUUIDPtr(*tempRelCycle)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Cycle = &types.Cycle{Id: issueUUIDPtr(*tempRelCycle)}
-		}
-	}
-
-	return result, nil
+	queryArgs := []any{id.ToUUID()}
+	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
 // GetManyByIDs retrieves multiple Issue records by their IDs: a query
@@ -729,50 +561,9 @@ func (r *IssueRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Id
 	// Scan results into map
 	resultMap := make(map[types.IdentityUUID]*types.Issue, len(uniqueIDs))
 	for rows.Next() {
-		entity := &types.Issue{}
-
-		// Create temporary variables for nullable fields that need pointer scanning
-
-		var tempCarried *bool
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-		var tempRelCycle *types.IdentityUUID
-
-		// Scan all fields in schema order (matches DDL column order)
-		err := rows.Scan(
-
-			&entity.Id,
-
-			&entity.Title,
-
-			&tempCarried,
-
-			&tempRelCycle,
-
-			&entity.Status,
-
-			&tempStatusEnteredAt,
-
-			&entity.Version,
-		)
+		entity, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
-		}
-
-		// Copy nullable fields when present
-
-		if tempCarried != nil {
-			entity.Carried = tempCarried
-		}
-		if tempStatusEnteredAt != nil {
-			entity.StatusEnteredAt = tempStatusEnteredAt
-		}
-
-		// Set relationship IDs from scanned FK values
-		if tempRelCycle != nil {
-			// Initialize pointer for optional relationship before setting ID
-			entity.Cycle = &types.Cycle{Id: issueUUIDPtr(*tempRelCycle)}
 		}
 
 		entityID, ok := issueUUIDValue(entity.Id)
@@ -790,45 +581,18 @@ func (r *IssueRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Id
 
 // FindOne retrieves the first Issue matching the filter
 func (r *IssueRepository) FindOne(ctx context.Context, filter *IssueFilter, opts *IssueFindOptions) (*types.Issue, error) {
-	// Determine if we're using partial field selection
+	if opts == nil {
+		opts = &IssueFindOptions{}
+	}
 	var fieldStrings []string
-	var selectFields string
-	usePartialFields := opts != nil && !opts.Fields.IsZero()
-
+	selectFields := `"id", "title", "carried", "cycle_id", "status", "status_entered_at", "_version"`
+	usePartialFields := !opts.Fields.IsZero()
 	if usePartialFields {
-		// Build selected fields in OrderedMembers order so FK columns match scan order.
-		if opts.Fields.Id {
-			fieldStrings = append(fieldStrings, "id")
-		}
-		if opts.Fields.Title {
-			fieldStrings = append(fieldStrings, "title")
-		}
-		if opts.Fields.Carried {
-			fieldStrings = append(fieldStrings, "carried")
-		}
-		if opts.Fields.Cycle || !opts.Fields.CycleNested.IsZero() {
-			fieldStrings = append(fieldStrings, "cycle_id")
-		}
-		if opts.Fields.Status {
-			fieldStrings = append(fieldStrings, "status")
-		}
-		if opts.Fields.StatusEnteredAt {
-			fieldStrings = append(fieldStrings, "status_entered_at")
-		}
-		if opts.Fields.Version {
-			fieldStrings = append(fieldStrings, "_version")
-		}
-		// Validate fields
+		fieldStrings = issueFieldStrings(opts.Fields)
 		if err := validateFields(fieldStrings, IssueAllowedFields); err != nil {
 			return nil, err
 		}
 		selectFields = buildSelectFieldsTyped(fieldStrings, "issue")
-	} else {
-		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "title", "carried", "cycle_id", "status", "status_entered_at", "_version"`
-		if opts == nil {
-			opts = &IssueFindOptions{}
-		}
 	}
 
 	// Build WHERE clause
@@ -843,158 +607,20 @@ func (r *IssueRepository) FindOne(ctx context.Context, filter *IssueFilter, opts
 
 	// Build query
 	query := fmt.Sprintf(`SELECT %s FROM issue%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	return r.findOneRow(ctx, "FindOne", query, args, fieldStrings, opts.Fields)
+}
 
-	// Execute query
-	var row pgx.Row
-	if r.tx != nil {
-		row = r.tx.QueryRow(ctx, query, args...)
-	} else {
-		row = r.db.pool.QueryRow(ctx, query, args...)
-	}
-
-	// Scan result
-	result := &types.Issue{}
-	// Create temporary variables for nullable fields that need pointer scanning
-
-	var tempCarried *bool
-	var tempStatusEnteredAt *types.TemporalDateTime
-
-	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
-	var tempRelCycle *types.IdentityUUID
-
-	var err error
-	if usePartialFields {
-		// Dynamic scanning for partial field selection
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedCarried bool
-		var selectedStatusEnteredAt bool
-		var selectedRelCycle bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "carried":
-				scanDest[i] = &tempCarried
-				selectedCarried = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "cycle_id":
-				scanDest[i] = &tempRelCycle
-				selectedRelCycle = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Issue.FindOne", fieldName)
-			}
-		}
-
-		err = row.Scan(scanDest...)
-		if err == nil {
-			// Copy nullable fields when present
-			var jsonFieldDecodeErr error
-
-			if selectedCarried && tempCarried != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Carried = tempCarried
-			}
-			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-			if jsonFieldDecodeErr != nil {
-				return nil, jsonFieldDecodeErr
-			}
-
-			// Set relationship IDs from scanned FK values
-			if selectedRelCycle && tempRelCycle != nil {
-				// Initialize pointer for optional relationship before setting ID
-				if result.Cycle == nil {
-					result.Cycle = &types.Cycle{}
-				}
-				result.Cycle.Id = issueUUIDPtr(*tempRelCycle)
-			}
-		}
-	} else {
-		// Scan all fields in schema order (matches DDL column order)
-		err = row.Scan(
-
-			&result.Id,
-
-			&result.Title,
-
-			&tempCarried,
-
-			&tempRelCycle,
-
-			&result.Status,
-
-			&tempStatusEnteredAt,
-
-			&result.Version,
-		)
-
-		if err == nil {
-			// Copy nullable fields when present
-
-			if tempCarried != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.Carried = tempCarried
-			}
-			if tempStatusEnteredAt != nil {
-				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-				result.StatusEnteredAt = tempStatusEnteredAt
-			}
-		}
-	}
-
+// findOneRow runs a query that selects at most one row. Record the read
+// only when the row and its requested relations were read successfully.
+func (r *IssueRepository) findOneRow(ctx context.Context, method, query string, args []any, fieldStrings []string, fields IssueFields) (*types.Issue, error) {
+	results, err := r.findRows(ctx, method, query, args, fieldStrings, fields)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("failed to scan row: %w", err)
+		return nil, err
 	}
-
-	// Hydrate relationship foreign keys into nested objects from typed field selections.
-	if tempRelCycle != nil {
-		relRequested := opts != nil && (opts.Fields.Cycle || !opts.Fields.CycleNested.IsZero())
-		if relRequested {
-			childFields := (CycleFields{}).All()
-			childFieldsAreDefault := true
-			if !opts.Fields.CycleNested.IsZero() {
-				childFields = opts.Fields.CycleNested
-				childFieldsAreDefault = false
-			}
-
-			relMap, err := r.batchCycleByIDs(ctx, []types.IdentityUUID{*tempRelCycle}, &CycleFindOptions{
-				Fields:         childFields,
-				Limit:          1,
-				IncludeDeleted: opts.Fields.CycleIncludeDeleted,
-			}, childFieldsAreDefault)
-			if err != nil {
-				return nil, fmt.Errorf("failed to fetch cycle: %w", err)
-			}
-			if rel, ok := relMap[*tempRelCycle]; ok {
-				result.Cycle = rel
-			} else {
-				// Preserve FK ID even when entity not found (e.g. soft-deleted)
-				result.Cycle = &types.Cycle{Id: issueUUIDPtr(*tempRelCycle)}
-			}
-		} else {
-			// Just set the ID when not including full entity
-			// Initialize pointer for optional relationship before setting ID
-			result.Cycle = &types.Cycle{Id: issueUUIDPtr(*tempRelCycle)}
-		}
+	if len(results) == 0 {
+		return nil, ErrNotFound
 	}
-
-	return result, nil
+	return results[0], nil
 }
 
 // FindMany retrieves multiple Issue records matching the filter, and how
@@ -1145,11 +771,37 @@ func issueFieldStrings(fields IssueFields) []string {
 	return fieldStrings
 }
 
-// findRows runs query, a select of the columns fieldStrings names, in turn,
-// with args, scans its rows, and hydrates the relations fields selects, as
-// FindMany and FindPage read them. method names the caller in an error.
+// findRows runs query with args and hydrates the relations fields selects.
+// A nil fieldStrings reads all columns in schema order. Otherwise the query
+// selects those columns in the given order. method names the caller in errors.
 func (r *IssueRepository) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields IssueFields) ([]*types.Issue, error) {
-	// Execute query
+	// Resolve the projection once per query. A key needed for hydration,
+	// decryption or pagination may follow the explicitly selected columns.
+	var projection []int
+	if fieldStrings != nil {
+		projection = make([]int, len(fieldStrings))
+		for i, column := range fieldStrings {
+			switch column {
+			case "id":
+				projection[i] = 0
+			case "title":
+				projection[i] = 1
+			case "carried":
+				projection[i] = 2
+			case "cycle_id":
+				projection[i] = 3
+			case "status":
+				projection[i] = 4
+			case "status_entered_at":
+				projection[i] = 5
+			case "_version":
+				projection[i] = 6
+			default:
+				return nil, fmt.Errorf("unexpected field %q for Issue.%s", column, method)
+			}
+		}
+	}
+
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
@@ -1162,75 +814,12 @@ func (r *IssueRepository) findRows(ctx context.Context, method, query string, ar
 	}
 	defer rows.Close()
 
-	// Scan results
 	results := []*types.Issue{}
 	for rows.Next() {
-		result := &types.Issue{}
-
-		// Create temporary variables for nullable fields that need pointer scanning (per-row)
-
-		var tempCarried *bool
-		var tempStatusEnteredAt *types.TemporalDateTime
-
-		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
-		var tempRelCycle *types.IdentityUUID
-
-		// Track whether special fields were selected so we can post-process after Scan.
-
-		var selectedCarried bool
-		var selectedStatusEnteredAt bool
-		var selectedRelCycle bool
-
-		scanDest := make([]any, len(fieldStrings))
-		for i, fieldName := range fieldStrings {
-			switch fieldName {
-			case "id":
-				scanDest[i] = &result.Id
-			case "title":
-				scanDest[i] = &result.Title
-			case "carried":
-				scanDest[i] = &tempCarried
-				selectedCarried = true
-			case "status":
-				scanDest[i] = &result.Status
-			case "status_entered_at":
-				scanDest[i] = &tempStatusEnteredAt
-				selectedStatusEnteredAt = true
-			case "_version":
-				scanDest[i] = &result.Version
-			case "cycle_id":
-				scanDest[i] = &tempRelCycle
-				selectedRelCycle = true
-			default:
-				return nil, fmt.Errorf("unexpected field %q for Issue.%s", fieldName, method)
-			}
-		}
-
-		if err := rows.Scan(scanDest...); err != nil {
+		result, err := r.scanReturned(rows, projection)
+		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-
-		// Copy nullable fields when present
-		var jsonFieldDecodeErr error
-
-		if selectedCarried && tempCarried != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.Carried = tempCarried
-		}
-		if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
-			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
-			result.StatusEnteredAt = tempStatusEnteredAt
-		}
-		if jsonFieldDecodeErr != nil {
-			return nil, jsonFieldDecodeErr
-		}
-
-		// Set relationship IDs from scanned FK values (hydration happens after loop)
-		if selectedRelCycle && tempRelCycle != nil {
-			// Initialize pointer for optional relationship before setting ID
-			result.Cycle = &types.Cycle{Id: issueUUIDPtr(*tempRelCycle)}
-		}
-
 		results = append(results, result)
 	}
 
@@ -1473,6 +1062,99 @@ func (r *IssueRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
+// insertColumns builds the same candidate cells for a single write or a
+// batch. Return the prepared row for conflict keys that include a generated ID.
+func (r *IssueRepository) insertColumns(input *types.Issue) (*types.Issue, []batchInsertCell, error) {
+	var row []batchInsertCell
+	// Primary key: id. Schema-owned identities may supply a stable
+	// UUID, matching CreateOne; a row without one takes the generated default.
+	{
+		cell := batchInsertCell{column: `id`}
+		var zeroPrimaryKey types.IdentityUUID
+		if primaryKey, ok := issueUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
+			cell.value, cell.set = primaryKey.ToUUID(), true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `title`}
+		cell.value = input.Title
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `carried`}
+		if input.Carried != nil {
+			cell.value = *input.Carried
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status`}
+		cell.value = input.Status
+		cell.set = true
+		row = append(row, cell)
+	}
+	{
+		cell := batchInsertCell{column: `status_entered_at`}
+		if input.StatusEnteredAt != nil {
+			cell.value = time.Time(*input.StatusEnteredAt)
+			cell.set = true
+		}
+		row = append(row, cell)
+	}
+
+	// Relationship foreign key columns, matching CreateOne
+	// Relationship: cycle (FK: cycle_id)
+	{
+		cell := batchInsertCell{column: `cycle_id`}
+		var zeroId types.IdentityUUID
+		if input.Cycle != nil {
+			if relID, ok := issueUUIDValue(input.Cycle.Id); ok && relID != zeroId {
+				cell.value, cell.set = relID.ToUUID(), true
+			}
+		}
+		row = append(row, cell)
+	}
+	return input, row, nil
+}
+
+// updateSets binds the fields of update in schema order, starting after
+// values (the insert arguments on conflict). Keep audit and fence columns
+// out of both the user assignment count and the only-if-changed comparison.
+func (r *IssueRepository) updateSets(ctx context.Context, update *IssueUpdate, mode updateMode, values []any) (*updateAssignments, error) {
+	out := &updateAssignments{mode: mode, values: values}
+	if update.Title != nil {
+		out.set(`title = $%d`, `issue.title`, `$%d`, *update.Title)
+	}
+	if update.Carried != nil && update.CarriedSetNull {
+		return nil, fmt.Errorf("carried cannot be updated with both value and null assignment")
+	}
+	if update.CarriedSetNull {
+		out.setNull(`carried = NULL`, `issue.carried`, `NULL`)
+	} else if update.Carried != nil {
+		out.set(`carried = $%d`, `issue.carried`, `$%d`, *update.Carried)
+	}
+	// Handle relationship foreign key: cycle
+	if update.CycleID != nil && update.CycleIDSetNull {
+		return nil, fmt.Errorf("cycle_id cannot be updated with both value and null assignment")
+	}
+	if update.CycleIDSetNull {
+		out.setNull(`cycle_id = NULL`, `issue.cycle_id`, `NULL`)
+	} else if update.CycleID != nil {
+		out.set(`cycle_id = $%d`, `issue.cycle_id`, `$%d`, update.CycleID.ToUUID())
+	}
+
+	out.assigned = len(out.clauses)
+	// A conflict with no user assignments leaves the row untouched. For a
+	// behavior table the core performs the conflict update and stamps it.
+	if mode == conflictUpdate {
+		return out, nil
+	}
+	return out, nil
+}
+
 // CreateOne inserts a new Issue row through the behaviors' core (D103), in a
 // transaction: each behavior's create initializes the fields it owns, and the
 // row is read back. A refusal of the core's is returned as the *rules.Refusal
@@ -1516,10 +1198,11 @@ func (r *IssueRepository) database() *Database {
 	return r.db
 }
 
-// scanReturned scans a row of every column of Issue in IssueSQL.Columns
-// order, plus any trailing extra scan targets (such as an upsert's _inserted
-// flag or evaluated expression key).
-func (r *IssueRepository) scanReturned(row pgx.Row, extra ...any) (*types.Issue, error) {
+// scanReturned reads a row in IssueSQL.Columns order, or just the
+// column positions in a non-nil projection, followed by any extra targets
+// (such as an upsert flag or a distance). Each row starts with fresh scan
+// targets so omitted columns keep their zero values.
+func (r *IssueRepository) scanReturned(row pgx.Row, projection []int, extra ...any) (*types.Issue, error) {
 	result := &types.Issue{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
@@ -1546,9 +1229,14 @@ func (r *IssueRepository) scanReturned(row pgx.Row, extra ...any) (*types.Issue,
 
 		&result.Version,
 	}
-	if len(extra) > 0 {
-		dest = append(dest, extra...)
+	if projection != nil {
+		selected := make([]any, len(projection), len(projection)+len(extra))
+		for i, index := range projection {
+			selected[i] = dest[index]
+		}
+		dest = selected
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -1591,7 +1279,7 @@ func (r *IssueRepository) QueryRows(ctx context.Context, query string, args ...a
 	defer rows.Close()
 	results := []*types.Issue{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan Issue row: %w", err)
 		}
@@ -1736,7 +1424,7 @@ func (r *IssueRepository) upsertChanged(ctx context.Context, id types.IdentityUU
 		return false, nil
 	}
 	query := `SELECT "id", "title", "carried", "cycle_id", "status", "status_entered_at", "_version" FROM issue WHERE id = $1` + ` AND ` + fmt.Sprintf(`(%s) IS DISTINCT FROM (%s)`, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
-	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...)); {
+	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...), nil); {
 	case err == nil:
 		return true, nil
 	case err == pgx.ErrNoRows:
@@ -1752,114 +1440,24 @@ func (r *IssueRepository) upsertChanged(ctx context.Context, id types.IdentityUU
 // (D104), unless only if changed finds it holding update's values.
 func (r *IssueRepository) upsertRow(ctx context.Context, input *types.Issue, on IssueUniqueKey, update *IssueUpdate, onlyIfChanged bool) (*UpsertResult[*types.Issue], error) {
 	key := issueUniqueKeys[on]
-	// Set audit fields
-
-	// Build INSERT query
-	var fields []string
-	var placeholders []string
-	var values []interface{}
-	paramNum := 0
-	// Schema-owned identities may supply a stable UUID. A zero value keeps the
-	// database-generated default used by ordinary creates.
-	{
-		var zeroPrimaryKey types.IdentityUUID
-		if primaryKey, ok := issueUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			fields = append(fields, `id`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, primaryKey.ToUUID())
-		}
+	input, cells, insertErr := r.insertColumns(input)
+	if insertErr != nil {
+		return nil, insertErr
 	}
-	// Required field: title
-	fields = append(fields, `title`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Title)
-	// Optional field: carried - only add if set
-	{
-		if input.Carried != nil {
-			fields = append(fields, `carried`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-			values = append(values, *input.Carried)
-		}
-	}
-	// Required field: status
-	fields = append(fields, `status`)
-	paramNum++
-	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-	values = append(values, input.Status)
-	// Optional field: statusEnteredAt - only add if set
-	{
-		if input.StatusEnteredAt != nil {
-			fields = append(fields, `status_entered_at`)
-			paramNum++
-			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-			values = append(values, time.Time(*input.StatusEnteredAt))
-		}
-	}
-
-	// Handle relationship foreign key columns
-	// Relationship: cycle (FK: cycle_id)
-	{
-		var zeroId types.IdentityUUID
-		if input.Cycle != nil {
-			if relID, ok := issueUUIDValue(input.Cycle.Id); ok && relID != zeroId {
-				fields = append(fields, `cycle_id`)
-				paramNum++
-				placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
-				values = append(values, relID.ToUUID())
-			}
-		}
-	}
+	fields, placeholders, values := bindInsert(cells)
 
 	// inserts is how many values the insert binds, every value the
 	// statement binds when update sets a field, whose values the core's
 	// update binds.
 	inserts := len(values)
 
-	// Build the update of the row the key conflicts with, its placeholders
-	// numbered after the insert's
-	var setClauses, compareCurrent, compareNext []string
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `issue.title`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Title)
+	assignments, setErr := r.updateSets(ctx, update, conflictUpdate, values)
+	if setErr != nil {
+		return nil, setErr
 	}
-	if update.Carried != nil && update.CarriedSetNull {
-		return nil, fmt.Errorf("carried cannot be updated with both value and null assignment")
-	}
-	if update.CarriedSetNull {
-		setClauses = append(setClauses, `carried = NULL`)
-		compareCurrent = append(compareCurrent, `issue.carried`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.Carried != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`carried = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `issue.carried`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, *update.Carried)
-	}
-	// Handle relationship foreign key: cycle
-	if update.CycleID != nil && update.CycleIDSetNull {
-		return nil, fmt.Errorf("cycle_id cannot be updated with both value and null assignment")
-	}
-	if update.CycleIDSetNull {
-		setClauses = append(setClauses, "cycle_id = NULL")
-		compareCurrent = append(compareCurrent, `issue.cycle_id`)
-		compareNext = append(compareNext, `NULL`)
-	} else if update.CycleID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("cycle_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `issue.cycle_id`)
-		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
-		values = append(values, update.CycleID.ToUUID())
-	}
-
-	assigned := len(setClauses)
+	setClauses, values := assignments.clauses, assignments.values
+	assigned := assignments.assigned
+	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
 	// sets is whether update sets a field, whose update of the row the key
 	// holds runs through the core's update, as UpdateOne's does (D104).
 	sets := assigned > 0
@@ -1894,7 +1492,7 @@ func (r *IssueRepository) upsertRow(ctx context.Context, input *types.Issue, on 
 		row = r.db.pool.QueryRow(ctx, query, values...)
 	}
 	var inserted bool
-	scanned, err := r.scanReturned(row, &inserted)
+	scanned, err := r.scanReturned(row, nil, &inserted)
 	var upserted *UpsertResult[*types.Issue]
 	switch {
 	case err == nil:
@@ -1905,7 +1503,7 @@ func (r *IssueRepository) upsertRow(ctx context.Context, input *types.Issue, on 
 	default:
 		// The row the key conflicts with, which the statement left as it
 		// was, read back by its key: a soft-deleted one is ErrNotFound.
-		keyValues, ok := upsertCellValues(upsertCells(fields, values), key.columns)
+		keyValues, ok := upsertCellValues(cells, key.columns)
 		if !ok {
 			return nil, fmt.Errorf("no Issue row holds an unset %s: %w", string(on), ErrNotFound)
 		}
@@ -2021,8 +1619,6 @@ func (r *IssueRepository) upsertUpdate(input *types.Issue, fields IssueFields) *
 func (r *IssueRepository) upsertBatches(ctx context.Context, inputs []*types.Issue, on IssueUniqueKey, update IssueFields, batch int, onlyIfChanged bool) ([]UpsertResult[*types.Issue], error) {
 	key := issueUniqueKeys[on]
 
-	// Set audit fields
-
 	// Each field update names takes the value the input would have
 	// inserted, which an upsert only if changed compares with the row's.
 	var setClauses, compareCurrent, compareNext []string
@@ -2057,66 +1653,13 @@ func (r *IssueRepository) upsertBatches(ctx context.Context, inputs []*types.Iss
 	for start := 0; start < len(inputs); start += batch {
 		chunk := inputs[start:min(start+batch, len(inputs))]
 		prepared := chunk
-
-		// The batch's rows, as CreateMany writes them.
-		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
-			var row []batchInsertCell
-			// Primary key: id. Schema-owned identities may supply a stable
-			// UUID, matching CreateOne; a row without one takes the generated default.
-			{
-				cell := batchInsertCell{column: `id`}
-				var zeroPrimaryKey types.IdentityUUID
-				if primaryKey, ok := issueUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-					cell.value, cell.set = primaryKey.ToUUID(), true
-				}
-				row = append(row, cell)
+		rows := make([][]batchInsertCell, len(chunk))
+		for i, input := range chunk {
+			_, row, err := r.insertColumns(input)
+			if err != nil {
+				return nil, err
 			}
-			// Required field: title
-			{
-				cell := batchInsertCell{column: `title`, set: true}
-				cell.value = input.Title
-				row = append(row, cell)
-			}
-			// Optional field: carried
-			{
-				cell := batchInsertCell{column: `carried`}
-				if input.Carried != nil {
-					// Dereference pointer for database value (nullable complex types, enums, and scalars are pointers)
-					cell.value = *input.Carried
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-			// Required field: status
-			{
-				cell := batchInsertCell{column: `status`, set: true}
-				cell.value = input.Status
-				row = append(row, cell)
-			}
-			// Optional field: statusEnteredAt
-			{
-				cell := batchInsertCell{column: `status_entered_at`}
-				if input.StatusEnteredAt != nil {
-					cell.value = time.Time(*input.StatusEnteredAt)
-					cell.set = true
-				}
-				row = append(row, cell)
-			}
-
-			// Relationship foreign key columns, matching CreateOne
-			// Relationship: cycle (FK: cycle_id)
-			{
-				cell := batchInsertCell{column: `cycle_id`}
-				var zeroId types.IdentityUUID
-				if input.Cycle != nil {
-					if relID, ok := issueUUIDValue(input.Cycle.Id); ok && relID != zeroId {
-						cell.value, cell.set = relID.ToUUID(), true
-					}
-				}
-				row = append(row, cell)
-			}
-			rows = append(rows, row)
+			rows[i] = row
 		}
 		fieldNames, valuePlaceholders, values := buildBatchInsert(rows)
 		// The statement's update of each row a key holds sets nothing.
@@ -2217,7 +1760,7 @@ func (r *IssueRepository) upsertReturned(ctx context.Context, query string, valu
 	var inserted []bool
 	for rows.Next() {
 		var flag bool
-		row, err := r.scanReturned(rows, &flag)
+		row, err := r.scanReturned(rows, nil, &flag)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2251,7 +1794,7 @@ func (r *IssueRepository) rowsOfKeys(ctx context.Context, on IssueUniqueKey, key
 	defer rows.Close()
 	found := map[string]*types.Issue{}
 	for rows.Next() {
-		row, err := r.scanReturned(rows)
+		row, err := r.scanReturned(rows, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan result: %w", err)
 		}
@@ -2294,7 +1837,7 @@ func (r *IssueRepository) heldOfKey(ctx context.Context, on IssueUniqueKey, keyV
 	} else {
 		read = r.db.pool.QueryRow(ctx, query, keyValues...)
 	}
-	row, err := r.scanReturned(read)
+	row, err := r.scanReturned(read, nil)
 	if err == pgx.ErrNoRows {
 		return nil, fmt.Errorf("the Issue row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 	}
@@ -2365,40 +1908,12 @@ func (r *IssueRepository) behaviorUpdateOne(ctx context.Context, id types.Identi
 // UpdateMany updates multiple Issue records matching the filter
 func (r *IssueRepository) UpdateMany(ctx context.Context, filter *IssueFilter, update *IssueUpdate) (int, error) {
 	// Build UPDATE query
-	var setClauses []string
-	var values []interface{}
-	paramNum := 0
-	if update.Title != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`title = $%d`, paramNum))
-		values = append(values, *update.Title)
+	assignments, setErr := r.updateSets(ctx, update, bulkUpdate, nil)
+	if setErr != nil {
+		return 0, setErr
 	}
-	if update.Carried != nil && update.CarriedSetNull {
-		return 0, fmt.Errorf("carried cannot be updated with both value and null assignment")
-	}
-	if update.CarriedSetNull {
-		setClauses = append(setClauses, `carried = NULL`)
-	} else if update.Carried != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf(`carried = $%d`, paramNum))
-		values = append(values, *update.Carried)
-	}
-	// Handle relationship foreign key: cycle
-	if update.CycleID != nil && update.CycleIDSetNull {
-		return 0, fmt.Errorf("cycle_id cannot be updated with both value and null assignment")
-	}
-	if update.CycleIDSetNull {
-		setClauses = append(setClauses, "cycle_id = NULL")
-	} else if update.CycleID != nil {
-		paramNum++
-		setClauses = append(setClauses, fmt.Sprintf("cycle_id = $%d", paramNum))
-		values = append(values, update.CycleID.ToUUID())
-	}
-
-	// Set updated_at
-
-	// Set updated_by
-
+	setClauses, values := assignments.clauses, assignments.values
+	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}

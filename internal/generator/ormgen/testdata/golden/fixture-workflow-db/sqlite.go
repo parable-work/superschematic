@@ -19,8 +19,8 @@ replica (D150), so ReadReplica and ReadOnly are the database itself; and the
 declared queries (D86) are refused.
 
 The statements are sqlutil's on SQLite, the ones the Rust repositories run
-(sqlutil.SQLiteTableStatementsOf), and a value crosses to its column through
-its JSON form, as the TypeScript and Rust repositories' values do: a UUID as
+(sqlutil.SQLiteTableStatementsOf), and a value crosses to its column in the
+same form as in the TypeScript and Rust repositories: a UUID as
 its lowercase hyphenated text, a timestamp in RFC 3339 in UTC to the
 millisecond, the form a column's default writes, so the two order as text, a
 boolean as 1 or 0, a list and a JSON value as JSON text, and a decimal as its
@@ -37,10 +37,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	types "example.com/schemas/types/go/fixture-workflow-db"
 	"github.com/jackc/pgx/v5"
@@ -414,6 +417,7 @@ type sqliteColumn struct {
 	// default when it holds its zero value; enumDefault the schema
 	// default a required enum takes when unset.
 	key, auto, zeroUnset bool
+	nullZero             bool // optional with no default, NULL leaves the field zero
 	enumDefault          string
 	// references is the table a to-one relation's column points at, and
 	// probe the read of whether a row of it holds a key.
@@ -442,6 +446,7 @@ type sqliteUniqueKey struct {
 // audit columns its writes stamp.
 type sqliteTable struct {
 	typeName   string
+	plan       *sqlitePlan
 	quoted     string
 	columns    []sqliteColumn
 	key        int
@@ -451,12 +456,144 @@ type sqliteTable struct {
 	st         sqliteStatements
 }
 
-// sqliteRecord is a row as the members of its JSON, which the typed row is
-// read from and written to.
 type sqliteRecord map[string]json.RawMessage
 
+// sqliteRow carries either a generated scalar row or its JSON members.
+// Behavior, merge and encrypted repositories always use the record form.
+type sqliteRow struct {
+	members sqliteRecord
+	value   any
+}
+
+type sqliteField struct {
+	index int
+	omit  bool
+}
+
+type sqlitePlan struct {
+	typ     reflect.Type
+	fields  map[string]sqliteField
+	scalars bool
+}
+
+var sqlitePlans sync.Map // reflect.Type -> *sqlitePlan
+
+// sqlitePlanFor resolves JSON tags once. The generated JSON methods
+// still handle lists, nested values, normalization of custom scalars
+// and tracking absent required fields.
+func sqlitePlanFor(t reflect.Type) *sqlitePlan {
+	if cached, ok := sqlitePlans.Load(t); ok {
+		return cached.(*sqlitePlan)
+	}
+	plan := &sqlitePlan{typ: t, fields: make(map[string]sqliteField), scalars: t.Kind() == reflect.Struct}
+	if t.Kind() == reflect.Struct {
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			name, options, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if name == "-" {
+				continue
+			}
+			if name == "" || f.Anonymous {
+				plan.scalars = false
+				continue
+			}
+			if strings.Contains(options, "string") {
+				plan.scalars = false
+			}
+			kind := f.Type.Kind()
+			plan.fields[name] = sqliteField{
+				index: i,
+				omit: strings.Contains(options, "omitzero") ||
+					strings.Contains(options, "omitempty") && kind != reflect.Struct && kind != reflect.Array,
+			}
+			ft := f.Type
+			if ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			switch reflect.Zero(ft).Interface().(type) {
+			case string, bool, int, int64, float64, time.Time,
+				scalars.GenericBoolean, scalars.GenericInt64, scalars.GenericFloat64,
+				scalars.IdentityUUID, scalars.TemporalDateTime:
+			default:
+				plan.scalars = false
+			}
+		}
+	}
+	cached, _ := sqlitePlans.LoadOrStore(t, plan)
+	return cached.(*sqlitePlan)
+}
+
+// sqliteScalarPlan opts into native reads and writes only for a table
+// whose columns all map directly to ordinary scalar fields.
+func sqliteScalarPlan[T any]() *sqlitePlan {
+	plan := sqlitePlanFor(reflect.TypeFor[T]())
+	if !plan.scalars {
+		return nil
+	}
+	return plan
+}
+
+// sqliteAssign sets a typed field from a native SQLite value. Other
+// representations take the ordinary decoder, including its diagnostics.
+func sqliteAssign(f reflect.Value, cell any) bool {
+	if f.Kind() == reflect.Pointer {
+		f.Set(reflect.New(f.Type().Elem()))
+		f = f.Elem()
+	}
+	switch f.Kind() {
+	case reflect.String:
+		if s, ok := cell.(string); ok && utf8.ValidString(s) {
+			f.SetString(s)
+			return true
+		}
+	case reflect.Bool:
+		if b, ok := cell.(bool); ok {
+			f.SetBool(b)
+			return true
+		}
+	case reflect.Int, reflect.Int64:
+		if n, ok := cell.(int64); ok && !f.OverflowInt(n) {
+			f.SetInt(n)
+			return true
+		}
+	case reflect.Float64:
+		switch n := cell.(type) {
+		case float64:
+			f.SetFloat(n)
+			return !math.IsNaN(n) && !math.IsInf(n, 0)
+		case int64:
+			f.SetFloat(float64(n))
+			return true
+		}
+	}
+	switch dst := f.Addr().Interface().(type) {
+	case *scalars.IdentityUUID:
+		if s, ok := cell.(string); ok {
+			id, err := scalars.ParseUUID(s)
+			*dst = id
+			return err == nil
+		}
+	case *scalars.TemporalDateTime:
+		if s, ok := cell.(string); ok {
+			at, err := scalars.ParseDateTime(s)
+			*dst = at
+			return err == nil
+		}
+	case *time.Time:
+		if s, ok := cell.(string); ok {
+			at, err := time.Parse(time.RFC3339Nano, s)
+			*dst = at
+			return err == nil
+		}
+	}
+	return false
+}
+
 // sqliteMembersOf is value's JSON form as its members.
-func sqliteMembersOf(value any) (sqliteRecord, error) {
+func sqliteMembersOf(value any) (*sqliteRow, error) {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
@@ -465,7 +602,7 @@ func sqliteMembersOf(value any) (sqliteRecord, error) {
 	if err := json.Unmarshal(data, &members); err != nil {
 		return nil, err
 	}
-	return members, nil
+	return &sqliteRow{members: members}, nil
 }
 
 // sqliteDecode reads a row of type T from its members.
@@ -483,10 +620,35 @@ func sqliteDecode[T any](record sqliteRecord) (*T, error) {
 
 // sqliteDecodeAll reads the rows of type T from their members, each kept
 // to the members keep names, when it is not nil.
-func sqliteDecodeAll[T any](records []sqliteRecord, keep map[string]bool) ([]*T, error) {
+func sqliteDecodeAll[T any](records []*sqliteRow, keep map[string]bool) ([]*T, error) {
 	out := make([]*T, 0, len(records))
-	for _, record := range records {
-		if keep != nil {
+	for _, result := range records {
+		record := result.members
+		if result.value != nil {
+			row := result.value.(*T)
+			if keep == nil {
+				out = append(out, row)
+				continue
+			}
+			// A projection must still let the generated decoder observe
+			// missing required fields. Preserve even explicit zero values
+			// that an omitempty tag on the whole row would drop.
+			v := reflect.ValueOf(row).Elem()
+			record = make(sqliteRecord, len(keep))
+			for name, field := range sqlitePlanFor(v.Type()).fields {
+				if keep[name] {
+					f := v.Field(field.index)
+					if f.Kind() == reflect.Pointer && f.IsNil() {
+						continue
+					}
+					raw, err := json.Marshal(f.Interface())
+					if err != nil {
+						return nil, err
+					}
+					record[name] = raw
+				}
+			}
+		} else if keep != nil {
 			for member := range record {
 				if !keep[member] {
 					delete(record, member)
@@ -514,13 +676,10 @@ func sqliteKeepOnly(row any, keep map[string]bool) {
 	if v.Kind() != reflect.Struct {
 		return
 	}
-	t := v.Type()
-	for i := 0; i < t.NumField(); i++ {
-		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
-		if name == "" || name == "-" || keep[name] || !v.Field(i).CanSet() {
-			continue
+	for name, field := range sqlitePlanFor(v.Type()).fields {
+		if !keep[name] {
+			v.Field(field.index).SetZero()
 		}
-		v.Field(i).SetZero()
 	}
 }
 
@@ -627,6 +786,60 @@ func sqliteDurationListJSON(durations []time.Duration) string {
 	return sqliteListJSON(out)
 }
 
+// sqliteScalar binds an ordinary scalar directly when its Go and JSON
+// conversions agree. Non-finite numbers, invalid UTF-8, unusual time
+// zones and custom encodings still go through encoding/json.
+func sqliteScalar(value any, c *sqliteColumn) (any, bool) {
+	if c.list || c.json || c.numeric || c.interval || c.binary || c.relationKey != "" || c.enumDefault != "" {
+		return nil, false
+	}
+	switch v := value.(type) {
+	case scalars.IdentityUUID:
+		if c.uuid {
+			return v.ToUUID().String(), true
+		}
+	case scalars.TemporalDateTime:
+		if c.timestamp && time.Time(v).IsZero() {
+			return nil, true
+		}
+		return sqliteScalar(time.Time(v), c)
+	case time.Time:
+		_, offset := v.Zone()
+		if c.timestamp && v.Year() >= 0 && v.Year() <= 9999 && offset%60 == 0 && offset > -86400 && offset < 86400 {
+			return sqliteTimeText(v), true
+		}
+	case string:
+		if !c.uuid && !c.timestamp && utf8.ValidString(v) {
+			return v, true
+		}
+	case bool:
+		return sqliteBoolValue(v), true
+	case scalars.GenericInt64:
+		return int64(v), true
+	case scalars.GenericFloat64:
+		return sqliteScalar(float64(v), c)
+	case scalars.GenericBoolean:
+		return sqliteBoolValue(bool(v)), true
+	case int:
+		return int64(v), true
+	case int64:
+		return v, true
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			// As in sqliteValueOf, a number whose JSON fits int64
+			// binds as INTEGER, including negative zero.
+			if v == math.Trunc(v) && v >= -0x1p63 && v < 0x1p63 {
+				n, err := strconv.ParseInt(strconv.FormatFloat(v, 'f', -1, 64), 10, 64)
+				if err == nil {
+					return n, true
+				}
+			}
+			return v, true
+		}
+	}
+	return nil, false
+}
+
 // sqliteCellOf is the value a member's JSON, raw, writes to its column c.
 func sqliteCellOf(raw json.RawMessage, c *sqliteColumn) (any, error) {
 	if sqliteIsNull(raw) {
@@ -669,16 +882,19 @@ func sqliteCellOf(raw json.RawMessage, c *sqliteColumn) (any, error) {
 // timestamp in UTC, a duration's canonical text, a boolean 1 or 0 (true or
 // false in a list), a decimal its text, and a number as itself.
 func sqliteValueOf(raw json.RawMessage, c *sqliteColumn, element bool) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, err
-	}
-	switch v := value.(type) {
-	case nil:
+	// The containing record or list already checked the JSON. Decode
+	// each literal into its own type to keep integer precision without
+	// allocating a streaming decoder per cell.
+	raw = bytes.TrimSpace(raw)
+	if sqliteIsNull(raw) {
 		return nil, nil
-	case string:
+	}
+	switch raw[0] {
+	case '"':
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, err
+		}
 		switch {
 		case c.uuid:
 			id, err := scalars.ParseUUID(v)
@@ -718,12 +934,26 @@ func sqliteValueOf(raw json.RawMessage, c *sqliteColumn, element bool) (any, err
 			return decoded, nil
 		}
 		return v, nil
-	case bool:
+	case 't', 'f':
+		var v bool
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, err
+		}
 		if element {
 			return v, nil
 		}
 		return sqliteBoolValue(v), nil
-	case json.Number:
+	case '{', '[':
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, raw); err != nil {
+			return nil, err
+		}
+		return compact.String(), nil
+	default:
+		var v json.Number
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, err
+		}
 		if c.numeric {
 			canonical, err := scalars.ParseGenericDecimal(v.String())
 			if err != nil {
@@ -739,12 +969,6 @@ func sqliteValueOf(raw json.RawMessage, c *sqliteColumn, element bool) (any, err
 		}
 		return v.Float64()
 	}
-	// An object or a list in a column of one value: its JSON text.
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, raw); err != nil {
-		return nil, err
-	}
-	return compact.String(), nil
 }
 
 // sqliteMemberOf is what a column's cell is as its row's member: a JSON
@@ -807,12 +1031,81 @@ func sqliteMemberOf(cell any, c *sqliteColumn) (json.RawMessage, error) {
 	return json.Marshal(cell)
 }
 
+func (t *sqliteTable) inputOf(value any) (*sqliteRow, error) {
+	if t.plan != nil && reflect.TypeOf(value) == reflect.PointerTo(t.plan.typ) && !reflect.ValueOf(value).IsNil() {
+		return &sqliteRow{value: value}, nil
+	}
+	return sqliteMembersOf(value)
+}
+
+// scalarCells binds a generated scalar row in column order. Fall back to
+// the wire form for custom encodings and uncommon values.
+func (t *sqliteTable) scalarCells(value any) ([]string, []any, error) {
+	v := reflect.ValueOf(value).Elem()
+	columns := make([]string, 0, len(t.columns))
+	values := make([]any, 0, len(t.columns))
+	complete := true
+	for i := range t.columns {
+		c := &t.columns[i]
+		if c.auto {
+			continue
+		}
+		field, ok := t.plan.fields[c.member]
+		if !ok {
+			complete = false
+			break
+		}
+		f := v.Field(field.index)
+		if field.omit && f.IsZero() {
+			continue
+		}
+		if f.Kind() == reflect.Pointer {
+			if f.IsNil() {
+				continue
+			}
+			f = f.Elem()
+		}
+		item := f.Interface()
+		if c.key && c.uuid {
+			if id, ok := item.(scalars.IdentityUUID); ok && id.IsZero() {
+				continue
+			}
+		}
+		if c.zeroUnset {
+			if at, ok := item.(time.Time); ok && at.IsZero() {
+				continue
+			}
+		}
+		cell, ok := sqliteScalar(item, c)
+		if !ok {
+			complete = false
+			break
+		}
+		if cell != nil {
+			columns = append(columns, c.quoted)
+			values = append(values, cell)
+		}
+	}
+	if complete {
+		return columns, values, nil
+	}
+	record, err := sqliteMembersOf(value)
+	if err != nil {
+		return nil, nil, err
+	}
+	return t.cellsOf(record)
+}
+
 // cellsOf is what record, a row's members, writes to each column a create
 // writes, and the columns: every column but those the database fills, and
 // those the record leaves unset, which take their defaults.
-func (t *sqliteTable) cellsOf(record sqliteRecord) ([]string, []any, error) {
-	var columns []string
-	var values []any
+func (t *sqliteTable) cellsOf(row *sqliteRow) ([]string, []any, error) {
+	if row.value != nil {
+		return t.scalarCells(row.value)
+	}
+	record := row.members
+	columns := make([]string, 0, len(t.columns))
+	values := make([]any, 0, len(t.columns))
 	for i := range t.columns {
 		c := &t.columns[i]
 		if c.auto {
@@ -869,11 +1162,14 @@ func sqliteZeroUUID(raw json.RawMessage) bool {
 
 // arg is what value, a Go value of the column at index column, binds as.
 func (t *sqliteTable) arg(value any, column int) (any, error) {
+	c := &t.columns[column]
+	if scalar, ok := sqliteScalar(value, c); ok {
+		return scalar, nil
+	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
-	c := &t.columns[column]
 	if c.relationKey != "" {
 		// A relation's key is bound as the key, not the target's row.
 		bare := *c
@@ -938,8 +1234,8 @@ func (t *sqliteTable) keyArg(key any) (any, error) {
 }
 
 // recordOf is a row's cells, in column order, as its members.
-func (t *sqliteTable) recordOf(cells []any) (sqliteRecord, error) {
-	record := sqliteRecord{}
+func (t *sqliteTable) recordOf(cells []any) (*sqliteRow, error) {
+	record := make(sqliteRecord, len(t.columns))
 	for i := range t.columns {
 		c := &t.columns[i]
 		member, err := sqliteMemberOf(cells[i], c)
@@ -958,27 +1254,93 @@ func (t *sqliteTable) recordOf(cells []any) (sqliteRecord, error) {
 		}
 		record[c.member] = member
 	}
-	return record, nil
+	return &sqliteRow{members: record}, nil
 }
 
-// query runs a read of whole rows, every column in order, and answers
-// their members.
-func (t *sqliteTable) query(ctx context.Context, q sqliteQuerier, query string, args ...any) ([]sqliteRecord, error) {
+// sqliteScan holds the destination shared by the column scanners of a
+// query. An unexpected driver value or NULL in a defaulted column falls
+// back to the generated decoder using the original cells before Next.
+type sqliteScan struct {
+	row      reflect.Value
+	complete bool
+}
+
+type sqliteSlot struct {
+	scan              *sqliteScan
+	cell              *any
+	index             int
+	boolean, nullZero bool
+}
+
+func (s *sqliteSlot) Scan(cell any) error {
+	*s.cell = cell
+	if !s.scan.complete {
+		return nil
+	}
+	if cell == nil {
+		s.scan.complete = s.nullZero
+		return nil
+	}
+	if s.boolean {
+		if n, ok := cell.(int64); ok {
+			cell = n != 0
+		}
+	}
+	s.scan.complete = sqliteAssign(s.scan.row.Field(s.index), cell)
+	return nil
+}
+
+// queryMembers is a read whose caller needs the actual wire members for
+// upsert key matching or soft-delete checks.
+func (t sqliteTable) queryMembers(ctx context.Context, q sqliteQuerier, query string, args ...any) ([]*sqliteRow, error) {
+	t.plan = nil
+	return t.query(ctx, q, query, args...)
+}
+
+// query scans ordinary scalar columns directly into their typed fields.
+func (t *sqliteTable) query(ctx context.Context, q sqliteQuerier, query string, args ...any) ([]*sqliteRow, error) {
 	query, args = sqliteRewriteSearch(ctx, q, query, args)
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, sqliteFailure(err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []sqliteRecord
-	for rows.Next() {
-		cells := make([]any, len(t.columns))
-		targets := make([]any, len(cells))
+	var out []*sqliteRow
+	cells := make([]any, len(t.columns))
+	targets := make([]any, len(cells))
+	var scan sqliteScan
+	var slots []sqliteSlot
+	if t.plan != nil && len(t.plan.fields) == len(t.columns) {
+		slots = make([]sqliteSlot, len(t.columns))
+		for i, c := range t.columns {
+			field, ok := t.plan.fields[c.member]
+			if !ok || c.list || c.json || c.numeric || c.binary || c.relationKey != "" {
+				slots = nil
+				break
+			}
+			slots[i] = sqliteSlot{
+				scan: &scan, cell: &cells[i], index: field.index,
+				boolean: c.boolean, nullZero: c.nullZero,
+			}
+			targets[i] = &slots[i]
+		}
+	}
+	if slots == nil {
 		for i := range cells {
 			targets[i] = &cells[i]
 		}
+	}
+	for rows.Next() {
+		if slots != nil {
+			scan.row = reflect.New(t.plan.typ).Elem()
+			scan.complete = true
+		}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, sqliteFailure(err)
+		}
+		if scan.complete {
+			out = append(out, &sqliteRow{value: scan.row.Addr().Interface()})
+			continue
 		}
 		record, err := t.recordOf(cells)
 		if err != nil {
@@ -994,7 +1356,7 @@ func (t *sqliteTable) query(ctx context.Context, q sqliteQuerier, query string, 
 
 // one runs a write or a read of one row, and answers it: ErrNotFound when
 // it answers none.
-func (t *sqliteTable) one(ctx context.Context, q sqliteQuerier, query string, args ...any) (sqliteRecord, error) {
+func (t *sqliteTable) one(ctx context.Context, q sqliteQuerier, query string, args ...any) (*sqliteRow, error) {
 	records, err := t.query(ctx, q, query, args...)
 	if err != nil {
 		return nil, err
@@ -1020,7 +1382,7 @@ func (t *sqliteTable) exec(ctx context.Context, q sqliteQuerier, query string, a
 }
 
 // insert writes the row record holds, and answers it as written.
-func (t *sqliteTable) insert(ctx context.Context, q sqliteQuerier, record sqliteRecord) (sqliteRecord, error) {
+func (t *sqliteTable) insert(ctx context.Context, q sqliteQuerier, record *sqliteRow) (*sqliteRow, error) {
 	columns, values, err := t.cellsOf(record)
 	if err != nil {
 		return nil, err
@@ -1045,8 +1407,8 @@ func (t *sqliteTable) insert(ctx context.Context, q sqliteQuerier, record sqlite
 // no DEFAULT. The rows go in in the records' order, so the keys and stamps
 // the database gives them follow it, and each statement's returned rows
 // are its records' in the order of its VALUES.
-func (t *sqliteTable) insertMany(ctx context.Context, q sqliteQuerier, records []sqliteRecord, batch int) ([]sqliteRecord, error) {
-	out := make([]sqliteRecord, 0, len(records))
+func (t *sqliteTable) insertMany(ctx context.Context, q sqliteQuerier, records []*sqliteRow, batch int) ([]*sqliteRow, error) {
+	out := make([]*sqliteRow, 0, len(records))
 	rows := make([]sqliteManyRow, len(records))
 	for i, record := range records {
 		columns, values, err := t.cellsOf(record)
@@ -1141,7 +1503,7 @@ func (t *sqliteTable) orderBy(fields []string, desc []bool, quoted map[string]st
 // joins), a limit of them after offset, and how many it finds in all unless
 // skipCount, when it answers -1 (#664). A limited @hasMany read partitions
 // by the child table's foreign key before applying the limit (#1489).
-func (t *sqliteTable) findMany(ctx context.Context, q sqliteQuerier, joins, where, order, partitionBy string, args []any, limit, offset int, skipCount bool) ([]sqliteRecord, int, error) {
+func (t *sqliteTable) findMany(ctx context.Context, q sqliteQuerier, joins, where, order, partitionBy string, args []any, limit, offset int, skipCount bool) ([]*sqliteRow, int, error) {
 	total := -1
 	if !skipCount {
 		countQuery, countArgs := sqliteRewriteSearch(ctx, q, fmt.Sprintf(t.st.count, where), args)
@@ -1176,7 +1538,7 @@ func (t *sqliteTable) findMany(ctx context.Context, q sqliteQuerier, joins, wher
 
 // findOne reads the first row of where, in order (with optional relation sort
 // joins): ErrNotFound when there is none (#664).
-func (t *sqliteTable) findOne(ctx context.Context, q sqliteQuerier, joins, where, order string, args []any) (sqliteRecord, error) {
+func (t *sqliteTable) findOne(ctx context.Context, q sqliteQuerier, joins, where, order string, args []any) (*sqliteRow, error) {
 	return t.one(ctx, q, fmt.Sprintf(t.st.findOne, t.st.qualifiedColumns, joins+where, order), args...)
 }
 
@@ -1191,7 +1553,7 @@ type sqliteSort struct {
 // page reads a page of the rows of conditions in the order of sort, after
 // the row whose key after binds as, when it is not nil: limit+1 rows, the
 // one past the page telling that more follow.
-func (t *sqliteTable) page(ctx context.Context, q sqliteQuerier, conditions []string, args []any, sort sqliteSort, byKey, desc bool, after any, limit int, includeDeleted bool, pageKeyTenant string) ([]sqliteRecord, error) {
+func (t *sqliteTable) page(ctx context.Context, q sqliteQuerier, conditions []string, args []any, sort sqliteSort, byKey, desc bool, after any, limit int, includeDeleted bool, pageKeyTenant string) ([]*sqliteRow, error) {
 	if t.softDelete && !includeDeleted {
 		conditions = append(conditions, t.st.liveCondition)
 	}
@@ -1273,7 +1635,7 @@ func (t *sqliteTable) page(ctx context.Context, q sqliteQuerier, conditions []st
 // binds as key, at _version version when it is not nil, and answers the row:
 // ErrNotFound when no row is set, or ErrVersionConflict when a live row at
 // another version holds the key.
-func (t *sqliteTable) update(ctx context.Context, q sqliteQuerier, key any, sets []string, args []any, version *int64, extraWhere string) (sqliteRecord, error) {
+func (t *sqliteTable) update(ctx context.Context, q sqliteQuerier, key any, sets []string, args []any, version *int64, extraWhere string) (*sqliteRow, error) {
 	args = append(args, key)
 	query := fmt.Sprintf(t.st.update, strings.Join(sets, ", "), len(args))
 	if version != nil {
@@ -1401,7 +1763,7 @@ func (t *sqliteTable) hardDelete(ctx context.Context, q sqliteQuerier, key any) 
 
 // sqliteUpserted is what an upsert did with its row.
 type sqliteUpserted struct {
-	record sqliteRecord
+	record *sqliteRow
 	status UpsertStatus
 }
 
@@ -1411,7 +1773,7 @@ type sqliteUpserted struct {
 // values, which an upsert only if changed compares. It reads whether a row
 // holds the key before the statement, in the transaction q is, since a
 // statement on SQLite cannot say which rows it inserted (D116).
-func (t *sqliteTable) upsert(ctx context.Context, q sqliteQuerier, record sqliteRecord, key sqliteUniqueKey, sets []string, setArgs []any, compare, next []string, onlyIfChanged bool) (*sqliteUpserted, error) {
+func (t *sqliteTable) upsert(ctx context.Context, q sqliteQuerier, record *sqliteRow, key sqliteUniqueKey, sets []string, setArgs []any, compare, next []string, onlyIfChanged bool) (*sqliteUpserted, error) {
 	columns, values, err := t.cellsOf(record)
 	if err != nil {
 		return nil, err
@@ -1459,7 +1821,7 @@ func (t *sqliteTable) upsert(ctx context.Context, q sqliteQuerier, record sqlite
 	case !onlyIfChanged && assigned > 0:
 		// The row the key conflicts with is soft-deleted.
 		return nil, ErrNotFound
-	case held == nil || (t.softDelete && !sqliteIsNull(held["deletedAt"])):
+	case held == nil || (t.softDelete && !sqliteIsNull(held.members["deletedAt"])):
 		return nil, fmt.Errorf("no %s row holds the key: %w", t.typeName, ErrNotFound)
 	}
 	return &sqliteUpserted{record: held, status: UpsertUnchanged}, nil
@@ -1486,7 +1848,8 @@ type sqliteManyRow struct {
 // keyText is the text of record's values of key's columns, each as it
 // binds, and false when record leaves one unset: what an upsert of many
 // rows matches a row the statement returns to its input by.
-func (t *sqliteTable) keyText(record sqliteRecord, key sqliteUniqueKey) (string, bool, error) {
+func (t *sqliteTable) keyText(row *sqliteRow, key sqliteUniqueKey) (string, bool, error) {
+	record := row.members
 	parts := make([]any, 0, len(key.columns))
 	for _, column := range key.columns {
 		var c *sqliteColumn
@@ -1522,8 +1885,8 @@ func (t *sqliteTable) keyText(record sqliteRecord, key sqliteUniqueKey) (string,
 
 // rowsOfKeys reads the rows that hold the keys of rows at the indexes
 // keyed, by the text of their keys' values.
-func (t *sqliteTable) rowsOfKeys(ctx context.Context, q sqliteQuerier, key sqliteUniqueKey, rows []sqliteManyRow, keyed []int) (map[string]sqliteRecord, error) {
-	held := map[string]sqliteRecord{}
+func (t *sqliteTable) rowsOfKeys(ctx context.Context, q sqliteQuerier, key sqliteUniqueKey, rows []sqliteManyRow, keyed []int) (map[string]*sqliteRow, error) {
+	held := map[string]*sqliteRow{}
 	if len(keyed) == 0 {
 		return held, nil
 	}
@@ -1542,7 +1905,7 @@ func (t *sqliteTable) rowsOfKeys(ctx context.Context, q sqliteQuerier, key sqlit
 		}
 		tuples = append(tuples, "("+strings.Join(placeholders, ", ")+")")
 	}
-	records, err := t.query(ctx, q, fmt.Sprintf(key.rows, strings.Join(tuples, ", ")), args...)
+	records, err := t.queryMembers(ctx, q, fmt.Sprintf(key.rows, strings.Join(tuples, ", ")), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1571,7 +1934,7 @@ func (t *sqliteTable) rowsOfKeys(ctx context.Context, q sqliteQuerier, key sqlit
 // one batch that hold one key are refused before the batch runs, with
 // Postgres's SQLSTATE, as Postgres refuses to change a row twice in one
 // statement; on names the key in the refusal.
-func (t *sqliteTable) upsertMany(ctx context.Context, q sqliteQuerier, records []sqliteRecord, key sqliteUniqueKey, on string, set []int, batch int, onlyIfChanged bool, stamped func(sets []string, args []any) ([]string, []any, error)) ([]*sqliteUpserted, error) {
+func (t *sqliteTable) upsertMany(ctx context.Context, q sqliteQuerier, records []*sqliteRow, key sqliteUniqueKey, on string, set []int, batch int, onlyIfChanged bool, stamped func(sets []string, args []any) ([]string, []any, error)) ([]*sqliteUpserted, error) {
 	out := make([]*sqliteUpserted, len(records))
 	live := ""
 	if t.softDelete {
@@ -1649,7 +2012,7 @@ func (t *sqliteTable) upsertMany(ctx context.Context, q sqliteQuerier, records [
 				where = upsertWhere(live, current, next, onlyIfChanged)
 			}
 			query := fmt.Sprintf(t.st.upsert, strings.Join(rows[members[0]].columns, ", "), strings.Join(tuples, ", "), key.conflict, strings.Join(sets, ", "), where)
-			written, err := t.query(ctx, q, query, args...)
+			written, err := t.queryMembers(ctx, q, query, args...)
 			if err != nil {
 				for _, i := range members {
 					err = t.reference(ctx, q, err, rows[i].columns, rows[i].values)
@@ -1716,7 +2079,7 @@ func (t *sqliteTable) upsertMany(ctx context.Context, q sqliteQuerier, records [
 		}
 		for _, i := range left {
 			record, ok := held[rows[i].key]
-			if rows[i].key == "" || !ok || (t.softDelete && !sqliteIsNull(record["deletedAt"])) {
+			if rows[i].key == "" || !ok || (t.softDelete && !sqliteIsNull(record.members["deletedAt"])) {
 				return nil, fmt.Errorf("no %s row holds the key: %w", t.typeName, ErrNotFound)
 			}
 			out[start+i] = &sqliteUpserted{record: record, status: UpsertUnchanged}
@@ -1728,7 +2091,7 @@ func (t *sqliteTable) upsertMany(ctx context.Context, q sqliteQuerier, records [
 // held reads the row that holds key's value in the cells an insert would
 // write, or nil when none does, or when the insert leaves a column of the
 // key to its default.
-func (t *sqliteTable) held(ctx context.Context, q sqliteQuerier, key sqliteUniqueKey, columns []string, values []any) (sqliteRecord, error) {
+func (t *sqliteTable) held(ctx context.Context, q sqliteQuerier, key sqliteUniqueKey, columns []string, values []any) (*sqliteRow, error) {
 	var keyValues []any
 	for _, column := range key.columns {
 		found := false
@@ -1750,7 +2113,7 @@ func (t *sqliteTable) held(ctx context.Context, q sqliteQuerier, key sqliteUniqu
 		}
 		query = fmt.Sprintf(key.rows, "("+strings.Join(placeholders, ", ")+")")
 	}
-	records, err := t.query(ctx, q, query, keyValues...)
+	records, err := t.queryMembers(ctx, q, query, keyValues...)
 	if err != nil || len(records) == 0 {
 		return nil, err
 	}

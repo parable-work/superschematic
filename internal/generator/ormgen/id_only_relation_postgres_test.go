@@ -80,6 +80,7 @@ func loadIDOnlySchema(t *testing.T) *ir.Schema {
 
 // idOnlyORMCases are the cases idOnlyORMTest runs, by name.
 var idOnlyORMCases = []string{
+	"TestBookReturnedRows",
 	"TestIDOnlyRelationReadsNoRow/FindMany",
 	"TestIDOnlyRelationReadsNoRow/GetOne",
 	"TestIDOnlyRelationReadsNoRow/FindPage",
@@ -331,6 +332,58 @@ func assertIDOnly(t *testing.T, ids library, books map[string]*types.Book) {
 			t.Errorf("book %s's previous shelf = %+v, want %+v", title, *book.PreviousShelf, stub(previous))
 		}
 	}
+}
+
+// The same foreign keys must survive full reads and RETURNING. A partial
+// selection hydrates only the requested relation, even without the book id.
+func TestBookReturnedRows(t *testing.T) {
+	db, sent, ctx, ids := openIDOnly(t)
+	previous := stub(ids.b)
+	created, err := db.Book.CreateOne(ctx, &types.Book{Title: "four", Shelf: stub(ids.a), PreviousShelf: &previous})
+	if err != nil || created.Id == nil {
+		t.Fatalf("CreateOne = %+v, %v", created, err)
+	}
+	id := *created.Id
+	want := &types.Book{Id: &id, Title: "four", Shelf: stub(ids.a), PreviousShelf: &previous}
+	check := func(method string, book *types.Book, err error) {
+		t.Helper()
+		if err != nil || !reflect.DeepEqual(book, want) {
+			t.Fatalf("%s = %+v, %v, want %+v", method, book, err, want)
+		}
+	}
+	check("CreateOne", created, err)
+	want.Title = "four revised"
+	updated, err := db.Book.UpdateOne(ctx, id, &BookUpdate{Title: &want.Title})
+	check("UpdateOne", updated, err)
+
+	sent.reset()
+	got, err := db.Book.GetOne(ctx, id, nil)
+	check("GetOne", got, err)
+	filter := &BookFilter{Title: &StringFilter{Eq: &want.Title}}
+	found, err := db.Book.FindOne(ctx, filter, nil)
+	check("FindOne", found, err)
+	books, err := db.Book.GetManyByIDs(ctx, []types.IdentityUUID{id})
+	check("GetManyByIDs", books[id], err)
+	sent.assert(t, "book", "book", "book")
+
+	sent.reset()
+	fields := BookFields{PreviousShelfNested: ShelfFields{Id: true, Name: true}}
+	want = &types.Book{PreviousShelf: &types.Shelf{Id: &ids.b, Name: "b"}}
+	got, err = db.Book.GetOne(ctx, id, &BookGetOptions{Fields: fields})
+	check("selected GetOne", got, err)
+	found, err = db.Book.FindOne(ctx, filter, &BookFindOptions{Fields: fields})
+	check("selected FindOne", found, err)
+	sent.assert(t, "book", "shelf", "book", "shelf")
+
+	sent.reset()
+	missing := "missing"
+	if _, err := db.Book.FindOne(ctx, &BookFilter{Title: &StringFilter{Eq: &missing}}, &BookFindOptions{Fields: fields}); err != ErrNotFound {
+		t.Fatalf("absent FindOne = %v, want ErrNotFound", err)
+	}
+	if _, err := db.Book.GetOne(ctx, ids.a, nil); err != ErrNotFound {
+		t.Fatalf("absent GetOne = %v, want ErrNotFound", err)
+	}
+	sent.assert(t, "book", "book")
 }
 
 func TestIDOnlyRelationReadsNoRow(t *testing.T) {

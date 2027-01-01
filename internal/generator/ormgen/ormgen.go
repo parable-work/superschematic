@@ -1965,7 +1965,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		return nil, err
 	}
 	markNestedCycles(repositories)
-	rules, err := attachRules(schema, repositories, opts.Registry)
+	rules, err := attachRules(schema, repositories, opts.Registry, tables)
 	if err != nil {
 		return nil, err
 	}
