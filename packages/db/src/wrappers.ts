@@ -562,18 +562,27 @@ export type Approvals<T, C extends ApprovalsOn<T>> = NonNullable<unknown>;
 
 /**
  * Lease's config on a table (D103, D104): @superschematic/schema's
- * LeaseConfig, its maxHoldField named by the table's own fields, and the
- * Workflow its moves read (status). sweepMs is the engine's runner's, and a
+ * LeaseConfig, its maxHoldField named by the table's own fields, the
+ * Workflow its moves read (status), and the uses whose deadlines pass an
+ * active lease (exemptCallers). sweepMs is the engine's runner's, and a
  * table's lease expires at its own deadline, which the API's @behaviorWorker
  * runs; directOn waits for Revisions and Branches on the core: a table takes
  * neither. An engine type's @behavior("Lease", ...) takes the schema
- * package's config, which has no status, and the build refuses it there.
+ * package's config, which has no status and no exemptCallers, and the build
+ * refuses them there.
  */
 export interface LeaseOn<T> extends Omit<LeaseConfig, "maxHoldField" | "sweepMs" | "directOn"> {
   /** A Generic.Int64 field of the table whose positive value overrides maxHoldMs for the row. */
   readonly maxHoldField?: FieldOf<T>;
   /** The field whose Workflow onExpiry and escalate move, and in whose terminal states an expiry does not count; implied when the table has one Workflow, needed when it has several. */
   readonly status?: Extract<keyof T, string>;
+  /**
+   * Uses of the table other than Lease whose own deadlines pass an active
+   * lease ("Retries", whose then moves a row past its holder), each by the
+   * behavior's name, or by the field's for one on a field. A caller's own
+   * request for the same operation is held as before.
+   */
+  readonly exemptCallers?: readonly string[];
   /** The engine's runner's: a table's lease expires at its own deadline, so a table's Lease takes none. */
   readonly sweepMs?: never;
   /** Waits for Revisions and Branches on the core (D103, step 4), so a table's Lease takes none. */
@@ -618,15 +627,20 @@ export interface RetryClassOn {
  * keeps: a class's backoff, the states an attempt starts in (retryInto), the
  * move its end makes (then), a time to give up after (giveUpAfterMs), a cap of
  * attempts in a window, and a field whose value keys the counts (keyField).
- * resultField writes through an update an operation makes, which waits for
- * the core to run one, so a table takes none. An engine type's
- * @behavior("Retries", ...) takes the schema package's config, and the build
- * refuses each of these there.
+ * An engine type's @behavior("Retries", ...) takes the schema package's
+ * config, and the build refuses each of these there.
  */
 export interface RetriesOn<T> extends Omit<RetriesConfig, "classes" | "limitsField" | "resultField"> {
   readonly classes: { readonly [failure: string]: RetryClassOn | "terminal" };
-  /** A Generic.JSON field of the table with the row's own caps. */
+  /**
+   * A field of the table with the row's own caps: Generic.JSON, or a
+   * JsonField<C> of a @jsonField class C whose fields are totalAttempts and
+   * the config's capped classes, each a Generic.Int64 or a number. A cap a
+   * row leaves out is the config's.
+   */
   readonly limitsField?: FieldOf<T>;
+  /** An own field a kept attempt's result is written to, through an update of the row. */
+  readonly resultField?: FieldOf<T>;
   /** The field whose Workflow exhaustedState, from, retryInto and then name; implied when the table has one Workflow, needed when it has several. */
   readonly status?: Extract<keyof T, string>;
   /** The states an attempt starts in: a move into one waits for the row's retryAt and the window. */
@@ -639,8 +653,6 @@ export interface RetriesOn<T> extends Omit<RetriesConfig, "classes" | "limitsFie
   readonly window?: { readonly attempts: number; readonly ms: number };
   /** An own field whose value keys every class's count: a new value starts them again. */
   readonly keyField?: FieldOf<T>;
-  /** Writes through an update an operation makes, which waits for the core to run one (D103, step 4), so a table's Retries takes none. */
-  readonly resultField?: never;
 }
 
 /**
@@ -735,7 +747,7 @@ export interface BudgetMeterOn<T> extends Omit<BudgetMeter, "limitField" | "rese
  */
 export type Budget<T, C extends BudgetOn<T>> = NonNullable<unknown>;
 
-/** One seat of SeatsOn<T> (D104): how many it seats, what a take of a full seat does, the permissions that take and assign it, and the field whose subject it always seats. */
+/** One seat of SeatsOn<T> (D104): how many it seats, what a take of a full seat does, the permissions that take and assign it, the field whose subject it always seats, and whether it keeps the row's lease for the subjects seated in it. */
 export interface SeatsSeatOn<T> {
   /** How many subjects the seat holds at most, the subject its fromField holds among them; no cap when absent. */
   readonly max?: number;
@@ -756,6 +768,12 @@ export interface SeatsSeatOn<T> {
    * list it in Constants' fields.
    */
   readonly fromField?: FieldOf<T>;
+  /**
+   * When true, only a subject seated in the seat acquires the row's lease
+   * while the seat seats anyone; an empty seat lets anyone acquire it. Who
+   * holds a lease already keeps it. Needs Lease on the table.
+   */
+  readonly acquireOnly?: boolean;
 }
 
 /** Seats' config on a table (D104): its seats, by name. */

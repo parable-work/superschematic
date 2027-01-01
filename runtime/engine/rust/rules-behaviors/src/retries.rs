@@ -79,9 +79,13 @@
 //! `attempts` sub-table keeps every attempt, as the engine's history did,
 //! its detail among it, keyed by its number in ten digits, which the
 //! window, the streak, the last kept predicates and a backoff's count read.
-//! The window reads the attempts recorded in it alone, by a condition on
-//! `at` (#588); recordAttempt reads them all, since the next attempt's
-//! number is one more than the last's.
+//! Each reads the attempts that decide it alone, so the rows read do not
+//! grow with the row's history (#1260). The window reads those recorded in
+//! it, by a condition on `at` (#588). recordAttempt reads the last attempt,
+//! whose number the next one follows; the last `stuckAfter - 1` under the
+//! key, for the streak; the last kept one under the key, when
+//! `neverRegress` may decide; and for a backoff the newest success under
+//! the key, past which the host counts the class's failures.
 //! A field with no value reads as the engine's default (a total of 0, no
 //! class counted, neither exhausted nor stuck), so a row that predates its
 //! use starts with no attempts.
@@ -92,9 +96,18 @@
 //! validated and every use's guard holds it as it holds an update, and a
 //! refusal of it refuses the attempt whole. An attempt that is not kept
 //! leaves the field alone, and a `result` is refused when the config names
-//! no resultField. A write around the core (raw SQL) of keyField is read
-//! through the key rule at the next decision, and the columns reset at the
-//! next attempt: Retries hears no change.
+//! no resultField.
+//!
+//! A store with no type for an object keeps limitsField's and resultField's
+//! as its JSON text, which its host gives the core. Where the type's spec
+//! says every value of the field is an object or a list
+//! (`FieldSpec::structured`), the caps, a change of them and the value a
+//! result merges into are read as that object (#1260). A Generic.JSON's
+//! host reads the text itself, so a text there is the value.
+//!
+//! A write around the core (raw SQL) of keyField is read through the key
+//! rule at the next decision, and the columns reset at the next attempt:
+//! Retries hears no change.
 //!
 //! Which Workflow exhaustedState, from, retryInto and then name states of
 //! is the config's `status` (D104), as StateRules' is: the named Workflow
@@ -106,8 +119,8 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, Code, Condition, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration,
-    GuardRequest, Hook, Refusal, SchemaIssue, Stop, SubRow, Veto, View,
+    merge_patch, Behavior, Change, Code, Condition, ConfigCx, ConfigError, ConfigTarget, Cx,
+    Declaration, GuardRequest, Hook, Refusal, SchemaIssue, Stop, SubRow, SubRowsPage, Veto, View,
 };
 
 use crate::declared;
@@ -116,7 +129,7 @@ use crate::lease;
 use crate::moves::{self, StatusMove};
 use crate::schema::{self, Issues};
 use crate::subjects::canonical_subject;
-use crate::values::{date_time_text, equal};
+use crate::values::{date_time_text, equal, structure_of};
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
@@ -131,8 +144,9 @@ pub const RECORD_ATTEMPT: &str = "recordAttempt";
 /// The deadline then arms, at retryAt.
 pub const RETRY: &str = "retry";
 
-/// The IR types limitsField may have: an object field, held to the build's
-/// list by its test.
+/// The scalars limitsField may be of: an object field, held to the build's
+/// list by its test. It may also be of a class of the row's caps, whose
+/// name the core takes as the build checked it (#1260).
 pub const LIMITS_TYPES: [&str; 1] = ["Generic.JSON"];
 
 /// Retries' declaration, read in place: the copy `make behaviors` writes of the
@@ -178,6 +192,10 @@ const MAX_SIGNATURE: usize = 512;
 
 /// An attempt's key is its number in this many digits, zero-padded.
 const NUMBER_WIDTH: usize = 10;
+
+/// An attempt's JSON values, which a read that needs its columns alone
+/// leaves out.
+const CONTENT: [&str; 2] = ["detail", "predicates"];
 
 /// The operations an exhausted row refuses besides a transition: taking it
 /// again.
@@ -251,6 +269,9 @@ pub struct RetriesConfig {
     pub limits_field: Option<String>,
     pub limits_permission: Option<String>,
     pub result_field: Option<String>,
+    /// Those of limitsField and resultField whose every value is an object
+    /// or a list, which a host may give as its JSON text (#1260).
+    pub structured: Vec<String>,
     pub keep_best: Option<RetriesKeepBest>,
     pub stuck_after: Option<i64>,
     pub exhausted_state: String,
@@ -309,7 +330,7 @@ impl RetriesConfig {
         };
         let limits_field = text("limitsField");
         if let Some(field) = &limits_field {
-            if !LIMITS_TYPES.contains(&field_of("limitsField", field)?.as_str()) {
+            if !holds_caps(&field_of("limitsField", field)?) {
                 return Err(format!(
                     "limitsField \"{field}\" is not an object field of {type_name}"
                 )
@@ -320,6 +341,17 @@ impl RetriesConfig {
         if let Some(field) = &result_field {
             field_of("resultField", field)?;
         }
+        let structured = target
+            .fields()
+            .iter()
+            .filter(|known| {
+                known.structured
+                    && [&limits_field, &result_field]
+                        .iter()
+                        .any(|named| named.as_deref() == Some(known.name.as_str()))
+            })
+            .map(|known| known.name.clone())
+            .collect();
         let flow = flow_of(target, raw.get("status").and_then(Value::as_str))?;
         let states = flow.listed();
         let exhausted_state = text("exhaustedState").unwrap_or_default();
@@ -470,6 +502,7 @@ impl RetriesConfig {
             limits_field,
             limits_permission: text("limitsPermission"),
             result_field,
+            structured,
             keep_best: raw.get("keepBest").map(|keep| RetriesKeepBest {
                 min_delta: keep.get("minDelta").and_then(Value::as_f64).unwrap_or(0.0),
                 never_regress: moves::strings(keep.get("neverRegress")),
@@ -622,12 +655,29 @@ impl Caps<'_> {
     }
 }
 
+// holds_caps says whether a field of an IR type may hold a row's caps: one of
+// LIMITS_TYPES, or a class of the schema's own. Every other type the core
+// knows by its name is a primitive or a dotted scalar.
+fn holds_caps(type_name: &str) -> bool {
+    LIMITS_TYPES.contains(&type_name)
+        || !(type_name.contains('.') || matches!(type_name, "string" | "number" | "boolean"))
+}
+
+// own_of is the value of limitsField or resultField among a row's own
+// fields: the object or the list a structured one holds, where the host
+// gives its JSON text.
+fn own_of(config: &RetriesConfig, field: &str, value: Option<Value>) -> Option<Value> {
+    let structured = config.structured.iter().any(|one| one == field);
+    let structure = value.as_ref().filter(|_| structured).and_then(structure_of);
+    structure.or(value)
+}
+
 // caps_of reads the caps. An unknown or terminal class, and a value that is
 // not a valid cap, is ignored.
 fn caps_of<'c>(view: &View<'c, RetriesConfig>) -> Caps<'c> {
     let config = view.config();
     let limits = match &config.limits_field {
-        Some(field) => match view.own_field(field) {
+        Some(field) => match own_of(config, field, view.own_field(field)) {
             Some(Value::Object(limits)) => Some(limits),
             _ => None,
         },
@@ -656,104 +706,107 @@ fn room(config: &RetriesConfig, caps: &Caps<'_>, counted: &[(String, i64)], fail
     })
 }
 
-/// The attempts a row recorded, as the decisions read them.
-struct History {
-    rows: Vec<SubRow>,
-    /// The key the next attempt counts under, None without keyField.
-    key: Option<String>,
+// under is the condition of the attempts counted under the row's current
+// key, which every one of them is without keyField.
+fn under(view: &View<'_, RetriesConfig>) -> Condition {
+    if view.config().key_field.is_none() {
+        return Condition::new();
+    }
+    match current_key(view) {
+        Some(key) => Condition::new().test("keyedBy", "eq", Value::from(key)),
+        None => Condition::new().test("keyedBy", "isNull", Value::Bool(true)),
+    }
 }
 
-impl History {
-    fn of(view: &View<'_, RetriesConfig>) -> Hook<History> {
-        Ok(History {
-            rows: view.sub_rows(ATTEMPTS)?,
-            key: current_key(view),
-        })
-    }
+// newest is the last attempts that meet a condition, the last first, at
+// most `limit`, without the values of the fields it names.
+fn newest(
+    view: &View<'_, RetriesConfig>,
+    limit: usize,
+    condition: Condition,
+    without: &[&str],
+) -> Hook<Vec<SubRow>> {
+    let page = SubRowsPage::last(limit)
+        .meeting(condition)
+        .without(without.iter().copied());
+    view.sub_rows_page(ATTEMPTS, &page)
+}
 
-    // keyed is the rows counted under the current key, newest first.
-    fn keyed(&self, keyed: bool) -> impl Iterator<Item = &SubRow> {
-        let key = self.key.clone();
-        self.rows.iter().rev().filter(move |row| {
-            !keyed || row.value("keyedBy").and_then(Value::as_str) == key.as_deref()
-        })
-    }
+// next_number is one more than the last attempt's number, whatever its key.
+fn next_number(view: &View<'_, RetriesConfig>) -> Hook<i64> {
+    let last = newest(view, 1, Condition::new(), &CONTENT)?;
+    Ok(last
+        .first()
+        .and_then(|row| row.key.parse::<i64>().ok())
+        .unwrap_or(0)
+        + 1)
+}
 
-    // last_kept is the predicates of the newest kept attempt under the
-    // current key, which a kept result never loses one of.
-    fn last_kept(&self, keyed: bool) -> Option<Map<String, Value>> {
-        self.keyed(keyed)
-            .find(|row| row.value("kept") == Some(&Value::Bool(true)))
-            .and_then(|row| row.value("predicates").and_then(Value::as_object).cloned())
-    }
+// repeats says whether the attempts before this one under the current key,
+// `after` with this one, are each a failure not kept with its signature.
+fn repeats(view: &View<'_, RetriesConfig>, after: i64, signature: &str) -> Hook<bool> {
+    // No row has recorded four billion attempts.
+    let Ok(before) = u32::try_from(after - 1) else {
+        return Ok(false);
+    };
+    let before = before as usize;
+    let rows = newest(view, before, under(view), &CONTENT)?;
+    Ok(rows.len() == before
+        && rows.iter().all(|row| {
+            row.value("failure").is_some()
+                && row.value("kept") != Some(&Value::Bool(true))
+                && row.value("signature").and_then(Value::as_str) == Some(signature)
+        }))
+}
 
-    // streak is how many attempts in a row, newest first under the current
-    // key, are failures not kept with a signature, the new one's included.
-    fn streak(&self, keyed: bool, signature: &str) -> i64 {
-        1 + self
-            .keyed(keyed)
-            .take_while(|row| {
-                row.value("failure").is_some()
-                    && row.value("kept") != Some(&Value::Bool(true))
-                    && row.value("signature").and_then(Value::as_str) == Some(signature)
-            })
-            .count() as i64
+// failures_since_success is the failures of a class past the newest success
+// under the current key, this one included: a backoff's n. The count waits
+// for the success it counts from, so it is asked a round after it.
+fn failures_since_success(view: &View<'_, RetriesConfig>, class: &str) -> Hook<i64> {
+    let succeeded = under(view).test("failure", "isNull", Value::Bool(true));
+    let success = newest(view, 1, succeeded, &CONTENT)?;
+    let mut failed = under(view).test("failure", "eq", Value::from(class));
+    if let Some(success) = success.first() {
+        failed = failed.test("number", "gt", Value::from(success.key.as_str()));
     }
-
-    // failures_since_success is the failures of a class back to the newest
-    // success under the current key, the new one's included: a backoff's n.
-    fn failures_since_success(&self, keyed: bool, class: &str) -> i64 {
-        1 + self
-            .keyed(keyed)
-            .take_while(|row| row.value("failure").is_some())
-            .filter(|row| row.value("failure").and_then(Value::as_str) == Some(class))
-            .count() as i64
-    }
-
-    // in_window is the times of the attempts recorded after now - ms, in
-    // the order they were recorded, whatever their key.
-    fn in_window(&self, now: i64, ms: i64) -> Vec<i64> {
-        self.rows
-            .iter()
-            .filter_map(|row| row.value("at").and_then(whole))
-            .filter(|at| *at > now - ms)
-            .collect()
-    }
+    let count = view.count_sub_rows_where(ATTEMPTS, &failed)?;
+    Ok(1 + i64::try_from(count).unwrap_or(i64::MAX - 1))
 }
 
 // keeps decides whether a failed attempt's result is kept: only with
 // keepBest, and only one that beats the best kept score by minDelta and
-// loses no neverRegress predicate.
+// loses no neverRegress predicate that held for the last kept attempt under
+// the current key, which is read only when it may decide.
 fn keeps(
-    config: &RetriesConfig,
+    view: &View<'_, RetriesConfig>,
     state: &State,
-    history: &History,
     score: Option<f64>,
     predicates: Option<&Map<String, Value>>,
-) -> bool {
-    let (Some(keep_best), Some(score)) = (&config.keep_best, score) else {
-        return false;
+) -> Hook<bool> {
+    let (Some(keep_best), Some(score)) = (&view.config().keep_best, score) else {
+        return Ok(false);
     };
     if let Some(best) = state.best_score {
         if !(score > best && score - best >= keep_best.min_delta) {
-            return false;
+            return Ok(false);
         }
     }
-    if !keep_best.never_regress.is_empty() {
-        if let Some(baseline) = history.last_kept(config.key_field.is_some()) {
-            let held = |predicates: Option<&Map<String, Value>>, name: &str| {
-                predicates.and_then(|predicates| predicates.get(name)) == Some(&Value::Bool(true))
-            };
-            if keep_best
-                .never_regress
-                .iter()
-                .any(|name| held(Some(&baseline), name) && !held(predicates, name))
-            {
-                return false;
-            }
-        }
+    if keep_best.never_regress.is_empty() {
+        return Ok(true);
     }
-    true
+    let kept = under(view).test("kept", "eq", Value::Bool(true));
+    let last = newest(view, 1, kept, &["detail"])?;
+    let baseline = last
+        .first()
+        .and_then(|row| row.value("predicates"))
+        .and_then(Value::as_object);
+    let held = |predicates: Option<&Map<String, Value>>, name: &str| {
+        predicates.and_then(|predicates| predicates.get(name)) == Some(&Value::Bool(true))
+    };
+    Ok(!keep_best
+        .never_regress
+        .iter()
+        .any(|name| held(baseline, name) && !held(predicates, name)))
 }
 
 // iso is an instant as a refusal names it: JavaScript's toISOString, the
@@ -786,7 +839,9 @@ fn limits_guard(view: &View<'_, RetriesConfig>, after: &Map<String, Value>) -> H
     let Some(field) = &config.limits_field else {
         return Ok(None);
     };
-    if equal(view.own_field(field).as_ref(), after.get(field)) {
+    let before = own_of(config, field, view.own_field(field));
+    let after = own_of(config, field, after.get(field).cloned());
+    if equal(before.as_ref(), after.as_ref()) {
         return Ok(None);
     }
     let Some(permission) = &config.limits_permission else {
@@ -867,11 +922,11 @@ fn throttled(view: &View<'_, RetriesConfig>) -> Hook<Option<(i64, i64)>> {
         return Ok(None);
     };
     let since = Condition::new().test("at", "gt", Value::from(view.now() - window.ms));
-    let times = History {
-        rows: view.sub_rows_where(ATTEMPTS, &since)?,
-        key: None,
-    }
-    .in_window(view.now(), window.ms);
+    let times: Vec<i64> = view
+        .sub_rows_where(ATTEMPTS, &since)?
+        .iter()
+        .filter_map(|row| row.value("at").and_then(whole))
+        .collect();
     let count = times.len() as i64;
     if count < window.attempts {
         return Ok(None);
@@ -1295,6 +1350,31 @@ fn attempt_row(
     values
 }
 
+// write_result writes a kept result to resultField through the core's
+// update, which merges it into the value the field holds, as an update
+// merges: an object member by member. Where the host gave that value as its
+// JSON text, the merge is made here, on the object the text holds, since
+// the update's own would take the text for a scalar and replace it; one that
+// changes nothing writes nothing, as the update writes none (#1260).
+fn write_result(cx: &Cx<'_, RetriesConfig>, field: &str, result: &Value) -> Hook<()> {
+    let held = cx.own_field(field);
+    let before = own_of(cx.config(), field, held.clone());
+    if before == held {
+        return cx.update(&json!({ field: result })).map(|_| ());
+    }
+    let own = |value: Option<&Value>| {
+        value
+            .map(|value| Map::from_iter([(field.to_owned(), value.clone())]))
+            .unwrap_or_default()
+    };
+    let merged = merge_patch(&own(before.as_ref()), &own(Some(result)));
+    let after = merged.get(field);
+    if equal(before.as_ref(), after) {
+        return Ok(());
+    }
+    cx.update(&json!({ field: after })).map(|_| ())
+}
+
 fn record_attempt(cx: &Cx<'_, RetriesConfig>, params: &Value) -> Hook<Value> {
     let config = cx.config();
     let state = state_of(cx);
@@ -1302,29 +1382,11 @@ fn record_attempt(cx: &Cx<'_, RetriesConfig>, params: &Value) -> Hook<Value> {
     let failure = params.get("failure").and_then(Value::as_str);
     let score_param = params.get("score").filter(|score| score.is_number());
     let score = score_param.and_then(Value::as_f64);
-    let keyed = config.key_field.is_some();
-    let history = History::of(cx)?;
     let Counted {
         counted,
         total,
         mut exhausted,
     } = count(config, &caps_of(cx), &state, failure);
-
-    let predicates = params.get("predicates").and_then(Value::as_object);
-    let kept = failure.is_none() || keeps(config, &state, &history, score, predicates);
-    let stuck = match (
-        failure,
-        kept,
-        params.get("signature").and_then(Value::as_str),
-    ) {
-        (Some(_), false, Some(signature)) => {
-            let streak = history.streak(keyed, signature);
-            config.stuck_after.is_some_and(|after| streak >= after)
-        }
-        _ => false,
-    };
-    exhausted |= stuck;
-
     let now = cx.now();
     // giveUpAfterMs: a failure that long after the first failure since the
     // last success exhausts the row once it has counted (D104).
@@ -1336,13 +1398,36 @@ fn record_attempt(cx: &Cx<'_, RetriesConfig>, params: &Value) -> Hook<Value> {
         }
         _ => None,
     };
-    let retry_at = match failure.and_then(|failure| config.class(failure)) {
-        Some(class) if !exhausted => class.backoff().map(|backoff| {
-            let n = history.failures_since_success(keyed, failure.unwrap_or_default());
-            now + backoff.wait(n)
-        }),
-        _ => None,
+
+    // What the recorded attempts decide. Each is asked for before one that
+    // waits on the host stops the run, so one round answers them all: what
+    // a later one needs of an earlier is taken as open until it is known.
+    let number = next_number(cx);
+    let predicates = params.get("predicates").and_then(Value::as_object);
+    let kept = match failure {
+        None => Ok(true),
+        Some(_) => keeps(cx, &state, score, predicates),
     };
+    let signature = params.get("signature").and_then(Value::as_str);
+    let stuck = match (failure, signature, config.stuck_after) {
+        (Some(_), Some(signature), Some(after)) if !matches!(kept, Ok(true)) => {
+            repeats(cx, after, signature)
+        }
+        _ => Ok(false),
+    };
+    let backoff = failure
+        .and_then(|failure| config.class(failure))
+        .and_then(RetryClass::backoff)
+        .filter(|_| !exhausted && !matches!((&kept, &stuck), (Ok(_), Ok(true))));
+    let retry_at = match (backoff, failure) {
+        (Some(backoff), Some(failure)) => {
+            failures_since_success(cx, failure).map(|n| Some(now + backoff.wait(n)))
+        }
+        _ => Ok(None),
+    };
+    let (number, kept, stuck, retry_at) = (number?, kept?, stuck?, retry_at?);
+    exhausted |= stuck;
+
     let best_score = match (kept, score) {
         (true, Some(score)) => Some(score),
         _ => state.best_score,
@@ -1359,20 +1444,11 @@ fn record_attempt(cx: &Cx<'_, RetriesConfig>, params: &Value) -> Hook<Value> {
             failing_since.map_or(Value::Null, Value::from),
         )?;
     }
-    if keyed {
-        cx.set(
-            "keyedBy",
-            history.key.clone().map_or(Value::Null, Value::from),
-        )?;
+    let key = current_key(cx);
+    if config.key_field.is_some() {
+        cx.set("keyedBy", key.clone().map_or(Value::Null, Value::from))?;
     }
-    let number = history
-        .rows
-        .iter()
-        .filter_map(|row| row.key.parse::<i64>().ok())
-        .max()
-        .unwrap_or(0)
-        + 1;
-    let values = attempt_row(cx, params, history.key.as_deref(), kept);
+    let values = attempt_row(cx, params, key.as_deref(), kept);
     cx.insert_row(ATTEMPTS, &format!("{number:0NUMBER_WIDTH$}"), values)?;
     if config.then.is_some() {
         match retry_at {
@@ -1382,7 +1458,7 @@ fn record_attempt(cx: &Cx<'_, RetriesConfig>, params: &Value) -> Hook<Value> {
     }
     if kept {
         if let (Some(field), Some(result)) = (&config.result_field, params.get("result")) {
-            cx.update(&json!({ field: result }))?;
+            write_result(cx, field, result)?;
         }
     }
     if exhausted {

@@ -8,14 +8,24 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/behaviorconfig"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
 
-// limitsTypes are the IR types Retries' limitsField may have, an object
+// limitsTypes are the scalars Retries' limitsField may be of, an object
 // field (D104): the core's superschematic_rules_behaviors::retries::LIMITS_TYPES,
-// which TestLimitsTypesAreTheCores holds them to.
+// which TestLimitsTypesAreTheCores holds them to. A @jsonField class of the
+// row's caps is the other type it may have (#1260, capsProblem).
 var limitsTypes = []string{"Generic.JSON"}
+
+// capTypes are the types of a cap in a limitsField's class (#1260).
+var capTypes = []string{"Generic.Int64", "number"}
+
+// totalCap is the member of a limitsField's value that caps every class's
+// failures together, beside one for each capped class.
+const totalCap = "totalAttempts"
 
 // retriesClass is one class of a Retries config as the build reads it: a
 // capped class's backoff, or nothing for "terminal".
@@ -29,7 +39,8 @@ type retriesClass struct {
 // checkRetriesConfig holds the config of a Retries use a table implements
 // to the table (D104), in the core's words where the core sees the problem
 // (superschematic_rules_behaviors::retries): limitsField an own object
-// field, resultField an own field; the Workflow its states are of, the one
+// field, a class of the row's caps held to the config's (capsProblem);
+// resultField an own field; the Workflow its states are of, the one
 // its status names or the table's one, with exhaustedState and from its
 // states, from leading to exhaustedState; keyField an own scalar field;
 // each backoff's maxMs at least its firstMs; retryInto's states and then's
@@ -54,8 +65,14 @@ func (checks *behaviorChecks) checkRetriesConfig(td *ir.TypeDef, ref ir.Behavior
 	fields := checks.tableFieldsOf(td, uses)
 	if config.LimitsField != nil {
 		rule := fieldRule{at: "limitsField", member: "limitsField", names: "the table's own field", holds: "one object of caps",
-			types: func(t string) bool { return slices.Contains(limitsTypes, t) }, wrong: "is not an object field"}
-		if why := fieldProblem(fields, rule, *config.LimitsField); why != "" {
+			types: func(t string) bool {
+				return slices.Contains(limitsTypes, t) || sqlutil.IsJSONFieldType(checks.schema, t)
+			}, wrong: "is not an object field"}
+		why := fieldProblem(fields, rule, *config.LimitsField)
+		if why == "" {
+			why = capsProblem(checks.schema, td, *config.LimitsField, config.Classes)
+		}
+		if why != "" {
 			fail("%s", why)
 			return
 		}
@@ -163,4 +180,45 @@ func (checks *behaviorChecks) checkRetriesConfig(td *ir.TypeDef, ref ir.Behavior
 		fail("window caps the attempts that start, a move into retryInto or Lease's acquire: the config names no retryInto, and the type has no Lease")
 		return
 	}
+}
+
+// capsProblem is why the class a limitsField holds cannot say a row's caps,
+// or "" (#1260): each of its fields is totalAttempts or a capped class of
+// the config, and a whole number, so a misspelled cap is refused where the
+// core would read past it. A field of Generic.JSON has no class to hold.
+func capsProblem(schema *ir.Schema, td *ir.TypeDef, name string, classes map[string]json.RawMessage) string {
+	fd := sqlutil.FieldNamed(td, name)
+	if fd == nil || !sqlutil.IsJSONFieldType(schema, fd.TypeRef.Name) {
+		return ""
+	}
+	caps := schema.Types[fd.TypeRef.Name]
+	at := fmt.Sprintf("limitsField %q holds %s", name, caps.Name)
+	known := []string{totalCap}
+	for _, class := range slices.Sorted(maps.Keys(classes)) {
+		if !isTerminalClass(classes[class]) {
+			known = append(known, class)
+		}
+	}
+	if len(caps.Fields) == 0 {
+		return fmt.Sprintf("%s, which has no fields: it gives the row's own caps (%s)", at, strings.Join(known, ", "))
+	}
+	for _, f := range caps.Fields {
+		member := codegen.JSONKey(f)
+		switch _, class := classes[member]; {
+		case class && !slices.Contains(known, member):
+			return fmt.Sprintf("%s, whose field %q names a terminal class, which takes no cap", at, member)
+		case !slices.Contains(known, member):
+			return fmt.Sprintf("%s, whose field %q is no cap of the config (its caps: %s)", at, member, strings.Join(known, ", "))
+		case f.TypeRef.IsArray || f.TypeRef.IsMap || !slices.Contains(capTypes, f.TypeRef.Name):
+			return fmt.Sprintf("%s, whose field %q is not a whole number: a cap is a %s", at, member, strings.Join(capTypes, " or a "))
+		}
+	}
+	return ""
+}
+
+// isTerminalClass reports whether a class of a Retries config is "terminal",
+// whose first failure exhausts the row.
+func isTerminalClass(class json.RawMessage) bool {
+	var text string
+	return json.Unmarshal(class, &text) == nil
 }

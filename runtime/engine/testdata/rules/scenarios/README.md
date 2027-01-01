@@ -256,6 +256,15 @@ writes them, and `test/corpus.test.ts` does not list them.
   a named one or one a proposal of the row cites. The fields a restore
   leaves alone are in `rules-behaviors/tests/revisions.rs`. No engine
   implements either.
+- `core-leased-rows.json` (#1260): who works on a leased row: a seat of
+  Seats with `acquireOnly`, which keeps the row's lease for the subjects
+  seated in it while it seats anyone, a `fromField`'s among them, and lets
+  anyone acquire while it is empty; and Lease's `exemptCallers`, which lets
+  Retries' `then` move a row another principal holds while that principal's
+  lease stays as it was, and holds another caller's move; the named state a
+  transition writes passing with it there and under `exempt`, while an update
+  by the same caller is held; and each define refusal. No engine implements
+  either.
 
 Constants and StateRules are declarative behaviors of the core itself
 (step 5's question): their registered declarations state rules that read
@@ -287,6 +296,7 @@ A test behavior a file composes is the test kit's fixture
 `runtime/engine/rust/rules-testkit/tests/retries_waits_scenarios.rs`,
 `runtime/engine/rust/rules-testkit/tests/periods_and_presence_scenarios.rs`,
 `runtime/engine/rust/rules-testkit/tests/seats_scenarios.rs`,
+`runtime/engine/rust/rules-testkit/tests/leased_rows_scenarios.rs`,
 `runtime/engine/rust/rules-testkit/tests/reconcile_scenarios.rs`,
 `runtime/engine/rust/rules-testkit/tests/schedules_scenarios.rs`,
 `runtime/engine/rust/rules-testkit/tests/pool_scenarios.rs`,

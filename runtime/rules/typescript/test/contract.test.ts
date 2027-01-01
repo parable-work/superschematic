@@ -350,7 +350,7 @@ test('declarations are the registered files, each field typed and the value fiel
     ['leaveSeat', true],
     ['listSeats', false],
   ]);
-  expect(seats.vetoes?.map(v => v.code)).toEqual(['seat_full', 'held_by_field']);
+  expect(seats.vetoes?.map(v => v.code)).toEqual(['seat_full', 'held_by_field', 'seated_by_another']);
   // Reconcile is the second behavior a field anchors: its value field,
   // observed, is optional, absent before the first observation, and its
   // stale deadline is armed (D104).

@@ -149,8 +149,8 @@ func formulasCheckSame(t *testing.T, got, want map[string]string) {
 // The core reads the object or the list of a JSON text a store gives only
 // for a field its layout marks (#1314): one whose every value is an object
 // or a list, of any table of a schema with a Formulas use, since a formula
-// may read a linked row or a set's. Every other schema's layout is as it
-// was.
+// may read a linked row or a set's. TestRetriesMarksItsObjects has the
+// fields any other schema's layout marks.
 func TestFormulasCheckMarksObjectsAndLists(t *testing.T) {
 	field := func(name string, ref map[string]any, more map[string]any) map[string]any {
 		entry := map[string]any{"name": name, "typeRef": ref}

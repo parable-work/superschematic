@@ -38,7 +38,7 @@ use std::ops::Deref;
 
 use serde_json::{Map, Value};
 
-use crate::behavior::{ContractQuery, Hook, Stop};
+use crate::behavior::{ContractQuery, Hook, OperationCall, Stop};
 use crate::changes::{DeadlineChange, OutboxEvent, SharedRowChange, SubRowChange, SubRowWrite};
 use crate::command::Caller;
 use crate::reads::{
@@ -144,6 +144,18 @@ impl<'r, C> View<'r, C> {
     /// request a behavior's code makes for itself presents nothing.
     pub fn precondition(&self) -> Option<&'r Value> {
         self.precondition
+    }
+
+    /// The use's own entry of the command's preconditions, on the command's
+    /// row, whatever the hook is asked about; `None` on another row. A guard
+    /// asked about an operation's write of the row's own fields
+    /// ([`Cx::update`]) is handed no [`View::precondition`], and reads here
+    /// whether the command presented one (Lease's token, #1260).
+    pub fn command_precondition(&self) -> Option<&'r Value> {
+        if self.frame.row != self.run.top.row {
+            return None;
+        }
+        self.run.command.preconditions.get(self.use_id())
     }
 
     /// Whether the caller holds a permission, as the core's matcher
@@ -625,9 +637,9 @@ pub struct Cx<'r, C> {
     /// Whether this is the handler of the command's own operation, the one
     /// whose [`Cx::unchanged`] the core honors.
     pub(crate) own: bool,
-    /// Whether this is an operation's handler, the one context that writes
-    /// its row's own fields ([`Cx::update`]).
-    pub(crate) handler: bool,
+    /// The call this is the handler of, when it is an operation's, the one
+    /// context that writes its row's own fields ([`Cx::update`]).
+    pub(crate) handler: Option<OperationCall<'r>>,
     /// Whether this is a deadline's handler, whose calls on its row a guard
     /// is told are the worker's requests ([`crate::GuardRequest`]'s
     /// `fired`).
@@ -729,8 +741,9 @@ impl<'r, C> Cx<'r, C> {
     /// operation's handler (D103's step 4; the engine's `update()`): the
     /// patch is held to an update's validation and to every use's guard,
     /// as a caller's update of the row is, though no guard is handed a
-    /// precondition, since the command's are the operation's; and the
-    /// operation's after-change hooks hear the own fields as they were
+    /// precondition, since the command's are the operation's, and each is
+    /// told the call this handler runs for ([`crate::GuardRequest::call`]);
+    /// and the operation's after-change hooks hear the own fields as they were
     /// before it ([`crate::Change::Operation`]'s `before`). A field
     /// anchor's field is its behavior's, which no patch writes. A patch
     /// that leaves the fields as they are asks no guard and writes nothing.
@@ -739,11 +752,11 @@ impl<'r, C> Cx<'r, C> {
     pub fn update(&self, patch: &Value) -> Hook<bool> {
         self.off_table("update()")?;
         self.writing("update()")?;
-        if !self.handler {
+        let Some(call) = self.handler else {
             return Err(self.defect(
                 "update() is an operation's: an initializer, a deadline and an after-change hook write the use's own state alone",
             ));
-        }
+        };
         let Some(patch) = patch.as_object() else {
             return Err(self.defect(
                 "update() takes a JSON merge patch of the row's own fields: a JSON object",
@@ -751,7 +764,7 @@ impl<'r, C> Cx<'r, C> {
         };
         self.view
             .run
-            .update_own(self.view.frame, self.view.index, patch, &Map::new())
+            .update_own(self.view.frame, self.view.index, call, patch, &Map::new())
     }
 
     /// Writes the row's own fields as [`Cx::update`] does, saying where each
@@ -766,11 +779,11 @@ impl<'r, C> Cx<'r, C> {
     pub fn update_attributed(&self, patch: &Value, attribution: &Value) -> Hook<bool> {
         self.off_table("update_attributed()")?;
         self.writing("update_attributed()")?;
-        if !self.handler {
+        let Some(call) = self.handler else {
             return Err(self.defect(
                 "update_attributed() is an operation's: an initializer, a deadline and an after-change hook write the use's own state alone",
             ));
-        }
+        };
         let Some(patch) = patch.as_object() else {
             return Err(self.defect(
                 "update_attributed() takes a JSON merge patch of the row's own fields: a JSON object",
@@ -779,7 +792,7 @@ impl<'r, C> Cx<'r, C> {
         let entries = attributed(patch, attribution).map_err(|reason| self.defect(reason))?;
         self.view
             .run
-            .update_own(self.view.frame, self.view.index, patch, &entries)
+            .update_own(self.view.frame, self.view.index, call, patch, &entries)
     }
 
     /// Holds a JSON merge patch of the row's own fields to an update's

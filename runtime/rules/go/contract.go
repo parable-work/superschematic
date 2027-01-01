@@ -110,7 +110,8 @@ type FieldSpec struct {
 	Required bool `json:"required,omitempty"`
 	// Structured is true for a field whose every value is an object or a
 	// list, which a store may keep, and its adapter give, as its JSON text;
-	// given for the types of a schema with formulas (#1314).
+	// given for the types of a schema with formulas (#1314) and for the
+	// fields a Retries names (#1260).
 	Structured bool `json:"structured,omitempty"`
 	// Secret is true for a Secret<T> field, which no operation's result
 	// holds: Revisions leaves its value out of a revision and a proposal.

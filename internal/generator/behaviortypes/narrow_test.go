@@ -508,8 +508,8 @@ func TestNarrowSeats(t *testing.T) {
 	if want := []string{"problems.assign", "problems.own", "problems.work"}; !slices.Equal(n.Permissions, want) {
 		t.Errorf("permissions = %v, want %v", n.Permissions, want)
 	}
-	if len(n.Fields) != 0 || !slices.Equal(n.Vetoes, []string{"seat_full", "held_by_field"}) {
-		t.Errorf("fields = %v, vetoes = %v, want none and seat_full and held_by_field", n.Fields, n.Vetoes)
+	if len(n.Fields) != 0 || !slices.Equal(n.Vetoes, []string{"seat_full", "held_by_field", "seated_by_another"}) {
+		t.Errorf("fields = %v, vetoes = %v, want none and seat_full, held_by_field and seated_by_another", n.Fields, n.Vetoes)
 	}
 }
 

@@ -140,6 +140,9 @@ const TRANSCRIPTS: readonly { readonly file: string; readonly floor: number }[] 
   { file: 'core-retries-waits', floor: 158 },
   { file: 'core-periods-and-presence', floor: 79 },
   { file: 'core-seats', floor: 88 },
+  // An acquireOnly seat, a deadline exemptCallers names and an exempt
+  // operation's write of the row's own fields, on a leased row (#1260).
+  { file: 'core-leased-rows', floor: 56 },
   { file: 'core-reconcile', floor: 58 },
   { file: 'core-schedules', floor: 161 },
   { file: 'core-service-clock', floor: 10 },

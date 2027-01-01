@@ -333,6 +333,7 @@ type Lease struct {
 	DirectPermission   *string             `json:"directPermission"`
 	Escalate           *LeaseEscalate      `json:"escalate"`
 	Exempt             []string            `json:"exempt"`
+	ExemptCallers      []string            `json:"exemptCallers"`
 	HeartbeatMs        *json.Number        `json:"heartbeatMs"`
 	MaxExpiries        *json.Number        `json:"maxExpiries"`
 	MaxHoldField       *string             `json:"maxHoldField"`
@@ -628,11 +629,12 @@ type Schedules struct {
 }
 
 type SeatsSeatsItem = struct {
-	Assign    *string      `json:"assign"`
-	FromField *string      `json:"fromField"`
-	Max       *json.Number `json:"max"`
-	OnFull    *string      `json:"onFull"`
-	Take      *string      `json:"take"`
+	AcquireOnly *bool        `json:"acquireOnly"`
+	Assign      *string      `json:"assign"`
+	FromField   *string      `json:"fromField"`
+	Max         *json.Number `json:"max"`
+	OnFull      *string      `json:"onFull"`
+	Take        *string      `json:"take"`
 }
 
 type Seats struct {

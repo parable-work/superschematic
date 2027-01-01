@@ -33,7 +33,7 @@ export abstract class Problem implements
 
 // A seat's fromField names a field of the table.
 const responsible: SeatsSeatOn<Problem> = { fromField: "agent", take: "problems.work" };
-const problemSeats: SeatsOn<Problem> = { seats: { responsible, handles: { max: 5, onFull: "refuse" } } };
+const problemSeats: SeatsOn<Problem> = { seats: { responsible, handles: { max: 5, onFull: "refuse", acquireOnly: true } } };
 
 // A seat's fromField names a to-one relation by its name or by the field
 // that holds its key: the loader reads lead as leadId, so both load to the
@@ -62,7 +62,9 @@ type Evict = Seats<Problem, { seats: { handles: { max: 5; onFull: "evict" } } }>
 type NoSeats = Seats<Problem, { max: 1 }>;
 // @ts-expect-error max is a number
 type ManyMax = Seats<Problem, { seats: { handles: { max: "five" } } }>;
-// @ts-expect-error a seat names no member but max, onFull, take, assign and fromField
+// @ts-expect-error acquireOnly is true or false
+type AcquireBy = Seats<Problem, { seats: { handles: { max: 5; acquireOnly: "assign" } } }>;
+// @ts-expect-error a seat names no member but max, onFull, take, assign, fromField and acquireOnly
 const unknownMember: SeatsSeatOn<Problem> = { max: 1, owner: "agent" };
 
 // An engine type names no Seats: @superschematic/schema's BehaviorConfigs
@@ -72,4 +74,4 @@ const unknownMember: SeatsSeatOn<Problem> = { max: 1, owner: "agent" };
 export abstract class EngineProblem {}
 
 export const checked: readonly unknown[] = [problemSeats, unknownMember, leadByName, leadByKey];
-export type Refused = NoSuchField | Evict | NoSeats | ManyMax | NoKeyOfAField;
+export type Refused = NoSuchField | Evict | NoSeats | ManyMax | AcquireBy | NoKeyOfAField;

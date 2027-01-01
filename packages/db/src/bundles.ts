@@ -196,6 +196,8 @@ export interface AssignmentSettings {
   readonly take?: string;
   /** The permission a caller needs to assign the row to another subject or unassign another; no caller may when absent. */
   readonly assign?: string;
+  /** When true, only the subject an assigned row is assigned to acquires its lease; anyone may acquire an unassigned row's. Needs Lease on the table. */
+  readonly acquireOnly?: boolean;
 }
 
 /**
@@ -203,10 +205,9 @@ export interface AssignmentSettings {
  * implements Assignment<Problem, { assign: "problems.assign" }>`. Its part:
  * Seats with one seat, assignee, of one subject at most, which refuses a
  * take while it is full. A Workflow transition's or a StateRules state's by
- * names the seat as "seat:assignee". D104's guard on another principal's
- * Lease acquire, which reads the seat, waits for the declarative
- * vocabulary's caller operand.
+ * names the seat as "seat:assignee". With acquireOnly, no other principal
+ * acquires the lease of an assigned row.
  */
 export type Assignment<T, S extends AssignmentSettings> = Bundle<
-  [Seats<T, { seats: { assignee: { max: 1; onFull: "refuse"; take: S["take"]; assign: S["assign"] } } }>]
+  [Seats<T, { seats: { assignee: { max: 1; onFull: "refuse"; take: S["take"]; assign: S["assign"]; acquireOnly: S["acquireOnly"] } } }>]
 >;

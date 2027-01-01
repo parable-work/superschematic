@@ -1404,7 +1404,12 @@ impl Behavior for Editor {
             return Ok(None);
         }
         Ok(Some(
-            Veto::new(format!("held (precondition {:?})", view.precondition())).with_code("held"),
+            Veto::new(format!(
+                "held (precondition {:?}, the command's {})",
+                view.precondition(),
+                view.command_precondition().unwrap_or(&Value::Null)
+            ))
+            .with_code("held"),
         ))
     }
 
@@ -5784,7 +5789,8 @@ fn an_operation_writes_its_rows_own_fields_through_an_updates_rules() {
                 "own": {}, "owned": {"Editor": {"heard": "none"}}}])
     );
     // The patch meets the update's validation, and every guard, which is
-    // handed no precondition: the command's are the operation's.
+    // handed no precondition, since the command's are the operation's, and
+    // reads the command's own beside it.
     let invalid = refused(core.drive(&spec, &retitle(json!({"title": "bad"})), &mut page()));
     assert_eq!(invalid.code, Code::InvalidInstance);
     assert_eq!(
@@ -5797,7 +5803,7 @@ fn an_operation_writes_its_rows_own_fields_through_an_updates_rules() {
     assert_eq!(vetoed.code, Code::Vetoed);
     assert_eq!(
         vetoed.message,
-        "behavior Editor vetoes update of Page p1: held (precondition None)"
+        "behavior Editor vetoes update of Page p1: held (precondition None, the command's {\"at\":4})"
     );
     // A read-only operation, and a hook that is no operation's handler,
     // write no own field.

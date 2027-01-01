@@ -664,9 +664,10 @@ type FieldSpec struct {
 	Required bool `json:"required,omitempty"`
 	// Structured marks a field whose every value is an object or a list
 	// (#1314), which SQLite keeps as its JSON text and an adapter may give
-	// so: a formula reads the value and not the text. Given for the tables
-	// of a schema with a Formulas use (structuredSpec), whose formulas may
-	// read any of them, false on any other.
+	// so: a formula and a Retries read the value and not the text. Given
+	// for the tables of a schema with a Formulas use, whose formulas may
+	// read any of them, and for the fields a table's Retries names (#1260);
+	// false on any other (structuredSpec).
 	Structured bool `json:"structured,omitempty"`
 	// Secret marks a Secret<T> field, an Encrypted<T> one among them, given
 	// as Unrestored is: a revision and a proposal keep its value, and are
@@ -1657,12 +1658,15 @@ func (m *Models) AuditFields(td *ir.TypeDef) []Column {
 }
 
 // structuredSpec marks the own fields of t, the layout of td, whose every
-// value is an object or a list, when a table of schema composes Formulas.
+// value is an object or a list and which a behavior reads as one: each of
+// them when a table of schema composes Formulas, and otherwise those that
+// hold the caps and the result of td's Retries (#1260).
 func structuredSpec(schema *ir.Schema, td *ir.TypeDef, t *Table) {
-	if !composesFormulas(schema) {
-		return
-	}
+	every, named := composesFormulas(schema), retriesObjects(td)
 	for i := range t.Spec.Fields {
+		if !every && !slices.Contains(named, t.Spec.Fields[i].Name) {
+			continue
+		}
 		fd := fieldNamed(td, t.Spec.Fields[i].Name)
 		t.Spec.Fields[i].Structured = fd != nil && structured(schema, fd)
 	}
@@ -1675,6 +1679,23 @@ func composesFormulas(schema *ir.Schema) bool {
 		}
 	}
 	return false
+}
+
+// retriesObjects are the own fields of td its Retries reads the caps from
+// and merges a result into: its limitsField and its resultField.
+func retriesObjects(td *ir.TypeDef) []string {
+	var out []string
+	for _, ref := range td.TableBehaviors() {
+		var config struct {
+			LimitsField string `json:"limitsField"`
+			ResultField string `json:"resultField"`
+		}
+		if ref.Name != "Retries" || json.Unmarshal(ref.Config, &config) != nil {
+			continue
+		}
+		out = append(out, config.LimitsField, config.ResultField)
+	}
+	return out
 }
 
 // structured reports whether every value of the field fd is an object or a

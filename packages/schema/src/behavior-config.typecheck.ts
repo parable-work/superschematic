@@ -135,7 +135,7 @@ holds<Matches<DerivedConfig, DerivedConfigSchema>>();
 holds<Matches<FormulasConfig, FormulasConfigSchema>>();
 holds<Matches<OrderedConfig, OrderedConfigSchema>>();
 holds<Matches<ProvenanceConfig, ProvenanceConfigSchema>>();
-holds<Matches<LeaseConfig, LeaseConfigSchema, "status">>();
+holds<Matches<LeaseConfig, LeaseConfigSchema, "status" | "exemptCallers">>();
 holds<Matches<AssignmentConfig, AssignmentConfigSchema>>();
 holds<Matches<PresenceConfig, PresenceConfigSchema, "status" | "ttlByState">>();
 holds<Matches<BlueprintConfig, BlueprintConfigSchema>>();

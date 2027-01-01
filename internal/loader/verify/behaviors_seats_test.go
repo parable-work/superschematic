@@ -19,6 +19,11 @@ func seats(seats map[string]any) func(doc, task map[string]any) {
 	}
 }
 
+// leased gives Task Lease.
+func leased(_, task map[string]any) {
+	task["behaviors"] = append(task["behaviors"].([]any), map[string]any{"name": "Lease", "implements": true, "config": map[string]any{}})
+}
+
 // edits applies each edit in turn.
 func edits(each ...func(doc, task map[string]any)) func(doc, task map[string]any) {
 	return func(doc, task map[string]any) {
@@ -30,7 +35,8 @@ func edits(each ...func(doc, task map[string]any)) func(doc, task map[string]any
 
 // TestSeatsConfigIsHeldToTheTable (D104): a table's Seats config is held to
 // the table in the core's words, each seat by code point: an onFull with no
-// max, and a fromField that is no field of the table or holds no subject;
+// max, an acquireOnly on a table with no Lease, and a fromField that is no
+// field of the table or holds no subject;
 // and in the build's, as Presence's principalField is, a fromField a
 // behavior owns, an audit field, a list and a field encrypted at rest.
 // Seats with a fromField that holds a subject, and none, load.
@@ -42,6 +48,8 @@ func TestSeatsConfigIsHeldToTheTable(t *testing.T) {
 	holdRefusals(t, "Seats", []refusalCase{
 		{"an onFull with no max", seats(map[string]any{"handles": map[string]any{"onFull": "refuse"}}),
 			prefix + "seats.handles.onFull names what a full seat does, and handles has no max to fill"},
+		{"an acquireOnly on a table with no Lease", seats(map[string]any{"handles": map[string]any{"max": 1, "acquireOnly": true}}),
+			prefix + "seats.handles.acquireOnly says who takes the row's lease, and Task implements no Lease"},
 		{"a fromField that is no field", from("assignee"),
 			prefix + "seats.responsible.fromField: assignee is not a field of Task (its fields: " + taskFields + ")"},
 		{"a fromField that holds no subject", from("urgent"),
@@ -62,7 +70,9 @@ func TestSeatsConfigIsHeldToTheTable(t *testing.T) {
 		}), prefix + "seats.alpha.fromField: plan2 is not a field of Task (its fields: " + taskFields + ")"},
 	})
 	holdAccepted(t, map[string]func(doc, task map[string]any){
-		"a fromField that holds a subject": from("reviewer"),
+		"a fromField that holds a subject":     from("reviewer"),
+		"an acquireOnly on a table with Lease": edits(leased, seats(map[string]any{"handles": map[string]any{"acquireOnly": true}})),
+		"an acquireOnly of false":              seats(map[string]any{"handles": map[string]any{"acquireOnly": false}}),
 		"a seat of every member": seats(map[string]any{
 			"accountable": map[string]any{"max": 1, "onFull": "displace", "take": "tasks.own", "assign": "tasks.assign"},
 			"responsible": map[string]any{"fromField": "owner", "take": "tasks.work", "assign": "tasks.assign"},
@@ -306,6 +316,26 @@ func TestReconcileConfigIsHeldToTheTable(t *testing.T) {
 	if _, err := loadSandboxes(t, workflow(sandboxFlow()), map[string]any{"name": "Reconcile", "implements": true, "config": watch(nil)}); err == nil ||
 		!strings.Contains(err.Error(), "type Sandbox implements Reconcile, whose declaration names its value field observed, so it is anchored on a field: write observed: Reconcile<{ ... }> (D103)") {
 		t.Errorf("implements Reconcile: LoadService = %v", err)
+	}
+}
+
+// TestLeaseExemptsAReconcileThatArmsADeadline (#1260): a Reconcile on a
+// field arms its stale deadline by staleAfterMs alone, so Lease's
+// exemptCallers names it only with one.
+func TestLeaseExemptsAReconcileThatArmsADeadline(t *testing.T) {
+	load := func(members map[string]any) error {
+		_, err := loadSandboxes(t,
+			map[string]any{"name": "Lease", "implements": true, "config": map[string]any{"exemptCallers": []any{"observed"}}},
+			map[string]any{"name": "Workflow", "field": "status", "config": sandboxFlow()},
+			map[string]any{"name": "Reconcile", "field": "observed", "config": watch(members)})
+		return err
+	}
+	if err := load(nil); err != nil {
+		t.Errorf("with a staleAfterMs: LoadService = %v", err)
+	}
+	const want = "type Sandbox: behavior Lease config: exemptCallers names observed, which arms no deadline without staleAfterMs: it lets through the calls a use's own deadline makes"
+	if err := load(map[string]any{"unreachable": nil, "staleAfterMs": nil}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("without one: LoadService = %v, want an error holding %q", err, want)
 	}
 }
 

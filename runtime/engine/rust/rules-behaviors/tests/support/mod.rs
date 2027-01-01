@@ -56,6 +56,13 @@ pub struct Memory {
     /// whatever the condition, as a host may: the core keeps those that
     /// meet it.
     pub conditions: Vec<(String, Value)>,
+    /// The key field of each sub-table it answers a page of (#1360), by the
+    /// table's name, as a host that reads in SQL does: the rows the page
+    /// asks for alone, and a count by a condition that may test the key.
+    pub pages: BTreeMap<String, String>,
+    /// The pages and the counts it answered of those tables, in order, each
+    /// with how many rows or what count it answered (#1260).
+    pub asked: Vec<(ReadRequest, usize)>,
     /// The reads across a type's rows it answered, in order: a read of the
     /// rows themselves and a read of one row's neighbor (#1316), which
     /// tells a rule that reads two rows from one that reads the group.
@@ -98,10 +105,18 @@ impl Source for Memory {
                         serde_json::to_value(condition).unwrap_or_default(),
                     ));
                 }
-                Ok(Answer::SubRows(self.table(key, use_id, table)))
+                let rows = self.table(key, use_id, table);
+                let Some(key_field) = self.pages.get(table) else {
+                    return Ok(Answer::SubRows(rows));
+                };
+                let page = request.page().unwrap_or_default();
+                let rows = page.of(Some(key_field), rows);
+                self.asked.push((request.clone(), rows.len()));
+                Ok(Answer::SubRows(rows))
             }
             // A count of a sub-table's rows (#587): those of the row that
-            // meet the condition, which these tests give on no key field.
+            // meet the condition, on the key field only in a table of
+            // `pages`.
             ReadRequest::Count {
                 key,
                 use_id,
@@ -110,10 +125,14 @@ impl Source for Memory {
                 ..
             } => {
                 let rows = self.table(key, use_id, table);
+                let key_field = self.pages.get(table).map(String::as_str);
                 let count = rows
                     .iter()
-                    .filter(|row| condition.as_ref().is_none_or(|c| c.holds(None, row)))
+                    .filter(|row| condition.as_ref().is_none_or(|c| c.holds(key_field, row)))
                     .count();
+                if key_field.is_some() {
+                    self.asked.push((request.clone(), count));
+                }
                 Ok(Answer::Count(count as u64))
             }
             // A read across another type's rows (Recurrence's holidays,

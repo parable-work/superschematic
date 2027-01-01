@@ -250,6 +250,28 @@ func TestBundlesFromTheDataForms(t *testing.T) {
 	}
 }
 
+// TestAssignmentsAcquireOnly (#1260): a data form's acquireOnly is its
+// seat's, beside the table's Lease.
+func TestAssignmentsAcquireOnly(t *testing.T) {
+	schema, err := LoadService(writeService(t, map[string]string{
+		"schema.config.json": `{"name": "bundles-db", "kind": "DB", "outputs": {}}`,
+		"src/tables.schema.json": `{"name": "bundles-db", "kind": "DB", "types": {"Chore": {"name": "Chore", "role": "DBTable",
+			"fields": [{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true}],
+			"bundles": [{"name": "Assignment", "settings": {"acquireOnly": true}}],
+			"behaviors": [{"name": "Lease", "implements": true, "config": {}}]}}}`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chore := schema.Types["Chore"]
+	if got := usesOf(chore); !slices.Equal(got, []string{"Lease@#", "Seats@#Assignment"}) {
+		t.Fatalf("Chore's uses = %v", got)
+	}
+	if got, want := string(chore.Behaviors[1].Config), `{"seats":{"assignee":{"acquireOnly":true,"max":1,"onFull":"refuse"}}}`; got != want {
+		t.Errorf("Chore's Seats = %s, want %s", got, want)
+	}
+}
+
 // TestBundleRefusals (D103, step 5): the loader refuses a data form's
 // bundle on a type that is no DB table, one a table lists twice, a part
 // whose behavior the table implements itself or whose field it declares,
@@ -283,6 +305,11 @@ func TestBundleRefusals(t *testing.T) {
 			name:  "settings a part's behavior refuses",
 			types: `"Rollout": {"name": "Rollout", "role": "DBTable", "fields": [` + key + `], "bundles": [{"name": "Barrier", "settings": {"rows": "9Agent", "link": "rollout", "timeoutMs": 0, "releasePermission": "rollouts.release"}}]}`,
 			want:  "type Rollout: bundle Barrier: part Rollups: behavior Rollups config",
+		},
+		{
+			name:  "an acquireOnly seat on a table with no Lease",
+			types: `"Chore": {"name": "Chore", "role": "DBTable", "fields": [` + key + `], "bundles": [{"name": "Assignment", "settings": {"acquireOnly": true}}]}`,
+			want:  "seats.assignee.acquireOnly says who takes the row's lease, and Chore implements no Lease",
 		},
 		{
 			name:  "an unregistered bundle",

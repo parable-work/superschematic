@@ -99,6 +99,7 @@ var transcriptFiles = []transcriptFile{
 	{"../../engine/testdata/rules/core-retries-waits.transcript.json", 158},
 	{"../../engine/testdata/rules/core-periods-and-presence.transcript.json", 79},
 	{"../../engine/testdata/rules/core-seats.transcript.json", 88},
+	{"../../engine/testdata/rules/core-leased-rows.transcript.json", 56},
 	{"../../engine/testdata/rules/core-reconcile.transcript.json", 58},
 	{"../../engine/testdata/rules/core-schedules.transcript.json", 161},
 	{"../../engine/testdata/rules/core-service-clock.transcript.json", 10},

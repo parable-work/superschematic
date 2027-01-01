@@ -1330,27 +1330,32 @@ A DB table that implements `Lease`, `Retries`, `Presence` or `Budget`
 are own fields of the type its rule needs, the states the Workflow's, a
 meter's `scope` a to-one relation whose target implements `Budget` with
 the meter, and each `releaseLeases` table one that implements `Lease`.
-The members only a table takes (each config's `status`, Retries'
-`backoff`, `retryInto`, `then`, `giveUpAfterMs`, `window` and `keyField`,
-Presence's `ttlByState`, Budget's resets but `daily`, its `window` and
-`observePermission`) are the core's alone. Lease's and Presence's
-`sweepMs`, how often a sweep ran before the behavior worker ran each
-row's deadline as it falls due, and Lease's `directOn` are refused on a
-table. Retries' `resultField` names an own field, which a kept attempt's
-result is written to through an update of the row (#588).
+The members only a table takes (each config's `status`, Lease's
+`exemptCallers`, Retries' `backoff`, `retryInto`, `then`, `giveUpAfterMs`,
+`window` and `keyField`, Presence's `ttlByState`, Budget's resets but
+`daily`, its `window` and `observePermission`) are the core's alone.
+Lease's and Presence's `sweepMs`, how often a sweep ran before the
+behavior worker ran each row's deadline as it falls due, and Lease's
+`directOn` are refused on a table. Retries' `resultField` names an own
+field, which a kept attempt's result is written to through an update of
+the row (#588), and its `limitsField` may be of a `@jsonField` class,
+whose fields the loader holds to the config's caps (#1260). Each use
+`exemptCallers` names is another of the table's whose config arms a
+deadline, as Retries' does by `then` and Reconcile's by `staleAfterMs`.
 
 `Seats` and `Reconcile` (D104) are checked by the loader alone, in the
 core's words (`verify/behaviors_seats.go`, `behaviors_reconcile.go`): a
-seat's `fromField` is an own field that holds a subject, an `onFull`
-needs a `max`, a Workflow transition's or a StateRules state's `by`
-entry `seat:<name>` names a seat of the table's Seats, and Reconcile's
-`status` names a Workflow of the table, whose states hold its
-`unreachable` as the core's define check does. `Schedules` is too
-(`verify/behaviors_schedules.go`): `minMs` within `maxMs`, a `timeZone`
-with cron among its `kinds`, `retry`'s outcome one of `outcomes` and its
-`afterMs` within the bounds, `status` with `endOn`, and `endOn`'s states
-those of the Workflow it reads; the zone's name is the core's to check, at
-the table's first command, since the build links no zone database.
+seat's `fromField` is an own field that holds a subject, an `onFull` needs
+a `max`, an `acquireOnly` a Lease on the table, a Workflow transition's or
+a StateRules state's `by` entry `seat:<name>` names a seat of the table's
+Seats, and Reconcile's `status` names a Workflow of the table, whose
+states hold its `unreachable` as the core's define check does. `Schedules`
+is too (`verify/behaviors_schedules.go`): `minMs` within `maxMs`, a
+`timeZone` with cron among its `kinds`, `retry`'s outcome one of
+`outcomes` and its `afterMs` within the bounds, `status` with `endOn`, and
+`endOn`'s states those of the Workflow it reads; the zone's name is the
+core's to check, at the table's first command, since the build links no
+zone database.
 `Pool` is too (`verify/behaviors_pool.go`): `order` a field of the table
 and a number one (`number`, `Generic.Int64` or `Generic.Float64`), in the
 core's words, and not an owned field, a relation, an audit field, a list

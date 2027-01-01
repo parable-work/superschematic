@@ -776,7 +776,12 @@ and the hooks it needs, each with a default:
   Lease holds so too);
   `GuardRequest::Table` asks about an operation of the table as a whole,
   with no row, which no guard of the behaviors so far refuses;
-  `request.operation_of(use_id, name)` matches the use's own operation. A
+  `request.operation_of(use_id, name)` matches the use's own operation, and
+  `request.call()` is the call a request comes from: an operation's own, and
+  for an `Update` the operation's handler made of the row's own fields
+  (`cx.update(..)`) the one call that handler ran for, so a rule that lets an
+  operation through applies to what it writes (Lease's exemptions, #1260).
+  A caller's update and a `cx.update_on(..)` come from none. A
   guard refuses otherwise through its error (`view.forbidden(..)`,
   `Refusal::operation_params(..)`).
 - `validate(view, request)`: issues with the own fields a write would store.
@@ -863,7 +868,9 @@ Every hook returns `Hook<T>`, a `Result<T, Stop>`, and passes on with `?`
 every `Stop` it does not make itself. A hook runs on one row, the command's
 or one a call reached. A `View` (guards, validation) reads: `config()`,
 `type_name()`, `use_id()`, `behavior()`, `anchor()`, `field()`, `action()`,
-`key()`, `now()`, `caller()`, `precondition()`, `can(permission)?`, `own()`,
+`key()`, `now()`, `caller()`, `precondition()`, `command_precondition()`
+(the command's own, on its row, which the guard of an operation's write of
+the row's own fields reads), `can(permission)?`, `own()`,
 `own_field(name)`, `get(field)`, `get_of(use_id, field)`, `version()`, the
 reads and `lock(key)?`, and makes refusals: `veto(..)`, `forbidden(..)`,
 `defect(..)`. A `Cx` (initializers, handlers, deadlines, after-change hooks)
@@ -1615,7 +1622,11 @@ armed, moved, fired and vetoed, directives, the fencing token presented as
 the command's precondition (stale on a free row, passed for a read-only
 operation, required, absent in a call), a use's call of its own operation
 held as the caller's, a raised hold after a cut renewal, `active` at a
-read's time and a row with no token; and Retries' caps, limitsField,
+read's time, a row with no token, the deadline of a use exemptCallers
+names, and the own fields an operation that passes writes, itself and
+through the moves it makes; and Retries' caps, limitsField of JSON and of
+a class, each read from its JSON text where a store keeps one, a result
+written under the token the attempt presents,
 keepBest and stuckAfter, a backoff's wait, backing_off on a move into
 retryInto and on Lease's acquire, then's deadline (armed again at a
 status's entry, a veto falling due again, another principal's lease, the
@@ -1625,7 +1636,7 @@ Lease; Seats' take and assign, a full seat refused and displaced (ties by
 key, never the fromField's subject), a repeat and a leave of a seat not
 held settled before any guard, held_by_field, a subject kept in base62, a
 UUID fromField in either form, listSeats' order, a dropped seat and a
-lowered max, a leased row, and a Workflow transition's and a StateRules
+lowered max, a leased row, an acquireOnly seat, and a Workflow transition's and a StateRules
 state's `by` naming a seat; and Reconcile's config along transitions, the
 fewest transitions and their tie, an older and an equal observation
 settled before any guard, drift on each use's veto and on `forbidden`,

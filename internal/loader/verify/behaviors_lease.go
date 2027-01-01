@@ -26,11 +26,13 @@ const leaseDefaultTTL = 60000
 // ttlMs; maxHoldField an own integer field; the Workflow onExpiry and
 // escalate move, the one its status names or the table's one, each move
 // held to it; escalate given with maxExpiries; each exempt entry another
-// behavior's operation the table lists; and directOn and sweepMs, which a
-// table's Lease does not take. What only the IR shows is the build's: a
+// behavior's operation the table lists; each exemptCallers entry another
+// use of the table; and directOn and sweepMs, which a table's Lease does
+// not take. What only the IR and the registry show is the build's: a
 // maxHoldField a behavior owns, a relation by its name, an audit field, a
-// list or a map and a field encrypted at rest. Each problem is `type <T>:
-// behavior Lease config: <reason>`, and like the core it reports the
+// list or a map and a field encrypted at rest, and an exemptCallers use
+// whose behavior, or whose config, arms no deadline. Each problem is `type
+// <T>: behavior Lease config: <reason>`, and like the core it reports the
 // first, in the core's order. A config the configSchema refuses is
 // reported by checkTypeBehaviors and left alone here.
 func (checks *behaviorChecks) checkLeaseConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
@@ -39,7 +41,7 @@ func (checks *behaviorChecks) checkLeaseConfig(td *ir.TypeDef, ref ir.BehaviorRe
 		return
 	}
 	if why := checks.leaseProblem(td, config.TTLMs, config.HeartbeatMs, config.MaxHoldField, config.Status, config.OnExpiry, config.Escalate,
-		config.MaxExpiries, config.Exempt, config.DirectOn != nil, config.SweepMs != nil, uses); why != "" {
+		config.MaxExpiries, config.Exempt, config.ExemptCallers, config.DirectOn != nil, config.SweepMs != nil, uses); why != "" {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
@@ -47,7 +49,7 @@ func (checks *behaviorChecks) checkLeaseConfig(td *ir.TypeDef, ref ir.BehaviorRe
 // leaseProblem is the first problem of a table's Lease config, in the
 // core's order, or "".
 func (checks *behaviorChecks) leaseProblem(td *ir.TypeDef, ttlMs, heartbeatMs *json.Number, maxHoldField, status *string, onExpiry, escalate *statusMove,
-	maxExpiries *json.Number, exempt []string, directOn, sweepMs bool, uses map[string]registry.Behavior) string {
+	maxExpiries *json.Number, exempt, exemptCallers []string, directOn, sweepMs bool, uses map[string]registry.Behavior) string {
 	var err error
 	ttl := int64(leaseDefaultTTL)
 	if ttlMs != nil {
@@ -112,6 +114,11 @@ func (checks *behaviorChecks) leaseProblem(td *ir.TypeDef, ttlMs, heartbeatMs *j
 			return fmt.Sprintf("exempt names %s, but the type does not list %s (it lists %s)", entry, behavior, strings.Join(behaviors, ", "))
 		}
 	}
+	for _, caller := range exemptCallers {
+		if why := exemptCallerProblem(td, caller, uses); why != "" {
+			return why
+		}
+	}
 	if directOn {
 		return "directOn sends a directive when a link's target gains a revision or a release, which the core does not hear on a table: a release is a @versioned table's since Branches folded into @versioned (D103), and the core reads no version graph"
 	}
@@ -119,4 +126,42 @@ func (checks *behaviorChecks) leaseProblem(td *ir.TypeDef, ttlMs, heartbeatMs *j
 		return "sweepMs is how often a sweep found the lapsed leases: a table's lease expires at its own deadline, which the API's behavior worker runs when it falls due (D103), so a table's Lease takes no sweepMs"
 	}
 	return ""
+}
+
+// deadlineMembers are the behaviors whose use arms the deadline
+// exemptCallers names it for only when its config holds a member, each with
+// the member: Retries' retry moves the row by then, and Reconcile's stale
+// falls due after staleAfterMs (#1260). registry.TableArmsDeadlines answers
+// true for either without it, since the table keeps its deadline queue and
+// a worker all the same.
+var deadlineMembers = map[string]string{"Reconcile": "staleAfterMs", "Retries": "then"}
+
+// exemptCallerProblem is why an exemptCallers entry, the id of a use whose
+// own deadlines pass an active lease, is none of td's, or "": Lease itself,
+// whose operations check their callers, and a use td lacks, in the core's
+// words; and a use that arms no deadline, as the registry says of its
+// behavior or its config shows (deadlineMembers), which the entry would say
+// nothing of.
+func exemptCallerProblem(td *ir.TypeDef, caller string, uses map[string]registry.Behavior) string {
+	if caller == leaseBehavior {
+		return "exemptCallers names Lease: Lease's own operations check their callers themselves"
+	}
+	var ids []string
+	for _, use := range td.TableBehaviors() {
+		if use.UseID() != caller {
+			ids = append(ids, use.UseID())
+			continue
+		}
+		if behavior, ok := uses[caller]; ok && !registry.TableArmsDeadlines(use.Name, behavior.ArmsDeadlines, use.Config) {
+			return fmt.Sprintf("exemptCallers names %s, which arms no deadline: it lets through the calls a use's own deadline makes", caller)
+		}
+		if member := deadlineMembers[use.Name]; member != "" {
+			var config map[string]json.RawMessage
+			if json.Unmarshal(use.Config, &config) == nil && config[member] == nil {
+				return fmt.Sprintf("exemptCallers names %s, which arms no deadline without %s: it lets through the calls a use's own deadline makes", caller, member)
+			}
+		}
+		return ""
+	}
+	return fmt.Sprintf("exemptCallers names %s, which is not a use of %s (its uses: %s)", caller, td.Name, strings.Join(ids, ", "))
 }

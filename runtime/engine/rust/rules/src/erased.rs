@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::behavior::{
     Along, AlongOf, Behavior, Change, Concerned, ConfigError, ConfigTarget, ContractQuery,
-    Declaration, GuardRequest, Heard, Hook, Listen, ValidationRequest, Written,
+    Declaration, GuardRequest, Heard, Hook, Listen, OperationCall, ValidationRequest, Written,
 };
 use crate::context::{ConfigCx, Cx, View};
 use crate::namespace::NamespaceCx;
@@ -36,9 +36,9 @@ pub(crate) struct Scope<'s> {
     pub writable: bool,
     pub own: bool,
     pub fired: bool,
-    /// Whether this is an operation's handler, which may write its row's
-    /// own fields ([`crate::Cx::update`]).
-    pub handler: bool,
+    /// The call this is the handler of, when it is an operation's, which
+    /// may write its row's own fields ([`crate::Cx::update`]).
+    pub handler: Option<OperationCall<'s>>,
     pub precondition: Option<&'s Value>,
 }
 

@@ -1816,7 +1816,7 @@ fn field_of(
         return Ok(None);
     }
     let value = &row[field];
-    let Some(structure) = structure_of(value) else {
+    let Some(structure) = values::structure_of(value) else {
         return Ok(Some(value.clone()));
     };
     let structured = view
@@ -1824,16 +1824,6 @@ fn field_of(
         .and_then(|spec| spec.field(field))
         .is_some_and(|field| field.structured);
     Ok(Some(if structured { structure } else { value.clone() }))
-}
-
-// structure_of is the object or the list a text is the JSON of; None for
-// any other value.
-fn structure_of(value: &Value) -> Option<Value> {
-    let text = value.as_str()?;
-    if !text.trim_start().starts_with(['{', '[']) {
-        return None;
-    }
-    serde_json::from_str(text).ok()
 }
 
 // set_value reads a set of the row of a key: the rows of its table that
@@ -2263,7 +2253,7 @@ fn errors_of(config: &FormulasConfig, settled: &Map<String, Value>) -> Map<Strin
 fn input_of(field: &FormulaField, seen: &Seen, name: &str) -> Option<Value> {
     let value = seen.get(name).filter(|value| !value.is_null())?;
     if field.structured.iter().any(|one| one == name) {
-        if let Some(structure) = structure_of(value) {
+        if let Some(structure) = values::structure_of(value) {
             return Some(structure);
         }
     }

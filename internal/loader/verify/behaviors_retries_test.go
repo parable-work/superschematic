@@ -15,16 +15,31 @@ func TestLimitsTypesAreTheCores(t *testing.T) {
 	holdCoreList(t, retriesSource, "LIMITS_TYPES", verify.LimitsTypes)
 }
 
+// capsOf gives Job the field caps of the @jsonField class JobCaps, with the
+// fields given, as Retries' limitsField (#1260).
+func capsOf(fields ...any) func(doc map[string]any) {
+	return func(doc map[string]any) {
+		doc["types"].(map[string]any)["JobCaps"] = map[string]any{"name": "JobCaps", "role": "DBTable", "jsonField": true, "fields": append([]any{}, fields...)}
+		for _, f := range agentsTable(doc, "Job")["fields"].([]any) {
+			if field := f.(map[string]any); field["name"] == "caps" {
+				field["typeRef"] = map[string]any{"name": "JobCaps"}
+			}
+		}
+		agentsConfig(doc, "Job", "Retries")["limitsField"] = "caps"
+	}
+}
+
 // TestRetriesConfigIsHeldToTheTable (D104): a table's Retries' limitsField
-// is an own object field and its resultField an own field; its Workflow is
+// is an own object field, a class of caps each of whose fields is
+// totalAttempts or a capped class of the config and a whole number, and its resultField an own field; its Workflow is
 // the one its status names, or the table's one, with exhaustedState and
 // from its states, from leading to exhaustedState; its keyField an own
 // scalar field; each backoff's maxMs at least its firstMs; retryInto's
-// states and then's move held to the Workflow; something waits for each
-// wait; and resultField is refused last: the core's words for these, the
-// build's for a limitsField or keyField a behavior owns, a relation by its
-// name, an audit field, a list and a field encrypted at rest. The first
-// problem alone is reported, in the core's order.
+// states and then's move held to the Workflow; and something waits for each
+// wait: the core's words for these, the build's for a class of caps, and for
+// a limitsField or keyField a behavior owns, a relation by its name, an
+// audit field, a list and a field encrypted at rest. The first problem alone
+// is reported, in the core's order.
 func TestRetriesConfigIsHeldToTheTable(t *testing.T) {
 	const prefix = "type Job: behavior Retries config: "
 	const states = "queued, running, waiting, done, failed"
@@ -61,6 +76,21 @@ func TestRetriesConfigIsHeldToTheTable(t *testing.T) {
 			addField(job(doc), taskField("secretCaps", "Generic.JSON", map[string]any{"encryptedAtRest": true}))
 			retries(map[string]any{"limitsField": "secretCaps"})(doc)
 		}, prefix + `limitsField "secretCaps" is encrypted at rest: the core reads no value of it`},
+		{"a limitsField of a class with a field that is no cap", capsOf(taskField("totalAttempts", "number", nil), taskField("timeuot", "number", nil)),
+			prefix + `limitsField "caps" holds JobCaps, whose field "timeuot" is no cap of the config (its caps: totalAttempts, build, timeout)`},
+		{"a limitsField of a class that caps a terminal class", capsOf(taskField("rejected", "number", nil)),
+			prefix + `limitsField "caps" holds JobCaps, whose field "rejected" names a terminal class, which takes no cap`},
+		{"a limitsField of a class whose cap is a string", capsOf(taskField("timeout", "string", nil)),
+			prefix + `limitsField "caps" holds JobCaps, whose field "timeout" is not a whole number: a cap is a Generic.Int64 or a number`},
+		{"a limitsField of a class whose cap is a list", capsOf(map[string]any{"name": "timeout", "typeRef": map[string]any{"name": "number", "isArray": true}}),
+			prefix + `limitsField "caps" holds JobCaps, whose field "timeout" is not a whole number: a cap is a Generic.Int64 or a number`},
+		{"a limitsField of a class with no fields", capsOf(),
+			prefix + `limitsField "caps" holds JobCaps, which has no fields: it gives the row's own caps (totalAttempts, build, timeout)`},
+		{"a limitsField that is a list of a class", func(doc map[string]any) {
+			capsOf(taskField("timeout", "number", nil))(doc)
+			addField(job(doc), map[string]any{"name": "history", "typeRef": map[string]any{"name": "JobCaps", "isArray": true}})
+			retries(map[string]any{"limitsField": "history"})(doc)
+		}, prefix + `limitsField "history" is a list: limitsField names a field that holds one object of caps`},
 		{"a resultField the table lacks", retries(map[string]any{"resultField": "result"}),
 			prefix + `resultField "result" is not a field of Job (its fields: ` + jobFields + ")"},
 		{"a resultField Workflow owns", retries(map[string]any{"resultField": "statusEnteredAt"}),
@@ -122,10 +152,11 @@ func TestRetriesConfigIsHeldToTheTable(t *testing.T) {
 	})
 	holdAgentsAccepted(t, map[string]func(doc map[string]any){
 		"a JSON limitsField, a status and a from": retries(map[string]any{"limitsField": "caps", "status": "status", "from": []any{"running", "queued"}}),
-		"a resultField":                       retries(map[string]any{"resultField": "note"}),
-		"a JSON resultField":                  retries(map[string]any{"resultField": "caps"}),
-		"a backoff Lease's acquire waits for": retries(map[string]any{"retryInto": nil, "then": nil, "window": nil}),
-		"a window Lease's acquire waits for":  retries(map[string]any{"classes": plain, "retryInto": nil, "then": nil}),
-		"a string keyField":                   retries(map[string]any{"keyField": "note"}),
+		"a limitsField of a class of the caps":    capsOf(taskField("totalAttempts", "Generic.Int64", nil), taskField("timeout", "number", nil)),
+		"a resultField":                           retries(map[string]any{"resultField": "note"}),
+		"a JSON resultField":                      retries(map[string]any{"resultField": "caps"}),
+		"a backoff Lease's acquire waits for":     retries(map[string]any{"retryInto": nil, "then": nil, "window": nil}),
+		"a window Lease's acquire waits for":      retries(map[string]any{"classes": plain, "retryInto": nil, "then": nil}),
+		"a string keyField":                       retries(map[string]any{"keyField": "note"}),
 	})
 }

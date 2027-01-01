@@ -4951,7 +4951,10 @@ and the build warns of one that does not. A fire that another
 principal's active lease vetoes (a Timers fire, a Presence miss on a table
 that also implements Lease) is released and falls due a minute later, as
 every vetoed fire is; list the operation in Lease's `exempt`
-(`"Timers.fireTimer"`, `"Presence.miss"`) to let it through. Budget arms nothing and needs no worker.
+(`"Timers.fireTimer"`, `"Presence.miss"`) to let every caller's through,
+or the use in its `exemptCallers` (`"Timers"`, `"Retries"`) to let its own
+deadline through alone. Either lets the fire's own move of the row
+through, named state and all. Budget arms nothing and needs no worker.
 
 ## A table's seats and observations
 
@@ -5005,6 +5008,7 @@ operation and `observePermission` under `observe`.
 | a take without the seat's `take`, or another's seat without `assign` | 403 `forbidden` |
 | a sixth `handles` | 409 `vetoed`, `seat_full`, `details.vetoDetails` `{ "seat": "handles", "max": 5, "seated": [...] }` |
 | a leave of `responsible` by the row's `agent` | 409 `vetoed`, `held_by_field`, `{ "seat": "responsible", "subject": "<agent>", "field": "agent" }` |
+| `lease.acquire`, on a table with Lease, of a row whose `acquireOnly` seat holds others | 409 `vetoed`, `seated_by_another`, `{ "seat": "assignee" }` |
 | a `seat` the table's Seats lacks | 400: the route's `bad_request`, since the input types `seat` by the table's seats; the core's own `invalid_argument` answers a repository's or the adapter's call |
 | `{ "to": "working" }` by a caller seated in no seat the transition's `by` names | 409 `vetoed`, `not_principal`, `{ "from": "open", "to": "working", "by": ["seat:responsible"] }` |
 | an observation of `running` on a pending sandbox | 200, `moves` `[{ "from": "pending", "to": "starting" }, { "from": "starting", "to": "running" }]`, the stale deadline armed five minutes after `at` |

@@ -459,6 +459,20 @@ fn the_config_is_held_to_the_type() {
         refused(base(json!({"limitsField": "title"}))),
         "limitsField \"title\" is not an object field of Job"
     );
+    // A class of the schema's own holds the caps, as the build checked it; a
+    // primitive and any other scalar do not.
+    let typed = |type_name: &str| {
+        let mut spec = job(base(json!({"limitsField": "limits"})));
+        spec.fields.push(FieldSpec::new("limits", type_name));
+        spec
+    };
+    assert!(define(&core, &typed("JobLimits")).is_ok());
+    for scalar in ["number", "boolean", "Generic.Int64", "Generic.StringMap"] {
+        assert_eq!(
+            rule(&core, &typed(scalar), "Retries"),
+            "limitsField \"limits\" is not an object field of Job"
+        );
+    }
     assert_eq!(
         refused(base(json!({"resultField": "result"}))),
         "resultField \"result\" is not a field of Job (its fields: title, revision, caps, report)"
@@ -956,6 +970,86 @@ fn then_meets_another_principals_active_lease() {
     assert_eq!(owned(&host, "status")["enteredAt"], START + 80_000);
 }
 
+/// A Lease whose exemptCallers names Retries lets its then move a leased
+/// row, the holder's lease left as it was; a person's transition is held as
+/// before.
+#[test]
+fn then_moves_a_leased_row_when_exempt_callers_names_retries() {
+    let config = base(json!({
+        "classes": {"timeout": {"attempts": 9, "backoff": {"firstMs": 10000, "maxMs": 10000}}},
+        "totalAttempts": 9,
+        "then": {"transition": "queued", "from": ["waiting"]}
+    }));
+    let mut spec = leased(config);
+    spec.uses[0] = UseSpec::on_type(
+        "Lease",
+        json!({"requireToken": true, "exemptCallers": ["Retries"]}),
+    );
+    let mut host = hosting(spec, json!({"title": "Build"}));
+    result(host.invoke(&wren(), "j1", "Lease", "acquire", json!({})));
+    let presenting = |use_id: &str, operation: &str, params: Value| {
+        let action = Action::Operation {
+            key: "j1".into(),
+            use_id: use_id.into(),
+            operation: operation.into(),
+            params,
+        };
+        let token = Map::from_iter([("Lease".to_owned(), json!({"token": 1}))]);
+        (action, token)
+    };
+    for (use_id, operation, params) in [
+        ("status", "transition", json!({"to": "running"})),
+        ("Retries", "recordAttempt", json!({"failure": "timeout"})),
+        ("status", "transition", json!({"to": "waiting"})),
+    ] {
+        let (action, token) = presenting(use_id, operation, params);
+        changed(host.run_presenting(&wren(), START, action, token));
+    }
+    let (action, token) = presenting("status", "transition", json!({"to": "queued"}));
+    assert_eq!(
+        veto_of(host.run_presenting(&alice(), START + 10_000, action, token)).0,
+        "held_by_another"
+    );
+    for (_, outcome) in host.fall_due(START + 10_000, &runner()) {
+        changed(outcome);
+    }
+    assert_eq!(status(&host), "queued");
+    assert_eq!(owned(&host, "Lease")["holder"], "wren");
+}
+
+/// Under Lease's requireToken a success writes its result to resultField
+/// with the token recordAttempt presented; one that presents none is
+/// refused, and so is another principal's.
+#[test]
+fn a_result_is_written_under_the_token_the_attempt_presents() {
+    let config = base(json!({
+        "classes": {"timeout": {"attempts": 9}},
+        "totalAttempts": 9,
+        "resultField": "report"
+    }));
+    let mut spec = leased(config);
+    spec.uses[0] = UseSpec::on_type("Lease", json!({"requireToken": true}));
+    let mut host = hosting(spec, json!({"title": "Build"}));
+    result(host.invoke(&wren(), "j1", "Lease", "acquire", json!({})));
+    let attempt = || Action::Operation {
+        key: "j1".into(),
+        use_id: "Retries".into(),
+        operation: "recordAttempt".into(),
+        params: json!({"result": {"image": "sha256:1"}}),
+    };
+    let token = || Map::from_iter([("Lease".to_owned(), json!({"token": 1}))]);
+    assert_eq!(
+        veto_of(host.run_presenting(&wren(), START, attempt(), Map::new())).0,
+        "token_required"
+    );
+    assert_eq!(
+        veto_of(host.run_presenting(&alice(), START, attempt(), token())).0,
+        "held_by_another"
+    );
+    changed(host.run_presenting(&wren(), START, attempt(), token()));
+    assert_eq!(host.row("j1").own["report"], json!({"image": "sha256:1"}));
+}
+
 /// A then that moves the row into retryInto waits for the window too: a
 /// fire while the window holds its attempts arms the deadline again at the
 /// window's until, and the fire then moves the row.
@@ -1296,6 +1390,82 @@ fn result_field_writes_kept_results_through_update() {
     assert_eq!(veto["code"], "vetoed");
     assert_eq!(frozen.row("j1").own["report"], json!({"v": 0}));
     assert_eq!(owned(&frozen, "Retries")["total"], 0);
+}
+
+/// A store with no type for an object keeps one as its JSON text, which its
+/// host gives the core (#1260). The caps and the result of a field whose
+/// every value is an object, a class of the schema's own, are read and
+/// merged as that object, and a Generic.JSON, whose host reads the text
+/// itself, holds a text there.
+#[test]
+fn an_object_a_host_gives_as_its_json_text_is_read_as_the_object() {
+    let typed = |config: Value| {
+        let mut spec = job(config);
+        spec.fields[2] = FieldSpec::new("caps", "JobCaps").structured();
+        spec.fields[3] = FieldSpec::new("report", "JobReport").structured();
+        spec
+    };
+    // hosted is j1 as a create left it, its own fields as the host keeps
+    // them.
+    let hosted = |spec: TypeSpec, own: Value| {
+        let mut host = hosting(spec, json!({"title": "Build"}));
+        let row = host.memory.rows.get_mut("j1").expect("the row");
+        row.own.extend(object(own));
+        host
+    };
+    let capped = || base(json!({"limitsField": "caps"}));
+    let text = json!({"caps": "{\"timeout\": 1, \"totalAttempts\": 1}"});
+    let mut host = hosted(typed(capped()), text.clone());
+    // An update that writes the same caps leaves them as they were, and one
+    // that changes them is held.
+    changed(host.update(
+        &alice(),
+        "j1",
+        json!({"caps": {"totalAttempts": 1, "timeout": 1}}),
+    ));
+    host.memory.rows.get_mut("j1").expect("the row").own["caps"] = text["caps"].clone();
+    changed(host.update(&alice(), "j1", json!({"title": "x"})));
+    for other in [json!({"timeout": 9}), json!(null)] {
+        assert_eq!(
+            veto_of(host.update(&alice(), "j1", json!({ "caps": other }))).0,
+            "not_configured"
+        );
+    }
+    assert_eq!(fail(&mut host, START, "timeout")["exhausted"], true);
+    let mut host = hosted(job(capped()), text);
+    assert_eq!(fail(&mut host, START, "timeout")["exhausted"], false);
+
+    // The result merges into the object the text holds, and one that changes
+    // none of it writes nothing and asks no guard.
+    let kept = || {
+        typed(base(json!({"resultField": "report"}))).with(UseSpec::on_type(
+            "StateRules",
+            json!({"states": {"failed": {"frozen": ["report"]}}}),
+        ))
+    };
+    let report = json!({"report": "{\"image\": \"a\", \"log\": {\"lines\": 1}}"});
+    let success = |result: Value| json!({ "result": result });
+    let mut host = hosted(kept(), report.clone());
+    result(attempt(
+        &mut host,
+        START,
+        success(json!({"log": {"bytes": 2}, "digest": "b"})),
+    ));
+    assert_eq!(
+        host.row("j1").own["report"],
+        json!({"image": "a", "log": {"lines": 1, "bytes": 2}, "digest": "b"})
+    );
+    let mut host = hosted(kept(), report.clone());
+    changed(transition(&mut host, START, "failed"));
+    result(attempt(&mut host, START, success(json!({"image": "a"}))));
+    assert_eq!(host.row("j1").own["report"], report["report"]);
+    assert_eq!(
+        refused(attempt(&mut host, START, success(json!({"image": "c"}))))["code"],
+        "vetoed"
+    );
+    let mut host = hosted(kept(), report);
+    result(attempt(&mut host, START, success(json!(null))));
+    assert_eq!(host.row("j1").own.get("report"), None);
 }
 
 /// A restore arms the retry a failure scheduled, at its own time (#1360), and
