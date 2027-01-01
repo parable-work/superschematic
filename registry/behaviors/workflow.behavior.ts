@@ -2,12 +2,7 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Temporal } from "superscalar";
 import { declaresBehavior, valueField, type JsonSchema } from "@superschematic/db";
-
-/** A state's name, as a config writes it. */
-type StateName = JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]*$"; maxLength: 64 }>;
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named, StateName } from "./refinements";
 
 /** A terminal or finished state's outcome. */
 type Outcome = "success" | "failure" | "neutral";

@@ -1,22 +1,21 @@
 // The compiler derives the Waitlist declaration and event schemas from this class.
 import { Generic, Temporal } from "superscalar";
 import { declaresBehavior, subTable, type Integer, type JsonSchema, type Names } from "@superschematic/db";
-
-type Name = JsonSchema<string, { minLength: 1 }>;
+import type { Named } from "./refinements";
 
 interface WaitlistConfig {
   /** Own field containing the subject who may join and respond to this claim. */
-  claimant: Names<Name, "field">;
+  claimant: Names<Named, "field">;
   /** Entering this Workflow state takes the one unit specified by Holds. */
-  offered: Name;
+  offered: Named;
   /** Entering this state commits the held unit. */
-  accepted: Name;
+  accepted: Named;
   /** Withdrawal, decline and expiry move here. Holds releases any reservation. */
-  released: Name;
+  released: Named;
   /** Lifetime of each offer, in milliseconds. */
   offerMs: JsonSchema<Integer, { minimum: 1; maximum: 31536000000 }>;
   /** Permission to offer a unit to the oldest waiting claim. */
-  offerPermission: Name;
+  offerPermission: Named;
 }
 
 interface WaitlistResult {

@@ -2,6 +2,7 @@
 // from it (make behaviors), which the behaviors' core reads.
 import { Generic } from "superscalar";
 import { declaresBehavior, subTable, valueField, type JsonSchema } from "@superschematic/db";
+import type { RowId } from "./refinements";
 
 interface OrderedConfig {
   /**
@@ -11,8 +12,6 @@ interface OrderedConfig {
    */
   within?: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$" }>;
 }
-
-type RowId = JsonSchema<string, { minLength: 1; maxLength: 256 }>;
 
 interface BesideParams {
   /** The row to move beside, of the same group. */

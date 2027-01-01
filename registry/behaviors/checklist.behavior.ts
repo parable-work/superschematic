@@ -1,13 +1,14 @@
 // The compiler derives the Checklist declaration from this class.
 import { Temporal } from "superscalar";
 import { declaresBehavior, subTable, type Integer, type JsonSchema, type Names } from "@superschematic/db";
+import type { Named } from "./refinements";
 
 type Name = JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$" }>;
 type RequiredItems = JsonSchema<Name[], { minItems: 1; maxItems: 64; uniqueItems: true }>;
 
 interface Item {
   /** Permission to record or withdraw this check. */
-  permission?: JsonSchema<string, { minLength: 1 }>;
+  permission?: Named;
   /** Editing one of these own fields invalidates this item. */
   resetOn?: JsonSchema<Names<string, "field">[], { maxItems: 64; uniqueItems: true }>;
 }

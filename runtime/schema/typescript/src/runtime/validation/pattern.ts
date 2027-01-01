@@ -52,22 +52,33 @@ const CATEGORIES = new Set(
   'C Cc Cf Cn Co Cs L LC Ll Lm Lo Lt Lu M Mc Me Mn N Nd Nl No P Pc Pd Pe Pf Pi Po Ps S Sc Sk Sm So Z Zl Zp Zs'.split(' '),
 );
 
-const cache = new Map<string, { source: string; flags: string }>();
+interface CachedPattern {
+  translation: { source: string; flags: string };
+  compiled?: RegExp;
+}
+
+const cache = new Map<string, CachedPattern>();
+
+function cachedPattern(pattern: string): CachedPattern {
+  let entry = cache.get(pattern);
+  if (!entry) {
+    entry = { translation: new Translator(pattern).run() };
+    cache.set(pattern, entry);
+  }
+  return entry;
+}
 
 /** The source and flags of a RegExp that matches what RE2 matches for pattern. */
 export function translatePattern(pattern: string): { source: string; flags: string } {
-  let translated = cache.get(pattern);
-  if (translated === undefined) {
-    translated = new Translator(pattern).run();
-    cache.set(pattern, translated);
-  }
-  return translated;
+  return cachedPattern(pattern).translation;
 }
 
 /** The pattern compiled to match as RE2 does; throws when it does not compile. */
 export function compilePattern(pattern: string): RegExp {
-  const { source, flags } = translatePattern(pattern);
-  return new RegExp(source, flags);
+  // The translator emits only u or iu. Without g or y, test() does not
+  // carry a match position from one field to the next.
+  const entry = cachedPattern(pattern);
+  return entry.compiled ??= new RegExp(entry.translation.source, entry.translation.flags);
 }
 
 function perlClass(c: string): Range[] {

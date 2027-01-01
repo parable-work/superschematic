@@ -17,6 +17,7 @@ import type {
 } from '../validation/types';
 import { readRichText } from '../richtext/field';
 import { BUILTIN_SCALARS } from '../builtin-scalars.generated';
+import { isObject } from '../walk-common';
 
 /**
  * Reader for the superschematic Schema IR JSON format (`superschematic build --emit-ir`).
@@ -32,10 +33,6 @@ import { BUILTIN_SCALARS } from '../builtin-scalars.generated';
 type JsonObject = Record<string, unknown>;
 
 const builtinScalars = BUILTIN_SCALARS;
-
-function isObject(value: unknown): value is JsonObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function asObject(value: unknown, path: string): JsonObject {
   if (!isObject(value)) {

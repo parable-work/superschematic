@@ -20,6 +20,7 @@ import type {
 import { readRichText } from "../richtext/field";
 import { BUILTIN_SCALARS } from "../builtin-scalars.generated";
 import { compilePattern } from "../validation/pattern";
+import { isObject } from "../walk-common";
 
 type JsonObject = Record<string, unknown>;
 const builtinScalars = BUILTIN_SCALARS;
@@ -44,10 +45,6 @@ const scalarConstraintKeys = new Set([
   "x-hasCustomParse",
   "x-scalar",
 ]);
-
-function isObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function asObject(value: unknown, path: string): JsonObject {
   if (!isObject(value)) {

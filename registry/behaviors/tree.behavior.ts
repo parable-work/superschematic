@@ -1,6 +1,7 @@
 // Tree's class (D103, #1360): the build derives tree.behavior.json from it
 // (make behaviors), which the behaviors' core reads.
 import { declaresBehavior, type Integer, type JsonSchema } from "@superschematic/db";
+import type { RowId } from "./refinements";
 
 /** An own field or a relation of the table, by its name. */
 type FieldName = JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$" }>;
@@ -37,8 +38,6 @@ interface TreeConfig {
   };
 }
 
-type RowId = JsonSchema<string, { minLength: 1; maxLength: 256 }>;
-
 /** The codes Tree's refusals carry. */
 enum TreeVeto {
   /** A move under the row itself or under a row below it. */
@@ -59,7 +58,7 @@ enum TreeVeto {
 
 interface MoveParams {
   /** The new parent, null for the top. Every move names it. */
-  parent: JsonSchema<string, { minLength: 1; maxLength: 256 }> | null;
+  parent: RowId | null;
   /** The row to move before, of the new parent. It needs the config's order. */
   before?: RowId;
   /** The row to move after, of the new parent. It needs the config's order. */
@@ -123,7 +122,7 @@ interface Subtree {
 
 interface CopyParams {
   /** The copy's parent, null for the top; the row's own when absent. */
-  parent?: JsonSchema<string, { minLength: 1; maxLength: 256 }> | null;
+  parent?: RowId | null;
   /** The row to put the copy before, of its parent. It needs the config's order. */
   before?: RowId;
   /** The row to put the copy after, of its parent. It needs the config's order. */

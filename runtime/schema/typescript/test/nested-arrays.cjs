@@ -202,6 +202,23 @@ test('mask clears secrets inside nested object elements', () => {
   assert.deepStrictEqual(masked.polygons, [[{ x: 1, label: null }], [], [{ x: 2, label: null }]]);
 });
 
+test('mask visits nested data once, skips secret contents and detaches all copies', () => {
+  let reads = 0;
+  const privateValue = { get content() { throw new Error('visited a masked secret'); } };
+  const point = { get x() { reads += 1; return 1; }, label: privateValue, other: [{ ok: true }] };
+  const data = { extra: { list: [1] }, polygons: [[point]], counts: [[2]] };
+  const masked = maskType(schema, 'Grid', data);
+  assert.strictEqual(reads, 1);
+  assert.deepStrictEqual(Object.keys(masked), Object.keys(data));
+  assert.deepStrictEqual(masked.polygons, [[{ x: 1, label: null, other: [{ ok: true }] }]]);
+  masked.extra.list.push(2);
+  masked.polygons[0][0].other[0].ok = false;
+  masked.counts[0][0] = 9;
+  assert.deepStrictEqual(data.extra.list, [1]);
+  assert.strictEqual(point.other[0].ok, true);
+  assert.deepStrictEqual(data.counts, [[2]]);
+});
+
 test('merge keeps stored secrets inside nested object elements', () => {
   const merged = mergeType(
     schema,
@@ -224,6 +241,48 @@ test('serialize drops unknown keys in nested object elements and writes T[][]', 
   const marshaled = marshalType(schema, 'Grid', { counts: [[1, 2], []], polygons: [[{ x: 1 }]] });
   assert.deepStrictEqual(marshaled.errors, {});
   assert.strictEqual(marshaled.json, '{"counts":[[1,2],[]],"polygons":[[{"x":1}]]}');
+});
+
+test('all walkers follow input references and JSON keys inside single values and nested lists', () => {
+  const schema = parseSchemaIR({
+    types: {
+      Batch: {
+        fields: [
+          { name: 'edit', jsonTag: 'main', typeRef: { name: 'Edit' } },
+          { name: 'others', typeRef: { name: 'Edit', isArray: true, isArrayOfArrays: true } },
+        ],
+      },
+      Edit: {
+        role: 'APIInput',
+        fields: [
+          { name: 'token', jsonTag: 'secret_key', typeRef: { name: 'String' }, secret: true },
+          { name: 'amount', jsonTag: 'count', typeRef: { name: 'Int' }, required: true },
+        ],
+      },
+    },
+  });
+  const item = { count: '2', secret_key: 'stored' };
+  const parsed = parseType(schema, 'Batch', { main: item, others: [[item]] });
+  assert.deepStrictEqual(parsed.errors, {});
+  const edit = { secret_key: 'stored', count: 2 };
+  assert.deepStrictEqual(parsed.data, { main: edit, others: [[edit]] });
+  assert.deepStrictEqual(flatten(validateSchemaType(schema, 'Batch', { main: {}, others: [[{}]] })), {
+    'main.count': ['required'],
+    'others[0][0].count': ['required'],
+  });
+  const hidden = { secret_key: null, count: 2 };
+  const masked = maskType(schema, 'Batch', parsed.data);
+  assert.deepStrictEqual(masked, { main: hidden, others: [[hidden]] });
+  assert.deepStrictEqual(mergeType(schema, 'Batch', masked, parsed.data), parsed.data);
+  const dirty = { main: { ...edit, extra: 1 }, others: [[{ ...edit, extra: 2 }]] };
+  const strict = typeToMap(schema, 'Batch', dirty, { strict: true });
+  assert.deepStrictEqual(flatten(strict.errors), {
+    'main.extra': ['unknown_field'],
+    'others[0][0].extra': ['unknown_field'],
+  });
+  const written = marshalType(schema, 'Batch', dirty, { maskSecrets: true });
+  assert.deepStrictEqual(written.errors, {});
+  assert.strictEqual(written.json, '{"main":{"secret_key":null,"count":2},"others":[[{"secret_key":null,"count":2}]]}');
 });
 
 test('the runtime schema JSON form round-trips T[][] and refuses a third level', () => {

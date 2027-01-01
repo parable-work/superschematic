@@ -2,9 +2,7 @@
 // from it (make behaviors), which the behaviors' core reads.
 import { Temporal } from "superscalar";
 import { declaresBehavior, perReader, subTable, type Integer, type JsonSchema, type Names } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named } from "./refinements";
 
 interface ModerationConfig {
   /** The abuse-report reasons callers may submit, at least one and unique. */

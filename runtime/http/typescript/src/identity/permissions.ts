@@ -148,13 +148,14 @@ export function capabilitiesOf(
 
 /** Compares strings by code point, the order of their UTF-8 bytes, as Go compares strings. */
 export function compareCodePoints(a: string, b: string): number {
-  const x = [...a];
-  const y = [...b];
-  for (let i = 0; i < Math.min(x.length, y.length); i++) {
-    const d = x[i]!.codePointAt(0)! - y[i]!.codePointAt(0)!;
-    if (d !== 0) return d;
+  const end = Math.min(a.length, b.length);
+  for (let i = 0; i < end;) {
+    const x = a.codePointAt(i)!;
+    const y = b.codePointAt(i)!;
+    if (x !== y) return x - y;
+    i += x > 0xffff ? 2 : 1;
   }
-  return x.length - y.length;
+  return a.length - b.length;
 }
 
 /**

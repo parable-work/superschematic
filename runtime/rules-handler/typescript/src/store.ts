@@ -105,14 +105,14 @@ export class Moved extends Error {}
 
 /** Code point order, as Rust and SQLite's BINARY collation order text. */
 export function byCodePoint(a: string, b: string): number {
-  const left = [...a];
-  const right = [...b];
-  for (let i = 0; i < Math.min(left.length, right.length); i++) {
-    const x = left[i]!.codePointAt(0)!;
-    const y = right[i]!.codePointAt(0)!;
+  const end = Math.min(a.length, b.length);
+  for (let i = 0; i < end;) {
+    const x = a.codePointAt(i)!;
+    const y = b.codePointAt(i)!;
     if (x !== y) return x - y;
+    i += x > 0xffff ? 2 : 1;
   }
-  return left.length - right.length;
+  return a.length - b.length;
 }
 
 type Row = Record<string, unknown>;

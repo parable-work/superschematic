@@ -2,9 +2,7 @@
 // (make behaviors), which the behaviors' core reads.
 import { Generic } from "superscalar";
 import { computed, declaresBehavior, volatile, type Hears, type Integer, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named, SchemaName } from "./refinements";
 
 /** The name an input is read by that is no field: no path. */
 type InputName = JsonSchema<string, { pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }>;
@@ -77,7 +75,7 @@ interface FormulasConfig {
    */
   sets?: JsonSchema<Record<InputName, Hears<{
     /** The schema whose instances point at this type's. */
-    schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+    schema: SchemaName;
     /** That schema's to-one relation to this type, by its name. */
     link: Named;
     /**
@@ -110,7 +108,7 @@ interface FormulasConfig {
    */
   lookups?: JsonSchema<Record<InputName, {
     /** The schema the instance is of. */
-    schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+    schema: SchemaName;
     /**
      * The fields of one unique key of that schema, each with the own field
      * that holds its value; a formula field holds none.

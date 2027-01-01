@@ -2,8 +2,8 @@
 // from it (make behaviors), which the compiler and rules core read.
 import { Generic, Temporal } from "superscalar";
 import { declaresBehavior, subTable, type Integer, type JsonSchema, type Names } from "@superschematic/db";
+import type { Named } from "./refinements";
 
-type Named = JsonSchema<string, { minLength: 1 }>;
 type WallTime = JsonSchema<string, { pattern: "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$" }>;
 type Hours = JsonSchema<([WallTime, WallTime])[], { maxItems: 12 }>;
 type States = JsonSchema<Names<Named, "state">[], { minItems: 1; uniqueItems: true }>;

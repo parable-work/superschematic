@@ -1,9 +1,7 @@
 // Blueprint's class (D103): the build derives blueprint.behavior.json from it
 // (make behaviors), which the behaviors' core and the engine read.
 import { computed, declaresBehavior, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { LinkName, Named, SchemaName } from "./refinements";
 
 type BlueprintConfig = JsonSchema<{
   /**
@@ -11,12 +9,12 @@ type BlueprintConfig = JsonSchema<{
    * keyField and every copied field, Dependencies when a step comes after
    * another, and not Blueprint.
    */
-  schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+  schema: SchemaName;
   /**
    * The link of the child schema's Links config that points at this schema;
    * each child is linked to its parent through it.
    */
-  parentLink: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+  parentLink: LinkName;
   /**
    * A string field of the child schema's type that each child gets its step's
    * key in.
@@ -50,7 +48,7 @@ type BlueprintConfig = JsonSchema<{
    */
   from?: {
     /** A link of this type's Links config pinned to a revision. */
-    link: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+    link: LinkName;
     /** The field of the linked instance's type that holds the steps. */
     field: Named;
   };
@@ -66,7 +64,7 @@ type BlueprintConfig = JsonSchema<{
    * links the instance holds when it is stamped, which for inline steps are
    * the ones its create gives.
    */
-  copyLinks?: JsonSchema<JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>[], { uniqueItems: true }>;
+  copyLinks?: JsonSchema<LinkName[], { uniqueItems: true }>;
 }, { oneOf: [{ required: ["steps"] }, { required: ["from"] }] }>;
 
 /** The codes Blueprint's refusals carry. */

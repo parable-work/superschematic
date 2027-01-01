@@ -15,8 +15,10 @@ import { refusedChecks } from './checks';
 import { compilePattern } from './pattern';
 import { isAnyJSONScalar, jsonShapeOf, structuredJSONType } from './types';
 import type { FieldDef, SchemaInput, ScalarDef, Schema, TypeDef, UnionDef, ValidationOptions } from './types';
+import { fieldKey, isObject, resolveRefKind, type RefKind } from '../walk-common';
 
-const builtinScalars = new Set(['String', 'Int', 'Float', 'Boolean', 'ID']);
+export { isObject };
+
 let defaultScalarRegistry: ReturnType<typeof createDefaultScalarValidatorRegistry> | null = null;
 
 function getDefaultScalarRegistry(): ReturnType<typeof createDefaultScalarValidatorRegistry> {
@@ -24,10 +26,6 @@ function getDefaultScalarRegistry(): ReturnType<typeof createDefaultScalarValida
     defaultScalarRegistry = createDefaultScalarValidatorRegistry();
   }
   return defaultScalarRegistry;
-}
-
-export function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function isSchema(value: unknown): value is Schema {
@@ -74,25 +72,6 @@ function toNumber(value: unknown): number | null {
     return value;
   }
   return null;
-}
-
-function resolveRefKind(
-  schema: Schema,
-  typeName: string
-): 'scalar' | 'enum' | 'type' | 'input' | 'builtin' {
-  if (schema.scalars && schema.scalars[typeName]) {
-    return 'scalar';
-  }
-  if (schema.enums && schema.enums[typeName]) {
-    return 'enum';
-  }
-  if (schema.types && schema.types[typeName]) {
-    return 'type';
-  }
-  if (schema.inputs && schema.inputs[typeName]) {
-    return 'input';
-  }
-  return builtinScalars.has(typeName) ? 'builtin' : 'builtin';
 }
 
 /** Checks a value against its enum, and against the part of it that the field's `in` allows. */
@@ -560,7 +539,7 @@ function validateSingleField(
   errors: ValidationErrors,
   options?: ValidationOptions
 ): void {
-  const kind = resolveRefKind(schema, field.typeRef.name);
+  const kind = resolveRefKind(schema, field.typeRef);
 
   if (kind === 'scalar') {
     const scalar = schema.scalars ? schema.scalars[field.typeRef.name] : undefined;
@@ -625,7 +604,7 @@ function validateArrayField(
     return;
   }
 
-  const kind = resolveRefKind(schema, field.typeRef.name);
+  const kind = resolveRefKind(schema, field.typeRef);
   if (!field.typeRef.isArrayOfArrays) {
     validateArrayElements(schema, field, kind, key, value, errors, options);
     return;
@@ -658,7 +637,7 @@ function validateArrayField(
 function validateArrayElements(
   schema: Schema,
   field: FieldDef,
-  kind: ReturnType<typeof resolveRefKind>,
+  kind: RefKind,
   key: string,
   elements: unknown[],
   errors: ValidationErrors,
@@ -751,7 +730,7 @@ function validateVariantValue(
   options?: ValidationOptions
 ): void {
   const sibling = typeDef.fields.find((candidate) => candidate.name === union.by);
-  const byKey = sibling ? sibling.jsonKey || sibling.name : (union.by as string);
+  const byKey = sibling ? fieldKey(sibling) : (union.by as string);
   const by = data[byKey];
   const arms = union.arms || {};
   const member = typeof by === 'string' && Object.prototype.hasOwnProperty.call(arms, by) ? arms[by] : undefined;
@@ -777,7 +756,7 @@ function validateField(
   errors: ValidationErrors,
   options?: ValidationOptions
 ): void {
-  const key = field.jsonKey || field.name;
+  const key = fieldKey(field);
   const hasKey = Object.prototype.hasOwnProperty.call(data, key);
   const value = data[key];
 
@@ -854,7 +833,7 @@ function validateChecks(typeDef: TypeDef, data: Record<string, unknown>, errors:
   const failed: Record<string, true> = {};
   const paths = Object.keys(errors);
   for (const field of typeDef.fields) {
-    const key = field.jsonKey || field.name;
+    const key = fieldKey(field);
     keys[field.name] = key;
     values[field.name] = data[key];
     if (paths.some((path) => path === key || path.startsWith(`${key}[`) || path.startsWith(`${key}.`))) {

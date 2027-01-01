@@ -5,13 +5,10 @@
  * Non-secret fields always take the new value.
  */
 
-import type { FieldDef, Schema, SchemaInput, TypeDef, TypeRef } from '../validation/types';
+import type { Schema, SchemaInput, TypeDef } from '../validation/types';
 import { resolveSchema } from '../validation/validate';
 import { deepCopyMap, deepCopyValue } from '../mask';
-
-const BUILTIN_SCALARS = new Set(['String', 'Int', 'Float', 'Boolean', 'ID']);
-
-type RefKind = 'scalar' | 'enum' | 'type' | 'input' | 'builtin';
+import { fieldKey, isObject, nestedType } from '../walk-common';
 
 export function mergeType(
   schema: SchemaInput,
@@ -65,26 +62,18 @@ function mergeTypeDef(
     if (!newExists || newVal === null || newVal === undefined) continue;
     if (existingVal === null || existingVal === undefined) continue;
 
-    const kind = resolveRefKind(schema, field.typeRef);
+    const nested = nestedType(schema, field.typeRef);
     if (field.typeRef.isArray) {
       if (Array.isArray(newVal) && Array.isArray(existingVal)) {
         merged[key] = field.typeRef.isArrayOfArrays
-          ? mergeNestedArrayField(schema, field, kind, newVal, existingVal)
-          : mergeArrayField(schema, field, kind, newVal, existingVal);
+          ? mergeNestedArrayField(schema, nested, newVal, existingVal)
+          : mergeArrayField(schema, nested, newVal, existingVal);
       }
       continue;
     }
 
-    if (kind === 'type') {
-      const nestedTd = schema.types ? schema.types[field.typeRef.name] : undefined;
-      if (nestedTd && isObject(newVal) && isObject(existingVal)) {
-        merged[key] = mergeTypeDef(schema, nestedTd, newVal, existingVal);
-      }
-    } else if (kind === 'input') {
-      const nestedTd = schema.inputs ? schema.inputs[field.typeRef.name] : undefined;
-      if (nestedTd && isObject(newVal) && isObject(existingVal)) {
-        merged[key] = mergeTypeDef(schema, nestedTd, newVal, existingVal);
-      }
+    if (nested && isObject(newVal) && isObject(existingVal)) {
+      merged[key] = mergeTypeDef(schema, nested, newVal, existingVal);
     }
   }
   return merged;
@@ -92,8 +81,7 @@ function mergeTypeDef(
 
 function mergeArrayField(
   schema: Schema,
-  field: FieldDef,
-  kind: RefKind,
+  nested: TypeDef | undefined,
   newArr: unknown[],
   existingArr: unknown[]
 ): unknown[] {
@@ -105,20 +93,9 @@ function mergeArrayField(
       continue;
     }
     const existingElem = i < existingArr.length ? existingArr[i] : undefined;
-    if (kind === 'type') {
-      const td = schema.types ? schema.types[field.typeRef.name] : undefined;
-      if (td && isObject(newElem) && isObject(existingElem)) {
-        merged[i] = mergeTypeDef(schema, td, newElem, existingElem);
-        continue;
-      }
-    } else if (kind === 'input') {
-      const td = schema.inputs ? schema.inputs[field.typeRef.name] : undefined;
-      if (td && isObject(newElem) && isObject(existingElem)) {
-        merged[i] = mergeTypeDef(schema, td, newElem, existingElem);
-        continue;
-      }
-    }
-    merged[i] = deepCopyValue(newElem);
+    merged[i] = nested && isObject(newElem) && isObject(existingElem)
+      ? mergeTypeDef(schema, nested, newElem, existingElem)
+      : deepCopyValue(newElem);
   }
   return merged;
 }
@@ -129,15 +106,14 @@ function mergeArrayField(
  */
 function mergeNestedArrayField(
   schema: Schema,
-  field: FieldDef,
-  kind: RefKind,
+  nested: TypeDef | undefined,
   newArr: unknown[],
   existingArr: unknown[]
 ): unknown[] {
   return newArr.map((newInner, i) => {
     const existingInner = i < existingArr.length ? existingArr[i] : undefined;
     if (Array.isArray(newInner) && Array.isArray(existingInner)) {
-      return mergeArrayField(schema, field, kind, newInner, existingInner);
+      return mergeArrayField(schema, nested, newInner, existingInner);
     }
     return deepCopyValue(newInner);
   });
@@ -151,21 +127,4 @@ function isZeroValue(value: unknown): boolean {
   if (Array.isArray(value)) return value.length === 0;
   if (isObject(value)) return Object.keys(value).length === 0;
   return false;
-}
-
-function resolveRefKind(schema: Schema, ref: TypeRef): RefKind {
-  if (schema.scalars && schema.scalars[ref.name]) return 'scalar';
-  if (schema.enums && schema.enums[ref.name]) return 'enum';
-  if (schema.types && schema.types[ref.name]) return 'type';
-  if (schema.inputs && schema.inputs[ref.name]) return 'input';
-  if (BUILTIN_SCALARS.has(ref.name)) return 'builtin';
-  return 'builtin';
-}
-
-function fieldKey(field: FieldDef): string {
-  return field.jsonKey || field.name;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

@@ -47,6 +47,7 @@ export type {
 export { display } from "./display";
 export type { DisplayConfig, DisplayState, DisplayTone, FieldDisplayConfig } from "./display";
 export { behavior } from "./behavior";
+export type { BehaviorConfigSchemas } from "./behavior-config-schemas";
 export type {
   ApprovalsConfig,
   ApprovalsGate,
@@ -70,6 +71,7 @@ export type {
   LeaseTransition,
   NumberingConfig,
   NumberingScope,
+  OrderedConfig,
   PresenceConfig,
   PresenceTransition,
   ReactionChanges,
