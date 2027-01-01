@@ -12,9 +12,6 @@
 package conversations
 
 import (
-	"maps"
-	"slices"
-
 	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -31,46 +28,22 @@ const (
 // fields use, so the caller can hydrate any the schema did not already
 // reference.
 func Expand(schema *ir.Schema) []string {
-	names := slices.Sorted(maps.Keys(schema.Types))
-	used := false
-	for _, name := range names {
-		td := schema.Types[name]
-		if td == nil || len(td.Fields) > 0 {
-			continue
-		}
-		var fields []*ir.FieldDef
-		var indexes []ir.IndexDef
-		switch {
-		case td.RunRequests != nil && td.Queue != nil:
-			fields = runRequestFields()
-		case td.Conversations != nil && td.Queue == nil && td.Conversations.Part == ir.ConversationsPart:
-			fields, indexes = conversationFields()
-		case td.Conversations != nil && td.Queue == nil && td.Conversations.Part == ir.MessagesPart:
-			fields, indexes = messageFields()
-		}
-		if fields == nil {
-			continue
-		}
-		for _, fd := range fields {
-			fd.Origin = ir.OriginConversations
-		}
-		for i := range indexes {
-			indexes[i].Origin = ir.OriginConversations
-		}
-		td.Fields = fields
-		td.Indexes = append(td.Indexes, indexes...)
-		used = true
+	parts := fielddef.Parts{
+		Origin: ir.OriginConversations,
+		Mode:   fielddef.OnlyIfEmpty,
+		Fields: func(td *ir.TypeDef) ([]*ir.FieldDef, []ir.IndexDef) {
+			switch {
+			case td.RunRequests != nil && td.Queue != nil:
+				return runRequestFields(), nil
+			case td.Conversations != nil && td.Queue == nil && td.Conversations.Part == ir.ConversationsPart:
+				return conversationFields()
+			case td.Conversations != nil && td.Queue == nil && td.Conversations.Part == ir.MessagesPart:
+				return messageFields()
+			}
+			return nil, nil
+		},
 	}
-	if !used {
-		return nil
-	}
-	scalars := []string{uuidScalar, dateTimeScalar, jsonScalar}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return parts.Expand(schema, uuidScalar, dateTimeScalar, jsonScalar)
 }
 
 // conversationFields are a conversation's: one per party and channel, or

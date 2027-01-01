@@ -4,9 +4,6 @@
 package mcpevents
 
 import (
-	"maps"
-	"slices"
-
 	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -32,83 +29,31 @@ const (
 // class does not declare itself. Returns the scalar names used so the loader
 // can hydrate them.
 func Expand(schema *ir.Schema) []string {
-	used := false
 	endpoints := schema.MCPEventsPart(ir.MCPEventsPartSubscriptions).KeepsWebhookEndpoints()
-	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
-		td := schema.Types[name]
-		if td == nil || td.MCPEvents == nil {
-			continue
-		}
-		fields, indexes := PartFields(td.MCPEvents)
-		if fields == nil {
-			continue
-		}
-		if endpoints && td.MCPEvents.Part == ir.MCPEventsPartDeliveries {
-			// createdAt is no field of the message: it is a column every
-			// queue keeps (ir.QueueColumnCreatedAt), which sqlgen resolves.
-			indexes = append(indexes, ir.IndexDef{Name: DeliveryLogIndexName, Keys: ir.IndexKeys("subscriptionId", "createdAt")})
-		}
-		fill(td, fields, indexes)
-		used = true
-	}
-	if !used {
-		return nil
-	}
-	scalars := []string{uuidScalar, dateTimeScalar, int64Scalar, jsonScalar}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return parts(endpoints).Expand(schema, uuidScalar, dateTimeScalar, int64Scalar, jsonScalar)
 }
 
 // ExpandExternal fills the @mcpEvents classes of another service's types map.
 func ExpandExternal(types map[string]*ir.TypeDef) {
-	for _, name := range slices.Sorted(maps.Keys(types)) {
-		td := types[name]
-		if td == nil || td.MCPEvents == nil {
-			continue
-		}
-		if fields, indexes := PartFields(td.MCPEvents); fields != nil {
-			fill(td, fields, indexes)
-		}
-	}
+	parts(false).ExpandTypes(types)
 }
 
-func fill(td *ir.TypeDef, fields []*ir.FieldDef, indexes []ir.IndexDef) {
-	declared := map[string]bool{}
-	hasKey := false
-	for _, fd := range td.Fields {
-		if fd == nil {
-			continue
-		}
-		declared[fd.Name] = true
-		hasKey = hasKey || fd.Key
-	}
-	var added []*ir.FieldDef
-	for _, fd := range fields {
-		if declared[fd.Name] || (fd.Key && hasKey) {
-			continue
-		}
-		fd.Origin = ir.OriginMCPEvents
-		added = append(added, fd)
-	}
-	if len(added) > 0 && added[0].Key {
-		td.Fields = append([]*ir.FieldDef{added[0]}, append(td.Fields, added[1:]...)...)
-	} else {
-		td.Fields = append(td.Fields, added...)
-	}
-	names := map[string]bool{}
-	for _, idx := range td.Indexes {
-		names[idx.Name] = true
-	}
-	for _, idx := range indexes {
-		if names[idx.Name] {
-			continue
-		}
-		idx.Origin = ir.OriginMCPEvents
-		td.Indexes = append(td.Indexes, idx)
+func parts(endpoints bool) fielddef.Parts {
+	return fielddef.Parts{
+		Origin: ir.OriginMCPEvents,
+		Mode:   fielddef.MergeDeclared,
+		Fields: func(td *ir.TypeDef) ([]*ir.FieldDef, []ir.IndexDef) {
+			if td.MCPEvents == nil {
+				return nil, nil
+			}
+			fields, indexes := PartFields(td.MCPEvents)
+			if endpoints && td.MCPEvents.Part == ir.MCPEventsPartDeliveries {
+				// createdAt is no field of the message: it is a column every
+				// queue keeps (ir.QueueColumnCreatedAt), which sqlgen resolves.
+				indexes = append(indexes, ir.IndexDef{Name: DeliveryLogIndexName, Keys: ir.IndexKeys("subscriptionId", "createdAt")})
+			}
+			return fields, indexes
+		},
 	}
 }
 

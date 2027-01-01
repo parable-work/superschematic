@@ -43,6 +43,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -104,7 +105,7 @@ func Handle(typeName, use, op string) string {
 // expansion adds to set, a set whose @requireService admits only calling
 // services: no end user's agent can call its tool (D37).
 func RequireServiceToolReason(set string) string {
-	return "Only the services that @requireService on " + set + " admits call it (D37)."
+	return opsexpand.RequireServiceToolReason(set)
 }
 
 // Capability is the @docs capability of the use's op
@@ -167,25 +168,12 @@ func ConfigPermissions(config []byte) []string {
 // Added is a type or an enum the expansion adds for one set: its kind
 // ("type" or "enum"), its name, and the use and operation it is added
 // for, the first that names it.
-type Added struct {
-	Kind      string
-	Name      string
-	Use       string
-	Operation string
-}
+type Added = opsexpand.Added
 
 // Plan is what the expansion adds for one @behaviorOperations set: its
 // operations, and the types and enums they take and return, in the order
 // they are first named.
-type Plan struct {
-	Operations []*ir.FieldDef
-	Types      []*ir.TypeDef
-	Enums      []*ir.EnumDef
-	// Added lists every type and enum, in the order they are first named.
-	Added []Added
-	// Scalars are the scalar names the operations and types name.
-	Scalars []string
-}
+type Plan = opsexpand.Plan
 
 // PreconditionsMember is the member of a behavior operation's input that
 // presents the caller's preconditions (D16, D104), on a table one of whose
@@ -303,8 +291,8 @@ func (planner *Planner) PlanSet(set *ir.OperationSet) (*Plan, error) {
 	}
 	policy := reg.ToolInvocationPolicy()
 	p := &Plan{}
-	b := &builder{plan: p, named: map[string]bool{}}
-	b.useScalar(key.TypeRef.Name)
+	b := newBuilder(p)
+	b.UseScalar(key.TypeRef.Name)
 	if err := b.preconditions(td, reg); err != nil {
 		return nil, fmt.Errorf("behaviorops: %s: %w", set.Name, err)
 	}
@@ -357,11 +345,11 @@ func (planner *Planner) PlanSet(set *ir.OperationSet) (*Plan, error) {
 			if states {
 				checks = registry.OperationPermissions(op, ref.Config)
 			}
-			b.use, b.operation = use, op.Name
+			b.Use, b.Operation = use, op.Name
 			p.Operations = append(p.Operations, b.operationOf(set, db, td, key, ref, op, narrowed, checks, policy))
 		}
 		if HasView(declaration) {
-			b.use, b.operation = use, ViewOperation
+			b.Use, b.Operation = use, ViewOperation
 			p.Operations = append(p.Operations, b.viewOperationOf(set, db, td, key, ref, declaration, narrowed, policy))
 		}
 	}
@@ -428,7 +416,7 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 		// Only a calling service reaches the route, so no end user's agent
 		// can call the tool: the tool documents leave it out, and the
 		// record says why, as @mcp({ hidden: true, reason }) would (D37).
-		out.MCP = &ir.OperationMCP{Hidden: true, HiddenReason: RequireServiceToolReason(set.Name)}
+		out.MCP = opsexpand.HideForServiceCallers(set.Name)
 	}
 	if !op.Writes {
 		out.Docs.ReplayMode = ir.DocsReplayModeReadOnly
@@ -452,8 +440,8 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 		comment := fmt.Sprintf("The parameters of %s's %s %s.", td.Name, use, op.Name)
 		if len(properties) > 0 {
 			b.object(params, properties, name, comment, ir.RoleAPIInput)
-		} else if b.claim("type", name) {
-			b.plan.Types = append(b.plan.Types, &ir.TypeDef{Name: name, Comment: comment, Role: ir.RoleAPIInput, Origin: ir.OriginBehavior})
+		} else if b.Claim("type", name) {
+			b.Plan.Types = append(b.Plan.Types, &ir.TypeDef{Name: name, Comment: comment, Role: ir.RoleAPIInput, Origin: ir.OriginBehavior})
 		}
 		if preconditioned {
 			b.presentPreconditions(name)
@@ -524,7 +512,7 @@ func (b *builder) viewOperationOf(set *ir.OperationSet, db *ir.Schema, td *ir.Ty
 	}
 	applyBehaviorOperationsMCP(set, out, use, registry.BehaviorOperation{Name: ViewOperation, Writes: false}, policy)
 	if callers := ir.EffectiveServiceCallers(set, out); callers != nil && callers.Mode == ir.ServiceCallersRequire {
-		out.MCP = &ir.OperationMCP{Hidden: true, HiddenReason: RequireServiceToolReason(set.Name)}
+		out.MCP = opsexpand.HideForServiceCallers(set.Name)
 	}
 	properties := map[string]any{}
 	var required []any
@@ -630,72 +618,25 @@ func applyBehaviorOperationsMCP(set *ir.OperationSet, out *ir.FieldDef, use stri
 // the added types use, so the caller can hydrate any api did not hold; one
 // only db declares is copied from it. It may run again on its own output.
 func Expand(api, db *ir.Schema, reg *registry.Registry) ([]string, error) {
-	var sets []*ir.OperationSet
-	for _, set := range api.OperationSets {
-		if set.IsBehaviorOperations() {
-			sets = append(sets, set)
-		}
-	}
-	if len(sets) == 0 || db == nil {
-		return nil, nil
-	}
-	var scalars []string
-	planner := NewPlanner(db, reg)
-	for _, set := range sets {
-		plan, err := planner.PlanSet(set)
-		if err != nil {
-			return nil, err
-		}
-		set.Operations = plan.Operations
-		if api.Types == nil {
-			api.Types = map[string]*ir.TypeDef{}
-		}
-		if api.Enums == nil {
-			api.Enums = map[string]*ir.EnumDef{}
-		}
-		for _, td := range plan.Types {
-			td.Owner = api.Name
-			api.Types[td.Name] = td
-		}
-		for _, ed := range plan.Enums {
-			ed.Owner = api.Name
-			api.Enums[ed.Name] = ed
-		}
-		for _, name := range plan.Scalars {
-			if !slices.Contains(scalars, name) {
-				scalars = append(scalars, name)
-			}
-		}
-	}
-	if api.Scalars == nil {
-		api.Scalars = map[string]*ir.ScalarDef{}
-	}
-	for _, name := range scalars {
-		if api.Scalars[name] != nil {
-			continue
-		}
-		def := &ir.ScalarDef{Name: name}
-		if declared := db.Scalars[name]; declared != nil {
-			def = declared.Clone()
-		}
-		api.Scalars[name] = def
-	}
-	return scalars, nil
+	return opsexpand.Expand(api, db, (*ir.OperationSet).IsBehaviorOperations, NewPlanner(db, reg).PlanSet)
 }
 
 // builder adds the types and enums of one set's operations to its plan,
 // each once.
 type builder struct {
-	plan  *Plan
-	named map[string]bool
+	opsexpand.Builder
 	// aliases are the current use's narrowing's, by name.
 	aliases map[string]behaviortypes.Alias
-	// use and operation are what the types being added are for.
-	use, operation string
 	// preconditioned is the type of the table's preconditions member
 	// (PreconditionsType), which every operation's input presents; empty
 	// when no use of the table takes a precondition.
 	preconditioned string
+}
+
+func newBuilder(plan *Plan) *builder {
+	b := &builder{Builder: opsexpand.NewBuilder(plan, ir.OriginBehavior)}
+	b.EnumMember = behaviortypes.MemberName
+	return b
 }
 
 // preconditions adds, when one of td's uses' behaviors takes a
@@ -707,7 +648,7 @@ type builder struct {
 func (b *builder) preconditions(td *ir.TypeDef, reg *registry.Registry) error {
 	// What a refusal of a name the types take says they are for: the
 	// use's preconditions (verify.CheckBehaviorOperations).
-	b.operation = PreconditionsMember
+	b.Operation = PreconditionsMember
 	var fields []*ir.FieldDef
 	for _, ref := range td.TableBehaviors() {
 		declaration, ok := reg.Behavior(ref.Name)
@@ -722,13 +663,13 @@ func (b *builder) preconditions(td *ir.TypeDef, reg *registry.Registry) error {
 		properties, _ := s["properties"].(map[string]any)
 		name := PreconditionType(td.Name, behaviorlayout.UseMember(ref))
 		if len(fields) == 0 {
-			b.use = behaviorlayout.UseMember(ref)
+			b.Use = behaviorlayout.UseMember(ref)
 		}
 		comment := fmt.Sprintf("What a caller presents %s's %s, as its precondition: its guard holds the call to it before the row is read (D16, D104).", td.Name, ref.UseID())
 		if len(properties) > 0 {
 			b.object(s, properties, name, comment, ir.RoleAPIInput)
-		} else if b.claim("type", name) {
-			b.plan.Types = append(b.plan.Types, &ir.TypeDef{Name: name, Comment: comment, Role: ir.RoleAPIInput, Origin: ir.OriginBehavior})
+		} else if b.Claim("type", name) {
+			b.Plan.Types = append(b.Plan.Types, &ir.TypeDef{Name: name, Comment: comment, Role: ir.RoleAPIInput, Origin: ir.OriginBehavior})
 		}
 		fields = append(fields, &ir.FieldDef{
 			Name:    ref.UseID(),
@@ -741,8 +682,8 @@ func (b *builder) preconditions(td *ir.TypeDef, reg *registry.Registry) error {
 		return nil
 	}
 	b.preconditioned = PreconditionsType(td.Name)
-	if b.claim("type", b.preconditioned) {
-		b.plan.Types = append(b.plan.Types, &ir.TypeDef{
+	if b.Claim("type", b.preconditioned) {
+		b.Plan.Types = append(b.Plan.Types, &ir.TypeDef{
 			Name:    b.preconditioned,
 			Comment: fmt.Sprintf("What the caller asserts of the %s row, by use, which each use's guard holds the call to before the row is read (D16, D104); a call that presents an entry its use refuses, or one for a use that takes none, is refused.", td.Name),
 			Role:    ir.RoleAPIInput,
@@ -756,7 +697,7 @@ func (b *builder) preconditions(td *ir.TypeDef, reg *registry.Registry) error {
 // presentPreconditions adds the preconditions member to the input type
 // name, in its fields' key order, as object adds a parameter.
 func (b *builder) presentPreconditions(name string) {
-	for _, td := range b.plan.Types {
+	for _, td := range b.Plan.Types {
 		if td.Name != name {
 			continue
 		}
@@ -783,30 +724,9 @@ func (b *builder) presentPreconditions(name string) {
 	}
 }
 
-// claim records name as added, and reports whether it was not before.
-func (b *builder) claim(kind, name string) bool {
-	if b.named[name] {
-		return false
-	}
-	b.named[name] = true
-	b.plan.Added = append(b.plan.Added, Added{Kind: kind, Name: name, Use: b.use, Operation: b.operation})
-	return true
-}
-
-// useScalar records a scalar the added types name; a primitive is none.
-func (b *builder) useScalar(name string) {
-	switch name {
-	case "string", "number", "boolean":
-		return
-	}
-	if !slices.Contains(b.plan.Scalars, name) {
-		b.plan.Scalars = append(b.plan.Scalars, name)
-	}
-}
-
 // json is the type of a value no other type describes.
 func (b *builder) json() ir.TypeRef {
-	b.useScalar(jsonScalar)
+	b.UseScalar(jsonScalar)
 	return ir.TypeRef{Name: jsonScalar}
 }
 
@@ -829,7 +749,7 @@ func (b *builder) typeOf(node any, name string, role ir.Role) (ir.TypeRef, bool)
 			return b.json(), nullable
 		}
 		if values, ok := stringEnum(alias.Schema); ok {
-			b.enum(refName, alias.Doc, values)
+			b.AddEnum(refName, alias.Doc, values...)
 			return ir.TypeRef{Name: refName}, nullable
 		}
 		named, aliasNullable := b.typeOf(alias.Schema, refName, role)
@@ -847,7 +767,7 @@ func (b *builder) typeOf(node any, name string, role ir.Role) (ir.TypeRef, bool)
 		if !isStrings || len(kinds) > 1 || (len(kinds) == 1 && kinds[0] != "string") {
 			return b.json(), nullable
 		}
-		b.enum(name, behaviortypes.DescriptionOf(s), values)
+		b.AddEnum(name, behaviortypes.DescriptionOf(s), values...)
 		return ir.TypeRef{Name: name}, nullable
 	}
 	if len(kinds) == 0 {
@@ -862,7 +782,7 @@ func (b *builder) typeOf(node any, name string, role ir.Role) (ir.TypeRef, bool)
 	if scalar, ok := s[behaviortypes.ScalarKey].(string); ok && scalar != "" {
 		switch kinds[0] {
 		case "string", "integer", "number", "boolean":
-			b.useScalar(scalar)
+			b.UseScalar(scalar)
 			return ir.TypeRef{Name: scalar}, nullable
 		}
 	}
@@ -870,7 +790,7 @@ func (b *builder) typeOf(node any, name string, role ir.Role) (ir.TypeRef, bool)
 	case "string":
 		return ir.TypeRef{Name: "string"}, nullable
 	case "integer":
-		b.useScalar(int64Scalar)
+		b.UseScalar(int64Scalar)
 		return ir.TypeRef{Name: int64Scalar}, nullable
 	case "number":
 		return ir.TypeRef{Name: "number"}, nullable
@@ -909,11 +829,11 @@ func (b *builder) typeOf(node any, name string, role ir.Role) (ir.TypeRef, bool)
 // the order of their keys; a nested object of properties is the type
 // named for the path to it.
 func (b *builder) object(s, properties map[string]any, name, comment string, role ir.Role) {
-	if !b.claim("type", name) {
+	if !b.Claim("type", name) {
 		return
 	}
 	td := &ir.TypeDef{Name: name, Comment: comment, Role: role, Origin: ir.OriginBehavior}
-	b.plan.Types = append(b.plan.Types, td)
+	b.Plan.Types = append(b.Plan.Types, td)
 	required := map[string]bool{}
 	if list, ok := s["required"].([]any); ok {
 		for _, each := range list {
@@ -935,18 +855,6 @@ func (b *builder) object(s, properties map[string]any, name, comment string, rol
 		validations(fd, node)
 		td.Fields = append(td.Fields, fd)
 	}
-}
-
-// enum adds the enum name of the string values, once.
-func (b *builder) enum(name, comment string, values []string) {
-	if !b.claim("enum", name) {
-		return
-	}
-	ed := &ir.EnumDef{Name: name, Comment: comment, Origin: ir.OriginBehavior}
-	for _, value := range values {
-		ed.Values = append(ed.Values, ir.EnumValueDef{Name: behaviortypes.MemberName(value), SerializedAs: value})
-	}
-	b.plan.Enums = append(b.plan.Enums, ed)
 }
 
 // validations copies a scalar property's bounds onto its field: a

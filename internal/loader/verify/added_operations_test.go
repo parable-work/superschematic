@@ -6,6 +6,8 @@ import (
 
 	"github.com/parable-work/superschematic/internal/loader/erasureops"
 	"github.com/parable-work/superschematic/internal/loader/moderationops"
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
+	"github.com/parable-work/superschematic/internal/loader/rowfeatureops"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -140,5 +142,81 @@ func TestModerationAndErasureHandleLength(t *testing.T) {
 	}
 	if err := CheckErasureOperations(api, in).Err(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A behavior table route must see later row operations in the plan. An
+// input of the same name and a route with no explicit method are outside
+// this check. Run the same checks after the plan has filled the set.
+func TestBehaviorAddedOperations(t *testing.T) {
+	api := ir.NewSchema("api", ir.SchemaKindAPI)
+	set := &ir.OperationSet{Name: "OrdersOperations", BehaviorOperations: &ir.BehaviorOperationsConfig{Type: "Order"}}
+	other := &ir.OperationSet{Name: "OrdersMutations", Operations: []*ir.FieldDef{
+		{Name: "expire", MCP: &ir.OperationMCP{Handle: "orders_expire"}, RestPath: "order/lease/expire"},
+	}}
+	api.OperationSets = []*ir.OperationSet{set, other}
+	api.Inputs["Params"] = &ir.TypeDef{}
+	api.Imports = []ir.Import{{Types: []string{"Outcome"}}}
+	plan := operationPlan{set: set, decorator: "@behaviorOperations(Order)", Plan: &opsexpand.Plan{
+		Added: []opsexpand.Added{
+			{Kind: "type", Name: "Params", Use: "lease", Operation: "expire"},
+			{Kind: "enum", Name: "Outcome", Use: "lease", Operation: "expire"},
+		},
+		Operations: []*ir.FieldDef{
+			{Name: "expire", HTTPMethod: "POST", RestPath: "order/lease/expire", MCP: &ir.OperationMCP{Handle: "orders_expire"}, BehaviorOperation: &ir.BehaviorOperation{Use: "lease", Operation: "expire", Table: true}},
+			{Name: "expireRow", HTTPMethod: "POST", RestPath: "order/{id}/expire", BehaviorOperation: &ir.BehaviorOperation{Use: "lease", Operation: "expireRow"}},
+		},
+	}}
+	want := []string{
+		"OrdersOperations: @behaviorOperations(Order) adds the enum Outcome, for Order's lease expire, and api already declares or imports one of that name; rename it",
+		"OrdersOperations: @behaviorOperations(Order) adds the operation expire, for Order's lease expire, to the namespace orders, where OrdersMutations.expire takes that name; rename that operation, or name the set for another namespace",
+		"OrdersOperations: @behaviorOperations(Order) adds the MCP tool \"orders_expire\", for Order's lease expire, and OrdersMutations.expire's @mcp takes that handle; rename that handle (D11)",
+		"OrdersOperations: the operation expire it adds is routed at POST /api/order/lease/expire, which OrdersOperations.expireRow's POST /api/order/{id}/expire also matches: rename one, or serve the table's operations from code of the project's own (D104)",
+	}
+	for _, expanded := range []bool{false, true} {
+		if expanded {
+			set.Operations = plan.Operations
+		}
+		r := &Result{}
+		checkOrderedOperations(api, []operationPlan{plan}, ir.OriginBehavior, (*ir.OperationSet).IsBehaviorOperations, r)
+		if len(r.Errors) != len(want) {
+			t.Fatalf("expanded=%t: %v", expanded, r.Err())
+		}
+		for i, diagnostic := range r.Errors {
+			if diagnostic.Msg != want[i] {
+				t.Errorf("expanded=%t: got %q, want %q", expanded, diagnostic.Msg, want[i])
+			}
+		}
+	}
+}
+
+func TestAddedNamesAcrossSets(t *testing.T) {
+	api := ir.NewSchema("api", ir.SchemaKindAPI)
+	api.Enums[rowfeatureops.ShareLevelEnum] = &ir.EnumDef{Name: rowfeatureops.ShareLevelEnum, Origin: ir.OriginShareLinkOperations}
+	api.Inputs["Attachment"] = &ir.TypeDef{}
+	var plans []operationPlan
+	for _, table := range []string{"Task", "Note"} {
+		set := &ir.OperationSet{Name: table + "Operations", RowFeatureOperations: &ir.RowFeatureOperationsConfig{Type: table}}
+		plans = append(plans, operationPlan{set: set, decorator: "@rowFeatureOperations(" + table + ")", Plan: &opsexpand.Plan{
+			Added: []opsexpand.Added{{Kind: "enum", Name: rowfeatureops.ShareLevelEnum}, {Kind: "type", Name: "Attachment"}},
+		}})
+	}
+	r := &Result{}
+	checkOrderedOperations(api, plans, ir.OriginRowFeatures, (*ir.OperationSet).IsRowFeatureOperations, r)
+	if len(r.Errors) != 1 || !hasError(r, "TaskOperations: @rowFeatureOperations(Task) adds the type Attachment,") {
+		t.Fatalf("shared definitions: %v", r.Err())
+	}
+
+	plans = nil
+	for _, root := range []string{"Recipe", "Page"} {
+		set := &ir.OperationSet{Name: root + "Operations", GraphOperations: &ir.GraphOperationsConfig{Type: root}}
+		plans = append(plans, operationPlan{set: set, decorator: "@graphOperations(" + root + ")", Plan: &opsexpand.Plan{
+			Added: []opsexpand.Added{{Kind: "type", Name: "Change", For: "commit result"}},
+		}})
+	}
+	r = &Result{}
+	checkOrderedOperations(api, plans, ir.OriginGraphOperations, (*ir.OperationSet).IsGraphOperations, r)
+	if len(r.Errors) != 1 || !hasError(r, "PageOperations: @graphOperations(Page) adds the type Change (commit result),") {
+		t.Fatalf("exclusive definitions: %v", r.Err())
 	}
 }

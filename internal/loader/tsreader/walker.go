@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/loader/opfamily"
 	"github.com/parable-work/superschematic/internal/loader/verify"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -912,39 +913,11 @@ func (w *walker) walkClass(node *astNode) {
 	name := node.Name().Text()
 	decorators := w.decoratorsOf(node)
 
-	// A user model route set (D50), a table's behavior operations (D103)
-	// and a version graph's operations (D138) are each a class with no
-	// methods that the loader fills.
+	// A route class may have no methods. Its decorator is enough
+	// to recognize the class and locate a wrong-kind diagnostic.
 	routes := identityRoutesDecorator(decorators)
 	if routes == nil {
-		routes = behaviorOperationsDecorator(decorators)
-	}
-	if routes == nil {
-		routes = graphOperationsDecorator(decorators)
-	}
-	if routes == nil {
-		routes = rowFeatureOperationsDecorator(decorators)
-	}
-	if routes == nil {
-		routes = triageOperationsDecorator(decorators)
-	}
-	if routes == nil {
-		routes = accessGrantsOperationsDecorator(decorators)
-	}
-	if routes == nil {
-		routes = shareOperationsDecorator(decorators)
-	}
-	if routes == nil {
-		routes = erasureOperationsDecorator(decorators)
-	}
-	if routes == nil {
-		routes = moderationOperationsDecorator(decorators)
-	}
-	if routes == nil {
-		routes = webhookEndpointOperationsDecorator(decorators)
-	}
-	if routes == nil {
-		routes = importerDecorator(decorators)
+		routes = operationsDecorator(decorators)
 	}
 	if classHasMethods(node) || routes != nil {
 		if !w.kindSpec().AllowsOperationSets {
@@ -2028,78 +2001,13 @@ func (w *walker) walkOperationSet(node *astNode, name string, decorators []decor
 		w.addErr(w.applyDecorator(d, registry.TargetOperationSet, registry.Node{Schema: w.schema, OperationSet: set}))
 	}
 
-	if set.IsBehaviorOperations() {
-		w.checkBehaviorOperationsClass(node, set, bases)
-		// No operations, as the data forms write it; the loader adds them.
+	if message := opfamily.ForClass(set); message != nil {
+		w.checkOperationsClass(node, set, bases, message)
+		// The loader fills this set after checking it against its database.
 		set.Operations = []*ir.FieldDef{}
 		w.schema.OperationSets = append(w.schema.OperationSets, set)
 		return
 	}
-	if set.IsGraphOperations() {
-		w.checkGraphOperationsClass(node, set, bases)
-		// No operations, as the data forms write it; the loader adds them.
-		set.Operations = []*ir.FieldDef{}
-		w.schema.OperationSets = append(w.schema.OperationSets, set)
-		return
-	}
-	if set.IsRowFeatureOperations() {
-		w.checkRowFeatureOperationsClass(node, set, bases)
-		// No operations, as the data forms write it; the loader adds them.
-		set.Operations = []*ir.FieldDef{}
-		w.schema.OperationSets = append(w.schema.OperationSets, set)
-		return
-	}
-	if set.IsTriageOperations() {
-		w.checkTriageOperationsClass(node, set, bases)
-		// No operations, as the data forms write it; the loader adds them.
-		set.Operations = []*ir.FieldDef{}
-		w.schema.OperationSets = append(w.schema.OperationSets, set)
-		return
-	}
-	if set.IsAccessGrantsOperations() {
-		w.checkAccessGrantsOperationsClass(node, set, bases)
-		// No operations, as the data forms write it; the loader adds it.
-		set.Operations = []*ir.FieldDef{}
-		w.schema.OperationSets = append(w.schema.OperationSets, set)
-		return
-	}
-	if set.IsShareLinkOperations() || set.IsInvitationOperations() {
-		w.checkShareOperationsClass(node, set, bases)
-		// No operations, as the data forms write it; the loader adds them.
-		set.Operations = []*ir.FieldDef{}
-		w.schema.OperationSets = append(w.schema.OperationSets, set)
-		return
-	}
-	if set.IsErasureOperations() {
-		w.checkErasureOperationsClass(node, set, bases)
-		set.Operations = []*ir.FieldDef{}
-		w.schema.OperationSets = append(w.schema.OperationSets, set)
-		return
-	}
-	if set.IsModerationOperations() {
-		w.checkModerationOperationsClass(node, set, bases)
-		// No operations, as the data forms write it; the loader adds them.
-		set.Operations = []*ir.FieldDef{}
-		w.schema.OperationSets = append(w.schema.OperationSets, set)
-		return
-	}
-	if set.IsWebhookEndpointOperations() {
-		w.checkWebhookEndpointOperationsClass(node, set, bases)
-		// No operations, as the data forms write it; the loader adds them.
-		set.Operations = []*ir.FieldDef{}
-		w.schema.OperationSets = append(w.schema.OperationSets, set)
-		return
-	}
-	if set.IsImporter() {
-		w.checkImporterClass(node, set, bases)
-		// No operations, as the data forms write it; the loader adds them.
-		set.Operations = []*ir.FieldDef{}
-		w.schema.OperationSets = append(w.schema.OperationSets, set)
-		return
-	}
-	// The class-level @auth, @requirePermission and @publicRoute are a
-	// @behaviorOperations set's and a @graphOperations set's alone (D103,
-	// D138).
 	w.checkSetClause(set, decorators)
 
 	if set.IsIdentityRoutes() {

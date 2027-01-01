@@ -277,12 +277,9 @@ func ValidateOperationAutonomy(a *OperationAutonomy) error {
 
 // AgentsTable returns the schema's class marked @agents(part), or nil.
 func (s *Schema) AgentsTable(part string) *TypeDef {
-	for _, name := range s.typeNames() {
-		if td := s.Types[name]; td != nil && td.Agents != nil && td.Agents.Part == part {
-			return td
-		}
-	}
-	return nil
+	return s.partTable(func(td *TypeDef) bool {
+		return td.Agents != nil && td.Agents.Part == part
+	})
 }
 
 // UsesAgents reports whether the schema uses the agent orchestration: it

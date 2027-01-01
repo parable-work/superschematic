@@ -112,16 +112,7 @@ func Expand(schema *ir.Schema) []string {
 	if !usedScalars {
 		return nil
 	}
-	scalars := []string{uuidScalar, dateTimeScalar}
-	if schema.Scalars == nil {
-		schema.Scalars = map[string]*ir.ScalarDef{}
-	}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return fielddef.EnsureScalars(schema, []string{uuidScalar, dateTimeScalar})
 }
 
 // ExpandPostVerify propagates tenancy flags onto tables added after

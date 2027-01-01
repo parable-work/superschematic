@@ -8,6 +8,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -129,28 +130,12 @@ func ExpandWorkers(api, db *ir.Schema, reg *registry.Registry) ([]string, error)
 		if err := addEventTypes(api, worker, plan); err != nil {
 			return nil, err
 		}
-		for _, name := range plan.Scalars {
-			if !slices.Contains(scalars, name) {
-				scalars = append(scalars, name)
-			}
-		}
+		scalars = opsexpand.AppendScalars(scalars, plan.Scalars...)
 	}
 	if len(scalars) == 0 {
 		return nil, nil
 	}
-	if api.Scalars == nil {
-		api.Scalars = map[string]*ir.ScalarDef{}
-	}
-	for _, name := range scalars {
-		if api.Scalars[name] != nil {
-			continue
-		}
-		def := &ir.ScalarDef{Name: name}
-		if declared := db.Scalars[name]; declared != nil {
-			def = declared.Clone()
-		}
-		api.Scalars[name] = def
-	}
+	opsexpand.MergeScalars(api, db, scalars)
 	return scalars, nil
 }
 
@@ -164,8 +149,8 @@ func (planner *Planner) planEvents(worker *ir.Worker, td *ir.TypeDef) (*Plan, er
 		return nil, fmt.Errorf("behaviorops: @behaviorWorker %s: %s has no @key field", worker.Name, td.Name)
 	}
 	p := &Plan{}
-	b := &builder{plan: p, named: map[string]bool{}}
-	b.useScalar(key.TypeRef.Name)
+	b := newBuilder(p)
+	b.UseScalar(key.TypeRef.Name)
 	narrowed := map[string]behaviortypes.Narrowing{}
 	for _, event := range worker.Events {
 		ref, ok := useOf(td, event.Use)
@@ -199,17 +184,17 @@ func (planner *Planner) planEvents(worker *ir.Worker, td *ir.TypeDef) (*Plan, er
 			alias.Doc = strings.ReplaceAll(alias.Doc, behaviortypes.An(base)+"'s", owner)
 			b.aliases[alias.Name] = alias
 		}
-		b.use, b.operation = event.Member, event.Kind
+		b.Use, b.Operation = event.Member, event.Kind
 		payload, _ := n.Events[event.Kind].(map[string]any)
 		properties, _ := payload["properties"].(map[string]any)
 		comment := fmt.Sprintf("What %s's %s says in its event %s.", td.Name, event.Use, event.Kind)
 		if len(properties) > 0 {
 			b.object(payload, properties, event.Payload, comment, ir.RoleEmbeddedStruct)
-		} else if b.claim("type", event.Payload) {
+		} else if b.Claim("type", event.Payload) {
 			p.Types = append(p.Types, &ir.TypeDef{Name: event.Payload, Comment: comment, Role: ir.RoleEmbeddedStruct, Origin: ir.OriginBehavior})
 		}
-		b.useScalar(int64Scalar)
-		if b.claim("type", event.Event) {
+		b.UseScalar(int64Scalar)
+		if b.Claim("type", event.Event) {
 			p.Types = append(p.Types, &ir.TypeDef{
 				Name:    event.Event,
 				Comment: fmt.Sprintf("An event %s of %s's %s, as the behavior worker %s hands it to its handler (D104).", event.Kind, td.Name, event.Use, worker.Name),

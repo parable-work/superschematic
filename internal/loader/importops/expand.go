@@ -36,6 +36,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -145,15 +146,6 @@ func Expand(api, db *ir.Schema, external map[string]*ir.TypeDef, reg *registry.R
 	if len(p.problems) > 0 {
 		return nil
 	}
-	if api.Types == nil {
-		api.Types = map[string]*ir.TypeDef{}
-	}
-	if api.Enums == nil {
-		api.Enums = map[string]*ir.EnumDef{}
-	}
-	if api.Scalars == nil {
-		api.Scalars = map[string]*ir.ScalarDef{}
-	}
 	for _, planned := range p.sets {
 		planned.set.Importer = &planned.cfg
 		planned.cfg.Rows = planned.rows
@@ -167,29 +159,22 @@ func Expand(api, db *ir.Schema, external map[string]*ir.TypeDef, reg *registry.R
 		}
 	}
 	for _, td := range p.types {
-		td.Owner, td.Origin = api.Name, ir.OriginImporter
+		td.Origin = ir.OriginImporter
 		for _, field := range td.Fields {
 			field.Origin = ir.OriginImporter
 		}
-		api.Types[td.Name] = td
 	}
 	for _, ed := range p.enums {
-		ed.Owner, ed.Origin = api.Name, ir.OriginImporter
-		api.Enums[ed.Name] = ed
+		ed.Origin = ir.OriginImporter
 	}
 	// A view names the database's own enums, as an authored view imports
 	// them.
 	for _, name := range slices.Sorted(maps.Keys(p.imported)) {
 		importFrom(api, db.Name, name)
 	}
-	var added []string
-	for _, name := range slices.Sorted(maps.Keys(p.scalars)) {
-		if api.Scalars[name] == nil {
-			api.Scalars[name] = &ir.ScalarDef{Name: name}
-			added = append(added, name)
-		}
-	}
-	return added
+	return opsexpand.Merge(api, nil, &opsexpand.Plan{
+		Types: p.types, Enums: p.enums, Scalars: slices.Sorted(maps.Keys(p.scalars)),
+	})
 }
 
 // importFrom adds name to what api imports from the service, beside the
@@ -796,21 +781,9 @@ func (p *plan) shared(db *ir.Schema) {
 
 // names refuses the types whose names the API holds already.
 func (p *plan) names(api *ir.Schema) {
-	imported := map[string]bool{}
-	for _, imp := range api.Imports {
-		for _, name := range imp.Types {
-			imported[name] = true
-		}
-	}
+	imported := opsexpand.ImportedNames(api)
 	for _, name := range slices.Sorted(maps.Keys(p.owner)) {
-		taken := imported[name] || api.Unions[name] != nil || api.Inputs[name] != nil || api.Scalars[name] != nil
-		if td := api.Types[name]; td != nil && td.Origin != ir.OriginImporter {
-			taken = true
-		}
-		if ed := api.Enums[name]; ed != nil && ed.Origin != ir.OriginImporter {
-			taken = true
-		}
-		if taken {
+		if opsexpand.Declared(api, ir.OriginImporter, imported, name) {
 			p.refuse("%s: @importer adds the type %s, and %s declares or imports one of that name; rename it", p.owner[name], name, api.Name)
 		}
 	}

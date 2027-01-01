@@ -19,6 +19,7 @@
 package identity
 
 import (
+	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -221,13 +222,7 @@ func Expand(schema *ir.Schema, opts Options) []string {
 			m.addRoleProposal(role)
 		}
 	}
-	scalars := []string{uuidScalar, dateTimeScalar, sha256Scalar}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return fielddef.EnsureScalars(schema, []string{uuidScalar, dateTimeScalar, sha256Scalar})
 }
 
 // model holds what the expansion reads.

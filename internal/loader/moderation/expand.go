@@ -13,8 +13,6 @@
 package moderation
 
 import (
-	"sort"
-
 	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -28,62 +26,26 @@ const (
 // Expand fills the fields and indexes of every empty @moderation class in
 // schema and returns the scalar names used so the loader can hydrate them.
 func Expand(schema *ir.Schema) []string {
-	used := false
-	for _, name := range sortedTypes(schema) {
-		td := schema.Types[name]
-		if td == nil || td.Moderation == nil || len(td.Fields) > 0 {
-			continue
-		}
-		fields, indexes := partFields(td.Moderation.Part, td.Queue != nil)
-		if fields == nil {
-			continue
-		}
-		fill(td, fields, indexes)
-		used = true
-	}
-	if !used {
-		return nil
-	}
-	scalars := []string{uuidScalar, dateTimeScalar, jsonScalar}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return parts().Expand(schema, uuidScalar, dateTimeScalar, jsonScalar)
 }
 
 // ExpandExternal fills @moderation classes of a dependency DB schema so
 // cross-service views or operations can inspect their fields.
 func ExpandExternal(types map[string]*ir.TypeDef) {
-	for _, td := range types {
-		if td == nil || td.Moderation == nil || len(td.Fields) > 0 {
-			continue
-		}
-		if fields, indexes := partFields(td.Moderation.Part, td.Queue != nil); fields != nil {
-			fill(td, fields, indexes)
-		}
-	}
+	parts().ExpandTypes(types)
 }
 
-func fill(td *ir.TypeDef, fields []*ir.FieldDef, indexes []ir.IndexDef) {
-	for _, fd := range fields {
-		fd.Origin = ir.OriginModeration
+func parts() fielddef.Parts {
+	return fielddef.Parts{
+		Origin: ir.OriginModeration,
+		Mode:   fielddef.OnlyIfEmpty,
+		Fields: func(td *ir.TypeDef) ([]*ir.FieldDef, []ir.IndexDef) {
+			if td.Moderation == nil {
+				return nil, nil
+			}
+			return partFields(td.Moderation.Part, td.Queue != nil)
+		},
 	}
-	for i := range indexes {
-		indexes[i].Origin = ir.OriginModeration
-	}
-	td.Fields = fields
-	td.Indexes = append(td.Indexes, indexes...)
-}
-
-func sortedTypes(schema *ir.Schema) []string {
-	names := make([]string, 0, len(schema.Types))
-	for name := range schema.Types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 func partFields(part string, queue bool) ([]*ir.FieldDef, []ir.IndexDef) {

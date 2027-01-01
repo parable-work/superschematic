@@ -25,7 +25,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -86,25 +86,18 @@ func Method(op string) string { return specs[op].method }
 
 // Plan is what the expansion adds for the API's @webhookEndpointOperations
 // set.
-type Plan struct {
-	Operations []*ir.FieldDef
-	Types      []*ir.TypeDef
-	Enums      []*ir.EnumDef
-
-	// Scalars are the scalar names the operations and types name.
-	Scalars []string
-}
+type Plan = opsexpand.Plan
 
 type builder struct {
-	plan  *Plan
-	named map[string]bool
+	opsexpand.Builder
 }
 
 // PlanSet works out what the expansion adds for set, given db, the API's
 // database. It assumes the set passed verify.CheckWebhookEndpointOperations:
 // db keeps the endpoints in the class the set names.
 func PlanSet(set *ir.OperationSet, db *ir.Schema) *Plan {
-	b := &builder{plan: &Plan{}, named: map[string]bool{}}
+	b := &builder{Builder: opsexpand.NewBuilder(&Plan{}, ir.OriginWebhookEndpoints)}
+	b.NumberScalar = true
 	for _, name := range ir.WebhookEndpointOperationNames {
 		s := specs[name]
 		op := &ir.FieldDef{
@@ -121,9 +114,9 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema) *Plan {
 			op.Docs.ReplayMode = ir.DocsReplayModeReadOnly
 		}
 		b.signature(op)
-		b.plan.Operations = append(b.plan.Operations, op)
+		b.Plan.Operations = append(b.Plan.Operations, op)
 	}
-	return b.plan
+	return b.Plan
 }
 
 // signature gives op its arguments and its result.
@@ -181,91 +174,91 @@ func (b *builder) signature(op *ir.FieldDef) {
 }
 
 func (b *builder) event() ir.TypeRef {
-	return b.addType(ir.WebhookEventType, "An event a webhook endpoint may receive.", ir.RoleEmbeddedStruct,
-		b.field("name", "string", true, "The event's name, which an endpoint is registered for."),
-		b.field("description", "string", false, "What happened when it is sent."),
-		b.field("filterSchema", jsonScalar, false, "The JSON Schema of the filter an endpoint may give, whose properties are the filter's keys; absent for an event that takes none."),
-		b.field("payloadSchema", jsonScalar, true, "The JSON Schema of the data each delivery holds."),
+	return b.AddType(ir.WebhookEventType, "An event a webhook endpoint may receive.", ir.RoleEmbeddedStruct,
+		b.Field("name", "string", true, "The event's name, which an endpoint is registered for."),
+		b.Field("description", "string", false, "What happened when it is sent."),
+		b.Field("filterSchema", jsonScalar, false, "The JSON Schema of the filter an endpoint may give, whose properties are the filter's keys; absent for an event that takes none."),
+		b.Field("payloadSchema", jsonScalar, true, "The JSON Schema of the data each delivery holds."),
 	)
 }
 
 func (b *builder) createInput() ir.TypeRef {
-	return b.addType(ir.CreateWebhookEndpointInputType, "The webhook endpoint to register.", ir.RoleAPIInput,
-		b.field("event", "string", true, "The event it receives: one name of listWebhookEvents."),
-		b.field("url", "string", true, "Where its deliveries are sent, an https URL that no private address answers."),
-		b.field("filter", jsonScalar, false, "Keeps the events whose data holds these values, by the event's filterSchema; every one the caller may see unless given."),
-		b.field("description", "string", false, "What the endpoint is for."),
+	return b.AddType(ir.CreateWebhookEndpointInputType, "The webhook endpoint to register.", ir.RoleAPIInput,
+		b.Field("event", "string", true, "The event it receives: one name of listWebhookEvents."),
+		b.Field("url", "string", true, "Where its deliveries are sent, an https URL that no private address answers."),
+		b.Field("filter", jsonScalar, false, "Keeps the events whose data holds these values, by the event's filterSchema; every one the caller may see unless given."),
+		b.Field("description", "string", false, "What the endpoint is for."),
 		b.secret(false, "The signing secret, whsec_ and base64, or text of 16 characters or more; one is made unless given."),
 	)
 }
 
 func (b *builder) updateInput() ir.TypeRef {
-	return b.addType(ir.UpdateWebhookEndpointInputType, "What to change of a webhook endpoint; a member left out stays.", ir.RoleAPIInput,
-		b.field("url", "string", false, "Where its deliveries are sent."),
-		b.field("filter", jsonScalar, false, "The filter; null for every event the owner may see."),
-		b.field("description", "string", false, "What the endpoint is for; null for none."),
+	return b.AddType(ir.UpdateWebhookEndpointInputType, "What to change of a webhook endpoint; a member left out stays.", ir.RoleAPIInput,
+		b.Field("url", "string", false, "Where its deliveries are sent."),
+		b.Field("filter", jsonScalar, false, "The filter; null for every event the owner may see."),
+		b.Field("description", "string", false, "What the endpoint is for; null for none."),
 	)
 }
 
 func (b *builder) rotateInput() ir.TypeRef {
-	overlap := b.field("overlapSeconds", int64Scalar, false, fmt.Sprintf("How long the old secret still signs beside the new one, in seconds; %d unless given, and 0 for no time.", ir.WebhookSecretDefaultOverlapSeconds))
+	overlap := b.Field("overlapSeconds", int64Scalar, false, fmt.Sprintf("How long the old secret still signs beside the new one, in seconds; %d unless given, and 0 for no time.", ir.WebhookSecretDefaultOverlapSeconds))
 	least, most := 0.0, float64(ir.WebhookSecretMaxOverlapSeconds)
 	overlap.ValidateMin, overlap.ValidateMax = &least, &most
-	return b.addType(ir.RotateWebhookEndpointSecretType, "The rotation of a webhook endpoint's signing secret.", ir.RoleAPIInput,
+	return b.AddType(ir.RotateWebhookEndpointSecretType, "The rotation of a webhook endpoint's signing secret.", ir.RoleAPIInput,
 		b.secret(false, "The new secret; one is made unless given."),
 		overlap,
 	)
 }
 
 func (b *builder) endpoint() ir.TypeRef {
-	return b.addType(ir.WebhookEndpointType, "A URL that receives an event of the API.", ir.RoleEmbeddedStruct,
-		b.field("id", uuidScalar, true, "The endpoint's id."),
-		b.field("event", "string", true, "The event it receives."),
-		b.field("url", "string", true, "Where its deliveries are sent; its origin alone for a caller who does not own it."),
-		b.field("filter", jsonScalar, false, "The filter its events pass; absent for none."),
-		b.field("description", "string", false, "What it is for."),
-		b.field("owner", "string", true, "Who registered it, as <kind>:<subject>: what it receives is what they may read."),
-		b.field("mine", "boolean", true, "Whether the caller is its owner."),
-		b.fieldOf("status", b.addEnum(ir.WebhookEndpointStatusEnum, "Whether a webhook endpoint receives its events.", ir.WebhookEndpointActive, ir.WebhookEndpointDisabled), true, "Whether it receives its events."),
-		b.field("disabledAt", dateTimeScalar, false, "When it was disabled."),
-		b.fieldOf("disabledReason", b.addEnum(ir.WebhookEndpointDisabledReasonEnum, "Who or what disabled a webhook endpoint.", ir.WebhookEndpointDisabledByOwner, ir.WebhookEndpointDisabledByManager, ir.WebhookEndpointDisabledByFailures), false, "Who or what disabled it: its owner, a manager, or deliveries that failed on every try."),
-		b.field("previousSecretUntil", dateTimeScalar, false, "Until when the secret it had before the last rotation still signs its deliveries."),
-		b.field("createdAt", dateTimeScalar, true, "When it was registered."),
-		b.field("updatedAt", dateTimeScalar, true, "When it last changed."),
+	return b.AddType(ir.WebhookEndpointType, "A URL that receives an event of the API.", ir.RoleEmbeddedStruct,
+		b.Field("id", uuidScalar, true, "The endpoint's id."),
+		b.Field("event", "string", true, "The event it receives."),
+		b.Field("url", "string", true, "Where its deliveries are sent; its origin alone for a caller who does not own it."),
+		b.Field("filter", jsonScalar, false, "The filter its events pass; absent for none."),
+		b.Field("description", "string", false, "What it is for."),
+		b.Field("owner", "string", true, "Who registered it, as <kind>:<subject>: what it receives is what they may read."),
+		b.Field("mine", "boolean", true, "Whether the caller is its owner."),
+		b.FieldOf("status", b.AddEnum(ir.WebhookEndpointStatusEnum, "Whether a webhook endpoint receives its events.", ir.WebhookEndpointActive, ir.WebhookEndpointDisabled), true, "Whether it receives its events."),
+		b.Field("disabledAt", dateTimeScalar, false, "When it was disabled."),
+		b.FieldOf("disabledReason", b.AddEnum(ir.WebhookEndpointDisabledReasonEnum, "Who or what disabled a webhook endpoint.", ir.WebhookEndpointDisabledByOwner, ir.WebhookEndpointDisabledByManager, ir.WebhookEndpointDisabledByFailures), false, "Who or what disabled it: its owner, a manager, or deliveries that failed on every try."),
+		b.Field("previousSecretUntil", dateTimeScalar, false, "Until when the secret it had before the last rotation still signs its deliveries."),
+		b.Field("createdAt", dateTimeScalar, true, "When it was registered."),
+		b.Field("updatedAt", dateTimeScalar, true, "When it last changed."),
 	)
 }
 
 func (b *builder) endpointSecret() ir.TypeRef {
-	return b.addType(ir.WebhookEndpointSecretType, "A webhook endpoint and its signing secret.", ir.RoleEmbeddedStruct,
-		b.fieldOf("endpoint", b.endpoint(), true, "The endpoint."),
+	return b.AddType(ir.WebhookEndpointSecretType, "A webhook endpoint and its signing secret.", ir.RoleEmbeddedStruct,
+		b.FieldOf("endpoint", b.endpoint(), true, "The endpoint."),
 		b.secret(true, "The secret that signs its deliveries. It is answered once; the database keeps it encrypted, and no other route reads it."),
 	)
 }
 
 func (b *builder) deliveryState() ir.TypeRef {
-	return b.addEnum(ir.WebhookDeliveryStateEnum, "Where a delivery is: waiting for its next try, being sent, answered by its receiver, or given up.",
+	return b.AddEnum(ir.WebhookDeliveryStateEnum, "Where a delivery is: waiting for its next try, being sent, answered by its receiver, or given up.",
 		ir.WebhookDeliveryWaiting, ir.WebhookDeliverySending, ir.WebhookDeliveryDelivered, ir.WebhookDeliveryDead)
 }
 
 func (b *builder) delivery() ir.TypeRef {
-	return b.addType(ir.WebhookDeliveryType, "One event sent, or to be sent, to a webhook endpoint.", ir.RoleEmbeddedStruct,
-		b.field("id", uuidScalar, true, "The delivery's id."),
-		b.field("endpointId", uuidScalar, true, "The endpoint it is sent to."),
-		b.field("event", "string", true, "The event's name; "+ir.WebhookTestEvent+" for a test."),
-		b.field("eventId", "string", true, "The event's id, an opaque string: the same in the webhook-id header and in the body, each time the event is sent."),
-		b.fieldOf("state", b.deliveryState(), true, "Where it is."),
-		b.field("attempts", int64Scalar, true, "How many times it was tried."),
-		b.field("nextAttemptAt", dateTimeScalar, false, "When a waiting one is tried next."),
-		b.field("lastError", "string", false, "Why the last try failed."),
-		b.field("test", "boolean", true, "Whether testWebhookEndpoint sent it."),
-		b.field("createdAt", dateTimeScalar, true, "When it was queued."),
-		b.field("updatedAt", dateTimeScalar, true, "When it last changed."),
-		b.field("payload", jsonScalar, false, "The body it sends. Only getWebhookDelivery answers it, to the endpoint's owner."),
+	return b.AddType(ir.WebhookDeliveryType, "One event sent, or to be sent, to a webhook endpoint.", ir.RoleEmbeddedStruct,
+		b.Field("id", uuidScalar, true, "The delivery's id."),
+		b.Field("endpointId", uuidScalar, true, "The endpoint it is sent to."),
+		b.Field("event", "string", true, "The event's name; "+ir.WebhookTestEvent+" for a test."),
+		b.Field("eventId", "string", true, "The event's id, an opaque string: the same in the webhook-id header and in the body, each time the event is sent."),
+		b.FieldOf("state", b.deliveryState(), true, "Where it is."),
+		b.Field("attempts", int64Scalar, true, "How many times it was tried."),
+		b.Field("nextAttemptAt", dateTimeScalar, false, "When a waiting one is tried next."),
+		b.Field("lastError", "string", false, "Why the last try failed."),
+		b.Field("test", "boolean", true, "Whether testWebhookEndpoint sent it."),
+		b.Field("createdAt", dateTimeScalar, true, "When it was queued."),
+		b.Field("updatedAt", dateTimeScalar, true, "When it last changed."),
+		b.Field("payload", jsonScalar, false, "The body it sends. Only getWebhookDelivery answers it, to the endpoint's owner."),
 	)
 }
 
 func (b *builder) argument(op *ir.FieldDef, name, comment string) {
-	b.useScalar(uuidScalar)
+	b.UseScalar(uuidScalar)
 	op.Arguments = append(op.Arguments, &ir.ArgumentDef{Name: name, Comment: comment, TypeRef: ir.TypeRef{Name: uuidScalar}, Required: true})
 }
 
@@ -273,60 +266,13 @@ func (b *builder) input(op *ir.FieldDef, ref ir.TypeRef) {
 	op.Arguments = append(op.Arguments, &ir.ArgumentDef{Name: ir.WebhookEndpointInputArgument, TypeRef: ref, Required: true})
 }
 
-// claim reports whether name is one the expansion has not added yet, and
-// records it.
-func (b *builder) claim(name string) bool {
-	if b.named[name] {
-		return false
-	}
-	b.named[name] = true
-	return true
-}
-
-func (b *builder) useScalar(name string) {
-	switch name {
-	case "string", "boolean":
-		return
-	}
-	if !slices.Contains(b.plan.Scalars, name) {
-		b.plan.Scalars = append(b.plan.Scalars, name)
-	}
-}
-
-func (b *builder) field(name, typeName string, required bool, comment string) *ir.FieldDef {
-	b.useScalar(typeName)
-	return b.fieldOf(name, ir.TypeRef{Name: typeName}, required, comment)
-}
-
 // secret is the member that carries a signing secret, marked as an API key's
 // token is: the answer holds it, and what a language prints or masks of its
 // type does not.
 func (b *builder) secret(required bool, comment string) *ir.FieldDef {
-	fd := b.field("secret", "string", required, comment)
+	fd := b.Field("secret", "string", required, comment)
 	fd.Secret = true
 	return fd
-}
-
-func (b *builder) fieldOf(name string, ref ir.TypeRef, required bool, comment string) *ir.FieldDef {
-	return &ir.FieldDef{Name: name, Comment: comment, TypeRef: ref, Required: required, Origin: ir.OriginWebhookEndpoints}
-}
-
-func (b *builder) addType(name, comment string, role ir.Role, fields ...*ir.FieldDef) ir.TypeRef {
-	if b.claim(name) {
-		b.plan.Types = append(b.plan.Types, &ir.TypeDef{Name: name, Comment: comment, Role: role, Origin: ir.OriginWebhookEndpoints, Fields: fields})
-	}
-	return ir.TypeRef{Name: name}
-}
-
-func (b *builder) addEnum(name, comment string, values ...string) ir.TypeRef {
-	if b.claim(name) {
-		def := &ir.EnumDef{Name: name, Comment: comment, Origin: ir.OriginWebhookEndpoints}
-		for _, value := range values {
-			def.Values = append(def.Values, ir.EnumValueDef{Name: codegen.ToPascalCase(value), SerializedAs: value})
-		}
-		b.plan.Enums = append(b.plan.Enums, def)
-	}
-	return ir.TypeRef{Name: name}
 }
 
 // Expand fills the @webhookEndpointOperations set of api with its operations,
@@ -342,32 +288,6 @@ func Expand(api, db *ir.Schema) []string {
 	}
 	plan := PlanSet(set, db)
 	set.Operations = plan.Operations
-	if api.Types == nil {
-		api.Types = map[string]*ir.TypeDef{}
-	}
-	if api.Enums == nil {
-		api.Enums = map[string]*ir.EnumDef{}
-	}
-	if api.Scalars == nil {
-		api.Scalars = map[string]*ir.ScalarDef{}
-	}
-	for _, td := range plan.Types {
-		td.Owner = api.Name
-		api.Types[td.Name] = td
-	}
-	for _, ed := range plan.Enums {
-		ed.Owner = api.Name
-		api.Enums[ed.Name] = ed
-	}
-	for _, name := range plan.Scalars {
-		if api.Scalars[name] != nil {
-			continue
-		}
-		def := &ir.ScalarDef{Name: name}
-		if declared := db.Scalars[name]; declared != nil {
-			def = declared.Clone()
-		}
-		api.Scalars[name] = def
-	}
+	opsexpand.Merge(api, db, plan)
 	return plan.Scalars
 }

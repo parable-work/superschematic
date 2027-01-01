@@ -15,35 +15,18 @@ import (
 	"github.com/parable-work/superschematic/registry"
 )
 
-// BehaviorOperationsProblem is a refusal of a @behaviorOperations set's
-// own form (D103) that the TypeScript reader reports at its node and the
-// pass for every form.
-type BehaviorOperationsProblem int
-
-const (
-	// BehaviorOperationsMember is a member of the class, or an authored
-	// operation in the set: the loader adds the set's operations.
-	BehaviorOperationsMember BehaviorOperationsProblem = iota
-	// BehaviorOperationsAuthenticated is an Authenticated base, which the
-	// IR keeps only on the operations, so only the TypeScript reader sees
-	// it.
-	BehaviorOperationsAuthenticated
-	// BehaviorOperationsEncrypted is an Encrypted base.
-	BehaviorOperationsEncrypted
-)
-
 // BehaviorOperationsMessage words a refusal of set's own form.
-func BehaviorOperationsMessage(set *ir.OperationSet, problem BehaviorOperationsProblem) string {
+func BehaviorOperationsMessage(set *ir.OperationSet, problem OperationsProblem) string {
 	switch problem {
-	case BehaviorOperationsMember:
+	case OperationsMember:
 		typeName := ""
 		if set.BehaviorOperations != nil {
 			typeName = set.BehaviorOperations.Type
 		}
 		return fmt.Sprintf("%s: a @behaviorOperations class has no members: the loader adds one operation for each operation of each behavior %s composes, and the generated server runs it", set.Name, typeName)
-	case BehaviorOperationsAuthenticated:
+	case OperationsAuthenticated:
 		return fmt.Sprintf("%s: a @behaviorOperations class does not extend Authenticated: write @auth on the class", set.Name)
-	case BehaviorOperationsEncrypted:
+	case OperationsEncrypted:
 		return fmt.Sprintf("%s: a @behaviorOperations class is not Encrypted: its routes' bodies are its behaviors' parameters, which the generated handlers read as plain JSON", set.Name)
 	}
 	return ""
@@ -92,11 +75,8 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 			sets = append(sets, set)
 			continue
 		}
-		if set.IsGraphOperations() || set.IsRowFeatureOperations() || set.IsTriageOperations() || set.IsAccessGrantsOperations() || set.IsShareLinkOperations() || set.IsInvitationOperations() || set.IsErasureOperations() || set.IsModerationOperations() || set.IsWebhookEndpointOperations() || set.IsImporter() || set.IsMCPEvents() {
-			// A @graphOperations set takes the clause too (D138), and so
-			// does a @rowFeatureOperations set (#723): their own checks
-			// hold it (checkGraphOperations, checkRowFeatureOperations),
-			// and so does a @triageOperations set's (#746).
+		if set.TakesSetClause() || set.IsModerationOperations() || set.IsMCPEvents() {
+			// These sets check their own class clauses.
 			continue
 		}
 		if set.Auth {
@@ -121,30 +101,11 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 	var formed []*ir.OperationSet
 	for _, set := range sets {
 		failed := len(r.Errors)
-		if set.Encrypted {
-			r.errorf("", "%s", BehaviorOperationsMessage(set, BehaviorOperationsEncrypted))
-		}
-		for _, op := range set.Operations {
-			// An operation the expansion added is the set's own; any other
-			// was authored. A batch of one is the set's too (#819).
-			if op.BehaviorOperation == nil && op.BatchOperation == nil {
-				r.errorf("", "%s", BehaviorOperationsMessage(set, BehaviorOperationsMember))
-				break
-			}
-		}
-		if set.Public {
-			// Every operation the expansion adds is the set's @publicRoute,
-			// which takes no service clause from its set
-			// (ir.EffectiveServiceCallers): the class's would reach no route.
-			switch {
-			case set.Auth:
-				r.errorf("", "%s: @publicRoute contradicts @auth on the class: a public route needs no caller", set.Name)
-			case len(set.Permissions) > 0:
-				r.errorf("", "%s: @publicRoute contradicts @requirePermission on the class: a public route needs no caller", set.Name)
-			case set.ServiceCallers != nil:
-				r.errorf("", "%s: @publicRoute contradicts @%s on the class: a public route needs no caller", set.Name, serviceClauseDecorator(set.ServiceCallers.Mode))
-			}
-		}
+		// A batch of a behavior operation is the set's own too (#819).
+		checkOperationClass(set, BehaviorOperationsMessage, func(op *ir.FieldDef) bool {
+			return op.BehaviorOperation != nil || op.BatchOperation != nil
+		}, r)
+		checkPublicOperationSet(set, r)
 		if set.BehaviorOperations.MCP != nil {
 			checkBehaviorOperationsMCPStructure(set, in.registry(), r)
 		}
@@ -155,17 +116,19 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 	if len(formed) == 0 {
 		return
 	}
-	db, ok := behaviorOperationsDatabase(schema, formed, r)
+	db, ok := apiDatabase(schema, formed, "@behaviorOperations", "behaviors", func(set *ir.OperationSet) (string, string) {
+		return set.Name, set.BehaviorOperations.Type
+	}, r)
 	if !ok {
 		return
 	}
 	reg := in.registry()
 	planner := behaviorops.NewPlanner(in.Database, reg)
 	served := map[string]*ir.OperationSet{}
-	var planned []plannedSet
+	var planned []operationPlan
 	for _, set := range formed {
 		typeName := set.BehaviorOperations.Type
-		if !tableImportedFrom(schema, set, db, r) {
+		if !importedFromDatabase(schema, db, set.Name, "@behaviorOperations", typeName, tableImport, r) {
 			continue
 		}
 		if in.Database == nil {
@@ -190,61 +153,12 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 			r.errorf("", "%s: @behaviorOperations(%s): %v", set.Name, typeName, err)
 			continue
 		}
-		planned = append(planned, plannedSet{set: set, td: td, plan: plan})
+		planned = append(planned, operationPlan{set: set, decorator: "@behaviorOperations(" + typeName + ")", Plan: plan.Expansion()})
 		warnQueuesUnrun(schema, set, td, in.Database, reg, r)
 		warnListensUnrun(schema, set, td, in.Database, reg, r)
 		warnOverrideCovered(set, td, r)
 	}
-	checkBehaviorOperationNames(schema, planned, r)
-	checkTableRoutes(schema, planned, r)
-}
-
-// checkTableRoutes refuses an operation of the table as a whole the
-// expansion adds (D104), routed at POST <type>/<member>/<op> with no key,
-// whose method another operation of the API shares and whose path that
-// operation's matches, a {parameter} read as any one segment on either
-// side: which of the two a request reaches would be the router's
-// precedence to decide, which differs among the generated servers. The
-// API's own operations and every set's added ones are held to it.
-func checkTableRoutes(schema *ir.Schema, planned []plannedSet, r *Result) {
-	type route struct {
-		owner, method, path string
-	}
-	var routes []route
-	for _, set := range schema.OperationSets {
-		if set == nil || set.IsBehaviorOperations() {
-			continue
-		}
-		namespace := setNamespace(set.Name)
-		for _, op := range set.Operations {
-			if op == nil {
-				continue
-			}
-			if method, path, ok := operationRoute(schema, namespace, op); ok {
-				routes = append(routes, route{owner: set.Name + "." + op.Name, method: method, path: path})
-			}
-		}
-	}
-	for _, p := range planned {
-		for _, op := range p.plan.Operations {
-			routes = append(routes, route{owner: p.set.Name + "." + op.Name, method: op.HTTPMethod, path: "/api/" + op.RestPath})
-		}
-	}
-	for _, p := range planned {
-		for _, op := range p.plan.Operations {
-			if !op.BehaviorOperation.Table {
-				continue
-			}
-			owner, path := p.set.Name+"."+op.Name, "/api/"+op.RestPath
-			for _, other := range routes {
-				if other.owner == owner || other.method != op.HTTPMethod || !routesMatch(path, other.path) {
-					continue
-				}
-				set, name, _ := strings.Cut(other.owner, ".")
-				r.errorf("", "%s: the operation %s it adds is routed at POST %s, which %s.%s's POST %s also matches: rename one, or serve the table's operations from code of the project's own (D104)", p.set.Name, op.Name, path, set, name, other.path)
-			}
-		}
-	}
+	checkOrderedOperations(schema, planned, ir.OriginBehavior, (*ir.OperationSet).IsBehaviorOperations, r)
 }
 
 // operationRoute is the method and path the generated servers route op of
@@ -413,69 +327,6 @@ func armingBehaviors(td *ir.TypeDef, reg *registry.Registry) []string {
 	return out
 }
 
-// plannedSet is a set whose table passed its checks, and what the
-// expansion adds for it.
-type plannedSet struct {
-	set  *ir.OperationSet
-	td   *ir.TypeDef
-	plan *behaviorops.Plan
-}
-
-// behaviorOperationsDatabase returns the API's database
-// (ir.Schema.Database), refusing each set when the API connects to none,
-// or to several DB dependencies and names no authDb.
-func behaviorOperationsDatabase(schema *ir.Schema, sets []*ir.OperationSet, r *Result) (string, bool) {
-	db, _, ok := schema.Database()
-	if ok {
-		return db, true
-	}
-	var deps int
-	for _, dep := range schema.Dependencies {
-		if dep.Kind == ir.SchemaKindDB {
-			deps++
-		}
-	}
-	for _, set := range sets {
-		typeName := set.BehaviorOperations.Type
-		if deps > 1 {
-			r.errorf("", "%s: @behaviorOperations(%s) runs %s's behaviors on the API's database, and %s names %d DB dependencies and no authDb: set its authDb to the one that declares %s", set.Name, typeName, typeName, schema.Name, deps, typeName)
-			continue
-		}
-		r.errorf("", "%s: @behaviorOperations(%s) runs %s's behaviors on the API's database, and %s connects to none: set its authDb, or give it one DB dependency, the DB service that declares %s", set.Name, typeName, typeName, schema.Name, typeName)
-	}
-	return "", false
-}
-
-// tableImportedFrom reports whether the API imports set's table from db, its
-// database, refusing the set when it does not.
-func tableImportedFrom(schema *ir.Schema, set *ir.OperationSet, db string, r *Result) bool {
-	typeName := set.BehaviorOperations.Type
-	from := ""
-	for _, imp := range schema.Imports {
-		for _, name := range imp.Types {
-			if name != typeName {
-				continue
-			}
-			service := imp.Package
-			if i := strings.LastIndex(service, "/"); i >= 0 {
-				service = service[i+1:]
-			}
-			if service == db {
-				return true
-			}
-			if from == "" {
-				from = service
-			}
-		}
-	}
-	if from == "" {
-		r.errorf("", "%s: @behaviorOperations names %s, which %s does not import; import it from %s, its database", set.Name, typeName, schema.Name, db)
-		return false
-	}
-	r.errorf("", "%s: @behaviorOperations names %s, which %s imports from %s, not from %s, its database (its authDb, or its one DB dependency)", set.Name, typeName, schema.Name, from, db)
-	return false
-}
-
 // behaviorOperationsTable returns the table set names, a table of db that
 // composes a behavior, by implements or on a field, keyed by one field,
 // refusing the set when it is not. An operation of a use that runs on the
@@ -559,83 +410,6 @@ func takesParameter(paramsSchema json.RawMessage, name string) bool {
 	}
 	_, ok := schema.Properties[name]
 	return ok
-}
-
-// checkBehaviorOperationNames refuses a type or an enum the expansion adds
-// whose name the API already declares or imports, or that two sets' uses
-// add; an operation it adds whose name another operation of its namespace
-// takes, which every generator names its handler, its method and its tool
-// by; and an MCP handle longer than @mcp accepts, or one another tool
-// takes. A definition or an operation the expansion added is its own.
-func checkBehaviorOperationNames(schema *ir.Schema, planned []plannedSet, r *Result) {
-	// The operations of the API's other sets, by namespace and name, and
-	// the handles of their visible tools, each with the operation that
-	// takes it; the planned operations join them as they are checked.
-	operations, handles := map[string]string{}, map[string]string{}
-	for _, set := range schema.OperationSets {
-		if set == nil || set.IsBehaviorOperations() {
-			continue
-		}
-		namespace := setNamespace(set.Name)
-		for _, op := range set.Operations {
-			if op == nil {
-				continue
-			}
-			operations[namespace+"."+op.Name] = set.Name + "." + op.Name
-			if op.MCP != nil && !op.MCP.Hidden && op.MCP.Handle != "" {
-				handles[op.MCP.Handle] = set.Name + "." + op.Name
-			}
-		}
-	}
-	imported := map[string]bool{}
-	for _, imp := range schema.Imports {
-		for _, name := range imp.Types {
-			imported[name] = true
-		}
-	}
-	declared := func(name string) bool {
-		if imported[name] {
-			return true
-		}
-		if td := schema.Types[name]; td != nil {
-			return td.Origin != ir.OriginBehavior
-		}
-		if ed := schema.Enums[name]; ed != nil {
-			return ed.Origin != ir.OriginBehavior
-		}
-		return schema.Unions[name] != nil || schema.Scalars[name] != nil
-	}
-	added := map[string]bool{}
-	for _, p := range planned {
-		typeName := p.set.BehaviorOperations.Type
-		for _, a := range p.plan.Added {
-			if declared(a.Name) || added[a.Name] {
-				r.errorf("", "%s: @behaviorOperations(%s) adds the %s %s, for %s's %s %s, and %s already declares or imports one of that name; rename it", p.set.Name, typeName, a.Kind, a.Name, typeName, a.Use, a.Operation, schema.Name)
-			}
-			added[a.Name] = true
-		}
-		namespace := setNamespace(p.set.Name)
-		for _, op := range p.plan.Operations {
-			marker := op.BehaviorOperation
-			owner := p.set.Name + "." + op.Name
-			if other, taken := operations[namespace+"."+op.Name]; taken {
-				r.errorf("", "%s: @behaviorOperations(%s) adds the operation %s, for %s's %s %s, to the namespace %s, where %s takes that name; rename that operation, or name the set for another namespace", p.set.Name, typeName, op.Name, typeName, marker.Use, marker.Operation, namespace, other)
-			}
-			operations[namespace+"."+op.Name] = owner
-			handle := op.MCP.Handle
-			if handle == "" {
-				// A hidden tool, of a set that admits only services.
-				continue
-			}
-			if len(handle) > ir.MCPHandleMaxLength {
-				r.errorf("", "%s: the MCP handle of %s's %s %s, %q, is longer than %d characters (D11)", p.set.Name, typeName, marker.Use, marker.Operation, handle, ir.MCPHandleMaxLength)
-			}
-			if other, taken := handles[handle]; taken {
-				r.errorf("", "%s: @behaviorOperations(%s) adds the MCP tool %q, for %s's %s %s, and %s's @mcp takes that handle; rename that handle (D11)", p.set.Name, typeName, handle, typeName, marker.Use, marker.Operation, other)
-			}
-			handles[handle] = owner
-		}
-	}
 }
 
 // setNamespace is the namespace the generators put a set's operations in,

@@ -19,6 +19,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -136,12 +137,7 @@ func Expand(schema *ir.Schema) []string {
 		scalars = append(scalars, g.uuid, actor.Name)
 	}
 	scalars = append(scalars, dateTimeScalar, int64Scalar)
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return fielddef.EnsureScalars(schema, scalars)
 }
 
 // graph holds what one root's expansion reads.

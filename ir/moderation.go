@@ -2,7 +2,6 @@ package ir
 
 import (
 	"encoding/json"
-	"maps"
 	"slices"
 	"sort"
 )
@@ -111,17 +110,9 @@ func (s *Schema) UsesModeration() bool {
 
 // ModerationTable returns the DB class marked @moderation(part), or nil.
 func (s *Schema) ModerationTable(part string) *TypeDef {
-	if s == nil {
-		return nil
-	}
-	names := slices.Sorted(maps.Keys(s.Types))
-	for _, name := range names {
-		td := s.Types[name]
-		if td != nil && td.Moderation != nil && td.Moderation.Part == part {
-			return td
-		}
-	}
-	return nil
+	return s.partTable(func(td *TypeDef) bool {
+		return td.Moderation != nil && td.Moderation.Part == part
+	})
 }
 
 // ModerationTargetTables returns every DB table in schema that implements the

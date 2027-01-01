@@ -8,9 +8,6 @@
 package erasure
 
 import (
-	"maps"
-	"slices"
-
 	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -31,57 +28,26 @@ func Expand(schema *ir.Schema) []string {
 		return nil
 	}
 	requestsTable := schema.ErasurePart(ir.ErasurePartRequests)
-	used := false
-	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
-		td := schema.Types[name]
-		if td == nil || td.Erasure == nil || len(td.Fields) > 0 {
-			continue
-		}
-		fields, indexes := partFields(td.Erasure.Part, td.Queue != nil, requestsTable)
-		if fields == nil {
-			continue
-		}
-		fill(td, fields, indexes)
-		used = true
-	}
-	if !used {
-		return nil
-	}
-	scalars := []string{uuidScalar, dateTimeScalar, int64Scalar, jsonScalar}
-	if schema.Scalars == nil {
-		schema.Scalars = map[string]*ir.ScalarDef{}
-	}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return parts(requestsTable).Expand(schema, uuidScalar, dateTimeScalar, int64Scalar, jsonScalar)
 }
 
 // ExpandExternal fills @erasure classes of another service the schema reads
 // (for cross-service @source views), mirroring notifications.ExpandExternal.
 func ExpandExternal(types map[string]*ir.TypeDef) {
-	for _, name := range slices.Sorted(maps.Keys(types)) {
-		td := types[name]
-		if td == nil || td.Erasure == nil || len(td.Fields) > 0 {
-			continue
-		}
-		if fields, indexes := partFields(td.Erasure.Part, td.Queue != nil, nil); fields != nil {
-			fill(td, fields, indexes)
-		}
-	}
+	parts(nil).ExpandTypes(types)
 }
 
-func fill(td *ir.TypeDef, fields []*ir.FieldDef, indexes []ir.IndexDef) {
-	for _, fd := range fields {
-		fd.Origin = ir.OriginErasure
+func parts(requestsTable *ir.TypeDef) fielddef.Parts {
+	return fielddef.Parts{
+		Origin: ir.OriginErasure,
+		Mode:   fielddef.OnlyIfEmpty,
+		Fields: func(td *ir.TypeDef) ([]*ir.FieldDef, []ir.IndexDef) {
+			if td.Erasure == nil {
+				return nil, nil
+			}
+			return partFields(td.Erasure.Part, td.Queue != nil, requestsTable)
+		},
 	}
-	for i := range indexes {
-		indexes[i].Origin = ir.OriginErasure
-	}
-	td.Fields = fields
-	td.Indexes = append(td.Indexes, indexes...)
 }
 
 // partFields returns the fields and indexes of one @erasure("<part>") class.

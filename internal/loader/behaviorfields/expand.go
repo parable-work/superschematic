@@ -55,6 +55,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -128,14 +129,7 @@ func Expand(schema *ir.Schema, reg *registry.Registry) ([]string, error) {
 			}
 		}
 	}
-	for _, scalar := range scalars {
-		if schema.Scalars == nil {
-			schema.Scalars = map[string]*ir.ScalarDef{}
-		}
-		if schema.Scalars[scalar] == nil {
-			schema.Scalars[scalar] = &ir.ScalarDef{Name: scalar}
-		}
-	}
+	fielddef.EnsureScalars(schema, scalars)
 	// Plan read indexes against the complete expanded schema. Apply them
 	// after the last lookup so that the models never span a mutation.
 	models := behaviorlayout.NewModels(schema)
@@ -220,15 +214,7 @@ func ExpandFields(schema *ir.Schema, reg *registry.Registry) []string {
 			}
 		}
 	}
-	for _, scalar := range scalars {
-		if schema.Scalars == nil {
-			schema.Scalars = map[string]*ir.ScalarDef{}
-		}
-		if schema.Scalars[scalar] == nil {
-			schema.Scalars[scalar] = &ir.ScalarDef{Name: scalar}
-		}
-	}
-	return scalars
+	return fielddef.EnsureScalars(schema, scalars)
 }
 
 // expandType adds td's owned fields and returns the scalars they name.

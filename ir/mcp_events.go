@@ -2,7 +2,6 @@ package ir
 
 import (
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -246,9 +245,8 @@ func (s *Schema) UsesMCPEvents() bool {
 	if s == nil {
 		return false
 	}
-	names := slices.Sorted(maps.Keys(s.Types))
-	for _, name := range names {
-		if td := s.Types[name]; td != nil && td.MCPEvents != nil {
+	for _, td := range s.Types {
+		if td != nil && td.MCPEvents != nil {
 			return true
 		}
 	}
@@ -263,16 +261,9 @@ func (s *Schema) UsesMCPEventWebhooks() bool {
 
 // MCPEventsPart returns the DB class declaring @mcpEvents(part), or nil.
 func (s *Schema) MCPEventsPart(part string) *TypeDef {
-	if s == nil {
-		return nil
-	}
-	names := slices.Sorted(maps.Keys(s.Types))
-	for _, name := range names {
-		if td := s.Types[name]; td != nil && td.MCPEvents != nil && td.MCPEvents.Part == part {
-			return td
-		}
-	}
-	return nil
+	return s.partTable(func(td *TypeDef) bool {
+		return td.MCPEvents != nil && td.MCPEvents.Part == part
+	})
 }
 
 // HasMCPEventOperations reports whether an API schema declares any @mcpEvent

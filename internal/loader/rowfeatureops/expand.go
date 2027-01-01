@@ -39,6 +39,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -195,7 +196,7 @@ func RouteOnlyReason(op string) string {
 // expansion adds to set, a set whose @requireService admits only calling
 // services: no end user's agent can call its tool (D37).
 func RequireServiceToolReason(set string) string {
-	return "Only the services that @requireService on " + set + " admits call it (D37)."
+	return opsexpand.RequireServiceToolReason(set)
 }
 
 // descriptions say what each operation does, as its comment, its @docs
@@ -249,10 +250,7 @@ func Offers(db *ir.Schema, td *ir.TypeDef, op string) bool {
 
 // Added is a type or an enum the expansion adds: its kind ("type" or
 // "enum") and its name.
-type Added struct {
-	Kind string
-	Name string
-}
+type Added = opsexpand.Added
 
 // Plan is what the expansion adds for one @rowFeatureOperations set: its
 // operations, and the types and enums they take and return, in the order
@@ -262,14 +260,8 @@ type Plan struct {
 	Type string
 	Key  string
 	// Bucket is the Bucket service the file operations read.
-	Bucket     string
-	Operations []*ir.FieldDef
-	Types      []*ir.TypeDef
-	Enums      []*ir.EnumDef
-	// Added lists every type and enum, in the order they are first named.
-	Added []Added
-	// Scalars are the scalar names the operations and types name.
-	Scalars []string
+	Bucket string
+	opsexpand.Plan
 }
 
 // BucketOf is the Bucket service the set's file operations read: the one
@@ -315,8 +307,8 @@ func PlanSet(set *ir.OperationSet, api, db *ir.Schema, reg *registry.Registry) (
 		return nil, fmt.Errorf("rowfeatureops: %s: %s has no one @key field", set.Name, td.Name)
 	}
 	p := &Plan{Type: td.Name, Key: key.Name, Bucket: BucketOf(set, api)}
-	b := &builder{plan: p, named: map[string]bool{}}
-	b.useScalar(key.TypeRef.Name)
+	b := &builder{Builder: opsexpand.NewBuilder(&p.Plan, ir.OriginRowFeatures), bucket: p.Bucket}
+	b.UseScalar(key.TypeRef.Name)
 	policy := reg.ToolInvocationPolicy()
 	for _, op := range ir.RowFeatureOperationNames {
 		if !cfg.Serves(op) || !Offers(db, td, op) {
@@ -366,7 +358,7 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 		},
 	}
 	if ir.RowFeatureOperationTakesBucket(op) {
-		out.RowFeatureOperation.Bucket = b.plan.Bucket
+		out.RowFeatureOperation.Bucket = b.bucket
 	}
 	switch {
 	case !IsTool(op):
@@ -375,7 +367,7 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 		if callers := ir.EffectiveServiceCallers(set, out); callers != nil && callers.Mode == ir.ServiceCallersRequire {
 			// Only a calling service reaches the route, so no end user's
 			// agent can call the tool (D37).
-			out.MCP = &ir.OperationMCP{Hidden: true, HiddenReason: RequireServiceToolReason(set.Name)}
+			out.MCP = opsexpand.HideForServiceCallers(set.Name)
 		}
 	}
 	if Reads(op) {
@@ -403,7 +395,7 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 		input(b.referenceInput())
 		out.TypeRef = b.removed()
 	case ir.RowOpBacklinks:
-		b.useScalar(int64Scalar)
+		b.UseScalar(int64Scalar)
 		out.Arguments = append(out.Arguments, &ir.ArgumentDef{
 			Name:    ir.RowFeatureLimitParam,
 			Comment: "The maximum number of backlinks to return (1 to 1000; 100 unless given).",
@@ -452,289 +444,187 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 // the caller can hydrate any api did not hold; one only db declares is
 // copied from it. It may run again on its own output.
 func Expand(api, db *ir.Schema, reg *registry.Registry) ([]string, error) {
-	var sets []*ir.OperationSet
-	for _, set := range api.OperationSets {
-		if set.IsRowFeatureOperations() {
-			sets = append(sets, set)
-		}
-	}
-	if len(sets) == 0 || db == nil {
-		return nil, nil
-	}
-	var scalars []string
-	for _, set := range sets {
-		plan, err := PlanSet(set, api, db, reg)
-		if err != nil {
-			return nil, err
-		}
-		set.Operations = plan.Operations
-		if api.Types == nil {
-			api.Types = map[string]*ir.TypeDef{}
-		}
-		if api.Enums == nil {
-			api.Enums = map[string]*ir.EnumDef{}
-		}
-		for _, td := range plan.Types {
-			td.Owner = api.Name
-			api.Types[td.Name] = td
-		}
-		for _, ed := range plan.Enums {
-			ed.Owner = api.Name
-			api.Enums[ed.Name] = ed
-		}
-		for _, name := range plan.Scalars {
-			if !slices.Contains(scalars, name) {
-				scalars = append(scalars, name)
-			}
-		}
-	}
-	if api.Scalars == nil {
-		api.Scalars = map[string]*ir.ScalarDef{}
-	}
-	for _, name := range scalars {
-		if api.Scalars[name] != nil {
-			continue
-		}
-		def := &ir.ScalarDef{Name: name}
-		if declared := db.Scalars[name]; declared != nil {
-			def = declared.Clone()
-		}
-		api.Scalars[name] = def
-	}
-	return scalars, nil
+	return opsexpand.Expand(api, db, (*ir.OperationSet).IsRowFeatureOperations, func(set *ir.OperationSet) (*Plan, error) {
+		return PlanSet(set, api, db, reg)
+	})
 }
 
 // builder adds the types and enums of one set's operations to its plan,
 // each once.
 type builder struct {
-	plan  *Plan
-	named map[string]bool
-}
-
-// claim records name as added, and reports whether it was not before.
-func (b *builder) claim(kind, name string) bool {
-	if b.named[name] {
-		return false
-	}
-	b.named[name] = true
-	b.plan.Added = append(b.plan.Added, Added{Kind: kind, Name: name})
-	return true
-}
-
-// useScalar records a scalar the added types name; a primitive is none.
-func (b *builder) useScalar(name string) {
-	switch name {
-	case "string", "number", "boolean":
-		return
-	}
-	if !slices.Contains(b.plan.Scalars, name) {
-		b.plan.Scalars = append(b.plan.Scalars, name)
-	}
-}
-
-// field is a member of an added type that holds a scalar or a primitive.
-func (b *builder) field(name, typeName string, required bool, comment string) *ir.FieldDef {
-	b.useScalar(typeName)
-	return &ir.FieldDef{Name: name, Comment: comment, TypeRef: ir.TypeRef{Name: typeName}, Required: required, Origin: ir.OriginRowFeatures}
-}
-
-// fieldOf is a member of an added type that holds another added type or
-// enum.
-func (b *builder) fieldOf(name string, ref ir.TypeRef, required bool, comment string) *ir.FieldDef {
-	return &ir.FieldDef{Name: name, Comment: comment, TypeRef: ref, Required: required, Origin: ir.OriginRowFeatures}
-}
-
-// addType adds the type name of role with fields, once.
-func (b *builder) addType(name, comment string, role ir.Role, fields ...*ir.FieldDef) ir.TypeRef {
-	if b.claim("type", name) {
-		b.plan.Types = append(b.plan.Types, &ir.TypeDef{Name: name, Comment: comment, Role: role, Origin: ir.OriginRowFeatures, Fields: fields})
-	}
-	return ir.TypeRef{Name: name}
-}
-
-// addEnum adds the enum name of the string values, once.
-func (b *builder) addEnum(name, comment string, values ...string) ir.TypeRef {
-	if b.claim("enum", name) {
-		ed := &ir.EnumDef{Name: name, Comment: comment, Origin: ir.OriginRowFeatures}
-		for _, value := range values {
-			ed.Values = append(ed.Values, ir.EnumValueDef{Name: codegen.ToPascalCase(value), SerializedAs: value})
-		}
-		b.plan.Enums = append(b.plan.Enums, ed)
-	}
-	return ir.TypeRef{Name: name}
+	opsexpand.Builder
+	bucket string
 }
 
 // rowRef is a row of any table, by its type's name and its key.
 func (b *builder) rowRef() ir.TypeRef {
-	return b.addType(RowRefType, "A row of a table, by its type's name and its key in its wire form.", ir.RoleEmbeddedStruct,
-		b.field("table", "string", true, "The row's table, by its type's name (Issue)."),
-		b.field("key", "string", true, "The row's key in its wire form."),
+	return b.AddType(RowRefType, "A row of a table, by its type's name and its key in its wire form.", ir.RoleEmbeddedStruct,
+		b.Field("table", "string", true, "The row's table, by its type's name (Issue)."),
+		b.Field("key", "string", true, "The row's key in its wire form."),
 	)
 }
 
 // reference is a reference a row holds.
 func (b *builder) reference() ir.TypeRef {
 	row := b.rowRef()
-	return b.addType(ReferenceType, "A reference a row holds: the row that holds it, the row it points at and its role.", ir.RoleEmbeddedStruct,
-		b.field("id", "string", true, "The reference's id."),
-		b.fieldOf("from", row, true, "The row that holds it."),
-		b.fieldOf("to", row, true, "The row it points at."),
-		b.field("role", "string", true, "Its role, empty for none."),
-		b.field("addedBy", "string", false, "The user who added it; absent for none."),
-		b.field("addedAt", dateTimeScalar, true, "When it was added."),
+	return b.AddType(ReferenceType, "A reference a row holds: the row that holds it, the row it points at and its role.", ir.RoleEmbeddedStruct,
+		b.Field("id", "string", true, "The reference's id."),
+		b.FieldOf("from", row, true, "The row that holds it."),
+		b.FieldOf("to", row, true, "The row it points at."),
+		b.Field("role", "string", true, "Its role, empty for none."),
+		b.Field("addedBy", "string", false, "The user who added it; absent for none."),
+		b.Field("addedAt", dateTimeScalar, true, "When it was added."),
 	)
 }
 
 // referenceInput is the body of an add and a remove of a reference.
 func (b *builder) referenceInput() ir.TypeRef {
-	return b.addType(ReferenceInputType, "The row a reference points at, and its role.", ir.RoleAPIInput,
-		b.fieldOf("to", b.rowRef(), true, "The row the reference points at."),
-		b.field("role", "string", false, "The reference's role: none unless given. A remove with none removes the references of every role."),
+	return b.AddType(ReferenceInputType, "The row a reference points at, and its role.", ir.RoleAPIInput,
+		b.FieldOf("to", b.rowRef(), true, "The row the reference points at."),
+		b.Field("role", "string", false, "The reference's role: none unless given. A remove with none removes the references of every role."),
 	)
 }
 
 // removed is what a remove of references answers.
 func (b *builder) removed() ir.TypeRef {
-	return b.addType(RemovedType, "How many references a remove removed.", ir.RoleEmbeddedStruct,
-		b.field("removed", int64Scalar, true, "How many references it removed."),
+	return b.AddType(RemovedType, "How many references a remove removed.", ir.RoleEmbeddedStruct,
+		b.Field("removed", int64Scalar, true, "How many references it removed."),
 	)
 }
 
 // backlinks are the rows that point at a row.
 func (b *builder) backlinks() ir.TypeRef {
-	via := b.addEnum(BacklinkViaEnum, "How a row points at another: through a reference it holds, or a ref block of a message of its conversation.", "reference", "comment")
-	link := b.addType(BacklinkType, "A row that points at another.", ir.RoleEmbeddedStruct,
-		b.field("table", "string", true, "The row's table, by its type's name."),
-		b.field("key", "string", true, "The row's key in its wire form."),
-		b.fieldOf("via", via, true, "How it points at the row."),
-		b.field("role", "string", false, "The reference's role, for a reference."),
-		b.field("message", int64Scalar, false, "The message, for a ref block."),
+	via := b.AddEnum(BacklinkViaEnum, "How a row points at another: through a reference it holds, or a ref block of a message of its conversation.", "reference", "comment")
+	link := b.AddType(BacklinkType, "A row that points at another.", ir.RoleEmbeddedStruct,
+		b.Field("table", "string", true, "The row's table, by its type's name."),
+		b.Field("key", "string", true, "The row's key in its wire form."),
+		b.FieldOf("via", via, true, "How it points at the row."),
+		b.Field("role", "string", false, "The reference's role, for a reference."),
+		b.Field("message", int64Scalar, false, "The message, for a ref block."),
 	)
-	items := b.fieldOf("items", link, true, "The rows the caller can read, most recent first.")
+	items := b.FieldOf("items", link, true, "The rows the caller can read, most recent first.")
 	items.TypeRef.IsArray = true
-	return b.addType(BacklinksType, "The rows that point at a row, as its reader may see them.", ir.RoleEmbeddedStruct,
+	return b.AddType(BacklinksType, "The rows that point at a row, as its reader may see them.", ir.RoleEmbeddedStruct,
 		items,
-		b.field("hidden", int64Scalar, false, "How many rows the caller cannot see point at the row: present only for the owner of a row whose audience is not everyone (D156)."),
+		b.Field("hidden", int64Scalar, false, "How many rows the caller cannot see point at the row: present only for the owner of a row whose audience is not everyone (D156)."),
 	)
 }
 
 // derivative is one generated derivative variant of an attachment (#933).
 func (b *builder) derivative() ir.TypeRef {
-	return b.addType(DerivativeType, "A generated derivative variant of a file: its object key, dimensions, media type and byte size (#933).", ir.RoleEmbeddedStruct,
-		b.field("key", "string", true, "The bucket object key that holds the derivative."),
-		b.field("width", int64Scalar, true, "The derivative's width in pixels."),
-		b.field("height", int64Scalar, true, "The derivative's height in pixels."),
-		b.field("mediaType", "string", true, "The derivative's media type."),
-		b.field("size", int64Scalar, true, "The derivative's size in bytes."),
+	return b.AddType(DerivativeType, "A generated derivative variant of a file: its object key, dimensions, media type and byte size (#933).", ir.RoleEmbeddedStruct,
+		b.Field("key", "string", true, "The bucket object key that holds the derivative."),
+		b.Field("width", int64Scalar, true, "The derivative's width in pixels."),
+		b.Field("height", int64Scalar, true, "The derivative's height in pixels."),
+		b.Field("mediaType", "string", true, "The derivative's media type."),
+		b.Field("size", int64Scalar, true, "The derivative's size in bytes."),
 	)
 }
 
 // attachment is a file of a row.
 func (b *builder) attachment() ir.TypeRef {
-	state := b.addEnum(AttachmentStateEnum, "A file's state: pending while its upload is under way, processing while sanitization or derivatives run, ready once downloadable, or failed when processing failed.", ir.AttachmentPending, ir.AttachmentProcessing, ir.AttachmentReady, ir.AttachmentFailed)
-	processing := b.addEnum(ProcessingEnum, "A file processor's state of a file's text or preview (D159): none asked, asked, made, or failed.", ir.ProcessingNone, ir.ProcessingPending, ir.ProcessingDone, ir.ProcessingFailed)
-	derivatives := b.fieldOf("derivatives", b.derivative(), false, "Generated derivative variants keyed by variant name (#933).")
+	state := b.AddEnum(AttachmentStateEnum, "A file's state: pending while its upload is under way, processing while sanitization or derivatives run, ready once downloadable, or failed when processing failed.", ir.AttachmentPending, ir.AttachmentProcessing, ir.AttachmentReady, ir.AttachmentFailed)
+	processing := b.AddEnum(ProcessingEnum, "A file processor's state of a file's text or preview (D159): none asked, asked, made, or failed.", ir.ProcessingNone, ir.ProcessingPending, ir.ProcessingDone, ir.ProcessingFailed)
+	derivatives := b.FieldOf("derivatives", b.derivative(), false, "Generated derivative variants keyed by variant name (#933).")
 	derivatives.TypeRef.IsMap = true
-	return b.addType(AttachmentType, "A file of a row, in a bucket.", ir.RoleEmbeddedStruct,
-		b.field("id", "string", true, "The file's id."),
-		b.field("table", "string", true, "The table of the row that holds it, by its type's name."),
-		b.field("key", "string", true, "The key of the row that holds it, in its wire form."),
-		b.field("name", "string", true, "The file's name."),
-		b.field("mediaType", "string", true, "The file's media type."),
-		b.field("size", int64Scalar, true, "The file's size in bytes."),
-		b.field("contentHash", "string", true, "The SHA-256 of its bytes, 64 lowercase hex digits."),
-		b.field("objectKey", "string", true, "The bucket's object that holds its bytes, which a file filed elsewhere shares."),
-		b.field("caption", "string", false, "Its caption; absent for none."),
-		b.fieldOf("state", state, true, "Pending while its upload is under way, processing while sanitization or derivatives run, ready once downloadable, or failed."),
-		b.field("uploadedBy", "string", false, "The user who uploaded it; absent for none."),
-		b.field("uploadedAt", dateTimeScalar, true, "When its upload began."),
-		b.field("expiresAt", dateTimeScalar, false, "When a pending file's upload URL expires."),
-		b.field("filedFrom", "string", false, "The file it was filed from, as table:key:id."),
-		b.fieldOf("extraction", processing, true, "The state of its text's extraction."),
-		b.field("extractedText", "string", false, "Its text, once extracted."),
-		b.fieldOf("preview", processing, true, "The state of its preview."),
-		b.field("previewObject", "string", false, "The bucket's object that holds its preview, once made."),
-		b.field("sniffedMediaType", "string", false, "The media type sniffed from the uploaded bytes during completion (#933)."),
-		b.field("width", int64Scalar, false, "The image or video width in pixels, when known (#933)."),
-		b.field("height", int64Scalar, false, "The image or video height in pixels, when known (#933)."),
-		b.field("blurhash", "string", false, "The compact BlurHash placeholder string, when computed (#933)."),
-		b.field("sanitized", "boolean", false, "Whether metadata sanitization stripped EXIF/metadata from the stored bytes (#933)."),
+	return b.AddType(AttachmentType, "A file of a row, in a bucket.", ir.RoleEmbeddedStruct,
+		b.Field("id", "string", true, "The file's id."),
+		b.Field("table", "string", true, "The table of the row that holds it, by its type's name."),
+		b.Field("key", "string", true, "The key of the row that holds it, in its wire form."),
+		b.Field("name", "string", true, "The file's name."),
+		b.Field("mediaType", "string", true, "The file's media type."),
+		b.Field("size", int64Scalar, true, "The file's size in bytes."),
+		b.Field("contentHash", "string", true, "The SHA-256 of its bytes, 64 lowercase hex digits."),
+		b.Field("objectKey", "string", true, "The bucket's object that holds its bytes, which a file filed elsewhere shares."),
+		b.Field("caption", "string", false, "Its caption; absent for none."),
+		b.FieldOf("state", state, true, "Pending while its upload is under way, processing while sanitization or derivatives run, ready once downloadable, or failed."),
+		b.Field("uploadedBy", "string", false, "The user who uploaded it; absent for none."),
+		b.Field("uploadedAt", dateTimeScalar, true, "When its upload began."),
+		b.Field("expiresAt", dateTimeScalar, false, "When a pending file's upload URL expires."),
+		b.Field("filedFrom", "string", false, "The file it was filed from, as table:key:id."),
+		b.FieldOf("extraction", processing, true, "The state of its text's extraction."),
+		b.Field("extractedText", "string", false, "Its text, once extracted."),
+		b.FieldOf("preview", processing, true, "The state of its preview."),
+		b.Field("previewObject", "string", false, "The bucket's object that holds its preview, once made."),
+		b.Field("sniffedMediaType", "string", false, "The media type sniffed from the uploaded bytes during completion (#933)."),
+		b.Field("width", int64Scalar, false, "The image or video width in pixels, when known (#933)."),
+		b.Field("height", int64Scalar, false, "The image or video height in pixels, when known (#933)."),
+		b.Field("blurhash", "string", false, "The compact BlurHash placeholder string, when computed (#933)."),
+		b.Field("sanitized", "boolean", false, "Whether metadata sanitization stripped EXIF/metadata from the stored bytes (#933)."),
 		derivatives,
 	)
 }
 
 // beginInput is the body of an upload's begin.
 func (b *builder) beginInput() ir.TypeRef {
-	return b.addType(BeginInputType, "The file an upload begins: its name, media type, size and SHA-256, which its completion holds the bytes to.", ir.RoleAPIInput,
-		b.field("name", "string", true, "The file's name."),
-		b.field("mediaType", "string", true, "The file's media type, which the upload's PUT sends."),
-		b.field("size", int64Scalar, true, "The file's size in bytes."),
-		b.field("sha256", "string", true, "The SHA-256 of the file's bytes, 64 lowercase hex digits."),
-		b.field("caption", "string", false, "Its caption; none unless given."),
+	return b.AddType(BeginInputType, "The file an upload begins: its name, media type, size and SHA-256, which its completion holds the bytes to.", ir.RoleAPIInput,
+		b.Field("name", "string", true, "The file's name."),
+		b.Field("mediaType", "string", true, "The file's media type, which the upload's PUT sends."),
+		b.Field("size", int64Scalar, true, "The file's size in bytes."),
+		b.Field("sha256", "string", true, "The SHA-256 of the file's bytes, 64 lowercase hex digits."),
+		b.Field("caption", "string", false, "Its caption; none unless given."),
 	)
 }
 
 // upload is what a browser sends its upload with.
 func (b *builder) upload() ir.TypeRef {
-	headers := b.field("headers", "string", true, "The headers the PUT sends.")
+	headers := b.Field("headers", "string", true, "The headers the PUT sends.")
 	headers.TypeRef.IsMap = true
-	return b.addType(UploadType, "What a browser sends an upload with: a PUT of the file's bytes to url, with headers, before expiresAt.", ir.RoleEmbeddedStruct,
-		b.field("url", "string", true, "The URL the bytes go to, straight to the bucket."),
-		b.field("method", "string", true, "The method that sends them: PUT."),
+	return b.AddType(UploadType, "What a browser sends an upload with: a PUT of the file's bytes to url, with headers, before expiresAt.", ir.RoleEmbeddedStruct,
+		b.Field("url", "string", true, "The URL the bytes go to, straight to the bucket."),
+		b.Field("method", "string", true, "The method that sends them: PUT."),
 		headers,
-		b.field("expiresAt", dateTimeScalar, true, "When the URL expires."),
+		b.Field("expiresAt", dateTimeScalar, true, "When the URL expires."),
 	)
 }
 
 // begun is what an upload's begin answers.
 func (b *builder) begun() ir.TypeRef {
-	return b.addType(BegunType, "A file and, when an upload is needed, the upload a browser sends its bytes with.", ir.RoleEmbeddedStruct,
-		b.fieldOf("attachment", b.attachment(), true, "The file; pending while an upload is under way, or ready directly on a content-addressed dedup hit."),
-		b.fieldOf("upload", b.upload(), false, "The upload a browser sends its bytes with; absent when a content-addressed bucket already holds the bytes."),
+	return b.AddType(BegunType, "A file and, when an upload is needed, the upload a browser sends its bytes with.", ir.RoleEmbeddedStruct,
+		b.FieldOf("attachment", b.attachment(), true, "The file; pending while an upload is under way, or ready directly on a content-addressed dedup hit."),
+		b.FieldOf("upload", b.upload(), false, "The upload a browser sends its bytes with; absent when a content-addressed bucket already holds the bytes."),
 	)
 }
 
 // download is what a download answers.
 func (b *builder) download() ir.TypeRef {
-	return b.addType(DownloadType, "A URL that downloads a file's bytes until it expires, and the file.", ir.RoleEmbeddedStruct,
-		b.field("url", "string", true, "The URL that downloads the bytes, straight from the bucket."),
-		b.field("expiresAt", dateTimeScalar, true, "When the URL expires."),
-		b.fieldOf("attachment", b.attachment(), true, "The file."),
-		b.field("variant", "string", false, "The derivative variant signed by url, when ?variant= was requested (#933)."),
+	return b.AddType(DownloadType, "A URL that downloads a file's bytes until it expires, and the file.", ir.RoleEmbeddedStruct,
+		b.Field("url", "string", true, "The URL that downloads the bytes, straight from the bucket."),
+		b.Field("expiresAt", dateTimeScalar, true, "When the URL expires."),
+		b.FieldOf("attachment", b.attachment(), true, "The file."),
+		b.Field("variant", "string", false, "The derivative variant signed by url, when ?variant= was requested (#933)."),
 	)
 }
 
 // mention is a person a row's documents mention (#1348).
 func (b *builder) mention() ir.TypeRef {
-	return b.addType(MentionType, "A person a row's documents mention.", ir.RoleEmbeddedStruct,
-		b.field("id", "string", true, "The person's id."),
-		b.field("reads", "boolean", true, "Whether they may read the row. One who may not is told of no mention, now or later."),
+	return b.AddType(MentionType, "A person a row's documents mention.", ir.RoleEmbeddedStruct,
+		b.Field("id", "string", true, "The person's id."),
+		b.Field("reads", "boolean", true, "Whether they may read the row. One who may not is told of no mention, now or later."),
 	)
 }
 
 // access is what a caller may do with a row (#1400).
 func (b *builder) access() ir.TypeRef {
-	if b.claim("enum", ShareLevelEnum) {
-		b.plan.Enums = append(b.plan.Enums, ShareLevels(ir.OriginRowFeatures))
-	}
-	return b.addType(AccessType, "What the caller may do with a row.", ir.RoleEmbeddedStruct,
-		b.fieldOf("level", ir.TypeRef{Name: ShareLevelEnum}, true, "The last of the table's levels the caller holds on the row, which includes those before it. The last the table lists is what a change of the row needs."),
-		b.field("shares", "boolean", true, "Whether the caller may change whom the row is shared with, by its audience, a link or an invitation."),
+	b.DefineEnum(ShareLevels(b.Origin))
+	return b.AddType(AccessType, "What the caller may do with a row.", ir.RoleEmbeddedStruct,
+		b.FieldOf("level", ir.TypeRef{Name: ShareLevelEnum}, true, "The last of the table's levels the caller holds on the row, which includes those before it. The last the table lists is what a change of the row needs."),
+		b.Field("shares", "boolean", true, "Whether the caller may change whom the row is shared with, by its audience, a link or an invitation."),
 	)
 }
 
 // captionInput is the body of a file's caption update.
 func (b *builder) captionInput() ir.TypeRef {
-	return b.addType(CaptionInputType, "The caption to set on a file, or null/absent to clear it.", ir.RoleAPIInput,
-		b.field("caption", "string", false, "The file's caption (at most 2000 characters); null or absent clears it."),
+	return b.AddType(CaptionInputType, "The caption to set on a file, or null/absent to clear it.", ir.RoleAPIInput,
+		b.Field("caption", "string", false, "The file's caption (at most 2000 characters); null or absent clears it."),
 	)
 }
 
 // fileInput is the body of a file's filing onto another row.
 func (b *builder) fileInput() ir.TypeRef {
-	return b.addType(FileInputType, "The row a file is filed onto, and how.", ir.RoleAPIInput,
-		b.fieldOf("to", b.rowRef(), true, "The row the file is filed onto."),
-		b.field("move", "boolean", false, "Moves the file itself, which leaves its row; a copy unless set."),
-		b.field("role", "string", false, "The role of the reference the row makes to the other: filed unless given."),
+	return b.AddType(FileInputType, "The row a file is filed onto, and how.", ir.RoleAPIInput,
+		b.FieldOf("to", b.rowRef(), true, "The row the file is filed onto."),
+		b.Field("move", "boolean", false, "Moves the file itself, which leaves its row; a copy unless set."),
+		b.Field("role", "string", false, "The role of the reference the row makes to the other: filed unless given."),
 	)
 }

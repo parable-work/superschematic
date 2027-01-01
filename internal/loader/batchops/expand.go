@@ -34,6 +34,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -150,28 +151,11 @@ func Expand(api, db *ir.Schema) []string {
 		}
 		set.Operations = out
 	}
-	if api.Types == nil {
-		api.Types = map[string]*ir.TypeDef{}
+	defs := &opsexpand.Plan{Types: p.types, Enums: p.enums}
+	if len(p.types) > 0 {
+		defs.Scalars = []string{jsonScalar}
 	}
-	if api.Enums == nil {
-		api.Enums = map[string]*ir.EnumDef{}
-	}
-	if api.Scalars == nil {
-		api.Scalars = map[string]*ir.ScalarDef{}
-	}
-	for _, td := range p.types {
-		td.Owner = api.Name
-		api.Types[td.Name] = td
-	}
-	for _, ed := range p.enums {
-		ed.Owner = api.Name
-		api.Enums[ed.Name] = ed
-	}
-	if len(p.types) == 0 || api.Scalars[jsonScalar] != nil {
-		return nil
-	}
-	api.Scalars[jsonScalar] = &ir.ScalarDef{Name: jsonScalar}
-	return []string{jsonScalar}
+	return opsexpand.Merge(api, nil, defs)
 }
 
 // repeats reports whether op is one Expand added.
@@ -516,23 +500,11 @@ func (p *plan) names(api *ir.Schema) {
 			}
 		}
 	}
-	imported := map[string]bool{}
-	for _, imp := range api.Imports {
-		for _, name := range imp.Types {
-			imported[name] = true
-		}
-	}
+	imported := opsexpand.ImportedNames(api)
 	seen := map[string]string{}
 	check := func(name string) {
-		taken := imported[name] || api.Unions[name] != nil || api.Inputs[name] != nil || api.Scalars[name] != nil
-		if td := api.Types[name]; td != nil && td.Origin != ir.OriginBatch {
-			taken = true
-		}
-		if ed := api.Enums[name]; ed != nil && ed.Origin != ir.OriginBatch {
-			taken = true
-		}
 		switch {
-		case taken:
+		case opsexpand.Declared(api, ir.OriginBatch, imported, name):
 			p.refuse("%s: its batch adds the type %s, and %s declares or imports one of that name; rename it", p.owner[name], name, api.Name)
 		case seen[name] != "":
 			p.refuse("%s: its batch adds the type %s, and so does another operation's; rename one", p.owner[name], name)

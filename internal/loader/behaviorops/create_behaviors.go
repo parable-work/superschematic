@@ -8,6 +8,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -191,7 +192,8 @@ func (planner *Planner) PlanCreateBehaviors(td *ir.TypeDef) (*CreateBehaviorsPla
 		return nil, nil
 	}
 	p := &Plan{}
-	b := &builder{plan: p, named: map[string]bool{}, operation: CreateBehaviorsMember}
+	b := newBuilder(p)
+	b.Operation = CreateBehaviorsMember
 	var members []string
 	var fields []*ir.FieldDef
 	for _, ref := range td.TableBehaviors() {
@@ -219,7 +221,7 @@ func (planner *Planner) PlanCreateBehaviors(td *ir.TypeDef) (*CreateBehaviorsPla
 			alias.Doc = strings.ReplaceAll(alias.Doc, behaviortypes.An(base)+"'s", owner)
 			b.aliases[alias.Name] = alias
 		}
-		b.use = use
+		b.Use = use
 		paramsName := CreateParamsType(td.Name, use)
 		comment := fmt.Sprintf("The create parameters of %s's %s (%s).", td.Name, use, ref.Name)
 		var fieldRef ir.TypeRef
@@ -230,8 +232,8 @@ func (planner *Planner) PlanCreateBehaviors(td *ir.TypeDef) (*CreateBehaviorsPla
 			} else if _, hasAdditional := s["additionalProperties"].(map[string]any); hasAdditional {
 				fieldRef, _ = b.typeOf(s, paramsName, ir.RoleAPIInput)
 			} else {
-				if b.claim("type", paramsName) {
-					b.plan.Types = append(b.plan.Types, &ir.TypeDef{
+				if b.Claim("type", paramsName) {
+					b.Plan.Types = append(b.Plan.Types, &ir.TypeDef{
 						Name:    paramsName,
 						Comment: comment,
 						Role:    ir.RoleAPIInput,
@@ -255,9 +257,9 @@ func (planner *Planner) PlanCreateBehaviors(td *ir.TypeDef) (*CreateBehaviorsPla
 		return nil, nil
 	}
 	container := CreateBehaviorsType(td.Name)
-	b.use = members[0]
-	if b.claim("type", container) {
-		b.plan.Types = append(b.plan.Types, &ir.TypeDef{
+	b.Use = members[0]
+	if b.Claim("type", container) {
+		b.Plan.Types = append(b.Plan.Types, &ir.TypeDef{
 			Name:    container,
 			Comment: fmt.Sprintf("Behavior create parameters for a new %s row, by use member (#729).", td.Name),
 			Role:    ir.RoleAPIInput,
@@ -344,11 +346,7 @@ func ExpandCreateBehaviors(api, db *ir.Schema, reg *registry.Registry) ([]string
 			td.Owner = api.Name
 			api.Types[td.Name] = td
 		}
-		for _, name := range plan.Scalars {
-			if !slices.Contains(scalars, name) {
-				scalars = append(scalars, name)
-			}
-		}
+		scalars = opsexpand.AppendScalars(scalars, plan.Scalars...)
 	}
 	expandedBodies := map[string]bool{}
 	for _, target := range targets {
@@ -368,19 +366,7 @@ func ExpandCreateBehaviors(api, db *ir.Schema, reg *registry.Registry) ([]string
 		})
 	}
 	if len(scalars) > 0 {
-		if api.Scalars == nil {
-			api.Scalars = map[string]*ir.ScalarDef{}
-		}
-		for _, name := range scalars {
-			if api.Scalars[name] != nil {
-				continue
-			}
-			def := &ir.ScalarDef{Name: name}
-			if declared := db.Scalars[name]; declared != nil {
-				def = declared.Clone()
-			}
-			api.Scalars[name] = def
-		}
+		opsexpand.MergeScalars(api, db, scalars)
 	}
 	return scalars, nil
 }

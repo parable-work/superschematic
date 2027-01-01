@@ -14,6 +14,7 @@ import (
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -42,11 +43,8 @@ const (
 
 // Plan holds everything the expansion adds for one @moderationOperations set.
 type Plan struct {
-	Table      string
-	Operations []*ir.FieldDef
-	Types      []*ir.TypeDef
-	Enums      []*ir.EnumDef
-	Scalars    []string
+	Table string
+	opsexpand.Plan
 }
 
 // ReportPath returns the REST path below /api for submitting a report on table.
@@ -94,7 +92,7 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry, includ
 	}
 
 	p := &Plan{Table: td.Name}
-	b := &builder{plan: p, named: map[string]bool{}}
+	b := &builder{Builder: opsexpand.NewBuilder(&p.Plan, ir.OriginModeration)}
 	policy := reg.ToolInvocationPolicy()
 
 	p.Operations = append(p.Operations, b.reportOp(set, td, keyField, baseMarker, policy))
@@ -127,35 +125,11 @@ func Expand(schema *ir.Schema, db *ir.Schema, reg *registry.Registry) ([]string,
 		}
 		sharedEmitted = true
 		set.Operations = append(set.Operations, plan.Operations...)
-		if schema.Types == nil {
-			schema.Types = map[string]*ir.TypeDef{}
-		}
-		if schema.Enums == nil {
-			schema.Enums = map[string]*ir.EnumDef{}
-		}
-		if schema.Scalars == nil {
-			schema.Scalars = map[string]*ir.ScalarDef{}
-		}
-		for _, td := range plan.Types {
-			if schema.Types[td.Name] == nil {
-				td.Owner = schema.Name
-				schema.Types[td.Name] = td
-			}
-		}
-		for _, ed := range plan.Enums {
-			if schema.Enums[ed.Name] == nil {
-				ed.Owner = schema.Name
-				schema.Enums[ed.Name] = ed
-			}
-		}
-		for _, scalar := range plan.Scalars {
-			if schema.Scalars[scalar] == nil {
-				schema.Scalars[scalar] = &ir.ScalarDef{Name: scalar}
-			}
-			if !slices.Contains(addedScalars, scalar) {
-				addedScalars = append(addedScalars, scalar)
-			}
-		}
+		// Shared results may already exist. The loader hydrates scalar placeholders.
+		plan.Types = slices.DeleteFunc(plan.Types, func(td *ir.TypeDef) bool { return schema.Types[td.Name] != nil })
+		plan.Enums = slices.DeleteFunc(plan.Enums, func(ed *ir.EnumDef) bool { return schema.Enums[ed.Name] != nil })
+		opsexpand.Merge(schema, nil, &plan.Plan)
+		addedScalars = opsexpand.AppendScalars(addedScalars, plan.Scalars...)
 	}
 	return addedScalars, nil
 }
@@ -170,43 +144,22 @@ func tableKeyField(td *ir.TypeDef) *ir.FieldDef {
 }
 
 type builder struct {
-	plan  *Plan
-	named map[string]bool
-}
-
-func (b *builder) useScalar(name string) {
-	if !slices.Contains(b.plan.Scalars, name) {
-		b.plan.Scalars = append(b.plan.Scalars, name)
-	}
+	opsexpand.Builder
 }
 
 func (b *builder) addType(td *ir.TypeDef) ir.TypeRef {
-	if !b.named[td.Name] {
-		b.named[td.Name] = true
-		td.Origin = ir.OriginModeration
-		for _, fd := range td.Fields {
-			if fd != nil {
-				fd.Origin = ir.OriginModeration
-			}
+	for _, fd := range td.Fields {
+		if fd != nil {
+			fd.Origin = b.Origin
 		}
-		b.plan.Types = append(b.plan.Types, td)
 	}
-	return ir.TypeRef{Name: td.Name}
-}
-
-func (b *builder) addEnum(ed *ir.EnumDef) ir.TypeRef {
-	if !b.named[ed.Name] {
-		b.named[ed.Name] = true
-		ed.Origin = ir.OriginModeration
-		b.plan.Enums = append(b.plan.Enums, ed)
-	}
-	return ir.TypeRef{Name: ed.Name}
+	return b.DefineType(td)
 }
 
 func (b *builder) reportOp(set *ir.OperationSet, td *ir.TypeDef, keyField *ir.FieldDef, marker ir.ModerationOperation, policy registry.ToolInvocationPolicy) *ir.FieldDef {
 	marker.Operation = ir.ModerationOpReport
 	if keyField.TypeRef.Name == uuidScalar || keyField.TypeRef.Name == int64Scalar {
-		b.useScalar(keyField.TypeRef.Name)
+		b.UseScalar(keyField.TypeRef.Name)
 	}
 	reasonEnum := b.reasonEnum(td.Name, marker.Reasons)
 	inputRef := b.reportInput(td.Name, reasonEnum)
@@ -347,11 +300,11 @@ func (b *builder) reasonEnum(table string, reasons []string) ir.TypeRef {
 	for _, r := range reasons {
 		vals = append(vals, ir.EnumValueDef{Name: codegen.ToPascalCase(r), SerializedAs: r})
 	}
-	return b.addEnum(&ir.EnumDef{Name: name, Comment: fmt.Sprintf("Allowed abuse-report reasons for %s.", table), Values: vals})
+	return b.DefineEnum(&ir.EnumDef{Name: name, Comment: fmt.Sprintf("Allowed abuse-report reasons for %s.", table), Values: vals})
 }
 
 func (b *builder) reportStatusEnum() ir.TypeRef {
-	return b.addEnum(&ir.EnumDef{
+	return b.DefineEnum(&ir.EnumDef{
 		Name:    ReportStatusEnum,
 		Comment: "Lifecycle status of a moderation report.",
 		Values: []ir.EnumValueDef{
@@ -368,7 +321,7 @@ func (b *builder) actionEnum() ir.TypeRef {
 	for _, a := range ir.ModerationActions {
 		vals = append(vals, ir.EnumValueDef{Name: codegen.ToPascalCase(a), SerializedAs: a})
 	}
-	return b.addEnum(&ir.EnumDef{
+	return b.DefineEnum(&ir.EnumDef{
 		Name:    ActionEnum,
 		Comment: "Atomic moderation action applied to a reported target.",
 		Values:  vals,
@@ -389,7 +342,7 @@ func (b *builder) reportInput(table string, reasonEnum ir.TypeRef) ir.TypeRef {
 }
 
 func (b *builder) reportResult() ir.TypeRef {
-	b.useScalar(uuidScalar)
+	b.UseScalar(uuidScalar)
 	statusEnum := b.reportStatusEnum()
 	return b.addType(&ir.TypeDef{
 		Name:    ReportResultType,
@@ -403,8 +356,8 @@ func (b *builder) reportResult() ir.TypeRef {
 }
 
 func (b *builder) queueReport() ir.TypeRef {
-	b.useScalar(uuidScalar)
-	b.useScalar(dateTimeScalar)
+	b.UseScalar(uuidScalar)
+	b.UseScalar(dateTimeScalar)
 	return b.addType(&ir.TypeDef{
 		Name:    QueueReportType,
 		Role:    ir.RoleEmbeddedStruct,
@@ -420,8 +373,8 @@ func (b *builder) queueReport() ir.TypeRef {
 }
 
 func (b *builder) authorHistory() ir.TypeRef {
-	b.useScalar(int64Scalar)
-	b.useScalar(dateTimeScalar)
+	b.UseScalar(int64Scalar)
+	b.UseScalar(dateTimeScalar)
 	return b.addType(&ir.TypeDef{
 		Name:    AuthorHistoryType,
 		Role:    ir.RoleEmbeddedStruct,
@@ -435,8 +388,8 @@ func (b *builder) authorHistory() ir.TypeRef {
 }
 
 func (b *builder) queueItem() ir.TypeRef {
-	b.useScalar(int64Scalar)
-	b.useScalar(dateTimeScalar)
+	b.UseScalar(int64Scalar)
+	b.UseScalar(dateTimeScalar)
 	reportRef := b.queueReport()
 	reportRef.IsArray = true
 	historyRef := b.authorHistory()
@@ -458,8 +411,8 @@ func (b *builder) queueItem() ir.TypeRef {
 }
 
 func (b *builder) actInput() ir.TypeRef {
-	b.useScalar(uuidScalar)
-	b.useScalar(int64Scalar)
+	b.UseScalar(uuidScalar)
+	b.UseScalar(int64Scalar)
 	actionRef := b.actionEnum()
 	return b.addType(&ir.TypeDef{
 		Name:    ActInputType,
@@ -478,8 +431,8 @@ func (b *builder) actInput() ir.TypeRef {
 }
 
 func (b *builder) actResult() ir.TypeRef {
-	b.useScalar(uuidScalar)
-	b.useScalar(dateTimeScalar)
+	b.UseScalar(uuidScalar)
+	b.UseScalar(dateTimeScalar)
 	actionRef := b.actionEnum()
 	return b.addType(&ir.TypeDef{
 		Name:    ActResultType,

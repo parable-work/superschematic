@@ -379,12 +379,9 @@ func (s *Schema) EventTables() []*TypeDef {
 
 // NotifierTable returns the schema's class marked @notifier(part), or nil.
 func (s *Schema) NotifierTable(part string) *TypeDef {
-	for _, name := range s.typeNames() {
-		if td := s.Types[name]; td != nil && td.Notifier != nil && td.Notifier.Part == part {
-			return td
-		}
-	}
-	return nil
+	return s.partTable(func(td *TypeDef) bool {
+		return td.Notifier != nil && td.Notifier.Part == part
+	})
 }
 
 // ChannelIdentitiesTable returns the schema's @channelIdentities class, or

@@ -10,31 +10,14 @@ import (
 // webhookEndpointDecorator is the decorator its refusals name.
 const webhookEndpointDecorator = "@webhookEndpointOperations"
 
-// WebhookEndpointOperationsProblem is a refusal of a
-// @webhookEndpointOperations set's own form (#821) that the TypeScript reader
-// reports at its node and the pass for every form.
-type WebhookEndpointOperationsProblem int
-
-const (
-	// WebhookEndpointOperationsMember is a member of the class, or an
-	// authored operation in the set: the loader adds the set's operations.
-	WebhookEndpointOperationsMember WebhookEndpointOperationsProblem = iota
-	// WebhookEndpointOperationsAuthenticated is an Authenticated base, which
-	// the IR keeps only on the operations, so only the TypeScript reader
-	// sees it.
-	WebhookEndpointOperationsAuthenticated
-	// WebhookEndpointOperationsEncrypted is an Encrypted base.
-	WebhookEndpointOperationsEncrypted
-)
-
 // WebhookEndpointOperationsMessage words a refusal of set's own form.
-func WebhookEndpointOperationsMessage(set *ir.OperationSet, problem WebhookEndpointOperationsProblem) string {
+func WebhookEndpointOperationsMessage(set *ir.OperationSet, problem OperationsProblem) string {
 	switch problem {
-	case WebhookEndpointOperationsMember:
+	case OperationsMember:
 		return fmt.Sprintf("%s: a @webhookEndpointOperations class has no members: the loader adds the routes of the webhook endpoints, and the generated server runs them; move an operation of the project's own to another class", set.Name)
-	case WebhookEndpointOperationsAuthenticated:
+	case OperationsAuthenticated:
 		return fmt.Sprintf("%s: a @webhookEndpointOperations class does not extend Authenticated: its routes need a caller already, and @auth on the class says the same", set.Name)
-	case WebhookEndpointOperationsEncrypted:
+	case OperationsEncrypted:
 		return fmt.Sprintf("%s: a @webhookEndpointOperations class is not Encrypted: another system calls its routes, and the generated handlers read their bodies as plain JSON", set.Name)
 	}
 	return ""
@@ -88,7 +71,7 @@ func checkWebhookEndpointOperations(schema *ir.Schema, in Input, r *Result) {
 		r.errorf("", "%s: %s(%s) keeps the endpoints in the API's database, and %s connects to none, or to several and names no authDb: set its authDb to the DB service that declares %s", set.Name, webhookEndpointDecorator, table, schema.Name, table)
 		return
 	}
-	if !shareTableImportedFrom(schema, set, webhookEndpointDecorator, table, db, r) || in.Database == nil {
+	if !importedFromDatabase(schema, db, set.Name, webhookEndpointDecorator, table, shareImport, r) || in.Database == nil {
 		// Without the database, which the loader reads for an API with such
 		// a set, the table cannot be checked.
 		return
@@ -107,22 +90,15 @@ func checkWebhookEndpointOperations(schema *ir.Schema, in Input, r *Result) {
 	}
 	plan := webhookops.PlanSet(set, in.Database)
 	checkAddedOperations(schema, []operationPlan{{
-		set: set, decorator: webhookEndpointDecorator,
-		types: plan.Types, enums: plan.Enums, operations: plan.Operations,
+		set: set, decorator: webhookEndpointDecorator, Plan: plan.Expansion(),
 	}}, "move that route (#821)", r)
 }
 
 // checkWebhookEndpointForm refuses what the class itself cannot say.
 func checkWebhookEndpointForm(set *ir.OperationSet, r *Result) {
-	if set.Encrypted {
-		r.errorf("", "%s", WebhookEndpointOperationsMessage(set, WebhookEndpointOperationsEncrypted))
-	}
-	for _, op := range set.Operations {
-		if op.WebhookEndpointOperation == nil {
-			r.errorf("", "%s", WebhookEndpointOperationsMessage(set, WebhookEndpointOperationsMember))
-			break
-		}
-	}
+	checkOperationClass(set, WebhookEndpointOperationsMessage, func(op *ir.FieldDef) bool {
+		return op.WebhookEndpointOperation != nil
+	}, r)
 	if set.Public {
 		r.errorf("", "%s: @publicRoute on a %s class would register an endpoint for no one: an endpoint is its caller's, and receives what the caller may read; write @auth or @requirePermission", set.Name, webhookEndpointDecorator)
 	}

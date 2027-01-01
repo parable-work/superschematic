@@ -29,6 +29,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -50,10 +51,8 @@ const description = "Lists the grants active now: started, not ended by their da
 // Plan is what the expansion adds for the API's @accessGrantsOperations
 // set: its operation, and the type it lists.
 type Plan struct {
+	opsexpand.Plan
 	Operation *ir.FieldDef
-	Types     []*ir.TypeDef
-	// Scalars are the scalar names the operation and the type name.
-	Scalars []string
 }
 
 // PlanSet works out what the expansion adds for set, given db, the API's
@@ -101,9 +100,16 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan
 	if callers := ir.EffectiveServiceCallers(set, op); callers != nil && callers.Mode == ir.ServiceCallersRequire {
 		// Only a calling service reaches the route, so no end user's agent
 		// can call the tool (D37).
-		op.MCP = &ir.OperationMCP{Hidden: true, HiddenReason: "Only the services that @requireService on " + set.Name + " admits call it (D37)."}
+		op.MCP = opsexpand.HideForServiceCallers(set.Name)
 	}
-	return &Plan{Operation: op, Types: []*ir.TypeDef{grantView()}, Scalars: []string{uuidScalar, dateTimeScalar}}, nil
+	return &Plan{
+		Operation: op,
+		Plan: opsexpand.Plan{
+			Operations: []*ir.FieldDef{op},
+			Types:      []*ir.TypeDef{grantView()},
+			Scalars:    []string{uuidScalar, dateTimeScalar},
+		},
+	}, nil
 }
 
 // grantView is the type the operation lists: a grant without its token's
@@ -215,26 +221,8 @@ func Expand(api, db *ir.Schema, reg *registry.Registry) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("accessgrantsops: %s: %w", set.Name, err)
 	}
-	set.Operations = []*ir.FieldDef{plan.Operation}
-	if api.Types == nil {
-		api.Types = map[string]*ir.TypeDef{}
-	}
-	for _, td := range plan.Types {
-		td.Owner = api.Name
-		api.Types[td.Name] = td
-	}
-	if api.Scalars == nil {
-		api.Scalars = map[string]*ir.ScalarDef{}
-	}
-	for _, name := range plan.Scalars {
-		if api.Scalars[name] != nil {
-			continue
-		}
-		def := &ir.ScalarDef{Name: name}
-		if declared := db.Scalars[name]; declared != nil {
-			def = declared.Clone()
-		}
-		api.Scalars[name] = def
-	}
+	set.Operations = plan.Operations
+	opsexpand.MergeTypes(api, plan.Types)
+	opsexpand.MergeScalars(api, db, plan.Scalars)
 	return plan.Scalars, nil
 }
