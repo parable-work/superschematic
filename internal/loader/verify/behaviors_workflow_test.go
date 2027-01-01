@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,18 +24,38 @@ const subjectTypesSource = "runtime/engine/rust/rules-behaviors/src/subjects.rs"
 // core's SUBJECT_TYPES, in order, so the build refuses the by fields the
 // core refuses at a command, in the same words, and accepts the rest.
 func TestSubjectTypesAreTheCores(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(testpaths.RepoRoot(t), filepath.FromSlash(subjectTypesSource)))
-	if err != nil {
-		t.Fatal(err)
+	// SUBJECT_TYPES names the shared UUID types by index. Resolve those
+	// entries in place so a change in either array's order is visible.
+	readTypes := func(source, name string, refs map[string]string) []string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(testpaths.RepoRoot(t), filepath.FromSlash(source)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		match := regexp.MustCompile(`pub const ` + name + `: \[&str; \d+\] = \[([^;]*)\];`).FindSubmatch(data)
+		if match == nil {
+			t.Fatalf("%s declares no %s", source, name)
+		}
+		items := strings.TrimSuffix(strings.TrimSpace(string(match[1])), ",")
+		var types []string
+		for item := range strings.SplitSeq(items, ",") {
+			item = strings.TrimSpace(item)
+			value, ok := refs[item]
+			if !ok {
+				value, err = strconv.Unquote(item)
+				if err != nil {
+					t.Fatalf("%s: cannot resolve %s entry %q", source, name, item)
+				}
+			}
+			types = append(types, value)
+		}
+		return types
 	}
-	match := regexp.MustCompile(`pub const SUBJECT_TYPES: \[&str; \d+\] = \[([^\]]*)\];`).FindSubmatch(data)
-	if match == nil {
-		t.Fatalf("%s declares no SUBJECT_TYPES", subjectTypesSource)
+	refs := make(map[string]string)
+	for i, name := range readTypes("runtime/engine/rust/rules/src/ids.rs", "UUID_TYPES", nil) {
+		refs["UUID_TYPES["+strconv.Itoa(i)+"]"] = name
 	}
-	var core []string
-	for _, quoted := range regexp.MustCompile(`"([^"]*)"`).FindAllSubmatch(match[1], -1) {
-		core = append(core, string(quoted[1]))
-	}
+	core := readTypes(subjectTypesSource, "SUBJECT_TYPES", refs)
 	if !slices.Equal(subjectTypes, core) {
 		t.Errorf("subjectTypes = %v, the core's SUBJECT_TYPES = %v (%s)", subjectTypes, core, subjectTypesSource)
 	}
