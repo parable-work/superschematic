@@ -110,6 +110,22 @@ func memoryStoreAddress(ctx registry.PlatformContext) any {
 	)
 }
 
+// MemoryStoreName names a Memorystore instance for cross-extension callers
+// (such as extensions/gke) that wrap or delegate to the GCP Memorystore platform.
+func MemoryStoreName(ctx registry.PlatformContext) any {
+	return memoryStoreName(ctx)
+}
+
+// MemoryStoreAddress returns the Memorystore rediss:// address for cross-extension callers.
+func MemoryStoreAddress(ctx registry.PlatformContext) any {
+	return memoryStoreAddress(ctx)
+}
+
+// LowerMemoryStore lowers a stack-managed Memorystore for Valkey deployable.
+func LowerMemoryStore(ctx registry.PlatformContext) (registry.Lowered, error) {
+	return lowerMemoryStore(ctx)
+}
+
 // lowerMemoryStore lowers a memory store to a Memorystore for Valkey
 // instance on the environment's network, with the network's nodes, the
 // subnet its endpoints take their addresses from and the service
