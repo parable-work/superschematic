@@ -29,6 +29,9 @@ pub struct SweepOptions {
     /// Caps how many history images of each kind the pass prunes; 0 is no
     /// cap.
     pub prune_batch: i64,
+    /// Scan commit history to repair missing snapshots. Normal commits
+    /// write their own snapshots.
+    pub backfill_snapshots: bool,
 }
 
 /// What one pass did. Each count is keyed by kind and holds only kinds with
@@ -60,8 +63,8 @@ impl Engine {
     /// deletes the member rows of refs discarded longer ago than
     /// `discard_grace`, keeping their ref rows and commits as the audit
     /// trail; prunes each kind's history past its declared retention,
-    /// keeping every row version a patch or a snapshot pins; and writes each
-    /// snapshot the graph's rules call for and it lacks. Nothing calls it
+    /// keeping every row version a patch or a snapshot pins. When requested,
+    /// repairs missing snapshots by scanning commit history. Nothing calls it
     /// unless a service does.
     pub async fn sweep(&self, options: &SweepOptions) -> Result<SweepReport, Error> {
         self.on(&*self.storage).sweep(options).await
@@ -109,7 +112,9 @@ impl Engine {
                 report.pruned.insert(k.name.clone(), n);
             }
         }
-        report.snapshots = self.backfill(tx).await?;
+        if options.backfill_snapshots {
+            report.snapshots = self.backfill(tx).await?;
+        }
         Ok(report)
     }
 

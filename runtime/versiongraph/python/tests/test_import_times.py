@@ -595,3 +595,42 @@ def test_date_time_micros_and_micros_date_time_refuse_what_they_cannot_read() ->
     for other in (0.5, True, "0"):
         with pytest.raises(TypeError):
             micros_date_time(other)  # type: ignore[arg-type]
+
+
+def test_one_materialization_per_commit_and_transaction(open_graph: Callable[..., Graph]) -> None:
+    graph = open_graph()
+    engine = graph.engine
+    main, draft = graph.lines()
+    saved = engine.save(COOK, draft.id, draft.version, mix())
+    engine.commit(COOK, draft.id, saved.ref.version)
+    main = engine.merge(COOK, draft.id, main.id, main.version).ref
+    assert main.head
+    waiting = engine.branch(COOK, main.id, "waiting")
+    update = engine.branch(COOK, main.id, "update")
+    saved = engine.save(COOK, update.id, update.version, mix("Mix well"))
+    graph.made.clear()
+
+    def check(*commits: str) -> None:
+        # Each tree holds one kind, so each takes one call to images.
+        assert [args[0] for name, args in graph.made if name == "walk"] == list(commits)
+        assert sum(name == "images" for name, _ in graph.made) == len(commits)
+        graph.made.clear()
+
+    updated = engine.commit(COOK, update.id, saved.ref.version, CommitOptions(tag=True))
+    assert updated.ref.head
+    check(main.head)
+    moved = engine.merge(COOK, update.id, main.id, main.version)
+    assert moved.ref.head
+    check(main.head, updated.ref.head)
+    rebased = engine.rebase(COOK, waiting.id, waiting.version)
+    assert rebased.ref.base == moved.ref.head and rebased.commit is None
+    check(main.head, moved.ref.head)
+
+    for _ in range(2):
+        assert engine.diff(main.head, main.head) == []
+        check(main.head)
+    # A public result is mutable and must not affect a later operation.
+    engine.materialize(main.head).tree["step"].clear()
+    check(main.head)
+    assert len(engine.materialize(main.head).tree["step"]) == 1
+    check(main.head)

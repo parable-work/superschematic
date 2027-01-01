@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::tree::{self, Row, Tree};
 
 /// Which input a resolution takes a unit's value from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Take {
     Base,
@@ -23,16 +23,20 @@ pub enum Take {
 /// A caller's settlement of one conflict, matched by kind, entity key and
 /// unit path. It either takes one input's value (`take`) or gives the value
 /// (`value`); a unit absent on the taken side is removed.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resolution {
     pub kind: String,
     #[serde(rename = "entityKey")]
     pub entity_key: String,
     pub path: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub take: Option<Take>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub value: Option<Value>,
 }
 

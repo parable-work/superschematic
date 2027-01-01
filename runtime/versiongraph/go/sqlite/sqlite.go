@@ -1687,7 +1687,8 @@ func (t *tx) writeReleased(ctx context.Context, k *kind, write storage.ReleasedW
 }
 
 func (t *tx) DiscardedRefs(ctx context.Context, grace time.Duration) ([]storage.Ref, error) {
-	return t.refs(ctx, `SELECT `+refColumns+` FROM `+t.a.t.ref+` WHERE graph = ?1 AND deleted_at IS NOT NULL AND deleted_at < ?2 ORDER BY deleted_at, id`,
+	return t.refs(ctx, `SELECT `+refColumns+` FROM `+t.a.t.ref+` WHERE graph = ?1 AND deleted_at IS NOT NULL AND deleted_at < ?2`+
+		` AND id IN (SELECT ref_id FROM `+t.a.t.member+` WHERE graph = ?1) ORDER BY deleted_at, id`,
 		t.a.graph, t.time-grace.Microseconds())
 }
 

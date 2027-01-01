@@ -627,7 +627,14 @@ materialize reads the nearest snapshot's pins with the later commits'
 patches over them. A sweep takes the graph's sweep lock or reports itself
 skipped; then it discards idle change sets (when asked), deletes the
 member rows of refs discarded longer ago than the grace, prunes history
-past retention, and writes missing snapshots. The Go engine is package `engine`,
+past retention, and leaves discarded refs in the audit trail. Normal
+commits write their own snapshots. For repairs after data loss or a
+change in snapshot policy, request a pass with `backfillSnapshots` (Go
+`BackfillSnapshots`, Rust and Python `backfill_snapshots`). This scans
+commit history and writes any missing snapshots. Leave it disabled on
+recurring sweeps to avoid reading all commits on every tick.
+
+The Go engine is package `engine`,
 over the interface in package `storage`; package `postgres` is its Postgres
 adapter, which builds its statements from the descriptor and needs each
 kind's `root`, and package `sqlite` its SQLite adapter (below). The
@@ -1256,7 +1263,7 @@ sweep runs.
 | `revert` | `ref`, `toCommit` | Revert |
 | `release` | `root`, `commit` | Release |
 | `released` | `root` | Released |
-| `sweep` | `sweep`: `{discardGraceSeconds, abandonAfterSeconds, pruneBatch}`, each optional | Sweep |
+| `sweep` | `sweep`: `{discardGraceSeconds, abandonAfterSeconds, pruneBatch, backfillSnapshots}`, each optional | Sweep |
 | `holdSweepLock`, `releaseSweepLock` | | Take the graph's sweep lock in a transaction of another connection, and end it |
 | `materialize` | `commit` | Materialize |
 | `compose` | `ref` | Compose |

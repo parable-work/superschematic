@@ -870,10 +870,15 @@ class _PostgresTx:
             self._conn.query(sql, ["[" + ",".join(inputs) + "]", root_arg, commit_arg, write.sequence])
 
     def discarded_refs(self, grace: timedelta) -> List[Ref]:
+        if not self._a.kinds:
+            return []
+        members = " UNION ALL ".join(
+            f"SELECT {_quote(k.ref)} FROM {_quote(k.table)}" for k in self._a.kinds.values()
+        )
         return self._refs(
             f"SELECT {_REF_COLUMNS} FROM {self._a.ref_table} "
             "WHERE deleted_at IS NOT NULL AND deleted_at < now() - $1::bigint * interval '1 microsecond' "
-            "ORDER BY deleted_at, id",
+            f"AND id IN ({members}) ORDER BY deleted_at, id",
             [_micros(grace)],
         )
 

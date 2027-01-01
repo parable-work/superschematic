@@ -1097,9 +1097,12 @@ class PostgresTx implements Tx {
   }
 
   discardedRefs(graceMs: number): Promise<Ref[]> {
+    if (this.#a.kinds.size === 0) return Promise.resolve([]);
+    const members = [...this.#a.kinds.values()].map((k) => `SELECT ${quote(k.ref)} FROM ${quote(k.table)}`);
     return this.#refs(
       `SELECT ${refColumns} FROM ${this.#a.refTable} ` +
-        `WHERE deleted_at IS NOT NULL AND deleted_at < now() - $1::bigint * interval '1 microsecond' ORDER BY deleted_at, id`,
+        `WHERE deleted_at IS NOT NULL AND deleted_at < now() - $1::bigint * interval '1 microsecond' ` +
+        `AND id IN (${members.join(" UNION ALL ")}) ORDER BY deleted_at, id`,
       [micros(graceMs)],
     );
   }

@@ -480,8 +480,9 @@ class VersionGraphFacade(Generic[TreeT, EditsT]):
         and reports skipped. It discards change sets idle past
         options.abandon_after, deletes the member rows of refs discarded
         longer ago than options.discard_grace, prunes each kind's history
-        past its retention while keeping every pinned row version, and
-        writes missing snapshots. Nothing calls it unless a service does."""
+        past its retention while keeping every pinned row version. Set
+        options.backfill_snapshots to scan commit history and repair missing
+        snapshots."""
         return self._engine.sweep(options)
 
     def run_sweeper(
