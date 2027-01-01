@@ -1,22 +1,15 @@
 import type { SqlDatabase, SqlPreparedStatement, SqlValue } from './d1.js';
 import { decimalText, vectorText } from './pgcodec.js';
-import { NoTenantError, currentTenant } from './tenancy.js';
+import { enqueueOf, queueClaims } from './queue-sql.js';
+import { SQLITE_SQL } from './sql-text.js';
 import {
   canonicalUUID,
-  ClaimLostError,
-  conflictOf,
-  currentQueueTraceparent,
-  delayOf,
   errorMessage,
-  UNREADABLE,
   formatDuration,
   jsonMemberValue,
   messageUUID,
   parseDuration,
-  unset,
   type EnqueueOptions,
-  type Queue,
-  type QueueClaim,
   type QueueDefinition,
   type QueueField,
   type QueueStatements,
@@ -83,55 +76,7 @@ export function sqliteEnqueueOf<M, Enqueue = M>(
   options?: EnqueueOptions,
   tenantId?: string,
 ): { readonly text: string; readonly values: SqlValue[]; readonly delay: number } {
-  const activeTenantId = queue.tenantScoped ? (tenantId ?? currentTenant()?.tenantId) : undefined;
-  if (queue.tenantScoped && (activeTenantId === undefined || activeTenantId === '')) {
-    throw new NoTenantError(`enqueue on ${queue.table}: tenant-scoped queue requires an active TenantContext`);
-  }
-  const statements = sqliteStatementsOf(queue);
-  const delay = delayOf(queue.table, statements, options);
-  const columns: string[] = [];
-  const placeholders: string[] = [];
-  const values: SqlValue[] = [];
-  if (delay > 0) {
-    // due_at goes first: the statement numbers the delay's seconds ?1.
-    columns.push('due_at');
-    placeholders.push(statements.dueIn ?? '');
-    values.push(delay);
-  }
-  const members = message as unknown as Readonly<Record<string, unknown>>;
-  for (const field of queue.fields) {
-    const value = members[field.name];
-    if (unset(value, field)) {
-      if (field.default === undefined) continue;
-      columns.push(field.column);
-      values.push(field.default);
-      placeholders.push(`?${values.length}`);
-      continue;
-    }
-    columns.push(field.column);
-    try {
-      values.push(sqliteColumnValue(value, field));
-    } catch (error) {
-      throw new Error(`enqueue on ${queue.table}: field ${field.name}: ${errorMessage(error)}`, { cause: error });
-    }
-    placeholders.push(`?${values.length}`);
-  }
-  const traceparent = currentQueueTraceparent();
-  if (traceparent !== undefined) {
-    columns.push('traceparent');
-    values.push(traceparent);
-    placeholders.push(`?${values.length}`);
-  }
-  if (activeTenantId !== undefined) {
-    columns.push('"tenant_id"');
-    values.push(activeTenantId);
-    placeholders.push(`?${values.length}`);
-  }
-  const text =
-    columns.length === 0
-      ? `${statements.insert} DEFAULT VALUES`
-      : `${statements.insert} (${columns.join(', ')}) VALUES (${placeholders.join(', ')})${conflictOf(statements)}`;
-  return { text, values, delay };
+  return enqueueOf(queue, sqliteStatementsOf(queue), SQLITE_SQL.placeholder, sqliteColumnValue, message, options, tenantId);
 }
 
 /**
@@ -167,92 +112,26 @@ export async function enqueueSqlite<M, Enqueue = M>(
 /** The claims of queue over db, for a worker, as postgresQueue's over a pool. */
 export function sqliteQueue<M, Enqueue = M>(db: SqlDatabase, queue: QueueDefinition<M, Enqueue>): SqliteQueue<M> {
   const statements = sqliteStatementsOf(queue);
-  const update = async (what: string, statement: string, id: string, token: string, extra: SqlValue[] = []): Promise<void> => {
-    let changes: number;
-    try {
-      ({
-        meta: { changes },
-      } = await db
-        .prepare(statement)
-        .bind(id, token, ...extra)
-        .run());
-    } catch (error) {
-      throw new Error(`${what} message ${id} on ${queue.table}: ${errorMessage(error)}`, { cause: error });
-    }
-    if (!changes) throw new ClaimLostError(`${what} message ${id} on ${queue.table}: ${new ClaimLostError().message}`);
-  };
-  const claims: SqliteQueue<M> = {
-    name: queue.name,
-    leaseSeconds: queue.leaseSeconds,
-    async claim(n, leaseSeconds = queue.leaseSeconds) {
-      if (n <= 0) return [];
-      let rows: unknown[][];
-      try {
-        // A read first: an idle poll takes no write lock.
-        if (statements.due !== undefined && (await db.prepare(statements.due).first()) === null) return [];
-        await db.prepare(statements.expire).bind(queue.retries).run();
-        rows = await db.prepare(statements.claim).bind(n, leaseSeconds).raw();
-      } catch (error) {
-        throw new Error(`claim on ${queue.table}: ${errorMessage(error)}`, { cause: error });
-      }
-      // Each row is claimed already: one that does not read fails alone.
-      const out: QueueClaim<M>[] = [];
-      for (const row of rows) {
-        try {
-          out.push(sqliteClaimOf(queue, row));
-        } catch (error) {
-          await claims.fail(String(row[0]), String(row[1]), `${UNREADABLE}: ${errorMessage(error)}`).catch(() => undefined);
-        }
-      }
-      return out;
+  return queueClaims(queue, statements, {
+    async claim(count, leaseSeconds) {
+      // A read first: an idle poll takes no write lock.
+      if (statements.due !== undefined && (await db.prepare(statements.due).first()) === null) return [];
+      await db.prepare(statements.expire).bind(queue.retries).run();
+      return db.prepare(statements.claim).bind(count, leaseSeconds).raw();
     },
-    complete: (id, token) => update('complete', statements.complete, id, token),
-    async fail(id, token, cause, retries: number = queue.retries) {
-      let rows: { state?: unknown }[];
-      try {
-        ({ results: rows } = await db
-          .prepare(statements.fail)
-          .bind(id, token, retries, queue.backoffSeconds, cause, queue.maxBackoffSeconds)
-          .all<{ state?: unknown }>());
-      } catch (error) {
-        throw new Error(`fail message ${id} on ${queue.table}: ${errorMessage(error)}`, { cause: error });
-      }
-      const row = rows[0];
-      if (row === undefined) throw new ClaimLostError(`fail message ${id} on ${queue.table}: ${new ClaimLostError().message}`);
-      return row.state === 'dead';
+    async update(sql, values) {
+      return (await db.prepare(sql).bind(...values).run()).meta.changes;
     },
-    async bury(id, token, cause) {
-      // The fail statement with no retries: attempts > -1 always holds.
-      await (claims.fail as (id: string, token: string, cause: string, retries: number) => Promise<boolean>)(id, token, cause, -1);
+    async fail(sql, values) {
+      return (await db.prepare(sql).bind(...values).all<{ state?: unknown }>()).results[0];
     },
-    extend: (id, token, leaseSeconds = queue.leaseSeconds) => update('extend', statements.extend, id, token, [leaseSeconds]),
-    release: (id, token) => update('release', statements.release, id, token),
-    async prune(limit) {
-      if (limit <= 0) return 0;
-      try {
-        const { meta } = await db.prepare(statements.prune).bind(queue.retainSeconds, limit).run();
-        return meta.changes;
-      } catch (error) {
-        throw new Error(`prune ${queue.table}: ${errorMessage(error)}`, { cause: error });
-      }
+    async prune(sql, values) {
+      return (await db.prepare(sql).bind(...values).run()).meta.changes;
     },
-    async nextDue() {
-      // A definition written before the statement reads no due time, so a
-      // worker in drain mode stops once idle, as it did.
-      const statement = statements.nextDue;
-      if (statement === undefined || statement.trim() === '') return undefined;
-      try {
-        const rows = await db.prepare(statement).raw();
-        const seconds = (rows[0] as unknown[] | undefined)?.[0];
-        if (seconds === null || seconds === undefined) return undefined;
-        const n = Number(seconds);
-        return Number.isFinite(n) ? Math.max(0, n) : undefined;
-      } catch (error) {
-        throw new Error(`read when the next message of ${queue.table} is due: ${errorMessage(error)}`, { cause: error });
-      }
+    async nextDue(sql) {
+      return (await db.prepare(sql).raw())[0]?.[0];
     },
-  };
-  return claims;
+  }, sqliteMemberValue);
 }
 
 /** What a member a message sets writes to its column on SQLite. */
@@ -325,31 +204,6 @@ export function utcTimestamp(value: string | Date): string {
   const whole = Date.parse(`${date}T${time}${zone}`);
   if (Number.isNaN(whole)) throw new Error(`${JSON.stringify(value)} is no RFC 3339 timestamp`);
   return `${new Date(whole).toISOString().slice(0, 19)}${fraction}Z`;
-}
-
-/** A claimed row, [id, token, attempt, ...the message's columns], as its claim. */
-function sqliteClaimOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, row: readonly unknown[]): QueueClaim<M> {
-  const [id, token, attempt] = row;
-  const message: Record<string, unknown> = {};
-  queue.fields.forEach((field, i) => {
-    const column = row[3 + i];
-    if (column === null || column === undefined) return;
-    try {
-      message[field.name] = sqliteMemberValue(column, field);
-    } catch (error) {
-      throw new Error(`message ${String(id)} of ${queue.table}: field ${field.name}: ${errorMessage(error)}`, { cause: error });
-    }
-  });
-  const traceparent = row[3 + queue.fields.length];
-  const tenantId = queue.tenantScoped ? row[4 + queue.fields.length] : undefined;
-  return {
-    id: String(id),
-    token: String(token),
-    attempt: Number(attempt),
-    ...(typeof traceparent === 'string' && traceparent !== '' ? { traceparent } : {}),
-    ...(typeof tenantId === 'string' && tenantId !== '' ? { tenantId } : {}),
-    message: message as M,
-  };
 }
 
 /** A column's value as the message's member: the JSON a JSON column or a list holds, a boolean, a timestamp's Date, a duration's canonical text, or the value. */

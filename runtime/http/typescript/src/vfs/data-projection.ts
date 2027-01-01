@@ -8,7 +8,8 @@
 // Zero backing calls execute at mount time; each file is fetched lazily on
 // first access and cached for the lifetime of the session.
 import type { IFileSystem, InitialFiles } from 'just-bash/browser';
-import type { McpTool, McpToolSet } from '../mcp.js';
+import type { McpTool } from '../mcp.js';
+import { createVfsToolDispatcher, toolMode, type VfsToolDispatchOptions } from './tool-dispatch.js';
 import { DynamicLazyFs, type DynamicFileRule } from './readonly-fs.js';
 
 const textEncoder = new TextEncoder();
@@ -114,15 +115,9 @@ export interface InferDataBindingsOptions {
   readonly maxPages?: number;
 }
 
-export interface CreateVfsDataFsOptions {
-  readonly toolSet: McpToolSet;
-  readonly toolsByName: ReadonlyMap<string, McpTool>;
+export interface CreateVfsDataFsOptions extends Omit<VfsToolDispatchOptions, 'extraTools'> {
   /** Declarative bindings to mount under `/data`. */
   readonly bindings: readonly VfsDataBinding[];
-  /** Optional argument normalizer invoked before `toolSet.call`. */
-  readonly normalizeArgs?: (name: string, args: Record<string, unknown>) => Record<string, unknown>;
-  /** Optional result enricher invoked after `toolSet.call`. */
-  readonly enrichResult?: (name: string, normalizedArgs: Record<string, unknown>, result: unknown) => unknown;
   /** Optional custom `/data/README.md` content. */
   readonly readme?: string;
   /** Optional read-only write-refusal reason surfaced in EROFS errors. */
@@ -194,8 +189,7 @@ export function inferDataBindings(
   for (const tool of sorted) {
     if (bindings.length >= maxBindings) break;
     if (excluded.has(tool.name)) continue;
-    const annotations = tool.annotations as { readOnlyHint?: boolean } | undefined;
-    if (annotations?.readOnlyHint !== true) continue;
+    if (toolMode(tool) !== 'read') continue;
 
     const schema = (tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema : {}) as {
       properties?: Record<string, unknown>;
@@ -252,18 +246,15 @@ export function inferDataBindings(
 
 /** Builds a lazy, read-only, caller-scoped `/data` IFileSystem from declarative bindings. */
 export function createVfsDataFs(options: CreateVfsDataFsOptions): BuiltVfsDataFs {
-  const { toolSet, toolsByName } = options;
-
-  const callTool = async (name: string, rawArgs: Record<string, unknown>): Promise<unknown> => {
-    const normalized = options.normalizeArgs ? options.normalizeArgs(name, rawArgs) : rawArgs;
-    const outcome = await toolSet.call(name, normalized);
-    if ('problem' in outcome) {
-      throw new Error(`HTTP ${outcome.problem.status}: ${outcome.problem.detail || outcome.problem.title}`);
-    }
-    if ('result' in outcome) {
-      return options.enrichResult ? options.enrichResult(name, normalized, outcome.result) : outcome.result;
-    }
-    return { content: outcome.content };
+  const { toolsByName } = options;
+  // Data mounts only expose authorized MCP tools, never extra helpers.
+  const dispatcher = createVfsToolDispatcher({ ...options, extraTools: undefined });
+  const callTool = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
+    const result = await dispatcher.call(name, args);
+    if (result.ok) return result.payload;
+    if ('exception' in result) throw result.exception;
+    const p = result.problem;
+    throw new Error(`HTTP ${p.status}: ${p.detail || p.title}`);
   };
 
   const tracked = (

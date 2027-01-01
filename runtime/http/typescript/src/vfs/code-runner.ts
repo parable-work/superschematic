@@ -8,8 +8,7 @@
 // - Telemetry recording (`VfsCodeExecutionRecord` + `VfsApiCallRecord`)
 //
 // Zero `node:*` or `bun:*` imports — compatible with Node, Bun, and Cloudflare Workers.
-import type { McpTool, McpToolSet } from '../mcp.js';
-import { VfsExtraToolProblemError, type VfsApiCallRecord, type VfsExtraApiTool } from './api-command.js';
+import { apiCallRecord, createVfsToolDispatcher, toolMode, type VfsApiCallRecord, type VfsToolDispatchOptions } from './tool-dispatch.js';
 import { byteLengthUtf8, isSecretTmpPath } from './spill.js';
 import {
   createPortableTsCompiler,
@@ -148,14 +147,9 @@ export interface VfsCodeRunResult {
   readonly untrusted: boolean;
 }
 
-export interface VfsCodeRunnerOptions {
+export interface VfsCodeRunnerOptions extends VfsToolDispatchOptions {
   readonly executor: VfsCodeExecutor;
   readonly compiler?: VfsTsCompiler;
-  readonly toolSet: McpToolSet;
-  readonly toolsByName: ReadonlyMap<string, McpTool>;
-  readonly extraTools?: ReadonlyMap<string, VfsExtraApiTool>;
-  readonly normalizeArgs?: (name: string, args: Record<string, unknown>) => Record<string, unknown>;
-  readonly enrichResult?: (name: string, normalizedArgs: Record<string, unknown>, result: unknown) => unknown;
   readonly readVfsFile: (path: string) => Promise<string | undefined>;
   readonly listVfsDir: (dirPath: string) => Promise<string[]>;
   readonly existsVfsPath: (path: string) => Promise<boolean>;
@@ -214,26 +208,6 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
   return val !== null && typeof val === 'object' && !Array.isArray(val);
 }
 
-function isToolReadOnly(tool: McpTool): boolean {
-  return (tool.annotations as { readOnlyHint?: boolean } | undefined)?.readOnlyHint === true;
-}
-
-function isToolMarkedUntrusted(tool: McpTool): boolean {
-  const meta = tool._meta as Readonly<Record<string, unknown>> | undefined;
-  return meta?.untrusted === true;
-}
-
-function isPayloadMarkedUntrusted(payload: unknown): boolean {
-  return isPlainObject(payload) && payload.untrusted === true;
-}
-
-function toolModeOf(tool: McpTool): 'read' | 'ask' | 'write' {
-  if (isToolReadOnly(tool)) return 'read';
-  const meta = tool._meta as Readonly<Record<string, unknown>> | undefined;
-  if (meta?.invocationPolicy === 'ask') return 'ask';
-  return 'write';
-}
-
 export function formatDiagnostics(diagnostics: readonly VfsTypeCheckDiagnostic[]): string {
   return diagnostics.map(d => `${d.file}:${d.line}:${d.column} [${d.severity}] ${d.message}`).join('\n');
 }
@@ -257,7 +231,7 @@ export interface VfsCodeRunner {
  */
 export function createVfsCodeRunner(options: VfsCodeRunnerOptions): VfsCodeRunner {
   const compiler = options.compiler ?? createPortableTsCompiler();
-  const extras = options.extraTools ?? new Map<string, VfsExtraApiTool>();
+  const dispatcher = createVfsToolDispatcher(options);
   const maxApiCalls = clampInt(options.maxApiCalls, DEFAULT_CODE_MAX_API_CALLS, 1, 2_000);
   const maxWriteCalls = clampInt(options.maxWriteCalls, DEFAULT_CODE_MAX_WRITE_CALLS, 0, 1_000);
   const maxConcurrentApiCalls = clampInt(options.maxConcurrentApiCalls, DEFAULT_CODE_MAX_CONCURRENT_API_CALLS, 1, 32);
@@ -269,28 +243,11 @@ export function createVfsCodeRunner(options: VfsCodeRunnerOptions): VfsCodeRunne
     512 * 1024 * 1024
   );
 
-  const lookupTool = (name: string): { kind: 'mcp'; tool: McpTool } | { kind: 'extra'; extra: VfsExtraApiTool } | null => {
-    const extra = extras.get(name);
-    if (extra) return { kind: 'extra', extra };
-    const mcp = options.toolsByName.get(name);
-    if (mcp) return { kind: 'mcp', tool: mcp };
-    return null;
-  };
-
-  const advertisedTools = [
-    ...[...options.toolsByName.values()].map(t => ({
-      name: t.name,
-      ...(t.description ? { description: t.description } : {}),
-      mode: toolModeOf(t),
-    })),
-    ...[...extras.values()]
-      .filter(e => !options.toolsByName.has(e.tool.name))
-      .map(e => ({
-        name: e.tool.name,
-        ...(e.tool.description ? { description: e.tool.description } : {}),
-        mode: toolModeOf(e.tool),
-      })),
-  ];
+  const handles = new Set([...options.toolsByName.keys(), ...(options.extraTools?.keys() ?? [])]);
+  const advertisedTools = [...handles].map(name => {
+    const { tool } = dispatcher.lookup(name)!;
+    return { name, ...(tool.description ? { description: tool.description } : {}), mode: toolMode(tool) };
+  });
 
   const resolveEntrySource = async (
     req: Pick<VfsCodeRunRequest, 'path' | 'code'>
@@ -497,12 +454,11 @@ export function createVfsCodeRunner(options: VfsCodeRunnerOptions): VfsCodeRunne
         if (pendingConfirmation || execAbort.signal.aborted || callSignal.aborted) {
           throw new Error(pendingConfirmation ? 'Execution halted: HTTP 428 confirmation required' : 'Execution aborted');
         }
-        const found = lookupTool(handle);
+        const found = dispatcher.lookup(handle);
         if (!found) {
           throw new Error(`Unknown or unauthorized operation "${handle}"`);
         }
-        const tool = found.kind === 'mcp' ? found.tool : found.extra.tool;
-        const readOnly = isToolReadOnly(tool);
+        const { readOnly } = found;
         if (apiCallCount >= maxApiCalls) {
           throw new Error(`API call budget exceeded (maxApiCalls=${maxApiCalls})`);
         }
@@ -525,145 +481,32 @@ export function createVfsCodeRunner(options: VfsCodeRunnerOptions): VfsCodeRunne
           if (pendingConfirmation || execAbort.signal.aborted || callSignal.aborted) {
             throw new Error(pendingConfirmation ? 'Execution halted: HTTP 428 confirmation required' : 'Execution aborted');
           }
-          const callStart = Date.now();
-          const toolUntrusted = isToolMarkedUntrusted(tool);
-          if (toolUntrusted) markRunUntrusted();
+          if (found.untrusted) markRunUntrusted();
+          const result = await dispatcher.call(handle, argObj, callSignal);
+          if (result.untrusted) markRunUntrusted();
+          const record = apiCallRecord(result);
+          options.onApiCall?.(record);
 
-          try {
-            if (found.kind === 'extra') {
-              try {
-                const res = await found.extra.call(argObj);
-                const durationMs = Date.now() - callStart;
-                const untrusted = toolUntrusted || isPayloadMarkedUntrusted(res);
-                if (untrusted) markRunUntrusted();
-                options.onApiCall?.({
-                  tool: handle,
-                  args: argObj,
-                  durationMs,
-                  ok: true,
-                  status: 200,
-                  ...(untrusted ? { untrusted: true } : {}),
-                });
-                if (!readOnly) {
-                  mutations.push({ tool: handle, args: argObj, ok: true, status: 200, durationMs });
-                }
-                return res;
-              } catch (extraErr) {
-                if (extraErr instanceof VfsExtraToolProblemError) {
-                  const p = extraErr.problem;
-                  const durationMs = Date.now() - callStart;
-                  const untrusted = toolUntrusted || isPayloadMarkedUntrusted(p);
-                  if (untrusted) markRunUntrusted();
-                  options.onApiCall?.({
-                    tool: handle,
-                    args: argObj,
-                    durationMs,
-                    ok: false,
-                    status: p.status,
-                    error: p.detail || p.title,
-                    ...(untrusted ? { untrusted: true } : {}),
-                  });
-                  if (p.status === 428) {
-                    if (!pendingConfirmation) {
-                      pendingConfirmation = { tool: handle, args: argObj, problem: p };
-                    }
-                    execAbort.abort(new Error(`HTTP 428 confirmation required for ${handle}`));
-                    throw new Error(`HTTP 428 confirmation required for ${handle}: ${p.detail || p.title}`);
-                  }
-                  if (!readOnly) {
-                    mutations.push({
-                      tool: handle,
-                      args: argObj,
-                      ok: false,
-                      status: p.status,
-                      durationMs,
-                      error: p.detail || p.title,
-                    });
-                  }
-                  throw new Error(`HTTP ${p.status} ${p.title}${p.detail ? ` — ${p.detail}` : ''}`);
-                }
-                throw extraErr;
-              }
-            }
-
-            const normalized = options.normalizeArgs ? options.normalizeArgs(handle, argObj) : argObj;
-            const outcome = await options.toolSet.call(handle, normalized);
-            const durationMs = Date.now() - callStart;
-
-            if ('problem' in outcome) {
-              const p = outcome.problem as Record<string, unknown> & { status: number; title: string; detail?: string };
-              const untrusted = isPayloadMarkedUntrusted(p);
-              if (untrusted) markRunUntrusted();
-              options.onApiCall?.({
-                tool: handle,
-                args: normalized,
-                durationMs,
-                ok: false,
-                status: p.status,
-                error: p.detail || p.title,
-                ...(untrusted ? { untrusted: true } : {}),
-              });
-
-              if (p.status === 428) {
-                // Uncatchable abort: record confirmation payload and immediately terminate the VM.
-                if (!pendingConfirmation) {
-                  pendingConfirmation = { tool: handle, args: normalized, problem: p };
-                }
-                execAbort.abort(new Error(`HTTP 428 confirmation required for ${handle}`));
-                throw new Error(`HTTP 428 confirmation required for ${handle}: ${p.detail || p.title}`);
-              }
-
-              if (!readOnly) {
-                mutations.push({
-                  tool: handle,
-                  args: normalized,
-                  ok: false,
-                  status: p.status,
-                  durationMs,
-                  error: p.detail || p.title,
-                });
-              }
-              throw new Error(`HTTP ${p.status} ${p.title}${p.detail ? ` — ${p.detail}` : ''}`);
-            }
-
-            const rawResult = 'result' in outcome ? outcome.result : { content: outcome.content };
-            const payload =
-              'result' in outcome
-                ? options.enrichResult
-                  ? options.enrichResult(handle, normalized, outcome.result)
-                  : outcome.result
-                : rawResult;
-
-            const untrusted = toolUntrusted || isPayloadMarkedUntrusted(rawResult) || isPayloadMarkedUntrusted(payload);
-            if (untrusted) markRunUntrusted();
-            options.onApiCall?.({
-              tool: handle,
-              args: normalized,
-              durationMs,
-              ok: true,
-              status: 200,
-              ...(untrusted ? { untrusted: true } : {}),
-            });
-            if (!readOnly) {
-              mutations.push({ tool: handle, args: normalized, ok: true, status: 200, durationMs });
-            }
-            return payload;
-          } catch (err) {
-            if (!pendingConfirmation && !readOnly) {
-              const msg = err instanceof Error ? err.message : String(err);
-              const alreadyRecorded = mutations.some(m => m.tool === handle && m.error === msg);
-              if (!alreadyRecorded) {
-                mutations.push({
-                  tool: handle,
-                  args: argObj,
-                  ok: false,
-                  durationMs: Date.now() - callStart,
-                  error: msg,
-                });
-              }
-            }
-            throw err;
+          if (!result.ok && 'problem' in result && result.problem.status === 428) {
+            // Approval is pending, so this call does not belong in the receipt.
+            pendingConfirmation ??= { tool: handle, args: result.args, problem: result.problem };
+            execAbort.abort(new Error(`HTTP 428 confirmation required for ${handle}`));
+            throw new Error(`HTTP 428 confirmation required for ${handle}: ${record.error}`);
           }
+
+          // Record once per invocation, including repeated failures with the same error.
+          if (!result.readOnly) {
+            const { tool, args, ok, durationMs, status, error } = record;
+            mutations.push({
+              tool, args, ok, durationMs,
+              ...('exception' in result ? {} : { status }),
+              ...(error !== undefined ? { error } : {}),
+            });
+          }
+          if (result.ok) return result.payload;
+          if ('exception' in result) throw result.exception;
+          const p = result.problem;
+          throw new Error(`HTTP ${p.status} ${p.title}${p.detail ? ` — ${p.detail}` : ''}`);
         });
       },
       vfs: {
@@ -730,13 +573,17 @@ export function createVfsCodeRunner(options: VfsCodeRunnerOptions): VfsCodeRunne
           throw new Error('Execution aborted');
         }
         await new Promise<void>((resolve, reject) => {
+          const cleanup = (): void => {
+            execAbort.signal.removeEventListener('abort', onAbort);
+            callSignal?.removeEventListener('abort', onAbort);
+          };
           const onAbort = (): void => {
             clearTimeout(timer);
+            cleanup();
             reject(new Error('Execution aborted'));
           };
           const timer = setTimeout(() => {
-            execAbort.signal.removeEventListener('abort', onAbort);
-            callSignal?.removeEventListener('abort', onAbort);
+            cleanup();
             resolve();
           }, ms);
           execAbort.signal.addEventListener('abort', onAbort, { once: true });

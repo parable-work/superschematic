@@ -31,7 +31,8 @@ import {
   type Usage,
 } from '@earendil-works/pi-ai';
 import type { AgentToolSurface, AgentVfsCodeModeConfig, AgentVfsConfig, PaymentAuthorization, RunCheckpoint, SteeringDirective, SuspendedToolCall } from '../agents.js';
-import type { McpTool, McpToolSet } from '../mcp.js';
+import type { McpTool } from '../mcp.js';
+import type { VfsToolSet } from '../vfs/tool-dispatch.js';
 import type {
   VfsArtifactSummary,
   VfsCodeExecutor,
@@ -47,10 +48,10 @@ import type {
   VfsVirtualCommand,
 } from '../vfs/index.js';
 import { isToolAllowed } from './tool-pattern.js';
-import { useCredential } from './credentials.js';
+import { createRunEndpoint, createSandboxToolContext, readProblemDetail, safeJsonParse, type RunEndpoint, type RunTurn } from './run-endpoint.js';
 import type { ModelContentBlock, ModelMessage, ModelToolCall } from './model.js';
 import type { SearchResult } from './search.js';
-import type { AgentInstanceOptions, AgentInstanceResult, BrokeredFetchResponse, SandboxToolContext, SandboxToolHandler } from './agent-runner.js';
+import type { AgentInstanceOptions, AgentInstanceResult, SandboxToolHandler } from './agent-runner.js';
 
 /*
 Pi-backed sandbox agent runner (D158 / D159 / D183).
@@ -231,7 +232,6 @@ interface SuspendTrigger {
   readonly completedResult?: ToolResultMessage;
 }
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 function asJsonObject(value: unknown): JsonObject {
   return value && typeof value === 'object' && !Array.isArray(value) ? ({ ...(value as JsonObject) } as JsonObject) : {};
@@ -328,40 +328,8 @@ function localResultToPiContent(result: unknown): (TextContent | ImageContent)[]
   return [{ type: 'text', text: JSON.stringify(result) }];
 }
 
-function parseRpcBody(text: string): unknown {
-  const data = text
-    .split(/\r?\n/u)
-    .filter(line => line.startsWith('data:'))
-    .map(line => line.slice(5).trim())
-    .join('');
-  return JSON.parse(data || text);
-}
-
-async function readProblemDetail(response: Response, fallbackPrefix: string): Promise<string> {
-  const text = await response.text().catch(() => '');
-  try {
-    const parsed = JSON.parse(text) as { detail?: string; message?: string; title?: string };
-    const detail = parsed.detail || parsed.message || parsed.title;
-    if (detail) return `${fallbackPrefix}: ${detail}`;
-  } catch {
-    // Response is not JSON.
-  }
-  return text ? `${fallbackPrefix}: ${text.slice(0, 500)}` : fallbackPrefix;
-}
-
-function safeJsonParse<T>(raw: string | undefined): T | undefined {
-  if (!raw) return undefined;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return undefined;
-  }
-}
-
 async function fetchTaskBoot(
-  call: typeof fetch,
-  endpoint: string,
-  token: string,
+  get: RunEndpoint['get'],
   env: Readonly<Record<string, string | undefined>>,
   options: PiAgentInstanceOptions
 ): Promise<TaskBootInfo> {
@@ -397,10 +365,7 @@ async function fetchTaskBoot(
   };
   const envToolSurface = parseToolSurface(env.AGENT_TOOL_SURFACE);
 
-  const res = await call(`${endpoint}/task`, {
-    method: 'GET',
-    headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-  });
+  const res = await get('task');
   if (res.status === 404 || res.status === 405) {
     return {
       ...(env.AGENT_RUN_ID ? { runId: env.AGENT_RUN_ID } : {}),
@@ -507,17 +472,13 @@ async function fetchTaskBoot(
   };
 }
 
-async function discoverMcpTools(call: typeof fetch, endpoint: string, token: string): Promise<DiscoveredMcpTool[]> {
-  const res = await call(`${endpoint}/mcp`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 'list-tools', method: 'tools/list', params: {} }),
-  });
+async function discoverMcpTools({ post, readRpc }: RunEndpoint): Promise<DiscoveredMcpTool[]> {
+  const res = await post('mcp', { jsonrpc: '2.0', id: 'list-tools', method: 'tools/list', params: {} });
   if (res.status === 404 || res.status === 405) return [];
   if (!res.ok) {
     throw new Error(await readProblemDetail(res, `MCP tools/list failed with ${res.status}`));
   }
-  const rpc = parseRpcBody(await res.text()) as {
+  const rpc = await readRpc(res) as {
     result?: {
       tools?: {
         name: string;
@@ -692,23 +653,10 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
   const endpoint = (env.AGENT_ENDPOINT ?? '').replace(/\/+$/u, '');
   const token = env.AGENT_RUN_TOKEN ?? '';
   if (!endpoint || !token) throw new Error('runPiAgentInstance: AGENT_ENDPOINT and AGENT_RUN_TOKEN are the instance\'s');
-  const call = options.fetch ?? globalThis.fetch;
-
-  const post = async (path: string, body: unknown, extraHeaders?: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<Response> =>
-    call(`${endpoint}/${path}`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        ...(extraHeaders ?? {}),
-      },
-      body: JSON.stringify(body),
-      ...(signal ? { signal } : {}),
-    });
-
-  const boot = await fetchTaskBoot(call, endpoint, token, env, options);
-  const discoveredMcp = await discoverMcpTools(call, endpoint, token);
+  const client = createRunEndpoint({ endpoint, token, fetch: options.fetch, signal: options.signal });
+  const { get, post, mcpCall: callMcp, gate, readTurn, sleep } = client;
+  const boot = await fetchTaskBoot(get, env, options);
+  const discoveredMcp = await discoverMcpTools(client);
   const discoveredMcpByName = new Map(discoveredMcp.map(t => [t.name, t]));
   const customTools: Record<string, SandboxToolHandler> = options.tools ?? {};
   const customToolNames = new Set(Object.keys(customTools));
@@ -756,86 +704,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
   };
   mergeAuthorizedPayments(boot.authorizedPayments);
 
-  const ctx: SandboxToolContext = {
-    get credentials() {
-      return runtimeCredentials;
-    },
-    enableInternet: boot.enableInternet,
-    async useCredential(ref, target, runner) {
-      if (!options.credentials && target.kind !== 'fill') {
-        throw new Error('the instance has no credential provider; use brokeredFetch (POST /credential-fetch) for credentialed HTTP requests');
-      }
-      const hashIdx = ref.lastIndexOf('#');
-      const baseRef = hashIdx > 0 ? ref.slice(0, hashIdx) : ref;
-      if (options.credentials) {
-        if (!runtimeCredentials.some(c => c.ref === ref || c.ref === baseRef)) throw new Error(`the run holds no credential ${ref}`);
-        return useCredential({
-          provider: options.credentials.provider,
-          providerName: options.credentials.name,
-          ref,
-          target,
-          runner,
-          record: async use => {
-            await post('credential', { ref: use.ref, provider: use.provider, target: use.target, usedAt: use.usedAt.toISOString() });
-          },
-        });
-      }
-      if (target.kind !== 'fill') {
-        throw new Error('the instance has no credential provider; use brokeredFetch (POST /credential-fetch) for credentialed HTTP requests');
-      }
-      if (!runtimeCredentials.some(c => c.ref === ref || c.ref === baseRef) && !target.field) {
-        throw new Error(`the run holds no credential ${ref}`);
-      }
-      const response = await post('credential-fill', {
-        ref,
-        site: target.site,
-        selector: target.selector,
-        ...(target.frameSelector ? { frameSelector: target.frameSelector } : {}),
-        ...(target.field ? { field: target.field } : {}),
-      });
-      if (!response.ok) throw new Error(await readProblemDetail(response, `credential-fill failed (${response.status})`));
-      const payload = (await response.json()) as { ref?: string; provider?: string; value?: string };
-      if (typeof payload.value !== 'string') throw new Error('credential-fill returned no value');
-      await runner.fill(target.selector, payload.value, target.frameSelector ? { frameSelector: target.frameSelector } : undefined);
-      return {
-        ref,
-        provider: payload.provider ?? 'broker',
-        target,
-        usedAt: new Date(),
-      };
-    },
-    async brokeredFetch(request) {
-      const response = await post('credential-fetch', request);
-      if (!response.ok) throw new Error(await readProblemDetail(response, `credential-fetch failed (${response.status})`));
-      return (await response.json()) as BrokeredFetchResponse;
-    },
-  };
-
-  let rpcId = 0;
-  const callMcp = async (
-    name: string,
-    args: unknown,
-    signal?: AbortSignal
-  ): Promise<{ text: string; untrusted: boolean; problem?: { status?: number; title?: string; code?: string; approval?: string; detail?: string } }> => {
-    const response = await post('mcp', { jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: args ?? {} } }, undefined, signal);
-    if (response.status === 401) return { text: 'the run has ended', untrusted: false, problem: { status: 401, title: 'unauthorized', code: 'unauthorized' } };
-    const body = parseRpcBody(await response.text()) as {
-      result?: { content?: { text?: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> };
-      error?: { message?: string };
-    };
-    if (body.error) return { text: body.error.message ?? 'tool error', untrusted: false, problem: { status: 400, title: 'error', detail: body.error.message ?? 'tool error' } };
-    const text = body.result?.content?.map(c => c.text ?? '').join('') ?? '';
-    const structured = body.result?.structuredContent;
-    if (!body.result?.isError) {
-      const parsed = safeJsonParse<{ untrusted?: boolean }>(text);
-      return { text, untrusted: Boolean(structured?.untrusted || parsed?.untrusted) };
-    }
-    let problem: { status?: number; title?: string; code?: string; approval?: string; detail?: string } =
-      (structured as { status?: number; title?: string; code?: string; approval?: string; detail?: string } | undefined) ?? {};
-    const parsedErr = safeJsonParse<{ status?: number; title?: string; code?: string; approval?: string; detail?: string }>(text);
-    if (parsedErr) problem = { ...parsedErr, ...problem };
-    return { text, untrusted: false, problem };
-  };
+  const ctx = createSandboxToolContext(post, runtimeCredentials, options.credentials, boot.enableInternet);
 
   const normalizedProfile = (boot.capabilityProfile ?? '').trim().toLowerCase();
   const nodeScriptProfileAllowed = normalizedProfile === 'readonly' || normalizedProfile === 'coding';
@@ -971,9 +840,8 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     const waitUntil = Date.now() + (options.approvalWaitMs ?? 60_000);
     for (;;) {
       if (signal?.aborted) return { allowed: false, reason: 'tool call aborted', status: 499 };
-      const response = await post('gate', { tool: name, input: args ?? {}, phase: 'pre', toolCallId }, undefined, signal);
-      const text = await response.text().catch(() => '');
-      const parsed = safeJsonParse<{ allowed?: boolean; status?: number; code?: string; detail?: string; approval?: string; untrusted?: boolean }>(text) ?? {};
+      const response = await gate(name, args, toolCallId, signal);
+      const { parsed } = response;
       if (response.status === 428) {
         if (opts?.failFastOn428 || (boot.suspendOnApproval && Date.now() >= suspendAt)) {
           return {
@@ -988,7 +856,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         }
         const pollInterval = options.pollMs ?? 1000;
         const waitMs = boot.suspendOnApproval ? Math.min(pollInterval, Math.max(1, suspendAt - Date.now())) : pollInterval;
-        await sleep(waitMs);
+        await sleep(waitMs, signal);
         continue;
       }
       // Fail closed: local tools require explicit HTTP 200 and allowed === true from /gate.
@@ -1055,10 +923,10 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       ...(t.annotations ? { annotations: t.annotations } : {}),
       ...(t._meta ? { _meta: t._meta } : t.untrusted ? { _meta: { untrusted: true } } : {}),
     }));
-    const vfsToolSet: McpToolSet = {
+    const vfsToolSet: VfsToolSet = {
       list: () => vfsToolsAsMcp,
-      call: async (name, args) => {
-        const answer = await callMcp(name, args);
+      call: async (name, args, signal) => {
+        const answer = await callMcp(name, args, signal);
         if (answer.problem) {
           const p = answer.problem;
           return {
@@ -1336,10 +1204,10 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       };
       vfsExtraTools.set(name, {
         tool: descriptor,
-        call: async rawArgs => {
+        call: async (rawArgs, signal) => {
           const rawParams = asJsonObject(rawArgs);
           const toolCallId = `vfs-local-${++vfsLocalCallSeq}`;
-          const gated = await gatePre(name, rawParams, toolCallId, undefined, { failFastOn428: true });
+          const gated = await gatePre(name, rawParams, toolCallId, signal, { failFastOn428: true });
           if (!gated.allowed) {
             if ('suspended' in gated && gated.suspended) {
               throw new vfsMod.VfsExtraToolProblemError({
@@ -1580,10 +1448,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     if (steeringPollInFlight || suspendTrigger || terminalState) return;
     steeringPollInFlight = true;
     try {
-      const res = await call(`${endpoint}/steer?after=${lastSteeringSeq}`, {
-        method: 'GET',
-        headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-      });
+      const res = await get(`steer?after=${lastSteeringSeq}`);
       if (!res.ok) return;
       const data = (await res.json().catch(() => null)) as {
         directives?: SteeringDirective[];
@@ -1661,7 +1526,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         }
         const pollInterval = options.pollMs ?? 1000;
         const waitMs = boot.suspendOnApproval ? Math.min(pollInterval, Math.max(1, suspendAt - Date.now())) : pollInterval;
-        await sleep(waitMs);
+        await sleep(waitMs, signal);
         continue;
       }
       const untrusted = toolUntrusted || answer.untrusted;
@@ -1979,16 +1844,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       let textIndex = -1;
       const toolIndexById = new Map<string, number>();
 
-      const pushDone = (doneData: {
-        content?: string;
-        thinking?: string;
-        toolCalls?: ModelToolCall[];
-        stop?: string;
-        model?: string;
-        usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; amount?: { value?: string } };
-        pendingSteering?: SteeringDirective[];
-        latestSteeringSeq?: number;
-      }): void => {
+      const pushDone = (doneData: RunTurn): void => {
         if (Array.isArray(doneData.pendingSteering) && doneData.pendingSteering.length > 0) {
           injectSteeringDirectives(doneData.pendingSteering, 'live');
         } else if (typeof doneData.latestSteeringSeq === 'number' && doneData.latestSteeringSeq > lastSteeringSeq) {
@@ -2025,27 +1881,17 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         stream.end(finalMsg);
       };
 
-      const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
-      if (!contentType.includes('text/event-stream')) {
-        const data = (await response.json()) as Parameters<typeof pushDone>[0];
-        stream.push({ type: 'start', partial: snapshot() });
-        pushDone(data);
-        return;
-      }
-
-      const handleSseEvent = (eventName: string, rawData: string): boolean => {
-        const data = safeJsonParse<Record<string, any>>(rawData);
-        if (!data) return false;
+      const handleSseEvent = (eventName: string, data: Record<string, unknown>): void => {
         switch (eventName) {
           case 'start':
             if (typeof data.model === 'string') partial.responseModel = data.model;
             stream.push({ type: 'start', partial: snapshot() });
-            return false;
+            return;
           case 'thinking_start':
             thinkingIndex = partial.content.length;
             partial.content.push({ type: 'thinking', thinking: '' });
             stream.push({ type: 'thinking_start', contentIndex: thinkingIndex, partial: snapshot() });
-            return false;
+            return;
           case 'thinking_delta': {
             if (thinkingIndex < 0) {
               thinkingIndex = partial.content.length;
@@ -2055,7 +1901,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
             const delta = String(data.delta ?? '');
             (partial.content[thinkingIndex] as ThinkingContent).thinking += delta;
             stream.push({ type: 'thinking_delta', contentIndex: thinkingIndex, delta, partial: snapshot() });
-            return false;
+            return;
           }
           case 'thinking_end':
             if (thinkingIndex >= 0) {
@@ -2063,12 +1909,12 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
               if (typeof data.thinking === 'string') block.thinking = data.thinking;
               stream.push({ type: 'thinking_end', contentIndex: thinkingIndex, content: block.thinking, partial: snapshot() });
             }
-            return false;
+            return;
           case 'text_start':
             textIndex = partial.content.length;
             partial.content.push({ type: 'text', text: '' });
             stream.push({ type: 'text_start', contentIndex: textIndex, partial: snapshot() });
-            return false;
+            return;
           case 'text_delta': {
             if (textIndex < 0) {
               textIndex = partial.content.length;
@@ -2078,7 +1924,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
             const delta = String(data.delta ?? '');
             (partial.content[textIndex] as TextContent).text += delta;
             stream.push({ type: 'text_delta', contentIndex: textIndex, delta, partial: snapshot() });
-            return false;
+            return;
           }
           case 'text_end':
             if (textIndex >= 0) {
@@ -2086,14 +1932,14 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
               if (typeof data.text === 'string') block.text = data.text;
               stream.push({ type: 'text_end', contentIndex: textIndex, content: block.text, partial: snapshot() });
             }
-            return false;
+            return;
           case 'toolcall_start': {
             const id = String(data.id ?? '');
             const idx = partial.content.length;
             toolIndexById.set(id, idx);
             partial.content.push({ type: 'toolCall', id, name: String(data.name ?? ''), arguments: {} });
             stream.push({ type: 'toolcall_start', contentIndex: idx, partial: snapshot() });
-            return false;
+            return;
           }
           case 'toolcall_delta': {
             const id = String(data.id ?? '');
@@ -2101,7 +1947,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
             if (idx !== undefined) {
               stream.push({ type: 'toolcall_delta', contentIndex: idx, delta: String(data.delta ?? ''), partial: snapshot() });
             }
-            return false;
+            return;
           }
           case 'toolcall_end': {
             const callObj = data.call as ModelToolCall | undefined;
@@ -2112,74 +1958,23 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
               toolIndexById.set(callObj.id, idx);
               stream.push({ type: 'toolcall_end', contentIndex: idx, toolCall, partial: snapshot() });
             }
-            return false;
+            return;
           }
-          case 'done':
-            pushDone(data as Parameters<typeof pushDone>[0]);
-            return true;
-          case 'error': {
-            const detail = String(data.detail ?? data.message ?? 'model_failed');
-            const summaryMsg = `model_failed: ${detail}`;
-            terminalState = { kind: 'failed', summary: summaryMsg, turns: attemptedTurns };
-            partial.stopReason = 'error';
-            partial.errorMessage = summaryMsg;
-            const errMsg = snapshot();
-            stream.push({ type: 'error', reason: 'error', error: errMsg });
-            stream.end(errMsg);
-            return true;
-          }
-          default:
-            return false;
         }
       };
 
-      const reader = response.body?.getReader();
-      if (!reader) {
-        const fullText = await response.text();
-        let currentEvent = '';
-        let finished = false;
-        for (const line of fullText.split(/\r?\n/u)) {
-          if (line.startsWith('event:')) currentEvent = line.slice(6).trim();
-          else if (line.startsWith('data:')) {
-            if (handleSseEvent(currentEvent, line.slice(5).trim())) finished = true;
-          } else if (line.trim() === '') currentEvent = '';
-        }
-        if (!finished) {
-          terminalState = { kind: 'failed', summary: 'SSE turn stream ended before done', turns: attemptedTurns };
-          partial.stopReason = 'error';
-          partial.errorMessage = 'SSE turn stream ended before done';
-          stream.push({ type: 'error', reason: 'error', error: snapshot() });
-          stream.end(snapshot());
-        }
+      const completion = await readTurn(response, handleSseEvent, reqOpts?.signal);
+      if (completion.error) {
+        const summaryMsg = `model_failed: ${completion.error}`;
+        terminalState = { kind: 'failed', summary: summaryMsg, turns: attemptedTurns };
+        partial.stopReason = 'error';
+        partial.errorMessage = summaryMsg;
+        const errMsg = snapshot();
+        stream.push({ type: 'error', reason: 'error', error: errMsg });
+        stream.end(errMsg);
         return;
       }
-
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let currentEvent = '';
-      let finished = false;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        for (;;) {
-          const nl = buffer.indexOf('\n');
-          if (nl < 0) break;
-          const rawLine = buffer.slice(0, nl).replace(/\r$/u, '');
-          buffer = buffer.slice(nl + 1);
-          if (rawLine.startsWith('event:')) currentEvent = rawLine.slice(6).trim();
-          else if (rawLine.startsWith('data:')) {
-            if (handleSseEvent(currentEvent, rawLine.slice(5).trim())) finished = true;
-          } else if (rawLine.trim() === '') currentEvent = '';
-        }
-      }
-      if (!finished) {
-        terminalState = { kind: 'failed', summary: 'SSE turn stream ended before done', turns: attemptedTurns };
-        partial.stopReason = 'error';
-        partial.errorMessage = 'SSE turn stream ended before done';
-        stream.push({ type: 'error', reason: 'error', error: snapshot() });
-        stream.end(snapshot());
-      }
+      pushDone(completion);
     })().catch(err => {
       const msg = err instanceof Error ? err.message : String(err);
       if (!suspendTrigger && !terminalState) terminalState = { kind: 'failed', summary: msg, turns: attemptedTurns || 1 };
@@ -2604,10 +2399,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
 
   // On cold boot resume with saved encrypted browser state, fetch and restore before running tools.
   if (boot.hasBrowserState && options.restoreBrowserState) {
-    const stateRes = await call(`${endpoint}/browser-state`, {
-      method: 'GET',
-      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-    }).catch(() => null);
+    const stateRes = await get('browser-state').catch(() => null);
     if (stateRes?.ok) {
       const statePayload = (await stateRes.json().catch(() => null)) as { storageState?: unknown } | null;
       if (statePayload && statePayload.storageState !== undefined) {
@@ -2713,10 +2505,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
               const remaining = warmUntilMs - Date.now();
               await sleep(Math.min(warmPollIntervalMs, Math.max(1, remaining)));
               if (sigStop) break;
-              const steerRes = await call(`${endpoint}/steer?after=${lastSteeringSeq}`, {
-                method: 'GET',
-                headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-              }).catch(() => null);
+              const steerRes = await get(`steer?after=${lastSteeringSeq}`).catch(() => null);
               if (!steerRes) continue;
               if (steerRes.status === 401) {
                 stoppedWarm = true;

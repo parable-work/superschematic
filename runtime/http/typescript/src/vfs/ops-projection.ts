@@ -8,6 +8,8 @@
 // namespace or handle stem, strips repetitive UUID/FilterBy schema noise, and
 // extracts compact JSON response shapes from tool.outputSchema or OpenAPI 3.x.
 import type { McpTool } from '../mcp.js';
+import { toolMode } from './tool-dispatch.js';
+import { VFS_SCRIPT_GLOBALS } from './script-globals.js';
 
 const FILTER_OPERATOR_KEYS = new Set([
   'eq',
@@ -96,14 +98,6 @@ export function defaultToolArea(tool: McpTool): string {
     return sanitizeSlug(lower.slice(0, underscoreIdx));
   }
   return 'general';
-}
-
-function toolMode(tool: McpTool): 'read' | 'ask' | 'write' {
-  const annotations = tool.annotations as { readOnlyHint?: boolean } | undefined;
-  const meta = tool._meta as Record<string, unknown> | undefined;
-  if (annotations?.readOnlyHint === true) return 'read';
-  if (meta?.invocationPolicy === 'ask') return 'ask';
-  return 'write';
 }
 
 function singleLine(text: string | undefined, maxLen = 160): string {
@@ -508,23 +502,18 @@ export function jsonSchemaToTsType(
 
 /** Renders the ambient `/ops/runtime.d.ts` file describing globals inside VFS TypeScript Code Mode scripts. */
 export function renderRuntimeDeclarations(): string {
+  const methods: string[] = [];
+  const functions: string[] = [];
+  for (const { name, doc, signature } of VFS_SCRIPT_GLOBALS) {
+    if (name.startsWith('vfs.')) methods.push(`  ${doc}`, `  ${name.slice(4)}${signature}`);
+    else functions.push(doc, `declare function ${name}${signature}`);
+  }
   return [
     '// Ambient runtime declarations for VFS TypeScript Code Mode scripts.',
     '// Inspect per-area API signatures under /ops/<area>/types.d.ts or /ops/api.d.ts.',
     '',
     'declare interface VfsScriptFs {',
-    '  /** Read a UTF-8 file from any readable VFS path (/data, /ops, /skills, /context, /artifacts, /memory, /scripts, /tmp). */',
-    '  readText(path: string): Promise<string>;',
-    '  /** Read and JSON.parse a VFS file. */',
-    '  readJson<T = unknown>(path: string): Promise<T>;',
-    '  /** Read a newline-delimited JSONL VFS file into an array of parsed objects. */',
-    '  readJsonl<T = unknown>(path: string): Promise<T[]>;',
-    '  /** Write a UTF-8 file strictly under /tmp/ (read-only mounts and secret-like paths are rejected). */',
-    '  writeText(path: string, content: string): Promise<void>;',
-    '  /** List entry names inside a VFS directory. */',
-    '  list(dirPath: string): Promise<string[]>;',
-    '  /** Return true if a VFS path exists (triggers lazy mounts like /data and /scripts). */',
-    '  exists(path: string): Promise<boolean>;',
+    ...methods,
     '}',
     '',
     'declare const vfs: VfsScriptFs;',
@@ -535,8 +524,7 @@ export function renderRuntimeDeclarations(): string {
     '/** Metadata for every authorized tool available on `api` / `tools`. */',
     'declare const ALL_TOOLS: ReadonlyArray<{ readonly name: string; readonly description?: string }>;',
     '',
-    '/** Bounded async pause (0–15000 ms); prefer `api.browser({ action: "wait_for", ... })` when waiting for UI state. */',
-    'declare function sleep(ms: number): Promise<void>;',
+    ...functions,
     'declare function text(value: unknown): void;',
     'declare function exit(): never;',
     '',

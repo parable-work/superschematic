@@ -1,5 +1,6 @@
 import type { SqlDatabase, SqlValue } from './d1.js';
 import { HttpProblem } from './problem.js';
+import { withTenantTransaction, type SchemaPool, type TenantScope, type TransactionPool } from './schema-binding.js';
 import { subtleSha256Hex } from './sha256.js';
 import { postgresPlaceholders, quoteIdentifier as quote } from './sql-text.js';
 import { NoTenantError, currentTenant } from './tenancy.js';
@@ -190,7 +191,7 @@ export interface IdempotencyTable {
  * Whose rows a statement on a tenant-scoped table reads and writes
  * (#1122): one tenant's, or, for the sweep, every tenant's.
  */
-export type IdempotencyTenantScope = { readonly tenantId: string } | { readonly bypass: true };
+export type IdempotencyTenantScope = TenantScope;
 
 /**
  * One statement's rows and how many rows it changed. Placeholders are ?,
@@ -316,35 +317,14 @@ export interface IdempotencyPgQueryable {
 }
 
 /** The store on Postgres, over a pg Pool. */
-export function postgresIdempotencyStore(pool: IdempotencyPgQueryable, names: IdempotencyTable): IdempotencyStore {
+export function postgresIdempotencyStore(pool: IdempotencyPgQueryable | SchemaPool, names: IdempotencyTable): IdempotencyStore {
   return sqlIdempotencyStore(async (sql, values, tenant) => {
     const config = { text: postgresPlaceholders(sql), values: [...values] };
-    if (tenant === undefined) {
-      const result = await pool.query(config);
-      return { rows: result.rows, changes: result.rowCount ?? 0 };
-    }
-    // The tenant, or the sweep's bypass, holds for the statement's own
-    // transaction alone, as the ORM sets it (#1122).
-    if (pool.connect === undefined) {
+    if (tenant !== undefined && pool.connect === undefined) {
       throw new Error(`postgresIdempotencyStore: the keys of ${names.table} are a tenant's, and the store needs a pool to set the tenant for each statement`);
     }
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      if ('tenantId' in tenant) {
-        await client.query({ text: "SELECT set_config('app.tenant_id', $1, true)", values: [tenant.tenantId] });
-      } else {
-        await client.query({ text: "SELECT set_config('app.tenant_bypass', 'on', true)", values: [] });
-      }
-      const result = await client.query(config);
-      await client.query('COMMIT');
-      return { rows: result.rows, changes: result.rowCount ?? 0 };
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    const result = tenant === undefined ? await pool.query(config) : await withTenantTransaction(pool as TransactionPool, tenant, client => client.query(config));
+    return { rows: result.rows as Record<string, unknown>[], changes: result.rowCount ?? 0 };
   }, names);
 }
 

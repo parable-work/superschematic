@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import pg from 'pg';
 import * as main from './index';
 import { postgresRunner } from './identity/postgres';
+import { postgresMcpSql } from './mcp-sql';
 import { ormOf } from './orm-postgres';
 import { sqliteOrm } from './orm-sqlite';
 import type { Clauses, OrmDefinition, OrmOptions, OrmPool, OrmQueryable, TableDefinition, TableStatements } from './orm';
@@ -46,6 +47,29 @@ const note: TableDefinition = {
 };
 
 const notes: OrmDefinition = { ...empty, tables: { note } };
+
+// A chain with one head for the whole table, independent of tenants.
+const audit: OrmDefinition = {
+  ...empty,
+  clauses: { ...clauses, placeholder: '$%d' },
+  tables: {
+    log: {
+      name: 'Log',
+      table: 'audit_entry',
+      key: 'seq',
+      auditChain: {},
+      columns: [
+        { name: 'seq', column: 'seq', field: 'seq', qualified: 'audit_entry.seq', key: true, required: true },
+        { name: 'prevHash', column: 'prev_hash', field: 'prevHash', qualified: 'audit_entry.prev_hash', required: true },
+        { name: 'entryHash', column: 'entry_hash', field: 'entryHash', qualified: 'audit_entry.entry_hash', required: true },
+      ],
+      statements: { columns: 'seq, prev_hash, entry_hash', insert: 'INSERT INTO audit_entry (%s) VALUES (%s) RETURNING %s' } as TableStatements,
+      uniqueKeys: {},
+    },
+  },
+};
+
+type AuditOrm = { log: { append(input: object): Promise<{ seq: number }> } };
 
 type NoteOrm = { note: { getOne(id: string): Promise<{ id: string; title: string }> } };
 
@@ -443,6 +467,43 @@ describe('a pool bound to a schema', () => {
   });
 });
 
+test('an unscoped audit append holds the lock, reads the head and inserts on one connection, reusing an open transaction', async () => {
+  const { pool, onConnection, onPool, connections } = recording([{ seq: 1, entry_hash: 'a'.repeat(64) }]);
+  const orm = ormOf<AuditOrm>(pool, audit);
+  await orm.log.append({});
+  await orm.transaction(tx => tx.log.append({}));
+  const append = ['BEGIN', 'SELECT pg_advisory_xact_lock', 'SELECT "seq"', 'INSERT INTO audit_entry', 'COMMIT'];
+  expect(onPool).toEqual([]);
+  expect(connections()).toBe(2);
+  expect(onConnection.map(sql => append.find(prefix => sql.startsWith(prefix)))).toEqual([...append, ...append]);
+});
+
+test('a plain pool uses connect even if the host has a different transaction API', async () => {
+  const { pool, onConnection, released } = recording();
+  const adapter = {
+    ...pool,
+    transaction() {
+      throw new Error("host's own transaction");
+    },
+  };
+  const db = postgresMcpSql(adapter);
+  await db.atomic([{ sql: 'SELECT ?', values: [1] }], { tenantId: 'north' });
+  expect(onConnection).toEqual(['BEGIN', "SELECT set_config('app.tenant_id', $1, true)", 'SELECT $1', 'COMMIT']);
+  onConnection.length = 0;
+  await postgresMcpSql(schemaPool(adapter, 'tenant_a')).atomic([{ sql: 'SELECT ?', values: [1] }]);
+  expect(onConnection).toEqual(['BEGIN', 'SET LOCAL search_path TO "tenant_a"', 'SELECT $1', 'COMMIT']);
+  expect(released).toEqual([false, false]);
+});
+
+test('a failed MCP rollback discards the broken connection and preserves the original error', async () => {
+  const rollback = new Error('lost connection');
+  const { pool, onConnection, released } = recording([], text => (text === 'ROLLBACK' ? rollback : undefined));
+  const db = postgresMcpSql(schemaPool(pool, 'tenant_a'));
+  await expect(db.transaction(() => Promise.reject(new Error('failed write')), { bypass: true })).rejects.toThrow('failed write');
+  expect(onConnection).toEqual(['BEGIN', 'SET LOCAL search_path TO "tenant_a"', "SELECT set_config('app.tenant_bypass', 'on', true)", 'ROLLBACK']);
+  expect(released).toEqual([rollback]);
+});
+
 /** The variable that names a Postgres the tests below run against; they are skipped without it. */
 const databaseVariable = 'SUPERSCHEMATIC_HTTP_RUNTIME_TEST_DATABASE_URL';
 const dsn = process.env[databaseVariable] ?? '';
@@ -565,5 +626,37 @@ describe.skipIf(dsn === '')(`two schemas of one database over one connection (${
     expect(read.rows).toEqual([{ title: 'of a' }]);
     await expect(bound.connect()).rejects.toBeInstanceOf(SchemaBindingError);
     expect(await session()).toEqual(before);
+  });
+
+  test('MCP statements, atomic batches and callbacks share the bound schema and set only their own tenant', async () => {
+    const before = await session();
+    const db = postgresMcpSql(schemaPool(pool, a));
+    const read = "SELECT title, NULLIF(current_setting('app.tenant_id', true), '') AS tenant FROM note WHERE id = ?";
+    const scoped = { tenantId: 'north' };
+    expect((await db.query(read, ['1'], scoped)).rows).toEqual([{ title: 'of a', tenant: 'north' }]);
+    const results = await db.atomic([{ sql: read, values: ['1'] }, { sql: read, values: ['1'] }], scoped);
+    for (const result of results) expect(result.rows).toEqual([{ title: 'of a', tenant: 'north' }]);
+    await expect(db.transaction(async tx => {
+      await tx.query('UPDATE note SET title = ? WHERE id = ?', ['rolled back', '1']);
+      const bypass = await tx.query("SELECT current_setting('app.tenant_bypass') AS bypass", []);
+      expect(bypass.rows).toEqual([{ bypass: 'on' }]);
+      throw new Error('rollback');
+    }, { bypass: true })).rejects.toThrow('rollback');
+    expect((await db.query(read, ['1'])).rows).toEqual([{ title: 'of a', tenant: null }]);
+    expect(await session()).toEqual(before);
+  });
+
+  test('concurrent unscoped audit appends form one chain across pooled connections', async () => {
+    await admin.query(`CREATE TABLE ${a}.audit_entry (seq integer PRIMARY KEY, prev_hash text NOT NULL, entry_hash text NOT NULL)`);
+    const writers = new pg.Pool({ connectionString: dsn, max: 4 });
+    try {
+      const orm = ormOf<AuditOrm>(writers, audit, { schema: a });
+      await Promise.all(Array.from({ length: 16 }, () => orm.log.append({})));
+      const { rows } = await admin.query(`SELECT seq, prev_hash, entry_hash FROM ${a}.audit_entry ORDER BY seq`);
+      expect(rows.map(row => row.seq)).toEqual(Array.from({ length: 16 }, (_, i) => i + 1));
+      for (let i = 1; i < rows.length; i++) expect(rows[i].prev_hash).toBe(rows[i - 1].entry_hash);
+    } finally {
+      await writers.end();
+    }
   });
 });

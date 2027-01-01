@@ -310,6 +310,56 @@ describe('VFS Code Mode end-to-end with QuickJS-WASM executor', () => {
     }
   });
 
+  it('records failed writes once per invocation for MCP and extra tools, including repeated errors', async () => {
+    const mock = makeMockToolSet(SAMPLE_TOOLS, {
+      tag_order: args => ({
+        problem: { type: 'about:blank', title: 'Conflict', status: args.status, detail: 'write refused' },
+      }),
+      refund_order: () => { throw new Error('connection failed'); },
+    });
+    const session = await createVfsSession({
+      toolSet: mock.set,
+      normalizeArgs: (_name, args) => ({ ...args, normalized: true }),
+      extraTools: new Map([['save', {
+        tool: { name: 'save', inputSchema: { type: 'object' } },
+        call: async () => {
+          throw new VfsExtraToolProblemError({ status: 403, title: 'Forbidden', untrusted: true });
+        },
+      }]]),
+      codeMode: { executor: createQuickJsCodeExecutor() },
+    });
+    try {
+      const res = await session.runCode!({
+        code: `
+          for (const status of [403, 409, 422]) {
+            try { await api.tag_order({ status }); } catch (err) { console.log(String(err)); }
+          }
+          try { await api.save({}); } catch {}
+          for (let i = 0; i < 2; i++) {
+            try { await api.refund_order({}); } catch {}
+          }
+        `,
+      });
+      expect(res.ok).toBe(true);
+      expect(res.stdout).toContain('HTTP 409 Conflict');
+      expect(res.writeCallCount).toBe(6);
+      expect(res.mutations.map(m => [m.tool, m.status, m.error])).toEqual([
+        ['tag_order', 403, 'write refused'],
+        ['tag_order', 409, 'write refused'],
+        ['tag_order', 422, 'write refused'],
+        ['save', 403, 'Forbidden'],
+        ['refund_order', undefined, 'connection failed'],
+        ['refund_order', undefined, 'connection failed'],
+      ]);
+      expect(res.mutations[0]?.args).toEqual({ status: 403, normalized: true });
+      expect(res.mutations[3]?.args).toEqual({});
+      expect(res.untrusted).toBe(true);
+      expect(session.metrics().apiCalls).toHaveLength(6);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('handles mutating calls with uncatchable HTTP 428 abort and returns completed mutations receipt', async () => {
     const tagged: string[] = [];
     const mock = makeMockToolSet(SAMPLE_TOOLS, {

@@ -6,7 +6,8 @@
 // /ops, optional lazy read-only /data, writable /tmp), and the `api` CLI
 // command wired directly into McpToolSet.call(...).
 import { Bash, InMemoryFs, MountableFs, type CustomCommand, type InitialFiles } from 'just-bash/browser';
-import type { McpTool, McpToolSet } from '../mcp.js';
+import type { McpTool } from '../mcp.js';
+import type { VfsToolSet } from './tool-dispatch.js';
 import type { ModelTool } from '../providers/model.js';
 import {
   callLifecycleHooks,
@@ -219,7 +220,7 @@ export interface VfsDataConfig {
 
 export interface CreateVfsSessionOptions {
   /** Caller-scoped MCP tool set (e.g. from `agents.userMcpTools(...)` or `mcpBridge(...)`). */
-  readonly toolSet: McpToolSet;
+  readonly toolSet: VfsToolSet;
   /** Optional pre-fetched tool list; defaults to `await toolSet.list()`. */
   readonly tools?: readonly McpTool[];
   /**

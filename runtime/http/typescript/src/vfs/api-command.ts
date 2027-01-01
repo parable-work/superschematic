@@ -13,7 +13,7 @@
 // @autonomy gates, and HTTP 428 confirmation_required / approval_required
 // (exiting with code 2 and structured JSON on stdout).
 import { defineCommand, type CustomCommand } from 'just-bash/browser';
-import type { McpTool, McpToolSet } from '../mcp.js';
+import { apiCallRecord, createVfsToolDispatcher, type VfsApiCallRecord, type VfsToolDispatchOptions } from './tool-dispatch.js';
 import { formatToolManPage, summarizeToolParams, type ProjectedOps } from './ops-projection.js';
 
 export interface ApiPresentationOptions {
@@ -46,59 +46,11 @@ export interface ApiOutputFormatResult {
 const ENVELOPE_ARRAY_KEYS = ['items', 'data', 'results', 'records', 'rows'] as const;
 const BLOCKED_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
 
-export interface VfsApiCallRecord {
-  readonly tool: string;
-  readonly args: Readonly<Record<string, unknown>>;
-  readonly durationMs: number;
-  readonly ok: boolean;
-  readonly status?: number;
-  readonly error?: string;
-  readonly untrusted?: boolean;
-}
+export { VfsExtraToolProblemError, type VfsApiCallRecord, type VfsExtraApiTool } from './tool-dispatch.js';
 
-export interface VfsExtraApiTool {
-  readonly tool: McpTool;
-  readonly call: (args: Readonly<Record<string, unknown>>) => Promise<unknown>;
-}
-
-/** Structured RFC 9457-style problem error a `VfsExtraApiTool` may throw (e.g. HTTP 428 approval/confirmation or 403 gate denial). */
-export class VfsExtraToolProblemError extends Error {
-  readonly problem: Readonly<Record<string, unknown>> & {
-    readonly status: number;
-    readonly title: string;
-    readonly detail?: string;
-    readonly code?: string;
-    readonly approval?: string;
-  };
-
-  constructor(
-    problem: Readonly<Record<string, unknown>> & {
-      readonly status: number;
-      readonly title: string;
-      readonly detail?: string;
-      readonly code?: string;
-      readonly approval?: string;
-    }
-  ) {
-    super(problem.detail || problem.title || `HTTP ${problem.status}`);
-    this.name = 'VfsExtraToolProblemError';
-    this.problem = problem;
-  }
-}
-
-export interface ApiCommandOptions {
-  /** Backing caller-scoped MCP tool set. */
-  readonly toolSet: McpToolSet;
-  /** Caller-visible tools indexed by handle. */
-  readonly toolsByName: ReadonlyMap<string, McpTool>;
-  /** Projected `/ops` metadata (for `api list` and `api help`). */
+export interface ApiCommandOptions extends VfsToolDispatchOptions {
+  /** Projected /ops metadata for listing tools and help. */
   readonly ops: ProjectedOps;
-  /** Optional non-MCP helper tools exposed alongside the MCP catalog. */
-  readonly extraTools?: ReadonlyMap<string, VfsExtraApiTool>;
-  /** Optional argument normalizer before invoking `toolSet.call` (e.g. default parameters). */
-  readonly normalizeArgs?: (name: string, args: Record<string, unknown>) => Record<string, unknown>;
-  /** Optional result enricher after invoking `toolSet.call` (e.g. attaching relative URLs). */
-  readonly enrichResult?: (name: string, normalizedArgs: Record<string, unknown>, result: unknown) => unknown;
   /** Optional telemetry hook fired on every invocation. */
   readonly onCall?: (record: VfsApiCallRecord) => void;
   /** CLI command name (defaults to `api`). */
@@ -550,27 +502,10 @@ export function applyApiOutputTransform(
   return { value: transformed, stdout: `${JSON.stringify(transformed)}\n` };
 }
 
-function isToolMarkedUntrusted(tool: McpTool): boolean {
-  const meta = tool._meta as Readonly<Record<string, unknown>> | undefined;
-  return meta?.untrusted === true;
-}
-
-function isPayloadMarkedUntrusted(payload: unknown): boolean {
-  return isPlainObject(payload) && payload.untrusted === true;
-}
-
 /** Creates the virtual `api` CLI command backed by an McpToolSet. */
 export function createApiCommand(options: ApiCommandOptions): CustomCommand {
   const cmdName = options.commandName ?? 'api';
-  const extras = options.extraTools ?? new Map<string, VfsExtraApiTool>();
-
-  const lookupTool = (name: string): { kind: 'mcp'; tool: McpTool } | { kind: 'extra'; extra: VfsExtraApiTool } | null => {
-    const extra = extras.get(name);
-    if (extra) return { kind: 'extra', extra };
-    const mcp = options.toolsByName.get(name);
-    if (mcp) return { kind: 'mcp', tool: mcp };
-    return null;
-  };
+  const { lookup: lookupTool, call } = createVfsToolDispatcher(options);
 
   return defineCommand(cmdName, async (args, ctx) => {
     if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
@@ -619,7 +554,7 @@ export function createApiCommand(options: ApiCommandOptions): CustomCommand {
           exitCode: 1,
         };
       }
-      const tool = found.kind === 'mcp' ? found.tool : found.extra.tool;
+      const tool = found.tool;
       const area = options.ops.areaByHandle.get(handle) ?? 'general';
       const responseShape = options.ops.responseShapes.get(handle) ?? null;
       return { stdout: formatToolManPage(tool, area, { cliName: cmdName, responseShape }), stderr: '', exitCode: 0 };
@@ -631,7 +566,7 @@ export function createApiCommand(options: ApiCommandOptions): CustomCommand {
     const found = lookupTool(handle);
     if (!found) {
       const q = handle.toLowerCase();
-      const allNames = [...options.toolsByName.keys(), ...extras.keys()];
+      const allNames = [...options.toolsByName.keys(), ...(options.extraTools?.keys() ?? [])];
       const suggestions = allNames.filter(n => n.includes(q) || q.includes(n)).slice(0, 5);
       const hint =
         suggestions.length > 0
@@ -641,7 +576,7 @@ export function createApiCommand(options: ApiCommandOptions): CustomCommand {
       return { stdout: '', stderr: `${cmdName}: unknown operation "${handle}".${hint}\n`, exitCode: 1 };
     }
 
-    const tool = found.kind === 'mcp' ? found.tool : found.extra.tool;
+    const tool = found.tool;
     const rest = effectiveArgs.slice(1);
     if (rest.length === 1 && (rest[0] === '--help' || rest[0] === '-h')) {
       const area = options.ops.areaByHandle.get(handle) ?? 'general';
@@ -678,103 +613,33 @@ export function createApiCommand(options: ApiCommandOptions): CustomCommand {
       };
     }
 
-    const startedAt = Date.now();
-    const toolUntrusted = isToolMarkedUntrusted(tool);
-    try {
-      if (found.kind === 'extra') {
-        const result = await found.extra.call(parsed.args);
-        const durationMs = Date.now() - startedAt;
-        const untrusted = toolUntrusted || isPayloadMarkedUntrusted(result);
-        options.onCall?.({
-          tool: handle,
-          args: parsed.args,
-          durationMs,
-          ok: true,
-          status: 200,
-          ...(untrusted ? { untrusted: true } : {}),
-        });
-        const formatted = applyApiOutputTransform(result, presentation);
-        return { stdout: formatted.stdout, stderr: '', exitCode: 0 };
+    const result = await call(handle, parsed.args, ctx.signal);
+    const record = apiCallRecord(result);
+    options.onCall?.(record);
+    if (!result.ok) {
+      if ('exception' in result) {
+        return { stdout: '', stderr: `${cmdName} ${handle}: ${record.error}\n`, exitCode: 1 };
       }
-
-      const normalized = options.normalizeArgs ? options.normalizeArgs(handle, parsed.args) : parsed.args;
-      const outcome = await options.toolSet.call(handle, normalized);
-      const durationMs = Date.now() - startedAt;
-
-      if ('problem' in outcome) {
-        const p = outcome.problem;
-        const untrusted = isPayloadMarkedUntrusted(p);
-        options.onCall?.({
-          tool: handle,
-          args: normalized,
-          durationMs,
-          ok: false,
-          status: p.status,
-          error: p.detail || p.title,
-          ...(untrusted ? { untrusted: true } : {}),
-        });
-        if (p.status === 428) {
-          return {
-            stdout: `${JSON.stringify(p)}\n`,
-            stderr: `${cmdName} ${handle}: confirmation required (HTTP 428): ${p.detail || p.title}\n`,
-            exitCode: 2,
-          };
-        }
+      const p = result.problem;
+      if (p.status === 428) {
         return {
-          stdout: '',
-          stderr: `${cmdName} ${handle}: HTTP ${p.status} ${p.title}${p.detail ? ` — ${p.detail}` : ''}\nValid params (*=required): ${paramSig} (full docs: "${cmdName} help ${handle}")\n`,
-          exitCode: 1,
+          stdout: `${JSON.stringify(p)}\n`,
+          stderr: `${cmdName} ${handle}: confirmation required (HTTP 428): ${p.detail || p.title}\n`,
+          exitCode: 2,
         };
       }
-
-      const rawResult = 'result' in outcome ? outcome.result : { content: outcome.content };
-      const payload =
-        'result' in outcome
-          ? options.enrichResult
-            ? options.enrichResult(handle, normalized, outcome.result)
-            : outcome.result
-          : rawResult;
-
-      const untrusted = toolUntrusted || isPayloadMarkedUntrusted(rawResult) || isPayloadMarkedUntrusted(payload);
-      options.onCall?.({
-        tool: handle,
-        args: normalized,
-        durationMs,
-        ok: true,
-        status: 200,
-        ...(untrusted ? { untrusted: true } : {}),
-      });
-      const formatted = applyApiOutputTransform(payload, presentation);
+      const hint = found.extra ? '' : `Valid params (*=required): ${paramSig} (full docs: "${cmdName} help ${handle}")\n`;
+      return {
+        stdout: '',
+        stderr: `${cmdName} ${handle}: HTTP ${p.status} ${p.title}${p.detail ? ` — ${p.detail}` : ''}\n${hint}`,
+        exitCode: 1,
+      };
+    }
+    try {
+      const formatted = applyApiOutputTransform(result.payload, presentation);
       return { stdout: formatted.stdout, stderr: '', exitCode: 0 };
     } catch (err) {
-      const durationMs = Date.now() - startedAt;
-      if (err instanceof VfsExtraToolProblemError) {
-        const p = err.problem;
-        const untrusted = isPayloadMarkedUntrusted(p);
-        options.onCall?.({
-          tool: handle,
-          args: parsed.args,
-          durationMs,
-          ok: false,
-          status: p.status,
-          error: p.detail || p.title,
-          ...(untrusted ? { untrusted: true } : {}),
-        });
-        if (p.status === 428) {
-          return {
-            stdout: `${JSON.stringify(p)}\n`,
-            stderr: `${cmdName} ${handle}: confirmation required (HTTP 428): ${p.detail || p.title}\n`,
-            exitCode: 2,
-          };
-        }
-        return {
-          stdout: '',
-          stderr: `${cmdName} ${handle}: HTTP ${p.status} ${p.title}${p.detail ? ` — ${p.detail}` : ''}\n`,
-          exitCode: 1,
-        };
-      }
       const msg = err instanceof Error ? err.message : String(err);
-      options.onCall?.({ tool: handle, args: parsed.args, durationMs, ok: false, status: 500, error: msg });
       return { stdout: '', stderr: `${cmdName} ${handle}: ${msg}\n`, exitCode: 1 };
     }
   });

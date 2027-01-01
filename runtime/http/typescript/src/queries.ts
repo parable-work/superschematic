@@ -1,3 +1,4 @@
+import { sqlFor } from './sql-text.js';
 import { decodeRow, encodeParam, vectorText, type RowField } from './pgcodec.js';
 import { formatDuration, parseDuration } from './queue-core.js';
 import { uuidToDb } from './uuid.js';
@@ -159,7 +160,7 @@ function marked(def: QueryDefinition, text: string, args: unknown[], sees: Query
   if (hasTenant && !scope?.tenant && !scope?.bypass) {
     throw new NoTenantError('query requires an active tenant context or system bypass');
   }
-  const placeholderPrefix = def.dialect === 'sqlite' ? '?' : '$';
+  const { placeholder: parameter } = sqlFor(def.dialect);
   return text.replace(/%%|%([AT])\{(\d+)\}/gu, (verb, kind: string | undefined, n: string | undefined) => {
     if (kind === undefined || n === undefined) return verb;
     if (kind === 'A') {
@@ -172,7 +173,7 @@ function marked(def: QueryDefinition, text: string, args: unknown[], sees: Query
     if (!mark) throw new Error(`orm: the statement names tenant mark ${n}, which the query does not declare`);
     if (scope?.tenant) {
       args.push(scope.tenant.tenantId);
-      const placeholder = `${placeholderPrefix}${args.length}`;
+      const placeholder = parameter(args.length);
       if (mark.probe) {
         return fill(mark.probe, ` WHERE ${mark.column} = ${placeholder}`).replaceAll('%', '%%');
       }

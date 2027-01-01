@@ -14,6 +14,7 @@ import type {
   CodemodeRemote,
   CodemodeWasmModule,
 } from '@earendil-works/pi-codemode/portable';
+import { VFS_SCRIPT_GLOBALS } from '../vfs/script-globals.js';
 import type {
   VfsCodeExecuteRequest,
   VfsCodeExecutor,
@@ -51,40 +52,11 @@ function buildBridgeToolsAndGlobals(bridge: VfsCodeHostBridge): {
     execute: (args, ctx) => bridge.callApi(t.name, args, ctx.signal),
   }));
 
-  const globals: CodemodeTool[] = [
-    {
-      name: 'vfs.readText',
-      execute: raw => bridge.vfs.readText(typeof raw === 'string' ? raw : String(raw ?? '')),
-    },
-    {
-      name: 'vfs.readJson',
-      execute: raw => bridge.vfs.readJson(typeof raw === 'string' ? raw : String(raw ?? '')),
-    },
-    {
-      name: 'vfs.readJsonl',
-      execute: raw => bridge.vfs.readJsonl(typeof raw === 'string' ? raw : String(raw ?? '')),
-    },
-    {
-      name: 'vfs.writeText',
-      spread: true,
-      execute: raw => {
-        const arr = Array.isArray(raw) ? raw : [];
-        return bridge.vfs.writeText(String(arr[0] ?? ''), String(arr[1] ?? ''));
-      },
-    },
-    {
-      name: 'vfs.list',
-      execute: raw => bridge.vfs.list(typeof raw === 'string' ? raw : String(raw ?? '/')),
-    },
-    {
-      name: 'vfs.exists',
-      execute: raw => bridge.vfs.exists(typeof raw === 'string' ? raw : String(raw ?? '')),
-    },
-    {
-      name: 'sleep',
-      execute: (raw, ctx) => bridge.sleep(typeof raw === 'number' ? raw : Number(raw ?? 0), ctx.signal),
-    },
-  ];
+  const globals: CodemodeTool[] = VFS_SCRIPT_GLOBALS.map(({ name, spread, call }) => ({
+    name,
+    ...(spread ? { spread } : {}),
+    execute: (raw, ctx) => call(bridge, raw, ctx.signal),
+  }));
 
   return { tools, globals };
 }

@@ -1,3 +1,4 @@
+import { tenantColumn } from './sql-text.js';
 import { reachesOf, rolesByName } from './access.js';
 import type { Principal } from './auth.js';
 import { accessCallerOf } from './caller.js';
@@ -257,17 +258,11 @@ function indexRunner(index: EnvironmentIndex): OrmShape {
  * row, its reach and a version, and the write. Answers the keys whose row
  * it copied, the others written as tombstones.
  */
-function envTenantColumn(d: { readonly tenantColumn?: string }): string {
-  const raw = d.tenantColumn ?? 'tenant_id';
-  const unquoted = raw.startsWith('"') && raw.endsWith('"') && raw.length > 1 ? raw.slice(1, -1).replaceAll('""', '"') : raw;
-  return `"${unquoted.replaceAll('"', '""')}"`;
-}
-
 async function copyRows(system: OrmShape, copy: EnvironmentCopy, table: string, definition: SearchableDefinition, keys: readonly string[], grants?: readonly CopiedGrant[]): Promise<Set<string>> {
   const index = indexRunner(copy.index);
   const target = copy.index.definition.index;
   const tenantScoped = copy.index.definition.tenantScoped === true || definition.tenantScoped === true;
-  const tCol = tenantScoped ? envTenantColumn(copy.index.definition) : '';
+  const tCol = tenantScoped ? tenantColumn(copy.index.definition) : '';
   const activeTenantId = tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
   const live = grants ?? (await grantsOf(system));
   const copiedKeys = new Set<string>();
@@ -341,7 +336,7 @@ async function copyGrant(system: OrmShape, copy: EnvironmentCopy, key: string): 
   const index = indexRunner(copy.index);
   const target = copy.index.definition.index;
   const tenantScoped = copy.index.definition.tenantScoped === true;
-  const tCol = tenantScoped ? envTenantColumn(copy.index.definition) : '';
+  const tCol = tenantScoped ? tenantColumn(copy.index.definition) : '';
   const activeTenantId = tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
   const id = idKey(key);
   await system.transaction(async tx => {
@@ -444,7 +439,7 @@ export async function reindexEnvironmentSearch(orm: object, copy: EnvironmentCop
   const index = indexRunner(copy.index);
   const target = copy.index.definition.index;
   const tenantScoped = copy.index.definition.tenantScoped === true;
-  const tCol = tenantScoped ? envTenantColumn(copy.index.definition) : '';
+  const tCol = tenantScoped ? tenantColumn(copy.index.definition) : '';
   const activeTenantId = tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
   const grants = await grantsOf(system);
   let count = 0;
@@ -565,7 +560,7 @@ export async function searchEnvironment(
   const query = postgresQuery(plan, regconfig, param);
   const conditions = byVector ? (plan.none.length > 0 ? [`NOT (${document} @@ (${query}))`] : []) : [`${document} @@ q.q`];
   if (activeTenantId !== undefined) {
-    conditions.push(`si.${envTenantColumn(index.definition)} = ${param(activeTenantId)}`);
+    conditions.push(`si.${tenantColumn(index.definition)} = ${param(activeTenantId)}`);
   }
   conditions.push(`si.object = ${param(ENVIRONMENT_OBJECT_ROW)}`);
   const branches = [...tables].map(([database, kept]) => `(si.database = ${param(database)} AND si.source_table = ANY(${param([...kept.keys()])}::text[]))`);

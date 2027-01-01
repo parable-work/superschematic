@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { postgresIdempotencyStore, type IdempotencyPgQueryable } from './idempotency.js';
-import { postgresPlaceholders, quoteIdentifier, sqlitePlaceholders } from './sql-text.js';
+import { postgresPlaceholders, quoteIdentifier, sqlFor, sqlitePlaceholders, tenantColumn } from './sql-text.js';
 
 describe('quoteIdentifier', () => {
   test('quotes a name with each double quote doubled', () => {
@@ -8,6 +8,21 @@ describe('quoteIdentifier', () => {
     expect(quoteIdentifier('my "user"')).toBe('"my ""user"""');
     expect(quoteIdentifier('a?b $1')).toBe('"a?b $1"');
   });
+});
+
+test('the dialect distinguishes numbered and positional parameters', () => {
+  const postgres = sqlFor('postgres');
+  const sqlite = sqlFor('sqlite');
+  expect([postgres.placeholder(3), postgres.positional(3)]).toEqual(['$3', '$3']);
+  expect([sqlite.placeholder(3), sqlite.positional(3)]).toEqual(['?3', '?']);
+  expect(postgres.fromQuestionMarks("SELECT '?', ?")).toBe("SELECT '?', $1");
+  expect(sqlite.statement("SELECT '$1', $2")).toBe("SELECT '$1', ?2");
+});
+
+test('tenant columns have one layer of quoting, including embedded quotes', () => {
+  expect(tenantColumn({})).toBe('"tenant_id"');
+  expect(tenantColumn({ tenantColumn: 'a"b' })).toBe('"a""b"');
+  expect(tenantColumn({ tenantColumn: '"a""b"' })).toBe('"a""b"');
 });
 
 describe('postgresPlaceholders', () => {

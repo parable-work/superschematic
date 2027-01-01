@@ -896,6 +896,26 @@ describe.skipIf(rulesCore === undefined || rulesDsn === '')('an upsert of a tabl
       ['updated', 's6', 'Vase', 3],
     ]);
   });
+
+  test('Postgres upsertMany without behaviors matches expression keys, DEFAULT and unchanged rows in one batch (#1618)', async () => {
+    const { item } = ormOf<ItemRepositories>(pool, { ...itemDefinition, rules: undefined });
+    const seed = [
+      { code: 'a', sku: 'alpha', title: 'Keep', status: 'draft' },
+      { code: 'b', sku: 'beta', title: 'Before', status: 'draft' },
+    ];
+    await item.upsertMany(seed, ['sku'], ['title']);
+    const inputs = [
+      { code: 'c', sku: 'BETA', title: 'After', status: 'draft' },
+      { code: 'd', title: 'New', status: 'draft' },
+      { code: 'e', sku: 'ALPHA', title: 'Keep', status: 'draft' },
+    ];
+    const results = await item.upsertMany(inputs, ['sku'], ['title'], { onlyIfChanged: true });
+    expect(results.map(({ status, row }) => [status, row.code, row.title, row._version])).toEqual([
+      ['updated', 'b', 'After', 2],
+      ['inserted', 'd', 'New', 1],
+      ['unchanged', 'a', 'Keep', 1],
+    ]);
+  });
 });
 
 // A table whose rows hang below one another, a caller's audience on each

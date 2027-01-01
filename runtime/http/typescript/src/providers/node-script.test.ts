@@ -979,8 +979,9 @@ node /tmp/analyze.mjs && cat /tmp/sum.txt`
         code: [
           'const data = await api.list_orders({}) as { items: Array<{ cents: number }> };',
           'const sum = data.items.reduce((a: number, r: { cents: number }) => a + r.cents, 0);',
+          'await sleep(10);',
           'await vfs.writeText("/tmp/ipc-sum.txt", String(sum));',
-          'console.log("sum=" + sum);',
+          'console.log("sum=" + await vfs.readText("/tmp/ipc-sum.txt"));',
           'return sum;',
         ].join('\n'),
       });
@@ -988,6 +989,10 @@ node /tmp/analyze.mjs && cat /tmp/sum.txt`
       expect(res.text).toContain('sum=1000');
       const saved = await session.exec('cat /tmp/ipc-sum.txt');
       expect(saved.stdout.trim()).toBe('1000');
+
+      const sleeping = await session.runCode!({ code: 'await sleep(15000);', timeoutMs: 300 });
+      expect(sleeping.exitCode).toBe(124);
+      expect(sleeping.writeCallCount).toBe(0);
     } finally {
       await session.close();
     }

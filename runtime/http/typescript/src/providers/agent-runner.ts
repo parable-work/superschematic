@@ -1,4 +1,5 @@
-import { useCredential, type CredentialProvider, type CredentialUse, type InjectionRunner, type InjectionTarget } from './credentials.js';
+import type { CredentialProvider, CredentialUse, InjectionRunner, InjectionTarget } from './credentials.js';
+import { createRunEndpoint, createSandboxToolContext, readProblemDetail } from './run-endpoint.js';
 import type { ModelMessage, ModelToolCall } from './model.js';
 
 /*
@@ -61,6 +62,8 @@ export interface AgentInstanceOptions {
   /** The instance's environment: process.env. */
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly fetch?: typeof fetch;
+  /** Aborts endpoint requests, streamed responses and approval polling. */
+  readonly signal?: AbortSignal;
   /** The credential provider the instance resolves references through, and its name for the record. */
   readonly credentials?: { readonly provider: CredentialProvider; readonly name: string };
   /** The tools the sandbox runs itself, by name. */
@@ -84,54 +87,6 @@ export interface AgentInstanceResult {
   readonly actionId?: string;
 }
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
-/** The JSON-RPC answer of an MCP endpoint: its body, or the data of the one message event it streams. */
-function rpcBody(text: string): unknown {
-  const data = text
-    .split(/\r?\n/u)
-    .filter(line => line.startsWith('data:'))
-    .map(line => line.slice(5).trim())
-    .join('');
-  return JSON.parse(data || text);
-}
-
-async function readProblemDetail(response: Response, fallbackPrefix: string): Promise<string> {
-  const text = await response.text().catch(() => '');
-  try {
-    const parsed = JSON.parse(text) as { detail?: string; message?: string; title?: string };
-    const detail = parsed.detail || parsed.message || parsed.title;
-    if (detail) return `${fallbackPrefix}: ${detail}`;
-  } catch {
-    // Response is not JSON.
-  }
-  return text ? `${fallbackPrefix}: ${text.slice(0, 500)}` : fallbackPrefix;
-}
-
-async function readTurnCompletion(response: Response): Promise<{ content: string; toolCalls: ModelToolCall[]; stop: string; error?: string }> {
-  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
-  if (!contentType.includes('text/event-stream')) {
-    return (await response.json()) as { content: string; toolCalls: ModelToolCall[]; stop: string };
-  }
-  const text = await response.text();
-  let eventName = '';
-  for (const line of text.split(/\r?\n/u)) {
-    if (line.startsWith('event:')) eventName = line.slice(6).trim();
-    else if (line.startsWith('data:')) {
-      const raw = line.slice(5).trim();
-      if (!raw) continue;
-      if (eventName === 'done') return JSON.parse(raw) as { content: string; toolCalls: ModelToolCall[]; stop: string };
-      if (eventName === 'error') {
-        const err = JSON.parse(raw) as { detail?: string; message?: string };
-        return { content: '', toolCalls: [], stop: 'end', error: err.detail ?? err.message ?? 'model_failed' };
-      }
-    } else if (line.trim() === '') {
-      eventName = '';
-    }
-  }
-  throw new Error('SSE turn stream ended without a done event');
-}
-
 /** Runs an agent run's turns inside its sandbox instance until the model ends them or the run is stopped. */
 export async function runAgentInstance(options: AgentInstanceOptions): Promise<AgentInstanceResult> {
   const env = options.env;
@@ -140,93 +95,16 @@ export async function runAgentInstance(options: AgentInstanceOptions): Promise<A
   if (!endpoint || !token) throw new Error('runAgentInstance: AGENT_ENDPOINT and AGENT_RUN_TOKEN are the instance\'s');
   const envMaxTurns = env.AGENT_MAX_TURNS !== undefined ? Number(env.AGENT_MAX_TURNS) : NaN;
   const maxTurns = options.maxTurns ?? (Number.isFinite(envMaxTurns) && envMaxTurns > 0 ? Math.floor(envMaxTurns) : 50);
-  const call = options.fetch ?? globalThis.fetch;
+  const { post, mcpCall, gate, readTurn, sleep } = createRunEndpoint({ endpoint, token, fetch: options.fetch, signal: options.signal });
   const credentials = JSON.parse(env.AGENT_CREDENTIALS ?? '[]') as SandboxToolContext['credentials'];
-  const post = async (path: string, body: unknown): Promise<Response> =>
-    call(`${endpoint}/${path}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(body) });
-
   const enableInternet = env.AGENT_ENABLE_INTERNET === '0' ? false : env.AGENT_ENABLE_INTERNET === '1' ? true : undefined;
-  const ctx: SandboxToolContext = {
-    credentials,
-    ...(enableInternet !== undefined ? { enableInternet } : {}),
-    async useCredential(ref, target, runner) {
-      if (!options.credentials && target.kind !== 'fill') {
-        throw new Error('the instance has no credential provider; use brokeredFetch (POST /credential-fetch) for credentialed HTTP requests');
-      }
-      const hashIdx = ref.lastIndexOf('#');
-      const baseRef = hashIdx > 0 ? ref.slice(0, hashIdx) : ref;
-      if (options.credentials) {
-        if (!credentials.some(c => c.ref === ref || c.ref === baseRef)) throw new Error(`the run holds no credential ${ref}`);
-        return useCredential({
-          provider: options.credentials.provider,
-          providerName: options.credentials.name,
-          ref,
-          target,
-          runner,
-          record: async use => {
-            await post('credential', { ref: use.ref, provider: use.provider, target: use.target, usedAt: use.usedAt.toISOString() });
-          },
-        });
-      }
-      if (target.kind !== 'fill') {
-        throw new Error('the instance has no credential provider; use brokeredFetch (POST /credential-fetch) for credentialed HTTP requests');
-      }
-      if (!credentials.some(c => c.ref === ref || c.ref === baseRef) && !target.field) {
-        throw new Error(`the run holds no credential ${ref}`);
-      }
-      const response = await post('credential-fill', {
-        ref,
-        site: target.site,
-        selector: target.selector,
-        ...(target.frameSelector ? { frameSelector: target.frameSelector } : {}),
-        ...(target.field ? { field: target.field } : {}),
-      });
-      if (!response.ok) throw new Error(await readProblemDetail(response, `credential-fill failed (${response.status})`));
-      const payload = (await response.json()) as { ref?: string; provider?: string; value?: string };
-      if (typeof payload.value !== 'string') throw new Error('credential-fill returned no value');
-      await runner.fill(target.selector, payload.value, target.frameSelector ? { frameSelector: target.frameSelector } : undefined);
-      return {
-        ref,
-        provider: payload.provider ?? 'broker',
-        target,
-        usedAt: new Date(),
-      };
-    },
-    async brokeredFetch(request) {
-      const response = await post('credential-fetch', request);
-      if (!response.ok) throw new Error(await readProblemDetail(response, `credential-fetch failed (${response.status})`));
-      return (await response.json()) as BrokeredFetchResponse;
-    },
-  };
-
-  let rpc = 0;
-  const mcp = async (name: string, args: unknown): Promise<{ text: string; problem?: { status?: number; code?: string } }> => {
-    const response = await post('mcp', { jsonrpc: '2.0', id: ++rpc, method: 'tools/call', params: { name, arguments: args ?? {} } });
-    if (response.status === 401) return { text: 'the run has ended', problem: { status: 401, code: 'unauthorized' } };
-    const body = rpcBody(await response.text()) as { result?: { content?: { text?: string }[]; isError?: boolean; structuredContent?: { status?: number; code?: string } }; error?: { message?: string } };
-    if (body.error) return { text: body.error.message ?? 'tool error', problem: { status: 400 } };
-    const text = body.result?.content?.map(c => c.text ?? '').join('') ?? '';
-    if (!body.result?.isError) return { text };
-    let problem: { status?: number; code?: string } = body.result?.structuredContent ?? {};
-    try {
-      problem = { ...(JSON.parse(text) as { status?: number; code?: string }), ...problem };
-    } catch {
-      // A tool error whose text is no problem document.
-    }
-    return { text, problem };
-  };
+  const ctx = createSandboxToolContext(post, credentials, options.credentials, enableInternet);
 
   const gateLocal = async (name: string, args: unknown, toolCallId: string): Promise<{ allowed: boolean; strictGate: boolean; text?: string }> => {
     const until = Date.now() + (options.approvalWaitMs ?? 60_000);
     for (;;) {
-      const response = await post('gate', { tool: name, input: args ?? {}, phase: 'pre', toolCallId });
-      const text = await response.text().catch(() => '');
-      let parsed: { allowed?: boolean; status?: number; code?: string } = {};
-      try {
-        parsed = JSON.parse(text) as typeof parsed;
-      } catch {
-        // Non-JSON body.
-      }
+      const response = await gate(name, args, toolCallId);
+      const { text, parsed } = response;
       if (response.status === 428) {
         if (Date.now() > until) return { allowed: false, strictGate: true, text: text || JSON.stringify({ status: 428, code: 'approval_required' }) };
         await sleep(options.pollMs ?? 1000);
@@ -259,7 +137,7 @@ export async function runAgentInstance(options: AgentInstanceOptions): Promise<A
     }
     const until = Date.now() + (options.approvalWaitMs ?? 60_000);
     for (;;) {
-      const answer = await mcp(toolCall.name, toolCall.input);
+      const answer = await mcpCall(toolCall.name, toolCall.input);
       if (answer.problem?.status !== 428 || Date.now() > until) return answer.text;
       await sleep(options.pollMs ?? 1000);
     }
@@ -268,7 +146,7 @@ export async function runAgentInstance(options: AgentInstanceOptions): Promise<A
   const messages: ModelMessage[] = [];
   let summary = '';
   for (let turn = 1; turn <= maxTurns; turn++) {
-    const response = await post('turn', { messages });
+    const response = await post('turn', { messages, stream: true }, { accept: 'text/event-stream' });
     messages.length = 0;
     if (response.status === 409 || response.status === 401) return { outcome: 'stopped', turns: turn - 1, summary };
     if (!response.ok) {
@@ -276,7 +154,7 @@ export async function runAgentInstance(options: AgentInstanceOptions): Promise<A
       await post('finish', { outcome: 'failed', summary: failureSummary });
       return { outcome: 'failed', turns: turn, summary: failureSummary };
     }
-    const completion = await readTurnCompletion(response);
+    const completion = await readTurn(response);
     if (completion.error) {
       const failureSummary = `model_failed: ${completion.error}`;
       await post('finish', { outcome: 'failed', summary: failureSummary });

@@ -20,6 +20,7 @@ import type { CapabilityProfile } from './sandbox.js';
 import { readCapped } from '../read-capped.js';
 import type { VfsCodeExecuteRequest, VfsCodeExecutor, VfsCodeExecutorResult } from '../vfs/code-runner.js';
 import type { VfsVirtualCommand, VfsVirtualCommandResult } from '../vfs/commands.js';
+import { VFS_SCRIPT_GLOBALS } from '../vfs/script-globals.js';
 import { byteLengthUtf8, isSecretTmpPath } from '../vfs/spill.js';
 import type { SandboxToolPack } from './sandbox-tools.js';
 
@@ -991,6 +992,13 @@ export function createNodeIpcCodeExecutor(options: NodeIpcCodeExecutorOptions): 
 
         // Wrap user code inside an async runner using Node's native IPC channel.
         const harnessPath = join(guardDir, 'entry.mjs');
+        const methods: string[] = [];
+        const functions: string[] = [];
+        for (const { name, spread } of VFS_SCRIPT_GLOBALS) {
+          const stub = `(${spread ? '...args' : 'args'}) => rpc("global", ${JSON.stringify(name)}, args)`;
+          if (name.startsWith('vfs.')) methods.push(`  ${name.slice(4)}: ${stub},`);
+          else functions.push(`const ${name} = ${stub};`);
+        }
         const harnessSource = [
           'const pending = new Map();',
           'let nextId = 1;',
@@ -1018,13 +1026,9 @@ export function createNodeIpcCodeExecutor(options: NodeIpcCodeExecutorOptions): 
           'const tools = api;',
           `const ALL_TOOLS = Object.freeze(${JSON.stringify(toolListMeta)});`,
           'const vfs = Object.freeze({',
-          '  readText: (p) => rpc("vfs", "readText", [p]),',
-          '  readJson: (p) => rpc("vfs", "readJson", [p]),',
-          '  readJsonl: (p) => rpc("vfs", "readJsonl", [p]),',
-          '  writeText: (p, c) => rpc("vfs", "writeText", [p, c]),',
-          '  list: (p) => rpc("vfs", "list", [p]),',
-          '  exists: (p) => rpc("vfs", "exists", [p]),',
+          ...methods,
           '});',
+          ...functions,
           `const args = Object.freeze(${JSON.stringify([...request.args])});`,
           `const stdin = ${JSON.stringify(request.stdin)};`,
           'const text = (v) => console.log(typeof v === "string" ? v : JSON.stringify(v));',
@@ -1093,6 +1097,7 @@ export function createNodeIpcCodeExecutor(options: NodeIpcCodeExecutorOptions): 
         let timedOut = false;
         let doneMsg: NodeIpcDoneMessage | null = null;
 
+        const ipc = new AbortController();
         child.on('message', (rawMsg: unknown) => {
           if (!rawMsg || typeof rawMsg !== 'object') return;
           const msg = rawMsg as Record<string, unknown>;
@@ -1114,33 +1119,12 @@ export function createNodeIpcCodeExecutor(options: NodeIpcCodeExecutorOptions): 
           };
           (async () => {
             if (kind === 'api') {
-              const value = await request.bridge.callApi(name, payload, request.signal);
+              const value = await request.bridge.callApi(name, payload, ipc.signal);
               reply(true, value);
-            } else if (kind === 'vfs') {
-              const arr = Array.isArray(payload) ? payload : [];
-              switch (name) {
-                case 'readText':
-                  reply(true, await request.bridge.vfs.readText(String(arr[0] ?? '')));
-                  break;
-                case 'readJson':
-                  reply(true, await request.bridge.vfs.readJson(String(arr[0] ?? '')));
-                  break;
-                case 'readJsonl':
-                  reply(true, await request.bridge.vfs.readJsonl(String(arr[0] ?? '')));
-                  break;
-                case 'writeText':
-                  await request.bridge.vfs.writeText(String(arr[0] ?? ''), String(arr[1] ?? ''));
-                  reply(true, null);
-                  break;
-                case 'list':
-                  reply(true, await request.bridge.vfs.list(String(arr[0] ?? '/')));
-                  break;
-                case 'exists':
-                  reply(true, await request.bridge.vfs.exists(String(arr[0] ?? '')));
-                  break;
-                default:
-                  reply(false, `Unknown vfs method "${name}"`);
-              }
+            } else if (kind === 'global') {
+              const entry = VFS_SCRIPT_GLOBALS.find(global => global.name === name);
+              if (!entry) return reply(false, `Unknown script global "${name}"`);
+              reply(true, await entry.call(request.bridge, payload, ipc.signal));
             } else {
               reply(false, `Unknown RPC kind "${String(kind)}"`);
             }
@@ -1161,6 +1145,7 @@ export function createNodeIpcCodeExecutor(options: NodeIpcCodeExecutorOptions): 
         });
 
         const onAbort = (): void => {
+          ipc.abort(request.signal.reason);
           if (!childExited) killProcessGroup(childPid, () => child.kill('SIGKILL'));
         };
         if (request.signal.aborted) {
@@ -1231,6 +1216,8 @@ export function createNodeIpcCodeExecutor(options: NodeIpcCodeExecutorOptions): 
         } finally {
           clearTimeout(timer);
           request.signal.removeEventListener('abort', onAbort);
+          // Stop any outstanding host calls, including unawaited sleeps and timeouts.
+          ipc.abort();
         }
       } finally {
         if (!childExited && childKillFn) {

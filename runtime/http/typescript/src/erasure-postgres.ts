@@ -30,6 +30,7 @@ import {
   type WorkLease,
 } from './erasure.js';
 import { ormDialect } from './orm.js';
+import { TENANT_BYPASS_LOCAL } from './schema-binding.js';
 
 /** The SQL tables a database keeps its erasures in: its @erasure classes'. */
 export interface ErasureTables {
@@ -119,7 +120,7 @@ export class PostgresErasureStore implements DeletionStore {
   /** Runs fn in a transaction of the system's, which row-level security holds to no tenant. */
   private run<T>(fn: (tx: ErasureTransaction) => Promise<T>): Promise<T> {
     return this.orm.asSystem().transaction(async tx => {
-      await tx.query("SELECT set_config('app.tenant_bypass', 'on', true)", []);
+      await tx.query(TENANT_BYPASS_LOCAL, []);
       return fn(tx);
     });
   }

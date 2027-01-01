@@ -6,6 +6,7 @@ Uses SqlDatabase/SqlExecutor abstractions with zero node: imports so
 Cloudflare Workers, Bun, and Node.js run identically.
 */
 
+import { quoteIdentifier as quoteIdent, sqlFor } from './sql-text.js';
 import {
   AUDIT_HASH_VERSION,
   AuditSigner,
@@ -62,14 +63,6 @@ export interface AppendAuditResult {
   readonly createdAtMicros: number;
 }
 
-function quoteIdent(ident: string): string {
-  return `"${ident.replaceAll('"', '""')}"`;
-}
-
-function placeholder(dialect: AuditSqlDialect, idx: number): string {
-  return dialect === 'postgres' ? `$${idx}` : '?';
-}
-
 function buildPayloadValue(spec: AuditChainTableSpec, values: Record<string, unknown>): unknown {
   if (spec.payloadColumn) {
     if ('payload' in values) return values.payload;
@@ -100,6 +93,7 @@ export async function appendAuditChainEntry(
 ): Promise<AppendAuditResult> {
   const scopeId = scopeIdInput && scopeIdInput.length > 0 ? scopeIdInput : GLOBAL_SCOPE_ID;
   const tableQ = quoteIdent(spec.table);
+  const placeholder = sqlFor(spec.dialect).positional;
 
   if (spec.dialect === 'postgres') {
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${spec.table}:${scopeId}`]);
@@ -109,7 +103,7 @@ export async function appendAuditChainEntry(
   let prevHash = GENESIS_HASH;
   if (spec.scopeColumn) {
     const res = await tx.query(
-      `SELECT "seq", "entry_hash" FROM ${tableQ} WHERE ${quoteIdent(spec.scopeColumn)} = ${placeholder(spec.dialect, 1)} ORDER BY "seq" DESC LIMIT 1`,
+      `SELECT "seq", "entry_hash" FROM ${tableQ} WHERE ${quoteIdent(spec.scopeColumn)} = ${placeholder(1)} ORDER BY "seq" DESC LIMIT 1`,
       [scopeId],
     );
     const head = res.rows[0];
@@ -134,33 +128,33 @@ export async function appendAuditChainEntry(
 
   const id = typeof values.id === 'string' && values.id.length > 0 ? values.id : crypto.randomUUID();
   const cols: string[] = ['"id"'];
-  const placeholders: string[] = [placeholder(spec.dialect, 1)];
+  const placeholders: string[] = [placeholder(1)];
   const args: unknown[] = [id];
   let idx = 2;
 
   if (spec.scopeColumn) {
     cols.push(quoteIdent(spec.scopeColumn));
-    placeholders.push(placeholder(spec.dialect, idx++));
+    placeholders.push(placeholder(idx++));
     args.push(scopeId);
   }
   for (const col of spec.extraColumns ?? []) {
     if (col.column === 'id' || col.column === spec.scopeColumn) continue;
     cols.push(quoteIdent(col.column));
-    placeholders.push(placeholder(spec.dialect, idx++));
+    placeholders.push(placeholder(idx++));
     const v = values[col.field] ?? null;
     args.push(col.isJson ? JSON.stringify(v) : v);
   }
   if (spec.payloadColumn) {
     cols.push(quoteIdent(spec.payloadColumn));
-    placeholders.push(placeholder(spec.dialect, idx++));
+    placeholders.push(placeholder(idx++));
     args.push(canonicalPayload);
   }
   cols.push('"seq"', '"prev_hash"', '"entry_hash"', '"created_at"');
   placeholders.push(
-    placeholder(spec.dialect, idx++),
-    placeholder(spec.dialect, idx++),
-    placeholder(spec.dialect, idx++),
-    placeholder(spec.dialect, idx++),
+    placeholder(idx++),
+    placeholder(idx++),
+    placeholder(idx++),
+    placeholder(idx++),
   );
   args.push(nextSeq, prevHash, entryHash, tsStr);
 
@@ -183,6 +177,7 @@ export async function readAuditChainEntries(
 ): Promise<ChainEntry[]> {
   const scopeId = scopeIdInput && scopeIdInput.length > 0 ? scopeIdInput : GLOBAL_SCOPE_ID;
   const tableQ = quoteIdent(spec.table);
+  const placeholder = sqlFor(spec.dialect).positional;
   const cols = ['"seq"', '"prev_hash"', '"entry_hash"', '"created_at"'];
   if (spec.scopeColumn) {
     cols.push(spec.dialect === 'postgres' ? `${quoteIdent(spec.scopeColumn)}::text AS "__audit_scope"` : `${quoteIdent(spec.scopeColumn)} AS "__audit_scope"`);
@@ -197,7 +192,7 @@ export async function readAuditChainEntries(
 
   const res = spec.scopeColumn
     ? await exec.query(
-        `SELECT ${cols.join(', ')} FROM ${tableQ} WHERE ${quoteIdent(spec.scopeColumn)} = ${placeholder(spec.dialect, 1)} ORDER BY "seq" ASC`,
+        `SELECT ${cols.join(', ')} FROM ${tableQ} WHERE ${quoteIdent(spec.scopeColumn)} = ${placeholder(1)} ORDER BY "seq" ASC`,
         [scopeId],
       )
     : await exec.query(`SELECT ${cols.join(', ')} FROM ${tableQ} ORDER BY "seq" ASC`);
@@ -317,7 +312,7 @@ export async function persistDecisionReceipt(
         receiptDigest: computeReceiptDigest(body),
       };
 
-  const p = (i: number) => placeholder(dialect, i);
+  const p = sqlFor(dialect).positional;
   const sql = `INSERT INTO ${quoteIdent(table)} ("id", "scope_id", "target_type", "target_id", "operation", "outcome", "rule_snapshot", "evidence_snapshot", "actor_id", "acting_for_id", "receipt_digest", "signature", "key_id", "created_at") VALUES (${p(1)},${p(2)},${p(3)},${p(4)},${p(5)},${p(6)},${p(7)},${p(8)},${p(9)},${p(10)},${p(11)},${p(12)},${p(13)},${p(14)})`;
   await exec.query(sql, [
     receipt.id,

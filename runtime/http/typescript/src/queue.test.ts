@@ -491,6 +491,19 @@ describe('postgresQueue', () => {
     ]);
   });
 
+  test('claim parsers reject unsafe BIGINTs in scalar and array columns', async () => {
+    const client = recorder();
+    await postgresQueue(client, definition()).claim(1);
+    const types = client.queries[1]!.types!;
+    const integer = types.getTypeParser(20, 'text') as (text: string) => number;
+    const array = types.getTypeParser(1016, 'text') as (text: string) => (number | null)[];
+    expect(integer('9007199254740991')).toBe(Number.MAX_SAFE_INTEGER);
+    expect(array('{-9007199254740991,NULL,0}')).toEqual([Number.MIN_SAFE_INTEGER, null, 0]);
+    expect(() => integer('9007199254740993')).toThrow('BIGINT 9007199254740993');
+    expect(() => array('{1,-9007199254740993}')).toThrow('BIGINT -9007199254740993');
+    expect(types.getTypeParser(20, 'binary')).toBe(pg.types.getTypeParser(20, 'binary'));
+  });
+
   test("a JSON column is decoded once, by the column's type: a JSON string reads as the string, and JSON of another kind than its type's fails the row alone", async () => {
     const detailFields = [
       { name: 'detail', column: 'detail', json: true },
@@ -624,6 +637,22 @@ interface DeliveryPlanned {
 }
 
 describe.skipIf(dsn === '')('on Postgres', () => {
+  test('an unsafe BIGINT from Postgres fails the claim before it reaches a worker', async () => {
+    const pool = new pg.Pool({ connectionString: dsn, max: 1 });
+    try {
+      const def = definition();
+      const statements = {
+        ...def.statements,
+        expire: 'SELECT $1::int',
+        claim: "SELECT 'id', 'token', 1, 9007199254740993::bigint WHERE $1::int > 0 AND $2::int > 0",
+      };
+      const queue = postgresQueue(pool, { ...def, fields: [{ name: 'quantity', column: 'quantity' }], statements });
+      await expect(queue.claim(1)).rejects.toThrow('BIGINT 9007199254740993');
+    } finally {
+      await pool.end();
+    }
+  });
+
   test('a JSON value reads back as it was enqueued from a jsonb, a json and a text column, a JSON string among them', async () => {
     const schema = `queue_runtime_json_${Date.now()}`;
     const admin = new pg.Pool({ connectionString: dsn, max: 1 });
