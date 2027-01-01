@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/parable-work/superschematic/internal/buildcache"
 	"github.com/parable-work/superschematic/internal/buildplan"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
@@ -210,7 +209,6 @@ func runBuild(cmd *cobra.Command, a *app, flags *buildFlags, servicePath string)
 		return fmt.Errorf("resolving schemas root: %w", err)
 	}
 	repoRoot := filepath.Dir(schemasRoot)
-	buildcache.SetSchemasRoot(schemasRoot)
 	var scanDirs []string
 	if flags.withDeps {
 		if entries, readErr := os.ReadDir(filepath.Dir(servicePath)); readErr == nil {

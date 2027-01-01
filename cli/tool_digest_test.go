@@ -9,24 +9,30 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/parable-work/superschematic/internal/buildcache"
 )
 
-// TestNewAppliesToolDigest: New pins the build cache's tool digest from
-// Config, and a Config without one restores the executable hash.
+// Two commands in the same process keep their own source digests even
+// when both are constructed before either one runs.
 func TestNewAppliesToolDigest(t *testing.T) {
-	t.Cleanup(func() { buildcache.SetToolDigest("") })
-
-	New(Config{})
-	executableHash := buildcache.ToolDigest()
-	require.NotEmpty(t, executableHash)
-
-	New(Config{ToolDigest: "acme-sources-1"})
-	assert.Equal(t, "acme-sources-1", buildcache.ToolDigest())
-
-	New(Config{})
-	assert.Equal(t, executableHash, buildcache.ToolDigest())
+	services := prepareJSONServicesRoot(t)
+	cache := t.TempDir()
+	command := func(digest string) func() string {
+		root := New(Config{ToolDigest: digest})
+		return func() string {
+			t.Helper()
+			out := new(bytes.Buffer)
+			root.SetOut(out)
+			root.SetErr(out)
+			root.SetArgs([]string{"build-all", services, "--cache", "--cache-root", cache})
+			require.NoError(t, root.Execute(), out.String())
+			return out.String()
+		}
+	}
+	pinned := command("sources-1")
+	defaults := command("")
+	assert.Contains(t, pinned(), "OK: fixture-db (built, cached)")
+	assert.Contains(t, defaults(), "OK: fixture-db (built, cached)")
+	assert.Contains(t, pinned(), "OK: fixture-db (restored from cache)")
 }
 
 // TestToolDigestSharesCacheAcrossExecutables links two binaries whose bytes

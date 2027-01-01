@@ -122,7 +122,7 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 	}
 	schemasRoot := filepath.Dir(servicesRoot)
 	repoRoot := filepath.Dir(schemasRoot)
-	buildcache.SetSchemasRoot(schemasRoot)
+	cacheConfig := buildcache.Config{SchemasRoot: schemasRoot, OutputRoot: outputRoot, ToolDigest: a.toolDigest}
 
 	// Resolved before any schema loads: the loader and generators take it as
 	// an option; schemadeps (EmitFromDist, below) reads the active value.
@@ -193,7 +193,7 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 		errWriter = io.MultiWriter(cmd.ErrOrStderr(), profileTotals)
 	}
 
-	tasks, hasher, hashes, err := makeBuildAllTasks(services, repoRoot, cacheRoot, activeNaming, reg)
+	tasks, hasher, hashes, err := makeBuildAllTasks(services, cacheConfig, cacheRoot, activeNaming, reg)
 	if err != nil {
 		return err
 	}
@@ -215,13 +215,13 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 			if scaffoldRoot != "" && needsImplementationScaffold(task.service, scaffoldRoot, activeNaming, reg) {
 				continue
 			}
-			if stackNeedsImplementationScaffold(task.service, services, repoRoot, activeNaming, reg) {
+			if stackNeedsImplementationScaffold(task.service, services, schemasRoot, activeNaming, reg) {
 				continue
 			}
 			if siteNeedsConfig(task.service, repoRoot, activeNaming) || siteNeedsMirror(task.service, outputRoot, schemasRoot) {
 				continue
 			}
-			ok, action, postTree := resolveBuildAllTask(task, hasher, cacheRoot, repoRoot, cmd.ErrOrStderr())
+			ok, action, postTree := resolveBuildAllTask(task, hasher, cacheRoot, cacheConfig, cmd.ErrOrStderr())
 			if ok {
 				if err := pruneServiceOutputs(outputRoot, task.service.Name, task.service.OutputDirs, cmd.OutOrStdout()); err != nil {
 					return err
@@ -509,13 +509,14 @@ func emitSchemaDeps(cmd *cobra.Command, outputRoot, copyPath string, services []
 	return nil
 }
 
-func makeBuildAllTasks(services []buildplan.Service, repoRoot string, cacheRoot string, names naming.Naming, reg *registry.Registry) ([]buildAllTask, *buildcache.InputHasher, map[string]string, error) {
+func makeBuildAllTasks(services []buildplan.Service, cfg buildcache.Config, cacheRoot string, names naming.Naming, reg *registry.Registry) ([]buildAllTask, *buildcache.InputHasher, map[string]string, error) {
 	// Every build writes a stamp, cached or not, so the input hashes are
 	// always computed. With a cache, a service that dist holds no build
 	// of hashes with the depfiles its entry kept, so a fresh checkout
 	// restores it. Each hash covers the keys of the naming file a build
 	// of its service's kind reads (D203).
-	hasher := buildcache.NewInputHasher(services, repoRoot, names).WithCache(cacheRoot).WithRegistry(reg)
+	repoRoot := filepath.Dir(cfg.SchemasRoot)
+	hasher := buildcache.NewInputHasher(services, cfg, names).WithCache(cacheRoot).WithRegistry(reg)
 	hashes := hasher.HashAll(services)
 	tasks := make([]buildAllTask, 0, len(services))
 	for _, service := range services {
@@ -537,13 +538,13 @@ func makeBuildAllTasks(services []buildplan.Service, repoRoot string, cacheRoot 
 	return tasks, hasher, hashes, nil
 }
 
-func resolveBuildAllTask(task buildAllTask, hasher *buildcache.InputHasher, cacheRoot string, repoRoot string, errOut io.Writer) (bool, string, string) {
+func resolveBuildAllTask(task buildAllTask, hasher *buildcache.InputHasher, cacheRoot string, cfg buildcache.Config, errOut io.Writer) (bool, string, string) {
 	name := task.service.Name
 	entry := buildcache.FindEntry(cacheRoot, "schemas", name, task.inputHash)
-	if buildcache.ReadStamp(repoRoot, name) == task.inputHash && stampedOutputsExist(entry, repoRoot, task.service.OutputDirs) {
+	if buildcache.ReadStamp(cfg.OutputRoot, name) == task.inputHash && stampedOutputsExist(entry, filepath.Dir(cfg.SchemasRoot), task.service.OutputDirs) {
 		action := "up to date"
 		if entry == "" {
-			if err := buildcache.StoreEntry(cacheRoot, "schemas", name, task.inputHash, repoRoot, task.outputRels, task.tree, task.service.Dir); err != nil {
+			if err := buildcache.StoreEntry(cacheRoot, "schemas", name, task.inputHash, cfg.SchemasRoot, task.outputRels, task.tree, task.service.Dir); err != nil {
 				_, _ = fmt.Fprintf(errOut, "    cache store failed for %s: %v\n", name, err)
 			} else {
 				action += ", cache backfilled"
@@ -555,7 +556,7 @@ func resolveBuildAllTask(task buildAllTask, hasher *buildcache.InputHasher, cach
 	if entry == "" {
 		return false, "", ""
 	}
-	if _, err := buildcache.RestoreEntry(entry, repoRoot); err != nil {
+	if _, err := buildcache.RestoreEntry(entry, cfg.SchemasRoot); err != nil {
 		_, _ = fmt.Fprintf(errOut, "    cache restore failed for %s: %v; rebuilding\n", name, err)
 		_ = buildcache.DropEntry(cacheRoot, "schemas", name, task.inputHash)
 		return false, "", ""
@@ -568,7 +569,7 @@ func resolveBuildAllTask(task buildAllTask, hasher *buildcache.InputHasher, cach
 			stampHash = hasher.RecomputeWithTree(task.service, currentTree)
 		}
 	}
-	if err := buildcache.WriteStamp(repoRoot, name, stampHash); err != nil {
+	if err := buildcache.WriteStamp(cfg.OutputRoot, name, stampHash); err != nil {
 		_, _ = fmt.Fprintf(errOut, "    stamp write failed for %s: %v; rebuilding\n", name, err)
 		return false, "", postTree
 	}
@@ -723,7 +724,7 @@ func siteNeedsMirror(service buildplan.Service, outputRoot, schemasRoot string) 
 // 8.6). The APIs a stack
 // serves are those its last build recorded as its references (D41) and
 // every API they call; a stack with no record builds anyway.
-func stackNeedsImplementationScaffold(service buildplan.Service, services []buildplan.Service, repoRoot string, names naming.Naming, reg *registry.Registry) bool {
+func stackNeedsImplementationScaffold(service buildplan.Service, services []buildplan.Service, schemasRoot string, names naming.Naming, reg *registry.Registry) bool {
 	if service.Config.Kind != ir.SchemaKindStack {
 		return false
 	}
@@ -732,7 +733,7 @@ func stackNeedsImplementationScaffold(service buildplan.Service, services []buil
 		byName[s.Name] = s
 	}
 	seen := map[string]bool{}
-	queue := buildcache.ReadSchemaReferences(repoRoot, service.Name).References
+	queue := buildcache.ReadSchemaReferences(schemasRoot, service.Name).References
 	for len(queue) > 0 {
 		name := queue[0]
 		queue = queue[1:]
@@ -741,7 +742,7 @@ func stackNeedsImplementationScaffold(service buildplan.Service, services []buil
 			continue
 		}
 		seen[name] = true
-		if needsImplementationScaffold(member, repoRoot, names, reg) {
+		if needsImplementationScaffold(member, filepath.Dir(schemasRoot), names, reg) {
 			return true
 		}
 		for _, call := range member.Config.Calls {
@@ -881,7 +882,7 @@ func executeBuildAllStep(cmd *cobra.Command, task buildAllTask, stage buildplan.
 		}
 	}
 	if ctx.cacheRoot != "" {
-		if err := buildcache.StoreEntry(ctx.cacheRoot, "schemas", service.Name, inputHash, ctx.repoRoot, task.outputRels, task.tree, service.Dir); err != nil {
+		if err := buildcache.StoreEntry(ctx.cacheRoot, "schemas", service.Name, inputHash, ctx.schemasRoot, task.outputRels, task.tree, service.Dir); err != nil {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "    cache store failed for %s: %v\n", service.Name, err)
 		}
 		// When the build wrote projections.lock (or another file inside
@@ -889,7 +890,7 @@ func executeBuildAllStep(cmd *cobra.Command, task buildAllTask, stage buildplan.
 		// checkout that already has projections.lock (or a second run in
 		// this checkout after dist is removed) hits the cache too.
 		if postTree != "" && postHash != inputHash {
-			if err := buildcache.StoreEntry(ctx.cacheRoot, "schemas", service.Name, postHash, ctx.repoRoot, task.outputRels, postTree, service.Dir); err != nil {
+			if err := buildcache.StoreEntry(ctx.cacheRoot, "schemas", service.Name, postHash, ctx.schemasRoot, task.outputRels, postTree, service.Dir); err != nil {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "    cache store failed for %s: %v\n", service.Name, err)
 			}
 		}
@@ -900,7 +901,7 @@ func executeBuildAllStep(cmd *cobra.Command, task buildAllTask, stage buildplan.
 	// build --with-deps runs this task without input hashes and writes no
 	// stamp.
 	if postHash != "" {
-		if err := buildcache.WriteStamp(ctx.repoRoot, service.Name, postHash); err != nil {
+		if err := buildcache.WriteStamp(ctx.outputRoot, service.Name, postHash); err != nil {
 			return postTree, fmt.Errorf("%s: write stamp: %w", service.Name, err)
 		}
 	}

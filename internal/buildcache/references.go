@@ -95,8 +95,8 @@ func WriteSchemaReferences(schemasRoot, name string, references []ir.ServiceRef,
 
 // ReadSchemaReferences returns the depfile a schema's last build wrote, or
 // the zero value when there is none.
-func ReadSchemaReferences(repoRoot, name string) SchemaReferences {
-	data, err := os.ReadFile(schemaReferencesPath(filepath.Join(repoRoot, SchemasDir), name))
+func ReadSchemaReferences(schemasRoot, name string) SchemaReferences {
+	data, err := os.ReadFile(schemaReferencesPath(schemasRoot, name))
 	if err != nil {
 		return SchemaReferences{}
 	}
@@ -143,7 +143,7 @@ func (ih *InputHasher) sourcesDigest(name string) string {
 		pending = pending[:len(pending)-1]
 		digest, ok := ih.serviceDigests[current]
 		if !ok {
-			digest = TreeDigest(filepath.Join(ih.repoRoot, SchemasDir, "services", current))
+			digest = TreeDigest(filepath.Join(ih.config.SchemasRoot, "services", current))
 		}
 		service, ok := ih.services[current]
 		if !ok || service.Config == nil {

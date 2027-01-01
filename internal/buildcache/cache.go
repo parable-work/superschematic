@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	CacheVersion    = "v1"
+	CacheVersion    = "v2"
 	CacheFormat     = "v2"
 	RepoPlaceholder = "@@REPO_ROOT@@"
 )
@@ -153,58 +153,24 @@ func fileSHA256(path string) (sum string, err error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// SchemasDir is the schemas root's directory name under the repository root
-// ("<repoRoot>/<SchemasDir>/services", "<repoRoot>/<SchemasDir>/dist").
-// Every command that builds a service sets it with SetSchemasRoot from the
-// schemas root it resolved; the default matches the layout the README
-// describes.
-var SchemasDir = "schemas"
-
-// SetSchemasRoot points the stamps, the authoring-import depfiles and the
-// workspace inputs at schemasRoot, whose parent is the repository root.
-func SetSchemasRoot(schemasRoot string) {
-	SchemasDir = filepath.Base(filepath.Clean(schemasRoot))
+// Config describes a build of the services below SchemasRoot. Its parent
+// is the repository root. OutputRoot defaults to <SchemasRoot>/dist, and
+// ToolDigest defaults to the digest of the running executable.
+type Config struct {
+	SchemasRoot string
+	OutputRoot  string
+	ToolDigest  string
 }
 
-// toolDigestOverride is the tool component SetToolDigest pins. Empty means
-// the running executable's hash.
-var toolDigestOverride string
-
-// SetToolDigest makes digest the tool component of every cache key in place
-// of the running executable's hash. A distribution that links extensions sets
-// it (through cli.Config.ToolDigest) to a digest of the sources that shape its
-// outputs, so two builds of the same sources share cache entries even when
-// their executables differ byte for byte. Empty restores the executable hash.
-// Call it before any build starts.
-func SetToolDigest(digest string) {
-	toolDigestOverride = digest
-}
-
-// ToolDigest is the tool component of every cache key: the digest
-// SetToolDigest pinned, or else a hash of the running executable, so a
-// rebuilt binary invalidates entries built by the previous one. The
-// executable is hashed once per process.
-func ToolDigest() string {
-	if toolDigestOverride != "" {
-		return toolDigestOverride
+// Only the executable's digest is shared across command invocations. A
+// distribution's source digest belongs to the command that supplied it.
+var executableDigest = sync.OnceValue(func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "unknown"
 	}
-	toolDigestOnce.Do(func() {
-		exe, err := executable()
-		if err != nil {
-			toolDigestValue = "unknown"
-			return
-		}
-		toolDigestValue = fileHashOrMissing(exe)
-	})
-	return toolDigestValue
-}
-
-var (
-	// executable locates the running binary; tests point it at other files.
-	executable      = os.Executable
-	toolDigestOnce  sync.Once
-	toolDigestValue string
-)
+	return fileHashOrMissing(exe)
+})
 
 // ToolchainFingerprint returns versions of external tools that shape outputs.
 func ToolchainFingerprint() string {
@@ -240,6 +206,7 @@ func computeToolchainFingerprint() string {
 // construction; Recompute re-reads only the per-service volatile inputs (the
 // depfiles and the files they list), which is what changes during a build.
 type InputHasher struct {
+	config         Config
 	base           string
 	repoRoot       string
 	serviceDigests map[string]string
@@ -278,17 +245,31 @@ type InputHasher struct {
 // dependency graph after every service has built, not what a service
 // generates. Each service's key covers every key of the naming file
 // unless WithRegistry bounds what a build of its kind reads.
-func NewInputHasher(services []buildplan.Service, repoRoot string, names naming.Naming) *InputHasher {
+func NewInputHasher(services []buildplan.Service, cfg Config, names naming.Naming) *InputHasher {
+	repoRoot := filepath.Dir(cfg.SchemasRoot)
+	if cfg.OutputRoot == "" {
+		cfg.OutputRoot = filepath.Join(cfg.SchemasRoot, "dist")
+	}
+	if cfg.ToolDigest == "" {
+		cfg.ToolDigest = executableDigest()
+	}
+	// Cache manifests restore repository-relative paths. Share entries
+	// across checkouts with the same layout, never across output roots.
+	output, err := filepath.Rel(repoRoot, cfg.OutputRoot)
+	if err != nil {
+		output = filepath.Clean(cfg.OutputRoot)
+	}
 	names = names.OrDefault()
 	names.Deps = naming.DepsConfig{}
-	tool := ToolDigest()
 	var extra strings.Builder
 	for _, rel := range names.Cache.Inputs {
 		_, _ = fmt.Fprintf(&extra, "%s=%s;", rel, fileHashOrMissing(filepath.Join(repoRoot, filepath.FromSlash(rel))))
 	}
-	workspace := fileHashOrMissing(filepath.Join(repoRoot, SchemasDir, "package.json"))
-	lock := fileHashOrMissing(filepath.Join(repoRoot, SchemasDir, "bun.lock"))
-	base := fmt.Sprintf("%s|%s|%s|%s|%s|%s", CacheVersion, tool, extra.String(), workspace, lock, ToolchainFingerprint())
+	workspace := fileHashOrMissing(filepath.Join(cfg.SchemasRoot, "package.json"))
+	lock := fileHashOrMissing(filepath.Join(cfg.SchemasRoot, "bun.lock"))
+	base := fmt.Sprintf("%s|%s|%s|%s|%s|%s|schemas:%q|out:%q",
+		CacheVersion, cfg.ToolDigest, extra.String(), workspace, lock, ToolchainFingerprint(),
+		filepath.Base(cfg.SchemasRoot), filepath.ToSlash(output))
 
 	serviceDigests := make(map[string]string, len(services))
 	serviceDirs := make(map[string]string, len(services))
@@ -298,7 +279,11 @@ func NewInputHasher(services []buildplan.Service, repoRoot string, names naming.
 		serviceDirs[service.Name] = service.Dir
 		byName[service.Name] = service
 	}
-	return &InputHasher{base: base, repoRoot: repoRoot, serviceDigests: serviceDigests, serviceDirs: serviceDirs, services: byName, cachedDepfiles: map[string]map[string][]byte{}, names: names, wholeNaming: namingDigest(names)}
+	return &InputHasher{
+		config: cfg, base: base, repoRoot: repoRoot,
+		serviceDigests: serviceDigests, serviceDirs: serviceDirs, services: byName,
+		cachedDepfiles: map[string]map[string][]byte{}, names: names, wholeNaming: namingDigest(names),
+	}
 }
 
 // WithRegistry bounds each service's key to the keys of the naming file a
@@ -438,7 +423,7 @@ func (ih *InputHasher) surfaceWithTree(service buildplan.Service, tree string, f
 		if authHash == "" {
 			authDir := ih.serviceDirs[service.Config.AuthDB]
 			if authDir == "" {
-				authDir = filepath.Join(ih.repoRoot, SchemasDir, "services", service.Config.AuthDB)
+				authDir = filepath.Join(ih.config.SchemasRoot, "services", service.Config.AuthDB)
 			}
 			authHash = TreeDigest(authDir)
 		}
@@ -500,9 +485,9 @@ func (ih *InputHasher) writeOtherStacks(h io.Writer, name string, fromCache bool
 // checkout is the schemas root the hasher's services build in, absolute
 // with its symlinks resolved, as a stack's resolution reads it.
 func (ih *InputHasher) checkout() string {
-	root, err := filepath.Abs(filepath.Join(ih.repoRoot, SchemasDir))
+	root, err := filepath.Abs(ih.config.SchemasRoot)
 	if err != nil {
-		return filepath.Join(ih.repoRoot, SchemasDir)
+		return ih.config.SchemasRoot
 	}
 	if real, err := filepath.EvalSymlinks(root); err == nil {
 		return real
@@ -534,9 +519,9 @@ func (ih *InputHasher) withCalls(service buildplan.Service, surface string) stri
 }
 
 // ComputeInputHashes returns per-service Merkle hashes for topologically
-// sorted services.
+// sorted services in the default <repoRoot>/schemas workspace.
 func ComputeInputHashes(services []buildplan.Service, repoRoot string, names naming.Naming) (map[string]string, error) {
-	return NewInputHasher(services, repoRoot, names).HashAll(services), nil
+	return NewInputHasher(services, Config{SchemasRoot: filepath.Join(repoRoot, "schemas")}, names).HashAll(services), nil
 }
 
 func fileHashOrMissing(path string) string {
@@ -613,7 +598,8 @@ type manifestOutput struct {
 // root's dist, so a build whose dist holds none finds them (depfiles.go).
 // "" keeps no depfiles. When serviceDir is non-empty and contains a
 // projections.lock file, the entry also stages it (projections_lock.go).
-func StoreEntry(cacheRoot, kind, name, inputHash, repoRoot string, outputRels []string, tree, serviceDir string) error {
+func StoreEntry(cacheRoot, kind, name, inputHash, schemasRoot string, outputRels []string, tree, serviceDir string) error {
+	repoRoot := filepath.Dir(schemasRoot)
 	final := entryDir(cacheRoot, kind, name, inputHash)
 	if FindEntry(cacheRoot, kind, name, inputHash) != "" {
 		return nil
@@ -642,7 +628,7 @@ func StoreEntry(cacheRoot, kind, name, inputHash, repoRoot string, outputRels []
 	var kept []string
 	if tree != "" {
 		var err error
-		if kept, err = stageDepfiles(staging, repoRoot, name); err != nil {
+		if kept, err = stageDepfiles(staging, schemasRoot, name); err != nil {
 			_ = os.RemoveAll(staging)
 			return err
 		}
@@ -688,9 +674,10 @@ func shortHash(inputHash string) string {
 	return inputHash[:16]
 }
 
-// RestoreEntry restores a cache entry into repoRoot, with the depfiles and
+// RestoreEntry restores a cache entry into the repository, with the depfiles and
 // projections.lock it kept.
-func RestoreEntry(entry, repoRoot string) ([]string, error) {
+func RestoreEntry(entry, schemasRoot string) ([]string, error) {
+	repoRoot := filepath.Dir(schemasRoot)
 	data, err := os.ReadFile(filepath.Join(entry, "manifest.json"))
 	if err != nil {
 		return nil, err
@@ -718,7 +705,7 @@ func RestoreEntry(entry, repoRoot string) ([]string, error) {
 		}
 		restored = append(restored, out.Rel)
 	}
-	if err := restoreDepfiles(entry, repoRoot, m); err != nil {
+	if err := restoreDepfiles(entry, schemasRoot, m); err != nil {
 		return nil, err
 	}
 	if err := writeStagedProjectionsLock(repoRoot, stagedLock); err != nil {
@@ -930,22 +917,22 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func stampPath(repoRoot, name string) string {
-	return filepath.Join(repoRoot, SchemasDir, "dist", ".build-stamps", name)
+func stampPath(outputRoot, name string) string {
+	return filepath.Join(outputRoot, ".build-stamps", name)
 }
 
-// ReadStamp reads the worktree-local stamp for a schema.
-func ReadStamp(repoRoot, name string) string {
-	data, err := os.ReadFile(stampPath(repoRoot, name))
+// ReadStamp reads the stamp for a schema under the selected output root.
+func ReadStamp(outputRoot, name string) string {
+	data, err := os.ReadFile(stampPath(outputRoot, name))
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
 }
 
-// WriteStamp writes the worktree-local stamp for a schema.
-func WriteStamp(repoRoot, name, inputHash string) error {
-	path := stampPath(repoRoot, name)
+// WriteStamp writes the stamp for a schema under the selected output root.
+func WriteStamp(outputRoot, name, inputHash string) error {
+	path := stampPath(outputRoot, name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

@@ -9,11 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
-	"unicode"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -186,27 +186,24 @@ func generatorSpec(base Config) registry.GeneratorSpec {
 
 // BuildManifest derives a deterministic LakeManifest from a DB Schema IR.
 func BuildManifest(schema *ir.Schema, cfg Config) Manifest {
-	excluded := make(map[string]bool, len(cfg.ExcludeTables))
+	excludedTables := make(map[string]bool, len(cfg.ExcludeTables))
+	excludedTypes := make(map[string]bool, len(cfg.ExcludeTables))
 	for _, name := range cfg.ExcludeTables {
-		excluded[strings.ToLower(strings.TrimSpace(name))] = true
+		name = strings.ToLower(strings.TrimSpace(name))
+		excludedTables[name] = true
+		// Keep exclusions written with the old acronym boundaries, e.g.
+		// http_request_log for HTTPRequestLog, even under a @table override.
+		excludedTypes[strings.ReplaceAll(name, "_", "")] = true
 	}
 
-	typeNames := make([]string, 0, len(schema.Types))
-	for name, td := range schema.Types {
-		if td == nil || td.Role != ir.RoleDBTable || td.JsonField {
+	types := sqlutil.TableTypes(schema)
+	tables := make([]TableSchema, 0, len(types))
+	for _, td := range types {
+		name := codegen.ToSnakeCase(td.Name)
+		sqlTable := sqlutil.TableName(td)
+		if excludedTables[strings.ToLower(sqlTable)] || excludedTypes[strings.ReplaceAll(name, "_", "")] {
 			continue
 		}
-		if excluded[strings.ToLower(name)] || excluded[toSnakeCase(name)] {
-			continue
-		}
-		typeNames = append(typeNames, name)
-	}
-	sort.Strings(typeNames)
-
-	tables := make([]TableSchema, 0, len(typeNames))
-	for _, typeName := range typeNames {
-		td := schema.Types[typeName]
-		sqlTable := toSnakeCase(td.Name)
 		var primaryKey []string
 		var updatedAt *string
 		cols := make([]ColumnSchema, 0, len(td.Fields))
@@ -214,13 +211,18 @@ func BuildManifest(schema *ir.Schema, cfg Config) Manifest {
 			if field == nil || field.Secret || field.HasMany || field.ManyToMany || field.Virtual {
 				continue
 			}
-			colName := toSnakeCase(field.Name)
-			if field.IsRelation() && !strings.HasSuffix(colName, "_id") {
-				colName += "_id"
+			sqlColumn := sqlutil.ColumnNameIn(schema, field)
+			colName := sqlColumn
+			if field.SQLName != "" {
+				// @column changes storage, leaving the lake query name intact.
+				logical := *field
+				logical.SQLName = ""
+				colName = sqlutil.ColumnNameIn(schema, &logical)
 			}
 			colType, scalarRef := mapIRTypeToLakeColumn(field)
 			cols = append(cols, ColumnSchema{
 				Name:      colName,
+				SQLColumn: sqlColumn,
 				Type:      colType,
 				ScalarRef: scalarRef,
 				Nullable:  !field.Required,
@@ -240,7 +242,7 @@ func BuildManifest(schema *ir.Schema, cfg Config) Manifest {
 			primaryKey = []string{}
 		}
 		tables = append(tables, TableSchema{
-			Name:            sqlTable,
+			Name:            name,
 			SQLTable:        sqlTable,
 			PrimaryKey:      primaryKey,
 			UpdatedAtColumn: updatedAt,
@@ -298,26 +300,6 @@ func mapIRTypeToLakeColumn(field *ir.FieldDef) (string, *string) {
 	default:
 		return "string", scalarRef
 	}
-}
-
-func toSnakeCase(s string) string {
-	var b strings.Builder
-	runes := []rune(s)
-	for i, r := range runes {
-		if r == '-' || r == ' ' {
-			b.WriteByte('_')
-			continue
-		}
-		if unicode.IsUpper(r) {
-			if i > 0 && runes[i-1] != '_' && (unicode.IsLower(runes[i-1]) || (i+1 < len(runes) && unicode.IsLower(runes[i+1]))) {
-				b.WriteByte('_')
-			}
-			b.WriteRune(unicode.ToLower(r))
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 func renderTypeScriptLakeFile(manifest Manifest, cfg Config, runtimePkg string) []byte {

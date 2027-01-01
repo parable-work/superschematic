@@ -717,55 +717,33 @@ func readPostgres(ctx context.Context, conn Conn, m driftModel) (*liveSchema, er
 	return live, nil
 }
 
-// readSQLite reads a SQLite database's tables, their columns and indexes.
+// readSQLite compares ordinary tables only. The model carries an FTS5
+// virtual table as raw SQL and SQLite maintains its shadow tables.
 func readSQLite(ctx context.Context, conn Conn) (*liveSchema, error) {
-	live := &liveSchema{tables: map[string]map[string]liveColumn{}, indexes: map[string]bool{}}
-	var tables []string
-	err := conn.Query(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`, nil,
-		func(scan func(dest ...any) error) error {
-			var name string
-			if err := scan(&name); err != nil {
-				return err
-			}
-			if !runnerTable(name) {
-				tables = append(tables, name)
-			}
-			return nil
-		})
-	if err != nil {
+	var catalog Inspection
+	if err := inspectTables(ctx, conn, &catalog); err != nil {
 		return nil, err
 	}
-	for _, table := range tables {
-		columns := map[string]liveColumn{}
-		err := conn.Query(ctx, `SELECT name, type, "notnull", COALESCE(dflt_value, ''), hidden FROM pragma_table_xinfo(?)`, []any{table},
-			func(scan func(dest ...any) error) error {
-				var name, typ, def string
-				var notNull, hidden int64
-				if err := scan(&name, &typ, &notNull, &def, &hidden); err != nil {
-					return err
-				}
-				generated := hidden == 2 || hidden == 3
-				if generated {
-					def = ""
-				}
-				columns[name] = liveColumn{typ: typ, nullable: notNull == 0, def: def, generated: generated}
-				return nil
-			})
-		if err != nil {
-			return nil, err
+	live := &liveSchema{tables: map[string]map[string]liveColumn{}, indexes: map[string]bool{}}
+	for _, t := range catalog.Tables {
+		if t.Kind != InspectedOrdinary {
+			continue
 		}
-		live.tables[table] = columns
+		columns := make(map[string]liveColumn, len(t.Columns))
+		for _, c := range t.Columns {
+			column := liveColumn{typ: c.Type, nullable: !c.NotNull, generated: c.Hidden == 2 || c.Hidden == 3}
+			if !column.generated && c.Default != nil {
+				column.def = *c.Default
+			}
+			columns[c.Name] = column
+		}
+		live.tables[t.Name] = columns
+		for _, ix := range t.Indexes {
+			// SQLite's automatic indexes for constraints have no CREATE statement.
+			if ix.SQL != "" {
+				live.indexes[ix.Name] = true
+			}
+		}
 	}
-	err = conn.Query(ctx, `SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL`, nil,
-		func(scan func(dest ...any) error) error {
-			var name, table string
-			if err := scan(&name, &table); err != nil {
-				return err
-			}
-			if live.tables[table] != nil {
-				live.indexes[name] = true
-			}
-			return nil
-		})
-	return live, err
+	return live, nil
 }

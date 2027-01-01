@@ -587,17 +587,22 @@ superschematic build-all ./schemas/services --parallel --cache
 | `--deps-copy` | `[deps] copy`, else none | also write the dependency graph to this path |
 | `--scaffold` | false | write the implementation scaffold of each Go, TypeScript or Rust API whose package is missing, as `build --scaffold` does; a cached service whose implementation is missing builds again |
 
-Every service `build-all` builds gets a stamp,
-`<schemas-root>/dist/.build-stamps/<service>`, holding the hash of the
-inputs it was built from; a later step can compare it to decide whether the
-generated output is current. Without `--cache`, `build-all` removes
-`<output-root>/.build-stamps` at the start and writes a fresh stamp per
-service. With `--cache`, a service whose input hash matches a stamp and
-whose outputs still exist is skipped; a miss restores from the cache or
-rebuilds. A cache entry also keeps the DB service's `projections.lock`
+Every service `build-all` builds gets a stamp at
+`<output-root>/.build-stamps/<service>`. The output root defaults to
+`<schemas-root>/dist`. A later step can compare the stamp's input hash
+to decide whether the generated output is current. Without `--cache`,
+`build-all` removes `<output-root>/.build-stamps` at the start and writes
+a fresh stamp per service. With `--cache`, it skips a service whose input
+hash matches the stamp and whose outputs still exist. On a miss, it
+restores the outputs from the cache or rebuilds them. A cache entry also
+keeps the DB service's `projections.lock`
 (#790) and the depfiles its key read (#727), so a fresh checkout whose
 first build of a service comes from the cache gets the lock the next
 edit's stamp checks need, and restores a service that names others.
+
+The cache key includes the output root relative to the repository root.
+Checkouts with the same layout can share cache entries. Changing `--out`
+keeps the two sets of outputs and stamps independent.
 
 A service's input hash covers its directory, the hashes of its
 `dependencies` and its `authDb`, and each API it `calls` without that

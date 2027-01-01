@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
@@ -893,7 +894,7 @@ func (c *EmbeddedCrate) planEmbeddedManifest(in EmbeddedInput) error {
 	if c.HasSQLiteSubscriptions() && !hasTower {
 		deps = append(deps, CargoDependency{"tower", `{ version = "` + rustTowerVersion + `", features = ["util"] }`})
 	}
-	deps = append(deps, CargoDependency{EmbeddedMigrateCrate, "{ path = " + quoteToml(rel) + " }"})
+	deps = append(deps, CargoDependency{EmbeddedMigrateCrate, "{ path = " + codegen.QuoteTOML(rel) + " }"})
 	// The registry crates stay first, then the path crates by name.
 	registry := slices.IndexFunc(deps, func(d CargoDependency) bool { return strings.Contains(d.Spec, "path = ") })
 	if registry < 0 {

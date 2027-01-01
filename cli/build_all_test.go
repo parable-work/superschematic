@@ -448,6 +448,69 @@ func TestBuildAllCommand_CacheRestoresEmptyStampedOutput(t *testing.T) {
 	assert.FileExists(t, filepath.Join(goOutput, "go.mod"))
 }
 
+func TestBuildAllCommand_CacheIsolatesOutputRoots(t *testing.T) {
+	const service = "fixture-db"
+	typesFile := func(out string) string { return filepath.Join(out, "types", "go", service, "types.go") }
+	stamp := func(out string) string { return filepath.Join(out, ".build-stamps", service) }
+	read := func(t *testing.T, path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(data)
+	}
+	run := func(t *testing.T, services string, args ...string) string {
+		t.Helper()
+		out, err := runCoreCmd(t, append([]string{"build-all", services}, args...)...)
+		require.NoError(t, err, out)
+		return out
+	}
+
+	t.Run("uncached alternate build after edit", func(t *testing.T) {
+		services := prepareJSONServicesRoot(t)
+		dist := filepath.Join(filepath.Dir(services), "dist")
+		other := t.TempDir()
+		cached := []string{"--cache", "--cache-root", t.TempDir()}
+		run(t, services, cached...)
+		before := read(t, stamp(dist))
+		schema := filepath.Join(services, "fixture-db-json", "src", "tenant.schema.json")
+		edited := strings.ReplaceAll(read(t, schema), "seatCount", "memberCount")
+		require.NoError(t, os.WriteFile(schema, []byte(edited), 0o644))
+		run(t, services, "--out", other)
+		assert.Contains(t, read(t, typesFile(other)), "MemberCount")
+		assert.Contains(t, read(t, typesFile(dist)), "SeatCount")
+		assert.Equal(t, before, read(t, stamp(dist)))
+		assert.FileExists(t, stamp(other))
+
+		// The new key must never be backfilled from the stale default output.
+		assert.Contains(t, run(t, services, cached...), "OK: fixture-db (built, cached)")
+		assert.Contains(t, read(t, typesFile(dist)), "MemberCount")
+		require.NoError(t, os.RemoveAll(dist))
+		assert.Contains(t, run(t, services, cached...), "OK: fixture-db (restored from cache)")
+		assert.Contains(t, read(t, typesFile(dist)), "MemberCount")
+	})
+
+	t.Run("cached alternate build and restore outside checkout", func(t *testing.T) {
+		services := prepareJSONServicesRoot(t)
+		dist := filepath.Join(filepath.Dir(services), "dist")
+		other := t.TempDir()
+		cache := t.TempDir()
+		run(t, services, "--cache", "--cache-root", cache)
+		// A restore aimed at the wrong root would remove this file.
+		marker := filepath.Join(filepath.Dir(typesFile(dist)), "marker")
+		require.NoError(t, os.WriteFile(marker, nil, 0o644))
+		cached := []string{"--out", other, "--cache", "--cache-root", cache}
+		run(t, services, cached...)
+		require.FileExists(t, typesFile(other))
+		assert.FileExists(t, marker)
+		assert.NotEqual(t, read(t, stamp(dist)), read(t, stamp(other)))
+		require.NoError(t, os.RemoveAll(other))
+		assert.Contains(t, run(t, services, cached...), "OK: fixture-db (restored from cache)")
+		assert.FileExists(t, typesFile(other))
+		assert.FileExists(t, stamp(other))
+		assert.FileExists(t, marker)
+	})
+}
+
 func TestBuildAllCommand_UsesSharedTypeScriptProgramByDefault(t *testing.T) {
 	servicesRoot := prepareTSServicesRoot(t, "fixture-db")
 	outDir := t.TempDir()

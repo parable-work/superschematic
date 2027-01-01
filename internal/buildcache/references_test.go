@@ -155,11 +155,11 @@ func TestWriteSchemaReferences(t *testing.T) {
 	refs := []ir.ServiceRef{{Name: "shop-db", Kind: ir.SchemaKindDB}, {Name: "billing", Kind: ir.SchemaKindAPI}}
 	require.NoError(t, WriteSchemaReferences(tree.schemasRoot, "stack", refs, []string{tree.sentinel("orders"), outside}))
 
-	got := ReadSchemaReferences(tree.repo, "stack")
+	got := ReadSchemaReferences(tree.schemasRoot, "stack")
 	assert.Equal(t, []string{"billing", "shop-db"}, got.References)
 	assert.Equal(t, []string{"schemas/services/orders/src/service.generated.ts"}, got.Identities)
 
 	require.NoError(t, WriteSchemaReferences(tree.schemasRoot, "stack", nil, nil))
 	assert.NoFileExists(t, schemaReferencesPath(tree.schemasRoot, "stack"))
-	assert.Equal(t, SchemaReferences{}, ReadSchemaReferences(tree.repo, "stack"))
+	assert.Equal(t, SchemaReferences{}, ReadSchemaReferences(tree.schemasRoot, "stack"))
 }

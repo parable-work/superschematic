@@ -38,7 +38,7 @@ func TestStoreRestorePreservesProjectionsLock(t *testing.T) {
 	writeFile(t, lockPathA, lockContent)
 
 	inputHash := stringsOf("1", 64)
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "ledger-db", inputHash, repoA, []string{outRel}, beforeEdit, serviceDirA))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "ledger-db", inputHash, filepath.Join(repoA, "schemas"), []string{outRel}, beforeEdit, serviceDirA))
 
 	entry := FindEntry(cacheRoot, "schemas", "ledger-db", inputHash)
 	require.NotEmpty(t, entry)
@@ -53,7 +53,7 @@ func TestStoreRestorePreservesProjectionsLock(t *testing.T) {
 	lockPathB := filepath.Join(repoB, "schemas", "services", "ledger-db-dir", ProjectionsLockFile)
 	assert.NoFileExists(t, lockPathB)
 
-	restored, err := RestoreEntry(entry, repoB)
+	restored, err := RestoreEntry(entry, filepath.Join(repoB, "schemas"))
 	require.NoError(t, err)
 	assert.Equal(t, []string{outRel}, restored)
 	assert.Equal(t, "CREATE TABLE t (id INT);", mustRead(t, filepath.Join(repoB, filepath.FromSlash(outRel), "create.sql")))
@@ -74,13 +74,13 @@ func TestRestoreLeavesExistingProjectionsLockUntouchedWhenEntryHasNone(t *testin
 
 	// Case 1: older cache entry stored without serviceDir (no projections_lock in manifest).
 	olderHash := stringsOf("2", 64)
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "demo-db", olderHash, repoA, []string{outRel}, "", ""))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "demo-db", olderHash, filepath.Join(repoA, "schemas"), []string{outRel}, "", ""))
 
 	existingLock := filepath.Join(repoB, "schemas", "services", "demo-db", ProjectionsLockFile)
 	const existingContent = "{\"version\": 1, \"migrations\": []}\n"
 	writeFile(t, existingLock, existingContent)
 
-	_, err := RestoreEntry(FindEntry(cacheRoot, "schemas", "demo-db", olderHash), repoB)
+	_, err := RestoreEntry(FindEntry(cacheRoot, "schemas", "demo-db", olderHash), filepath.Join(repoB, "schemas"))
 	require.NoError(t, err)
 	assert.Equal(t, existingContent, mustRead(t, existingLock), "entry without staged projections.lock must leave existing file untouched")
 
@@ -88,9 +88,9 @@ func TestRestoreLeavesExistingProjectionsLockUntouchedWhenEntryHasNone(t *testin
 	serviceDirA := filepath.Join(repoA, "schemas", "services", "demo-db")
 	writeFile(t, filepath.Join(serviceDirA, "src", "demo.schema.ts"), "export class Demo {}")
 	noLockHash := stringsOf("3", 64)
-	require.NoError(t, StoreEntry(cacheRoot, "schemas", "demo-db", noLockHash, repoA, []string{outRel}, TreeDigest(serviceDirA), serviceDirA))
+	require.NoError(t, StoreEntry(cacheRoot, "schemas", "demo-db", noLockHash, filepath.Join(repoA, "schemas"), []string{outRel}, TreeDigest(serviceDirA), serviceDirA))
 
-	_, err = RestoreEntry(FindEntry(cacheRoot, "schemas", "demo-db", noLockHash), repoB)
+	_, err = RestoreEntry(FindEntry(cacheRoot, "schemas", "demo-db", noLockHash), filepath.Join(repoB, "schemas"))
 	require.NoError(t, err)
 	assert.Equal(t, existingContent, mustRead(t, existingLock), "entry stored without projections.lock must leave existing file untouched")
 }
@@ -107,7 +107,7 @@ func TestRestoreRejectsDamagedProjectionsLock(t *testing.T) {
 		serviceDirA := filepath.Join(repoA, "schemas", "services", "demo-db")
 		writeFile(t, filepath.Join(serviceDirA, ProjectionsLockFile), "{\"version\":1,\"migrations\":[]}\n")
 		hash := stringsOf("4", 64)
-		require.NoError(t, StoreEntry(cacheRoot, "schemas", "demo-db", hash, repoA, []string{outRel}, "", serviceDirA))
+		require.NoError(t, StoreEntry(cacheRoot, "schemas", "demo-db", hash, filepath.Join(repoA, "schemas"), []string{outRel}, "", serviceDirA))
 		entry = FindEntry(cacheRoot, "schemas", "demo-db", hash)
 		require.NotEmpty(t, entry)
 		return entry, repoB, outRel
@@ -117,7 +117,7 @@ func TestRestoreRejectsDamagedProjectionsLock(t *testing.T) {
 		entry, repoB, outRel := setupEntry(t)
 		require.NoError(t, os.Remove(filepath.Join(entry, ProjectionsLockFile)))
 
-		_, err := RestoreEntry(entry, repoB)
+		_, err := RestoreEntry(entry, filepath.Join(repoB, "schemas"))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "damaged")
 		assert.NoFileExists(t, filepath.Join(repoB, filepath.FromSlash(outRel), "create.sql"))
@@ -127,7 +127,7 @@ func TestRestoreRejectsDamagedProjectionsLock(t *testing.T) {
 		entry, repoB, outRel := setupEntry(t)
 		writeFile(t, filepath.Join(entry, ProjectionsLockFile), "{\"version\":1,\"migrations\":[{\"migration\":\"tampered\"}]}\n")
 
-		_, err := RestoreEntry(entry, repoB)
+		_, err := RestoreEntry(entry, filepath.Join(repoB, "schemas"))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "damaged")
 		assert.NoFileExists(t, filepath.Join(repoB, filepath.FromSlash(outRel), "create.sql"))
@@ -143,7 +143,7 @@ func TestRestoreRejectsDamagedProjectionsLock(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(manifestPath, data, 0o644))
 
-		_, err = RestoreEntry(entry, repoB)
+		_, err = RestoreEntry(entry, filepath.Join(repoB, "schemas"))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "damaged")
 	})
@@ -158,7 +158,7 @@ func TestRestoreRejectsDamagedProjectionsLock(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(manifestPath, data, 0o644))
 
-		_, err = RestoreEntry(entry, repoB)
+		_, err = RestoreEntry(entry, filepath.Join(repoB, "schemas"))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "damaged")
 	})
@@ -170,7 +170,7 @@ func TestRestoreRejectsDamagedProjectionsLock(t *testing.T) {
 		require.NoError(t, os.MkdirAll(servicesDir, 0o755))
 		require.NoError(t, os.Symlink(outside, filepath.Join(servicesDir, "demo-db")))
 
-		_, err := RestoreEntry(entry, repoB)
+		_, err := RestoreEntry(entry, filepath.Join(repoB, "schemas"))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "escapes repository root")
 		assert.NoFileExists(t, filepath.Join(outside, ProjectionsLockFile))
@@ -184,7 +184,7 @@ func TestStoreRejectsServiceDirOutsideRepoRoot(t *testing.T) {
 	cacheRoot := filepath.Join(base, "cache")
 	writeFile(t, filepath.Join(outsideService, ProjectionsLockFile), "{\"version\":1,\"migrations\":[]}\n")
 
-	err := StoreEntry(cacheRoot, "schemas", "demo-db", stringsOf("5", 64), repo, nil, "", outsideService)
+	err := StoreEntry(cacheRoot, "schemas", "demo-db", stringsOf("5", 64), filepath.Join(repo, "schemas"), nil, "", outsideService)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "outside repository root")
 }
@@ -212,7 +212,7 @@ func TestInputHasherRecomputeWithTreeAndUpdateTree(t *testing.T) {
 		},
 	}
 
-	hasher := NewInputHasher(services, repo, naming.Naming{})
+	hasher := NewInputHasher(services, Config{SchemasRoot: filepath.Join(repo, "schemas")}, naming.Naming{})
 	before := hasher.HashAll(services)
 
 	// Simulate a build writing projections.lock inside ledger-db.

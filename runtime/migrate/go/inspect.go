@@ -143,35 +143,17 @@ func (r *Runner) Inspect(ctx context.Context) (*Inspection, error) {
 // inspect fills out from conn. No query returns NULL: each takes a NULL as
 // "" beside a column that says whether the value was there.
 func inspect(ctx context.Context, conn Conn, out *Inspection) error {
-	// An underscore matches any character in LIKE, so SQLite's prefix is
-	// escaped.
-	err := conn.Query(ctx, `SELECT l.name, l.type, l.wr, l.strict, COALESCE(s.sql, '')
-		FROM pragma_table_list AS l LEFT JOIN sqlite_schema AS s ON s.type = 'table' AND s.name = l.name
-		WHERE l.schema = 'main' AND l.type IN ('table', 'virtual', 'shadow') AND l.name NOT LIKE 'sqlite\_%' ESCAPE '\'
-		ORDER BY l.name`, nil,
-		func(scan func(dest ...any) error) error {
-			var t InspectedTable
-			var withoutRowID, strict int64
-			if err := scan(&t.Name, &t.Kind, &withoutRowID, &strict, &t.SQL); err != nil {
-				return err
-			}
-			t.WithoutRowID, t.Strict = withoutRowID != 0, strict != 0
-			if !runnerTable(t.Name) {
-				out.Tables = append(out.Tables, t)
-			}
-			return nil
-		})
-	if err != nil {
+	if err := inspectTables(ctx, conn, out); err != nil {
 		return err
 	}
 	for i := range out.Tables {
 		if t := &out.Tables[i]; t.Kind == InspectedOrdinary {
-			if err := inspectTable(ctx, conn, t); err != nil {
+			if err := inspectTableKeys(ctx, conn, t); err != nil {
 				return fmt.Errorf("table %s: %w", t.Name, err)
 			}
 		}
 	}
-	err = conn.Query(ctx, `SELECT name, COALESCE(sql, '') FROM sqlite_schema WHERE type = 'view' ORDER BY name`, nil,
+	err := conn.Query(ctx, `SELECT name, COALESCE(sql, '') FROM sqlite_schema WHERE type = 'view' ORDER BY name`, nil,
 		func(scan func(dest ...any) error) error {
 			var v InspectedView
 			if err := scan(&v.Name, &v.SQL); err != nil {
@@ -196,44 +178,81 @@ func inspect(ctx context.Context, conn Conn, out *Inspection) error {
 		})
 }
 
-// inspectTable reads an ordinary table's columns, indexes and foreign
-// keys.
-func inspectTable(ctx context.Context, conn Conn, t *InspectedTable) error {
-	err := conn.Query(ctx, `SELECT name, type, "notnull", dflt_value IS NOT NULL, COALESCE(dflt_value, ''), pk, hidden
-		FROM pragma_table_xinfo(?) ORDER BY cid`, []any{t.Name},
+// inspectTables reads the part of the catalog shared by inspect and
+// adopt --diff. Each query covers all tables, since on D1 each query is
+// a separate HTTP request (#1498).
+func inspectTables(ctx context.Context, conn Conn, out *Inspection) error {
+	// An underscore matches any character in LIKE, so SQLite's prefix is
+	// escaped.
+	const tables = `t.schema = 'main' AND t.name NOT LIKE 'sqlite\_%' ESCAPE '\'`
+	err := conn.Query(ctx, `SELECT t.name, t.type, t.wr, t.strict, COALESCE(s.sql, '')
+		FROM pragma_table_list AS t LEFT JOIN sqlite_schema AS s ON s.type = 'table' AND s.name = t.name
+		WHERE `+tables+` AND t.type IN ('table', 'virtual', 'shadow')
+		ORDER BY t.name`, nil,
+		func(scan func(dest ...any) error) error {
+			var t InspectedTable
+			var withoutRowID, strict int64
+			if err := scan(&t.Name, &t.Kind, &withoutRowID, &strict, &t.SQL); err != nil {
+				return err
+			}
+			t.WithoutRowID, t.Strict = withoutRowID != 0, strict != 0
+			if !runnerTable(t.Name) {
+				out.Tables = append(out.Tables, t)
+			}
+			return nil
+		})
+	if err != nil {
+		return err
+	}
+	ordinary := make(map[string]*InspectedTable)
+	for i := range out.Tables {
+		if t := &out.Tables[i]; t.Kind == InspectedOrdinary {
+			ordinary[t.Name] = t
+		}
+	}
+	err = conn.Query(ctx, `SELECT t.name, c.name, c.type, c."notnull", c.dflt_value IS NOT NULL, COALESCE(c.dflt_value, ''), c.pk, c.hidden
+		FROM pragma_table_list AS t CROSS JOIN pragma_table_xinfo(t.name, t.schema) AS c
+		WHERE `+tables+` AND t.type = 'table' ORDER BY t.name, c.cid`, nil,
 		func(scan func(dest ...any) error) error {
 			var c InspectedColumn
-			var def string
+			var table, def string
 			var notNull, hasDefault, pk, hidden int64
-			if err := scan(&c.Name, &c.Type, &notNull, &hasDefault, &def, &pk, &hidden); err != nil {
+			if err := scan(&table, &c.Name, &c.Type, &notNull, &hasDefault, &def, &pk, &hidden); err != nil {
 				return err
 			}
 			c.NotNull, c.PrimaryKey, c.Hidden = notNull != 0, int(pk), int(hidden)
 			if hasDefault != 0 {
 				c.Default = &def
 			}
-			t.Columns = append(t.Columns, c)
+			if t := ordinary[table]; t != nil {
+				t.Columns = append(t.Columns, c)
+			}
 			return nil
 		})
 	if err != nil {
 		return err
 	}
-	err = conn.Query(ctx, `SELECT l.name, l."unique", l.origin, l.partial, COALESCE(s.sql, '')
-		FROM pragma_index_list(?) AS l LEFT JOIN sqlite_schema AS s ON s.type = 'index' AND s.name = l.name
-		ORDER BY l.name`, []any{t.Name},
+	return conn.Query(ctx, `SELECT t.name, l.name, l."unique", l.origin, l.partial, COALESCE(s.sql, '')
+		FROM pragma_table_list AS t CROSS JOIN pragma_index_list(t.name, t.schema) AS l
+		LEFT JOIN sqlite_schema AS s ON s.type = 'index' AND s.name = l.name
+		WHERE `+tables+` AND t.type = 'table' ORDER BY t.name, l.name`, nil,
 		func(scan func(dest ...any) error) error {
 			ix := InspectedIndex{Keys: []InspectedIndexKey{}}
+			var table string
 			var unique, partial int64
-			if err := scan(&ix.Name, &unique, &ix.Origin, &partial, &ix.SQL); err != nil {
+			if err := scan(&table, &ix.Name, &unique, &ix.Origin, &partial, &ix.SQL); err != nil {
 				return err
 			}
 			ix.Unique, ix.Partial = unique != 0, partial != 0
-			t.Indexes = append(t.Indexes, ix)
+			if t := ordinary[table]; t != nil {
+				t.Indexes = append(t.Indexes, ix)
+			}
 			return nil
 		})
-	if err != nil {
-		return err
-	}
+}
+
+// inspectTableKeys adds index keys and foreign keys for a full inspection.
+func inspectTableKeys(ctx context.Context, conn Conn, t *InspectedTable) error {
 	for i := range t.Indexes {
 		ix := &t.Indexes[i]
 		// A key's cid is -2 for an expression and -1 for the rowid.

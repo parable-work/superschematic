@@ -18,8 +18,8 @@ import (
 // So an entry keeps the depfiles its key was computed from, with the
 // digest of the service's own tree, and a hasher given the cache
 // (InputHasher.WithCache) reads a service's depfiles from the newest entry
-// of the same tree when dist holds neither the service's stamp nor a
-// depfile of it. That is sound for the reason a stale depfile left in dist
+// of the same tree when the output root has no stamp and dist holds
+// no depfile for it. That is sound for the reason a stale depfile left in dist
 // is: the key still covers every listed file's contents as they are now,
 // so it finds an entry only when the list and each file it names are what
 // that entry's build read. A restore writes the entry's depfiles back into
@@ -42,9 +42,8 @@ func entryDepfilePath(entry, depfile string) string {
 
 // localDepfiles returns the depfiles a build of service left under the
 // schemas root's dist, by name.
-func localDepfiles(repoRoot, service string) map[string][]byte {
+func localDepfiles(schemasRoot, service string) map[string][]byte {
 	found := map[string][]byte{}
-	schemasRoot := filepath.Join(repoRoot, SchemasDir)
 	for _, d := range knownDepfiles {
 		if data, err := os.ReadFile(d.path(schemasRoot, service)); err == nil {
 			found[d.name] = data
@@ -66,8 +65,8 @@ func entryDepfiles(entry string, names []string) map[string][]byte {
 
 // stageDepfiles copies service's depfiles in dist into a staged entry and
 // returns the names it copied.
-func stageDepfiles(staging, repoRoot, service string) ([]string, error) {
-	local := localDepfiles(repoRoot, service)
+func stageDepfiles(staging, schemasRoot, service string) ([]string, error) {
+	local := localDepfiles(schemasRoot, service)
 	var names []string
 	for _, d := range knownDepfiles {
 		data, ok := local[d.name]
@@ -90,7 +89,7 @@ func stageDepfiles(staging, repoRoot, service string) ([]string, error) {
 // the build that stored the entry left them: the ones it kept are
 // written, the others removed. An entry with no tree, which kept none,
 // leaves dist's alone.
-func restoreDepfiles(entry, repoRoot string, m manifest) error {
+func restoreDepfiles(entry, schemasRoot string, m manifest) error {
 	if m.Tree == "" {
 		return nil
 	}
@@ -98,7 +97,6 @@ func restoreDepfiles(entry, repoRoot string, m manifest) error {
 	for _, name := range m.Depfiles {
 		kept[name] = true
 	}
-	schemasRoot := filepath.Join(repoRoot, SchemasDir)
 	for _, d := range knownDepfiles {
 		path := d.path(schemasRoot, m.Name)
 		if !kept[d.name] {
@@ -151,13 +149,12 @@ func newestEntryOfTree(cacheRoot, kind, service, tree string) (string, manifest)
 	return newest, found
 }
 
-// depfiles returns the depfiles the hash of service reads, by name: dist's,
-// or, when fromCache is set, the hasher has a cache and dist holds neither
-// the service's stamp nor a depfile of it, those of the newest entry of
-// the service's tree.
+// depfiles returns the service's local depfiles by name. A cached build
+// with no local depfiles and no stamp in its selected output root uses
+// the newest entry for the same source tree.
 func (ih *InputHasher) depfiles(service string, fromCache bool) map[string][]byte {
-	local := localDepfiles(ih.repoRoot, service)
-	if !fromCache || ih.cacheRoot == "" || len(local) > 0 || ReadStamp(ih.repoRoot, service) != "" {
+	local := localDepfiles(ih.config.SchemasRoot, service)
+	if !fromCache || ih.cacheRoot == "" || len(local) > 0 || ReadStamp(ih.config.OutputRoot, service) != "" {
 		return local
 	}
 	if cached, ok := ih.cachedDepfiles[service]; ok {

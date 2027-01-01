@@ -488,6 +488,30 @@ func TestRegisterTargetRejects(t *testing.T) {
 		}
 	})
 
+	t.Run("resource type preserves number literals", func(t *testing.T) {
+		for _, pair := range [][2]string{
+			{"9007199254740992", "9007199254740993"},
+			{"0.123456789012345678", "0.123456789012345679"},
+		} {
+			reg := New(naming.Default())
+			register := func(name, schema string) error {
+				spec := valid()
+				spec.Name = name
+				spec.ResourceTypes = map[string]json.RawMessage{"fake:x/y:Z": json.RawMessage(schema)}
+				return reg.RegisterTarget(spec)
+			}
+			if err := register("first", `{"type":"number","minimum":`+pair[0]+`}`); err != nil {
+				t.Fatal(err)
+			}
+			if err := register("same", `{"minimum":`+pair[0]+`, "type":"number"}`); err != nil {
+				t.Fatalf("same minimum with reordered keys: %v", err)
+			}
+			if err := register("other", `{"type":"number","minimum":`+pair[1]+`}`); err == nil || !strings.Contains(err.Error(), "different schemas") {
+				t.Errorf("minimum %s after %s: got %v, want a schema conflict", pair[1], pair[0], err)
+			}
+		}
+	})
+
 	finalize := func(t *testing.T, edit func(*Registry, *TargetSpec)) error {
 		t.Helper()
 		reg := New(naming.Default())
