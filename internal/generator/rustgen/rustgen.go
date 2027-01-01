@@ -14,9 +14,9 @@ package rustgen
 import (
 	"embed"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
-	"unicode"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -563,7 +563,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		})
 	}
 
-	enumLookup := buildEnumLookup(output.Enums, imported.enumNames)
+	enumLookup := codegen.BuildEnumLookup(output.Enums, maps.Keys(imported.enumNames))
 	// Imported enums participate in @default rendering (variant lookup needs
 	// their values) but stay out of output.Enums so they are not re-emitted.
 	defaultEnums := append(append([]codegen.EnumInfo{}, output.Enums...), imported.enums...)
@@ -802,21 +802,6 @@ func SetLocalPaths(output *ModuleOutput, paths naming.LocalPaths, outputDir stri
 		return err
 	}
 	return SetSchemaRuntimePath(output, paths, outputDir)
-}
-
-// buildEnumLookup reports whether a type name refers to a local or imported enum.
-func buildEnumLookup(localEnums []codegen.EnumInfo, importedEnumNames map[string]bool) codegen.EnumLookup {
-	known := make(map[string]struct{}, len(localEnums)+len(importedEnumNames))
-	for _, e := range localEnums {
-		known[e.Name] = struct{}{}
-	}
-	for name := range importedEnumNames {
-		known[name] = struct{}{}
-	}
-	return func(typeName string) bool {
-		_, ok := known[typeName]
-		return ok
-	}
 }
 
 // convertScalars converts codegen.ScalarInfo to rustgen.ScalarInfo.
@@ -1278,32 +1263,8 @@ func remapScalarLibType(targetType string, scalar codegen.ScalarInfo, scalarCrat
 // Rust types under, whatever the generated crates call the scalar crate.
 const superscalarRustCrate = "superscalar"
 
-// toRustFieldName converts a schema field name to a snake_case Rust field
-// name, prefixing keywords with r#.
 func toRustFieldName(name string) string {
-	base := codegen.ToSnakeCase(name)
-	if base == "" {
-		base = "value"
-	}
-
-	var b strings.Builder
-	for _, r := range base {
-		switch {
-		case r == '_':
-			b.WriteRune(r)
-		case unicode.IsLetter(r), unicode.IsDigit(r):
-			b.WriteRune(r)
-		}
-	}
-
-	fieldName := rustutil.CollapseUnderscores(strings.Trim(b.String(), "_"))
-	if fieldName == "" {
-		fieldName = "value"
-	}
-	if fieldName[0] >= '0' && fieldName[0] <= '9' {
-		fieldName = "_" + fieldName
-	}
-	return rustutil.EscapeKeyword(fieldName)
+	return rustutil.Identifier(name, "value")
 }
 
 // HasUntaggedUnions reports whether unions.rs decodes a union by member

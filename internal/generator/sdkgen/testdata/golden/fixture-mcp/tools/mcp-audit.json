@@ -5,30 +5,24 @@
     {
       "apiId": "fixture-mcp",
       "namespace": "order",
-      "operationId": "OrderListOrdersHandler",
-      "method": "GET",
-      "path": "/api/orders",
-      "handle": "list_orders",
-      "title": "List orders",
-      "description": "Lists orders by status.",
-      "icon": {
-        "name": "list"
-      },
-      "hidden": false,
-      "hiddenReason": "",
-      "invocationPolicy": "auto",
+      "operationId": "OrderDeleteOrderHandler",
+      "method": "DELETE",
+      "path": "/api/orders/{id}",
+      "handle": "",
+      "title": "",
+      "description": "deleteOrder endpoint",
+      "icon": null,
+      "hidden": true,
+      "hiddenReason": "Staff console only.",
+      "invocationPolicy": "",
       "requiresAuth": false,
       "requiredPermissions": [],
-      "capability": "orders.list",
-      "lifecycle": "active",
+      "capability": "",
+      "lifecycle": "",
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": {
-        "mode": "read_only",
-        "idempotencyKeyPointers": [],
-        "expectedRevisionPointers": []
-      },
-      "inputSchemaDigest": "sha256:c5964090c62f067eeb77c9b0dcc81bbe7449e3b48480b88daf635263613d1808",
+      "replay": null,
+      "inputSchemaDigest": "sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0",
       "bindingStatus": "ready"
     },
     {
@@ -52,29 +46,6 @@
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
       "inputSchemaDigest": "sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7",
-      "bindingStatus": "ready"
-    },
-    {
-      "apiId": "fixture-mcp",
-      "namespace": "order",
-      "operationId": "OrderDeleteOrderHandler",
-      "method": "DELETE",
-      "path": "/api/orders/{id}",
-      "handle": "",
-      "title": "",
-      "description": "deleteOrder endpoint",
-      "icon": null,
-      "hidden": true,
-      "hiddenReason": "Staff console only.",
-      "invocationPolicy": "",
-      "requiresAuth": false,
-      "requiredPermissions": [],
-      "capability": "",
-      "lifecycle": "",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": null,
-      "inputSchemaDigest": "sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0",
       "bindingStatus": "ready"
     },
     {
@@ -109,30 +80,30 @@
     {
       "apiId": "fixture-mcp",
       "namespace": "order",
-      "operationId": "OrderUpdateOrderHandler",
-      "method": "PATCH",
-      "path": "/api/orders/{id}",
-      "handle": "update_order",
-      "title": "Update an order",
-      "description": "Changes an order's note when its revision still matches.",
+      "operationId": "OrderListOrdersHandler",
+      "method": "GET",
+      "path": "/api/orders",
+      "handle": "list_orders",
+      "title": "List orders",
+      "description": "Lists orders by status.",
       "icon": {
-        "name": "pen"
+        "name": "list"
       },
       "hidden": false,
       "hiddenReason": "",
-      "invocationPolicy": "ask",
+      "invocationPolicy": "auto",
       "requiresAuth": false,
       "requiredPermissions": [],
-      "capability": "orders.update",
+      "capability": "orders.list",
       "lifecycle": "active",
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": {
-        "mode": "compare_and_swap",
+        "mode": "read_only",
         "idempotencyKeyPointers": [],
-        "expectedRevisionPointers": ["/revision"]
+        "expectedRevisionPointers": []
       },
-      "inputSchemaDigest": "sha256:3a7a5f56db6c146b0d3870be165bf7dee89766c877091d99404bbbf26cd2d29b",
+      "inputSchemaDigest": "sha256:c5964090c62f067eeb77c9b0dcc81bbe7449e3b48480b88daf635263613d1808",
       "bindingStatus": "ready"
     },
     {
@@ -162,6 +133,35 @@
         "expectedRevisionPointers": []
       },
       "inputSchemaDigest": "sha256:ffbec234ba92460ddbffbca2d1008ec205785c072d4b40b889df8a17a6af696f",
+      "bindingStatus": "ready"
+    },
+    {
+      "apiId": "fixture-mcp",
+      "namespace": "order",
+      "operationId": "OrderUpdateOrderHandler",
+      "method": "PATCH",
+      "path": "/api/orders/{id}",
+      "handle": "update_order",
+      "title": "Update an order",
+      "description": "Changes an order's note when its revision still matches.",
+      "icon": {
+        "name": "pen"
+      },
+      "hidden": false,
+      "hiddenReason": "",
+      "invocationPolicy": "ask",
+      "requiresAuth": false,
+      "requiredPermissions": [],
+      "capability": "orders.update",
+      "lifecycle": "active",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "compare_and_swap",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": ["/revision"]
+      },
+      "inputSchemaDigest": "sha256:3a7a5f56db6c146b0d3870be165bf7dee89766c877091d99404bbbf26cd2d29b",
       "bindingStatus": "ready"
     }
   ]

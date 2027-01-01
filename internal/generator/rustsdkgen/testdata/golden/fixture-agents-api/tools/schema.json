@@ -499,6 +499,49 @@
       }
     },
     {
+      "name": "job.lease.expireHolder",
+      "operationId": "JobLeaseExpireHolderHandler",
+      "title": "Job lease: expire holder",
+      "mcp": {
+        "hidden": false,
+        "name": "Job lease: expire holder",
+        "handle": "job_lease_expire_holder",
+        "description": "Expires every lease one principal holds on the schema's instances, active or not, as expire with that holder does on each: for a principal that is gone. With notRenewedAfter, an active lease renewed after that time is spared. Needs overridePermission; refused when the config names none.",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "job.lease.expire-holder",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Expires every lease one principal holds on the schema's instances, active or not, as expire with that holder does on each: for a principal that is gone. With notRenewedAfter, an active lease renewed after that time is spared. Needs overridePermission; refused when the config names none.",
+      "namespace": "job",
+      "methodName": "lease.expire_holder",
+      "httpMethod": "POST",
+      "httpPath": "/api/job/lease/expire-holder",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:24caa7c4fb6cf4891f68a16f87a5514f43cd7a8929143a280f8d0a9deaa15b14",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "holder": {"description":"The principal whose leases to expire.","minLength":1,"type":"string"},
+          "notRenewedAfter": {"description":"As expire's: an active lease acquired or renewed after this time is spared.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["holder"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "JobLeaseExpireHolderResult object"
+      }
+    },
+    {
       "name": "job.lease.acknowledge",
       "operationId": "JobLeaseAcknowledgeHandler",
       "title": "Job lease: acknowledge",
@@ -675,49 +718,6 @@
       "returns": {
         "type": "object",
         "description": "JobLeaseExpireResult object"
-      }
-    },
-    {
-      "name": "job.lease.expireHolder",
-      "operationId": "JobLeaseExpireHolderHandler",
-      "title": "Job lease: expire holder",
-      "mcp": {
-        "hidden": false,
-        "name": "Job lease: expire holder",
-        "handle": "job_lease_expire_holder",
-        "description": "Expires every lease one principal holds on the schema's instances, active or not, as expire with that holder does on each: for a principal that is gone. With notRenewedAfter, an active lease renewed after that time is spared. Needs overridePermission; refused when the config names none.",
-        "invocationPolicy": "auto",
-        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
-        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
-      },
-      "capability": "job.lease.expire-holder",
-      "lifecycle": "active",
-      "visibility": "public",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": null,
-      "description": "Expires every lease one principal holds on the schema's instances, active or not, as expire with that holder does on each: for a principal that is gone. With notRenewedAfter, an active lease renewed after that time is spared. Needs overridePermission; refused when the config names none.",
-      "namespace": "job",
-      "methodName": "lease.expire_holder",
-      "httpMethod": "POST",
-      "httpPath": "/api/job/lease/expire-holder",
-      "requiresAuth": true,
-      "requiredPermissions": [],
-      "isScoped": false,
-      "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:24caa7c4fb6cf4891f68a16f87a5514f43cd7a8929143a280f8d0a9deaa15b14",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "holder": {"description":"The principal whose leases to expire.","minLength":1,"type":"string"},
-          "notRenewedAfter": {"description":"As expire's: an active lease acquired or renewed after this time is spared.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"}
-        },
-        "required": ["holder"]
-      },
-      "returns": {
-        "type": "object",
-        "description": "JobLeaseExpireHolderResult object"
       }
     },
     {

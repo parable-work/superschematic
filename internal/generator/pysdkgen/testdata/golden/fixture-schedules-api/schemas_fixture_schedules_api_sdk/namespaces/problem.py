@@ -746,6 +746,7 @@ class ProblemSchedulesOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def cancel_schedule(self, id: str, input_data: ProblemSchedulesCancelScheduleInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ProblemSchedulesCancelScheduleResult:
+        "Finishes a live schedule, clearing its deadline, so it no longer counts toward max; it stays, finished, for its latest run's report and a read. A finished one is answered unchanged."
         path = f"/api/problem/{path_segment(id)}/schedules/cancel-schedule"
         if input_data is None:
             raise ValidationError(
@@ -765,6 +766,7 @@ class ProblemSchedulesOperations:
         )
         return self._coerce_response(response, "ProblemSchedulesCancelScheduleResult", False)
     def list_schedules(self, id: str, input_data: ProblemSchedulesListSchedulesInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ProblemSchedulesListSchedulesResult:
+        "Lists the row's schedules by name in code point order, live and finished; with name, only that one."
         path = f"/api/problem/{path_segment(id)}/schedules/list-schedules"
         if input_data is None:
             raise ValidationError(
@@ -784,6 +786,7 @@ class ProblemSchedulesOperations:
         )
         return self._coerce_response(response, "ProblemSchedulesListSchedulesResult", False)
     def pause_schedule(self, id: str, input_data: ProblemSchedulesPauseScheduleInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ProblemSchedulesPauseScheduleResult:
+        "Pauses an active schedule: it keeps its next run and the retry of its latest one, and its deadline is cleared until it resumes. A paused one is answered unchanged."
         path = f"/api/problem/{path_segment(id)}/schedules/pause-schedule"
         if input_data is None:
             raise ValidationError(
@@ -803,6 +806,7 @@ class ProblemSchedulesOperations:
         )
         return self._coerce_response(response, "ProblemSchedulesPauseScheduleResult", False)
     def report_run(self, id: str, input_data: ProblemSchedulesReportRunInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ProblemSchedulesReportRunResult:
+        "Records the outcome of a schedule's latest run, one of the config's outcomes. The config's retry outcome tries the run again afterMs on, as its next attempt, unless the next regular run comes first; another outcome cancels a retry armed for it. A report of an older run, of a replaced schedule's latest run, or of an attempt other than the latest, or a repeat of the outcome recorded, is answered unchanged."
         path = f"/api/problem/{path_segment(id)}/schedules/report-run"
         if input_data is None:
             raise ValidationError(
@@ -822,6 +826,7 @@ class ProblemSchedulesOperations:
         )
         return self._coerce_response(response, "ProblemSchedulesReportRunResult", False)
     def resume_schedule(self, id: str, input_data: ProblemSchedulesResumeScheduleInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ProblemSchedulesResumeScheduleResult:
+        "Resumes a paused schedule, arming its next run, or the retry of its latest, again: one past its time falls due at once and fires once. An active one is answered unchanged; a row in a state endOn names resumes none."
         path = f"/api/problem/{path_segment(id)}/schedules/resume-schedule"
         if input_data is None:
             raise ValidationError(
@@ -841,6 +846,7 @@ class ProblemSchedulesOperations:
         )
         return self._coerce_response(response, "ProblemSchedulesResumeScheduleResult", False)
     def set_schedule(self, id: str, input_data: ProblemSchedulesSetScheduleInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ProblemSchedulesSetScheduleResult:
+        "Sets a schedule of the row by its name: exactly one of after, every and cron, of a kind the config's kinds take, within minMs and maxMs, a cron line read in timeZone. A live schedule of the name is replaced and its runs start again; one with the same kind, spec and time zone is answered unchanged. A new name needs room under max, and a row in a state endOn names takes none."
         path = f"/api/problem/{path_segment(id)}/schedules/set-schedule"
         if input_data is None:
             raise ValidationError(
@@ -1204,6 +1210,7 @@ class ProblemStatusOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def transition(self, id: str, input_data: ProblemStatusTransitionInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ProblemStatusTransitionResult:
+        "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it."
         path = f"/api/problem/{path_segment(id)}/status/transition"
         if input_data is None:
             raise ValidationError(

@@ -26,6 +26,57 @@ use superschematic_http_runtime::Authenticator;
 /// tool naming its operation as `operations::ALL` does.
 pub const TOOLS: &str = r#"[
   {
+    "name": "get_order",
+    "title": "Get an order",
+    "description": "Returns one order by its identifier.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object",
+      "properties": {
+        "id": {
+          "x-superschematic-scalar": "Identity.UUID",
+          "type": "string",
+          "description": "id parameter",
+          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false
+    },
+    "_meta": {
+      "invocationPolicy": "auto",
+      "superschematic/operation-guidance": {
+        "useWhen": "Use when you have an order identifier.",
+        "doNotUseWhen": "Do not use to list orders; call list_orders.",
+        "success": "Returns the order with its status and total.",
+        "errors": [
+          {
+            "code": "order_not_found",
+            "description": "No order has that identifier.",
+            "commonCorrection": "Take the identifier from a list_orders result."
+          }
+        ]
+      },
+      "ui": {
+        "resourceUri": "ui://orders/detail"
+      }
+    },
+    "operation": "order.getOrder",
+    "arguments": [
+      {
+        "key": "id",
+        "in": "path",
+        "name": "id"
+      }
+    ]
+  },
+  {
     "name": "list_orders",
     "title": "List orders",
     "description": "Lists orders by status.",
@@ -85,125 +136,6 @@ pub const TOOLS: &str = r#"[
         "name": "limit"
       }
     ]
-  },
-  {
-    "name": "get_order",
-    "title": "Get an order",
-    "description": "Returns one order by its identifier.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "type": "object",
-      "properties": {
-        "id": {
-          "x-superschematic-scalar": "Identity.UUID",
-          "type": "string",
-          "description": "id parameter",
-          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
-        }
-      },
-      "required": [
-        "id"
-      ]
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "idempotentHint": false
-    },
-    "_meta": {
-      "invocationPolicy": "auto",
-      "superschematic/operation-guidance": {
-        "useWhen": "Use when you have an order identifier.",
-        "doNotUseWhen": "Do not use to list orders; call list_orders.",
-        "success": "Returns the order with its status and total.",
-        "errors": [
-          {
-            "code": "order_not_found",
-            "description": "No order has that identifier.",
-            "commonCorrection": "Take the identifier from a list_orders result."
-          }
-        ]
-      },
-      "ui": {
-        "resourceUri": "ui://orders/detail"
-      }
-    },
-    "operation": "order.getOrder",
-    "arguments": [
-      {
-        "key": "id",
-        "in": "path",
-        "name": "id"
-      }
-    ]
-  },
-  {
-    "name": "update_order",
-    "title": "Update an order",
-    "description": "Changes an order's note when its revision still matches.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "type": "object",
-      "properties": {
-        "id": {
-          "x-superschematic-scalar": "Identity.UUID",
-          "type": "string",
-          "description": "id parameter",
-          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
-        },
-        "note": {
-          "description": "A string value",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "revision": {
-          "type": "number",
-          "description": "A numeric value"
-        }
-      },
-      "required": [
-        "id",
-        "revision"
-      ]
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
-      "idempotentHint": false
-    },
-    "_meta": {
-      "invocationPolicy": "ask",
-      "superschematic/boundaries": {
-        "confirmationRequired": true
-      },
-      "superschematic/operation-guidance": {
-        "useWhen": "",
-        "doNotUseWhen": "",
-        "success": "",
-        "errors": []
-      }
-    },
-    "operation": "order.updateOrder",
-    "arguments": [
-      {
-        "key": "id",
-        "in": "path",
-        "name": "id"
-      },
-      {
-        "key": "revision",
-        "in": "body",
-        "name": "revision"
-      },
-      {
-        "key": "note",
-        "in": "body",
-        "name": "note"
-      }
-    ],
-    "confirm": true
   },
   {
     "name": "open_return",
@@ -316,6 +248,74 @@ pub const TOOLS: &str = r#"[
         "name": "labels"
       }
     ]
+  },
+  {
+    "name": "update_order",
+    "title": "Update an order",
+    "description": "Changes an order's note when its revision still matches.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object",
+      "properties": {
+        "id": {
+          "x-superschematic-scalar": "Identity.UUID",
+          "type": "string",
+          "description": "id parameter",
+          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        },
+        "note": {
+          "description": "A string value",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "number",
+          "description": "A numeric value"
+        }
+      },
+      "required": [
+        "id",
+        "revision"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false
+    },
+    "_meta": {
+      "invocationPolicy": "ask",
+      "superschematic/boundaries": {
+        "confirmationRequired": true
+      },
+      "superschematic/operation-guidance": {
+        "useWhen": "",
+        "doNotUseWhen": "",
+        "success": "",
+        "errors": []
+      }
+    },
+    "operation": "order.updateOrder",
+    "arguments": [
+      {
+        "key": "id",
+        "in": "path",
+        "name": "id"
+      },
+      {
+        "key": "revision",
+        "in": "body",
+        "name": "revision"
+      },
+      {
+        "key": "note",
+        "in": "body",
+        "name": "note"
+      }
+    ],
+    "confirm": true
   }
 ]"#;
 

@@ -753,6 +753,7 @@ class TicketCommentsCommentsOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def delete_message(self, id: str, input_data: TicketCommentsDeleteMessageInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsCommentMessage:
+        "Deletes a message, a composing one included, which drops its draft: its author may, or a caller holding moderatePermission. The message keeps its id, its place, its author and its thread's replies, and loses its body, blocks, mentions, reactions, pin and the text its edits kept."
         path = f"/api/ticket/{path_segment(id)}/comments/delete-message"
         if input_data is None:
             raise ValidationError(
@@ -772,6 +773,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsCommentMessage", False)
     def edit(self, id: str, input_data: TicketCommentsEditInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsCommentMessage:
+        "Replaces a posted or interrupted message's body, blocks or mentions, keeping what it held before for listEdits; an edit by its author posts an interrupted message. Its author may, within the config's editWindowMs of its postedAt when it sets one; a caller holding moderatePermission may edit any message, at any time. A ref block not on the message before must name an instance the caller may read, and an attachment not on it before must be one the config's attachments allow; a code block equal to the one at its place before keeps its moves. Acting for the author is not being it: only the author's own subject, or moderatePermission, may edit."
         path = f"/api/ticket/{path_segment(id)}/comments/edit"
         if input_data is None:
             raise ValidationError(
@@ -791,6 +793,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsCommentMessage", False)
     def follow(self, id: str, input_data: TicketCommentsFollowInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsFollowResult:
+        "Follows a thread, so each reply that comes to stand in it records a delivery for the caller and the inbox lists it, or with on false stops. A caller follows each thread it posts in and each it is mentioned in without asking, again after it stopped. Following counts the thread's replies from the latest message of the conversation. Only the caller reads it back, so it appends no event, and a caller who may read the instance may call it."
         path = f"/api/ticket/{path_segment(id)}/comments/follow"
         if input_data is None:
             raise ValidationError(
@@ -810,6 +813,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsFollowResult", False)
     def get_message(self, id: str, input_data: TicketCommentsGetMessageInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsCommentMessage:
+        "Reads one message of the conversation, a deleted one included; a composing one's body is its draft so far, from which a reader follows the draft signals."
         path = f"/api/ticket/{path_segment(id)}/comments/get-message"
         if input_data is None:
             raise ValidationError(
@@ -829,6 +833,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsCommentMessage", False)
     def list_edits(self, id: str, input_data: TicketCommentsListEditsInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsListEditsResult:
+        "Lists what a message held before each of its edits, oldest first, one page at a time."
         path = f"/api/ticket/{path_segment(id)}/comments/list-edits"
         if input_data is None:
             raise ValidationError(
@@ -848,6 +853,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsListEditsResult", False)
     def list_messages(self, id: str, input_data: TicketCommentsListMessagesInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsListMessagesResult:
+        "Lists a page of the conversation's top-level messages, or with thread a page of that thread's replies, composing and deleted ones included, a composing one with its draft so far as its body, in ascending id order: the latest page when no anchor is given, the page before or after a message id, or the page around a message of the listing. Each page says where the next older and newer ones start."
         path = f"/api/ticket/{path_segment(id)}/comments/list-messages"
         if input_data is None:
             raise ValidationError(
@@ -867,6 +873,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsListMessagesResult", False)
     def list_pinned(self, id: str, input_data: TicketCommentsListPinnedInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsListPinnedResult:
+        "Lists the conversation's pinned messages, top-level and replies, in ascending id order, one page at a time. Only a posted or interrupted message is pinned: a deleted one loses its pin, and a composing one cannot take one."
         path = f"/api/ticket/{path_segment(id)}/comments/list-pinned"
         if input_data is None:
             raise ValidationError(
@@ -886,6 +893,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsListPinnedResult", False)
     def list_reactions(self, id: str, input_data: TicketCommentsListReactionsInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsListReactionsResult:
+        "Lists who reacted to a message with an emoji, in the order they reacted, one page at a time."
         path = f"/api/ticket/{path_segment(id)}/comments/list-reactions"
         if input_data is None:
             raise ValidationError(
@@ -905,6 +913,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsListReactionsResult", False)
     def mark_read(self, id: str, input_data: TicketCommentsMarkReadInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsMarkReadResult:
+        "Moves the caller's read marker past the messages it has read: on the conversation's top-level messages, or with thread on that thread's replies. upTo is the greatest message id the caller has shown; every posted or interrupted message of the listing with an id up to it is read, and a streamed reply that comes to stand later is not. The marker never moves back. Only the caller reads it back, so it appends no event, and a caller who may read the instance may call it."
         path = f"/api/ticket/{path_segment(id)}/comments/mark-read"
         if input_data is None:
             raise ValidationError(
@@ -924,6 +933,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsMarkReadResult", False)
     def pin(self, id: str, input_data: TicketCommentsPinInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsCommentMessage:
+        "Pins a posted or interrupted message, top-level or a reply. Needs pinPermission when the config names one."
         path = f"/api/ticket/{path_segment(id)}/comments/pin"
         if input_data is None:
             raise ValidationError(
@@ -943,6 +953,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsCommentMessage", False)
     def post(self, id: str, input_data: TicketCommentsPostInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsCommentMessage:
+        "Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing. With the config's reopenOnReply, a reply reopens its resolved thread. A caller holding the config's importPermission may give postedAt, the time the message was posted at, as an import does; a post that gives it without the permission is refused and posts nothing."
         path = f"/api/ticket/{path_segment(id)}/comments/post"
         if input_data is None:
             raise ValidationError(
@@ -962,6 +973,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsCommentMessage", False)
     def purge(self, id: str, input_data: TicketCommentsPurgeInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsPurgeResult:
+        "Removes a message, its edits and its reactions from the conversation, and for a top-level message its whole thread; needs moderatePermission. A purged message's id is not reused, and the copies earlier events hold stay until retention prunes them."
         path = f"/api/ticket/{path_segment(id)}/comments/purge"
         if input_data is None:
             raise ValidationError(
@@ -981,6 +993,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsPurgeResult", False)
     def react(self, id: str, input_data: TicketCommentsReactInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsCommentMessage:
+        "Adds the caller's reaction to a posted or interrupted message. A message holds at most 20 distinct emoji."
         path = f"/api/ticket/{path_segment(id)}/comments/react"
         if input_data is None:
             raise ValidationError(
@@ -1000,6 +1013,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsCommentMessage", False)
     def reopen(self, id: str, input_data: TicketCommentsReopenInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsCommentMessage:
+        "Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission. With the config's reopenOnReply, a reply that comes to stand in the thread reopens it too, whoever replies."
         path = f"/api/ticket/{path_segment(id)}/comments/reopen"
         if input_data is None:
             raise ValidationError(
@@ -1019,6 +1033,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsCommentMessage", False)
     def resolve(self, id: str, input_data: TicketCommentsResolveInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsCommentMessage:
+        "Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing."
         path = f"/api/ticket/{path_segment(id)}/comments/resolve"
         if input_data is None:
             raise ValidationError(
@@ -1038,6 +1053,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsCommentMessage", False)
     def unpin(self, id: str, input_data: TicketCommentsUnpinInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsCommentMessage:
+        "Unpins a pinned message. Needs pinPermission when the config names one."
         path = f"/api/ticket/{path_segment(id)}/comments/unpin"
         if input_data is None:
             raise ValidationError(
@@ -1057,6 +1073,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsCommentMessage", False)
     def unreact(self, id: str, input_data: TicketCommentsUnreactInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsCommentMessage:
+        "Removes the caller's reaction from a posted or interrupted message."
         path = f"/api/ticket/{path_segment(id)}/comments/unreact"
         if input_data is None:
             raise ValidationError(
@@ -1076,6 +1093,7 @@ class TicketCommentsCommentsOperations:
         )
         return self._coerce_response(response, "TicketCommentsCommentMessage", False)
     def view(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketCommentsViewResult:
+        "Reads what comments computes at a read of the Ticket row, as the caller."
         path = f"/api/ticket/{path_segment(id)}/comments/view"
         query_params: dict[str, Any] | None = None
         response = self._client.request(

@@ -382,6 +382,7 @@ class TeamsNamespace:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def create_team(self, input_data: CreateTeamInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TeamView:
+        "A new team."
         path = "/api/teams"
         if input_data is None:
             raise ValidationError(
@@ -401,6 +402,7 @@ class TeamsNamespace:
         )
         return self._coerce_response(response, "TeamView", False)
     def create_team_state(self, team_id: str, input_data: CreateTeamStateInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TeamStateView:
+        "A new named state of the team the path names."
         path = f"/api/teams/{path_segment(team_id)}/states"
         if input_data is None:
             raise ValidationError(

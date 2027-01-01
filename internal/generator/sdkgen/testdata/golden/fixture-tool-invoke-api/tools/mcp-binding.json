@@ -6,41 +6,6 @@
   "sdkClassName": "FixtureToolInvokeApiSDK",
   "tools": [
     {
-      "toolName": "note.createNote",
-      "apiId": "fixture-tool-invoke-api",
-      "namespace": "note",
-      "methodName": "createNote",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "title",
-          "required": true,
-          "kind": "input",
-          "target": "input.title"
-        },
-        {
-          "toolParameter": "createdBy",
-          "required": true,
-          "kind": "input",
-          "target": "input.created_by"
-        },
-        {
-          "toolParameter": "dueAt",
-          "required": false,
-          "kind": "input",
-          "target": "input.due_at"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "input",
-          "target": "input",
-          "sources": ["title", "createdBy", "dueAt"]
-        }
-      ]
-    },
-    {
       "toolName": "note.attach",
       "apiId": "fixture-tool-invoke-api",
       "namespace": "note",
@@ -95,6 +60,41 @@
           "kind": "scalar",
           "target": "input",
           "sources": ["settings", "reason"]
+        }
+      ]
+    },
+    {
+      "toolName": "note.createNote",
+      "apiId": "fixture-tool-invoke-api",
+      "namespace": "note",
+      "methodName": "createNote",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "title",
+          "required": true,
+          "kind": "input",
+          "target": "input.title"
+        },
+        {
+          "toolParameter": "createdBy",
+          "required": true,
+          "kind": "input",
+          "target": "input.created_by"
+        },
+        {
+          "toolParameter": "dueAt",
+          "required": false,
+          "kind": "input",
+          "target": "input.due_at"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "input",
+          "target": "input",
+          "sources": ["title", "createdBy", "dueAt"]
         }
       ]
     },

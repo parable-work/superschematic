@@ -736,6 +736,7 @@ class SandboxObservedOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def observe(self, id: str, input_data: SandboxObservedObserveInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> SandboxObservedObserveResult:
+        "Records the state the provider reports, when at is newer than the last observation's, and moves the Workflow there along the fewest transitions its config allows, each as the caller, so every guard and permission holds each step; a step refused stops there and records drift. An observation no newer is answered unchanged. Needs observePermission."
         path = f"/api/sandbox/{path_segment(id)}/observed/observe"
         if input_data is None:
             raise ValidationError(
@@ -1099,6 +1100,7 @@ class SandboxStatusOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def transition(self, id: str, input_data: SandboxStatusTransitionInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> SandboxStatusTransitionResult:
+        "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it."
         path = f"/api/sandbox/{path_segment(id)}/status/transition"
         if input_data is None:
             raise ValidationError(

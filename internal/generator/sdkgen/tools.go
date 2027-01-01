@@ -145,14 +145,7 @@ func GenerateTools(sdkOutput *SDKOutput, apiOutput *apigen.APIOutput, clock code
 	filterTypes := map[string]bool{}
 	sortTypes := map[string]bool{}
 
-	// The SDK endpoint's operation id is the API endpoint's handler name.
-	noTool := map[string]bool{}
-	for _, endpoint := range apiOutput.Endpoints {
-		if !endpoint.IsTool() {
-			noTool[endpoint.HandlerName] = true
-		}
-	}
-
+	endpoints := apiOutput.EndpointsByHandler()
 	for _, ns := range sdkOutput.Namespaces {
 		toolsNS := ToolsNamespace{
 			Name:       ns.Name,
@@ -163,16 +156,15 @@ func GenerateTools(sdkOutput *SDKOutput, apiOutput *apigen.APIOutput, clock code
 		}
 
 		for _, endpoint := range ns.AllEndpoints() {
-			if noTool[endpoint.OperationID] {
+			ep := endpoints[endpoint.OperationID]
+			if ep == nil || !ep.IsTool() {
 				continue
 			}
-			tool := endpointToTool(output.APIID, endpoint, ns, inputTypeFields, apiOutput.TypeUnions, apiOutput.TypeEnums, scalars, apiOutput.ToolKeys)
-			if err := toolsutil.ValidateReplayContract(tool.Parameters, tool.ReplayMode, tool.IdempotencyKeyPointers, tool.ExpectedRevisionPointers); err != nil {
-				return nil, fmt.Errorf("operation %s replay contract: %w", tool.OperationID, err)
-			}
-			if err := tool.SetEntryKeys(apiOutput, tool.Name, tool.OperationID, tool.Namespace, tool.Description, tool.Parameters); err != nil {
+			spec, err := toolsutil.DescribeEndpoint(apiOutput, ep, ns.Name, inputTypeFields)
+			if err != nil {
 				return nil, err
 			}
+			tool := endpointToTool(output.APIID, endpoint, ns, inputTypeFields, scalars, spec)
 			toolsNS.Tools = append(toolsNS.Tools, tool)
 			output.Tools = append(output.Tools, tool)
 			for _, name := range tool.TypeImports {
@@ -215,57 +207,10 @@ func endpointToTool(
 	endpoint EndpointInfo,
 	ns NamespaceInfo,
 	inputTypeFields map[string][]apigen.Param,
-	inputTypeUnions map[string]apigen.ToolUnionInfo,
-	inputTypeEnums map[string]apigen.ToolEnumInfo,
 	scalars map[string]apigen.ScalarJSONSchemaInfo,
-	keys apigen.ToolKeys,
+	spec toolsutil.EndpointTool,
 ) ToolDefinition {
-	toolName := endpoint.ToolName
-
-	description := toolsutil.ToolDescription(endpoint.Description, endpoint.Name, endpoint.Docs, endpoint.RequiresAuth, endpoint.InputChecks, endpoint.Page, endpoint.Filter)
-
-	pathParams := make([]ToolPathParam, len(endpoint.PathParams))
-	for i, p := range endpoint.PathParams {
-		pathParams[i] = ToolPathParam{
-			Name:        p.Name,
-			TSName:      p.TSName,
-			Type:        p.IRType,
-			Reference:   p.Reference,
-			Description: p.Description,
-			In:          p.In,
-		}
-	}
-
-	scalarArgs := make([]ToolScalarArg, len(endpoint.ScalarArgs))
-	for i, arg := range endpoint.ScalarArgs {
-		scalarArgs[i] = toolsutil.NewToolScalarArg(arg.ScalarArg)
-	}
-
-	queryArgs := make([]ToolQueryArg, len(endpoint.QueryParams))
-	for i, arg := range endpoint.QueryParams {
-		queryArgs[i] = ToolQueryArg{
-			Name: arg.Name, TSName: tsutil.ToCamelCase(arg.Name), Type: arg.IRType,
-			Required: arg.Required, IsArray: arg.IsArray, IsMap: arg.IsMap,
-			ValueRules: arg.ValueRules,
-			Reference:  arg.Reference, Search: arg.Search, Sort: arg.Sort,
-			Description: arg.Description,
-		}
-	}
-
-	parameters := toolsutil.BuildParametersSchema(
-		pathParams, queryArgs, endpoint.HasInput, endpoint.InputType, inputTypeFields, inputTypeUnions, inputTypeEnums,
-		scalarArgs, endpoint.Encrypted, scalars,
-		func(name, tsName string) string {
-			if tsName != "" {
-				return tsName
-			}
-			return tsutil.ToCamelCase(name)
-		},
-		keys,
-		endpoint.Page,
-		endpoint.Filter,
-		endpoint.Idempotent,
-	)
+	toolName, parameters := spec.Name, spec.Parameters
 	paramTypes, typeImports := toolParamTSTypes(endpoint, parameters, inputTypeFields, scalars)
 
 	var inputFields []ToolInputField
@@ -285,27 +230,27 @@ func endpointToTool(
 	}
 
 	return ToolDefinition{
-		ToolOperation:        toolsutil.NewToolOperation(endpoint.Title, endpoint.Docs, endpoint.MCP, endpoint.RequiredPerms, endpoint.HasFileUpload, parameters, keys),
-		Name:                 toolName,
+		ToolOperation:        spec.ToolOperation,
+		Name:                 spec.Name,
 		OperationID:          endpoint.OperationID,
 		APIID:                apiID,
 		MethodName:           endpoint.MethodPath(),
 		HTTPMethod:           endpoint.Method,
 		HTTPPath:             endpoint.Path,
-		Description:          description,
+		Description:          spec.Description,
 		RequiresAuth:         endpoint.RequiresAuth,
 		Namespace:            ns.Name,
 		IsScopedNS:           ns.IsScopedNS,
-		Parameters:           parameters,
+		Parameters:           spec.Parameters,
 		ParamTypes:           paramTypes,
 		TypeImports:          typeImports,
-		Returns:              toolsutil.BuildEndpointReturnSchema(endpoint.OutputType, endpoint.OutputArrayDepth(), endpoint.Page, scalars),
-		PathParams:           pathParams,
+		Returns:              spec.Returns,
+		PathParams:           spec.PathParams,
 		HasInput:             endpoint.HasInput,
 		InputType:            endpoint.InputType,
 		InputFields:          inputFields,
-		ScalarArgs:           scalarArgs,
-		QueryArgs:            queryArgs,
+		ScalarArgs:           spec.ScalarArgs,
+		QueryArgs:            spec.QueryArgs,
 		Page:                 endpoint.Page,
 		Filter:               endpoint.Filter,
 		FilterParam:          endpoint.FilterParam(),

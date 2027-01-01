@@ -122,6 +122,33 @@ func CrateNameToModulePath(crateName string) string {
 	return moduleName
 }
 
+// PascalIdentifier joins identifier parts in PascalCase. Each part
+// starting with a digit gets an N prefix, including interior parts.
+func PascalIdentifier(parts []string, fallback string) string {
+	var b strings.Builder
+	for _, part := range parts {
+		first := true
+		for _, r := range part {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+				continue
+			}
+			if first {
+				if unicode.IsDigit(r) {
+					b.WriteByte('N')
+				}
+				b.WriteRune(unicode.ToUpper(r))
+				first = false
+			} else {
+				b.WriteRune(unicode.ToLower(r))
+			}
+		}
+	}
+	if b.Len() == 0 {
+		return fallback
+	}
+	return b.String()
+}
+
 // ToPascalCase converts string input to PascalCase using codegen conventions.
 func ToPascalCase(value string) string {
 	return codegen.ToPascalCase(strings.ReplaceAll(strings.ReplaceAll(value, "-", "_"), " ", "_"))

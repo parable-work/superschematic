@@ -43,7 +43,6 @@ func BaseTemplateFuncs() template.FuncMap {
 
 		// Formatting utilities
 		"formatComment": FormatComment,
-		"escapeString":  EscapeString,
 	}
 }
 
@@ -108,17 +107,6 @@ func JSDocText(text, linePrefix string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-// EscapeString escapes special characters in a string for safe use in
-// generated code. Handles quotes, newlines, carriage returns, and tabs.
-func EscapeString(s string) string {
-	s = strings.ReplaceAll(s, "\\", "\\\\")
-	s = strings.ReplaceAll(s, "\"", "\\\"")
-	s = strings.ReplaceAll(s, "\n", "\\n")
-	s = strings.ReplaceAll(s, "\r", "\\r")
-	s = strings.ReplaceAll(s, "\t", "\\t")
-	return s
 }
 
 // PermissionToPascalConstName converts a dot-separated permission string into

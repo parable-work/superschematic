@@ -641,7 +641,8 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		allDependencyModulePaths(opts.ModulePath, slices.Concat(output.ModuleDependencies, output.IndirectModuleDependencies), opts.DependencyModules),
 	)
 
-	output.Enums = convertEnums(codegen.ExtractEnums(schema), opts.Naming.Go.WritesEnumTextMethods())
+	localEnums := codegen.ExtractEnums(schema)
+	output.Enums = convertEnums(localEnums, opts.Naming.Go.WritesEnumTextMethods())
 
 	output.Unions = convertUnions(codegen.ExtractUnions(schema))
 	for _, def := range codegen.ExtractCompositeDefaults(schema) {
@@ -652,7 +653,11 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		})
 	}
 
-	enumLookup := buildEnumLookup(output.Enums, output.ImportedEnums)
+	importedNames := make([]string, len(output.ImportedEnums))
+	for i, enum := range output.ImportedEnums {
+		importedNames[i] = enum.Name
+	}
+	enumLookup := codegen.BuildEnumLookup(localEnums, slices.Values(importedNames))
 
 	objectTypes := codegen.ExtractTypes(schema, codegenScalars, extraction, localObjectRoles...)
 	objectTypes = codegen.AddVersionFields(objectTypes, extraction)
@@ -1078,22 +1083,6 @@ func annotateShapeDispatch(unions []UnionInfo, types []codegen.TypeInfo, enumLoo
 		}
 	}
 	return shapeDispatched, nil
-}
-
-// buildEnumLookup returns a closure that reports whether a type name refers
-// to an enum declared locally or imported from a dependency module.
-func buildEnumLookup(localEnums []EnumInfo, importedEnums []ImportedEnumInfo) codegen.EnumLookup {
-	known := make(map[string]struct{}, len(localEnums)+len(importedEnums))
-	for _, e := range localEnums {
-		known[e.Name] = struct{}{}
-	}
-	for _, e := range importedEnums {
-		known[e.Name] = struct{}{}
-	}
-	return func(typeName string) bool {
-		_, ok := known[typeName]
-		return ok
-	}
 }
 
 // convertFields converts codegen.FieldInfo to typegen.FieldInfo.

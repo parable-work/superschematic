@@ -17,6 +17,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/patterndialect"
+	"github.com/parable-work/superschematic/internal/generator/sdkmodel"
 	"github.com/parable-work/superschematic/internal/generator/toolsutil"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/internal/profile"
@@ -132,37 +133,39 @@ type NamespaceTemplateData struct {
 
 // EndpointInfo represents a single API endpoint for the SDK
 type EndpointInfo struct {
-	Name           string             // Method name (e.g., "sendMagicLink")
-	Member         string             // the behavior use's member holding the method (D103), e.g. "status"; "" for a namespace's own
-	ToolName       string             // Tool name (apigen.ToolName, e.g., "auth.sendMagicLink")
-	OperationID    string             // OpenAPI operation id (the handler name)
-	Title          string             // @docs title; "" without it
-	Docs           *ir.OperationDocs  // @docs record; nil without it
-	MCP            *ir.OperationMCP   // resolved @mcp record; nil without it
-	RequiredPerms  []string           // permissions the route requires
-	Path           string             // API path (e.g., "/api/auth/send-magic-link")
-	Method         string             // HTTP method (GET, POST, etc.)
-	InputType      string             // TypeScript input type (if any)
-	InputChecks    []string           // sentences of the input type's @check declarations
-	OutputType     string             // TypeScript output type
-	OutputIsArray  bool               // Whether output is an array
-	HasInput       bool               // Whether endpoint has input
-	InputRequired  bool               // Whether the input argument is non-null (!) in GraphQL
-	RequiresAuth   bool               // Whether endpoint requires authentication
-	PathParams     []PathParam        // Path parameters
-	QueryParams    []QueryParam       // Query string parameters (from @query directive)
-	ScalarArgs     []ScalarArg        // Scalar arguments (not input types)
-	Description    string             // @docs description, else the operation's comment
-	TSPath         string             // TypeScript template literal path
-	ResourceTSPath string             // resource route path as TypeScript template literal
-	Encrypted      bool               // Whether endpoint payload must be encrypted
-	Filter         *apigen.FilterInfo // FilterBy (D106); nil when the endpoint takes no filter
-	FilterType     string             // the filter's exported type (CatalogListPartsFilter); set with Filter
-	Sort           *apigen.PageSort   // SortBy (D60, amended), paged or unpaged; nil when the endpoint does not sort
-	SortTermType   string             // exported single-term union type (CatalogListItemsSortTerm); set with Sort
-	SortType       string             // exported sort input type (CatalogListItemsSort); set with Sort
-	Page           *apigen.PageInfo   // @paginated (D60); nil when the endpoint does not page
-	PageType       string             // the namespace's name for the SDK's Page; set with Page
+	Name                string            // Method name (e.g., "sendMagicLink")
+	Member              string            // the behavior use's member holding the method (D103), e.g. "status"; "" for a namespace's own
+	ToolName            string            // Tool name (apigen.ToolName, e.g., "auth.sendMagicLink")
+	OperationID         string            // OpenAPI operation id (the handler name)
+	Title               string            // @docs title; "" without it
+	Docs                *ir.OperationDocs // @docs record; nil without it
+	MCP                 *ir.OperationMCP  // resolved @mcp record; nil without it
+	RequiredPerms       []string          // permissions the route requires
+	Path                string            // API path (e.g., "/api/auth/send-magic-link")
+	Method              string            // HTTP method (GET, POST, etc.)
+	InputType           string            // TypeScript input type (if any)
+	InputChecks         []string          // sentences of the input type's @check declarations
+	OutputType          string            // TypeScript output type
+	OutputIsArray       bool              // Whether output is an array
+	HasInput            bool              // Whether endpoint has input
+	InputRequired       bool              // Whether the input argument is non-null (!) in GraphQL
+	RequiresAuth        bool              // Whether endpoint requires authentication
+	PathParams          []PathParam       // Path parameters
+	QueryParams         []QueryParam      // Query string parameters (from @query directive)
+	ScalarArgs          []ScalarArg       // Scalar arguments (not input types)
+	Description         string            // @docs description, else the operation's comment
+	TSPath              string            // TypeScript template literal path
+	ResourceTSPath      string            // resource route path as TypeScript template literal
+	Encrypted           bool              // Whether endpoint payload must be encrypted
+	HasEncryptedBody    bool
+	SubscribeDecodesRow bool
+	Filter              *apigen.FilterInfo // FilterBy (D106); nil when the endpoint takes no filter
+	FilterType          string             // the filter's exported type (CatalogListPartsFilter); set with Filter
+	Sort                *apigen.PageSort   // SortBy (D60, amended), paged or unpaged; nil when the endpoint does not sort
+	SortTermType        string             // exported single-term union type (CatalogListItemsSortTerm); set with Sort
+	SortType            string             // exported sort input type (CatalogListItemsSort); set with Sort
+	Page                *apigen.PageInfo   // @paginated (D60); nil when the endpoint does not page
+	PageType            string             // the namespace's name for the SDK's Page; set with Page
 
 	// InputDefaults are the input type's required fields the schema gives
 	// a default, which the method's input may leave out (InputTSType), and
@@ -415,10 +418,15 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 	if apiOutput == nil || len(apiOutput.Endpoints) == 0 {
 		return nil, nil
 	}
+	plan, err := sdkmodel.Group(apiOutput)
+	if err != nil {
+		return nil, err
+	}
+
 	// The client sends credentials when any operation needs a caller, public
 	// API or not: the TypeScript router enforces @auth on every API, and the
 	// OpenAPI document marks such operations bearerAuth either way.
-	hasAuth := apiOutput.HasAuth
+	hasAuth := plan.Auth
 
 	output := &SDKOutput{
 		SchemaName:     apiOutput.SchemaName,
@@ -436,201 +444,102 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 		DecodesInPlace:       apiOutput.Naming.OrDefault().TypeScript.DecodesSDKResponsesInPlace(),
 	}
 
-	// Group endpoints by namespace
-	namespaceMap := make(map[string]*NamespaceInfo)
-	importsMap := make(map[string]map[string]bool) // Track unique imports per namespace
-	// Each namespace's API endpoints, and the SDK endpoints of its behavior
-	// operations by operation id, which its members hold (D103).
-	apiEndpoints := make(map[string][]apigen.EndpointInfo)
-	behaviorEndpoints := make(map[string]EndpointInfo)
+	output.HasShareLinks = plan.ShareLinks
+	output.HasFilteredEndpoints = plan.Filter
+	output.HasExports = plan.Export
+	output.HasPagedEndpoints = plan.Page
+	output.HasOperationTimeouts = plan.Timeout
+	output.HasSubscribableEndpoints = plan.Subscribe
+	output.MultiplexWebSocketPath = plan.MultiplexWebSocketPath
 
-	output.HasShareLinks = apiOutput.OpensToLinks()
-	for _, endpoint := range apiOutput.Endpoints {
-		if endpoint.IsWebhook {
-			continue
+	output.HasSortedEndpoints = plan.Sort
+	for _, group := range plan.Namespaces {
+		ns := NamespaceInfo{
+			Name: group.Name, ClassName: tsutil.ToClassName(group.Name) + "Namespace",
+			IsScopedNS: group.Scoped, ScopeParamName: group.Scope.Name,
+			HasAuth: group.Auth, HasEncryptedPayload: group.EncryptedBody,
+			HasFilteredEndpoints: group.Filter, HasSortedEndpoints: group.Sort,
+			HasFileUpload: group.Upload, HasFileDownload: group.Download,
+			HasExports: group.Export, HasBinaryStream: group.BinaryStream,
+			HasPagedEndpoints: group.Page, HasSubscribableEndpoints: group.Subscribe,
 		}
-		ns := endpoint.Namespace
-		if ns == "" {
-			ns = "root"
-		}
+		imports := make(map[string]bool)
+		convert := func(endpoint apigen.EndpointInfo) EndpointInfo {
+			sdkEndpoint := convertEndpoint(endpoint, parseableTypes, apiOutput.TypeUnions)
+			if marker := endpoint.BehaviorOperation(); marker != nil {
+				sdkEndpoint.Name = tsutil.ToCamelCase(marker.Operation)
+				sdkEndpoint.Member = tsutil.ToCamelCase(marker.Use)
+			}
+			// The types the namespace names, from the types package.
+			if endpoint.InputType != "" {
+				imports[normalizeTSTypeIdentifier(endpoint.InputType)] = true
+			}
+			if sdkEndpoint.InputValidator() != "" {
+				imports["ValidationResult"] = true
+			}
+			if endpoint.OutputType != "" && !codegen.IsLanguagePrimitive(endpoint.OutputType) {
+				// Bare language primitives are built-in TypeScript types; only
+				// named types are imported from the types package.
+				imports[normalizeTSTypeIdentifier(endpoint.OutputType)] = true
+			}
+			for _, arg := range sdkEndpoint.ScalarArgs {
+				if arg.IsMap && !arg.IsUnion {
+					ns.HasMapArgs = true
+					imports["ValidationErrors"] = true
+				}
+				if arg.ValueIsObject {
+					ns.HasObjectMapArgs = true
+				}
+				if arg.IsUnion {
+					ns.HasUnionArgs = true
+					imports["ValidationErrors"] = true
+					imports["ValidationResult"] = true
+				}
+				// Bare language primitives have no generated type alias in the
+				// types package; only named scalars import (e.g., Email, JWT).
+				if !codegen.IsLanguagePrimitive(arg.Type) {
+					imports[normalizeTSTypeIdentifier(arg.Type)] = true
+				}
+			}
+			// Enum and scalar types used in query parameters.
+			for _, param := range sdkEndpoint.QueryParams {
+				if !codegen.IsLanguagePrimitive(param.IRType) {
+					imports[IRTypeToTSType(param.IRType)] = true
+				}
+			}
 
-		// Initialize namespace if not exists
-		if _, exists := namespaceMap[ns]; !exists {
-			namespaceMap[ns] = &NamespaceInfo{
-				Name:                ns,
-				ClassName:           tsutil.ToClassName(ns) + "Namespace",
-				Endpoints:           []EndpointInfo{},
-				IsScopedNS:          endpoint.IsScopedEndpoint,
-				HasAuth:             false,
-				HasEncryptedPayload: false,
-				Imports:             []string{},
+			if endpoint.IdentityOperation != "" {
+				output.CookieSessions = true
+				if endpoint.IdentityOperation == ir.IdentityOpLogin {
+					output.LoginNamespace = group.Name
+				}
 			}
-			importsMap[ns] = make(map[string]bool)
-			if endpoint.IsScopedEndpoint {
-				namespaceMap[ns].ScopeParamName = endpoint.ScopeParamName
+			if sdkEndpoint.Filter != nil {
+				for _, name := range sdkEndpoint.filterTypeImports() {
+					imports[name] = true
+				}
 			}
+			return sdkEndpoint
 		}
-
-		// Convert endpoint to SDK format. A behavior operation is a method
-		// of its use's member, named for the operation (D103).
-		sdkEndpoint := convertEndpoint(endpoint, parseableTypes, apiOutput.TypeUnions)
-		apiEndpoints[ns] = append(apiEndpoints[ns], endpoint)
-		if marker := endpoint.BehaviorOperation(); marker != nil {
-			sdkEndpoint.Name = tsutil.ToCamelCase(marker.Operation)
-			sdkEndpoint.Member = tsutil.ToCamelCase(marker.Use)
-			sdkEndpoint.ToolName = toolsutil.BehaviorToolName(ns, marker.Use, marker.Operation)
-			behaviorEndpoints[sdkEndpoint.OperationID] = sdkEndpoint
-		} else {
-			namespaceMap[ns].Endpoints = append(namespaceMap[ns].Endpoints, sdkEndpoint)
-		}
-
-		// The types the namespace names, from the types package.
-		if endpoint.InputType != "" {
-			importsMap[ns][normalizeTSTypeIdentifier(endpoint.InputType)] = true
-		}
-		if sdkEndpoint.InputValidator() != "" {
-			importsMap[ns]["ValidationResult"] = true
-		}
-		if endpoint.OutputType != "" && !codegen.IsLanguagePrimitive(endpoint.OutputType) {
-			// Bare language primitives are built-in TypeScript types; only
-			// named types are imported from the types package.
-			importsMap[ns][normalizeTSTypeIdentifier(endpoint.OutputType)] = true
-		}
-		for _, arg := range sdkEndpoint.ScalarArgs {
-			if arg.IsMap && !arg.IsUnion {
-				namespaceMap[ns].HasMapArgs = true
-				importsMap[ns]["ValidationErrors"] = true
-			}
-			if arg.ValueIsObject {
-				namespaceMap[ns].HasObjectMapArgs = true
-			}
-			if arg.IsUnion {
-				namespaceMap[ns].HasUnionArgs = true
-				importsMap[ns]["ValidationErrors"] = true
-				importsMap[ns]["ValidationResult"] = true
-			}
-			// Bare language primitives have no generated type alias in the
-			// types package; only named scalars import (e.g., Email, JWT).
-			if !codegen.IsLanguagePrimitive(arg.Type) {
-				importsMap[ns][normalizeTSTypeIdentifier(arg.Type)] = true
-			}
-		}
-		// Enum and scalar types used in query parameters.
-		for _, param := range sdkEndpoint.QueryParams {
-			if !codegen.IsLanguagePrimitive(param.IRType) {
-				importsMap[ns][IRTypeToTSType(param.IRType)] = true
-			}
-		}
-
-		// Track if any endpoint in namespace requires auth
-		if endpoint.RequiresAuth {
-			namespaceMap[ns].HasAuth = true
-		}
-		if endpoint.IdentityOperation != "" {
-			output.CookieSessions = true
-			if endpoint.IdentityOperation == ir.IdentityOpLogin {
-				output.LoginNamespace = ns
-			}
-		}
-		if endpoint.Encrypted && apigen.EncryptedBodyMethod(endpoint.Method) {
-			namespaceMap[ns].HasEncryptedPayload = true
-		}
-		if sdkEndpoint.Filter != nil {
-			namespaceMap[ns].HasFilteredEndpoints = true
-			output.HasFilteredEndpoints = true
-			// A filter's enum field is typed by the enum.
-			for _, name := range sdkEndpoint.filterTypeImports() {
-				importsMap[ns][name] = true
-			}
-		}
-		if sdkEndpoint.HasFileUpload {
-			namespaceMap[ns].HasFileUpload = true
-		}
-		if sdkEndpoint.FileDownload != nil {
-			namespaceMap[ns].HasFileDownload = true
-		}
-		if sdkEndpoint.Export {
-			namespaceMap[ns].HasExports = true
-			output.HasExports = true
-		} else if sdkEndpoint.BinaryStream != nil {
-			namespaceMap[ns].HasBinaryStream = true
-		}
-		if sdkEndpoint.Page != nil {
-			namespaceMap[ns].HasPagedEndpoints = true
-			output.HasPagedEndpoints = true
-		}
-		if sdkEndpoint.ClientTimeout > 0 {
-			output.HasOperationTimeouts = true
-		}
-		if sdkEndpoint.Sort != nil {
-			namespaceMap[ns].HasSortedEndpoints = true
-			output.HasSortedEndpoints = true
-		}
-		if sdkEndpoint.Subscribable != nil {
-			namespaceMap[ns].HasSubscribableEndpoints = true
-			output.HasSubscribableEndpoints = true
-		}
-	}
-	if apiOutput.HasMultiplexWebSocket() {
-		output.MultiplexWebSocketPath = apiOutput.MultiplexWebSocketPath()
-	}
-
-	// Each namespace's behavior uses become its members (D103), checked
-	// against its own operations.
-	for _, ns := range slices.Sorted(maps.Keys(apiEndpoints)) {
-		endpoints := apiEndpoints[ns]
-		members, err := toolsutil.BehaviorMembers(ns, endpoints)
-		if err != nil {
-			return nil, err
-		}
-		for _, member := range members {
-			info := BehaviorMemberInfo{
-				Name: tsutil.ToCamelCase(member.Use), Use: member.Use, Type: member.Type, Behavior: member.Behavior,
-				ClassName: tsutil.ToClassName(ns) + codegen.ToPascalCase(member.Use) + "Operations",
-			}
-			if member.Behavior == "Collaborative" {
+		member := func(m toolsutil.BehaviorMember, endpoints []EndpointInfo) BehaviorMemberInfo {
+			if m.Behavior == "Collaborative" {
 				output.HasCollaborativeEndpoints = true
 			}
-			for _, ep := range member.Endpoints {
-				info.Endpoints = append(info.Endpoints, behaviorEndpoints[ep.HandlerName])
+			return BehaviorMemberInfo{
+				Name: tsutil.ToCamelCase(m.Use), Use: m.Use, Type: m.Type, Behavior: m.Behavior,
+				ClassName: tsutil.ToClassName(group.Name) + codegen.ToPascalCase(m.Use) + "Operations", Endpoints: endpoints,
 			}
-			namespaceMap[ns].Members = append(namespaceMap[ns].Members, info)
 		}
-	}
-
-	// The values each namespace calls, from the types package: decided by
-	// the predicates its template calls them under (D101).
-	for ns, imports := range importsMap {
-		for _, value := range namespaceMap[ns].typesValues() {
+		ns.Endpoints, ns.Members = sdkmodel.Convert(group, convert, func(e *EndpointInfo) string { return e.Name }, member)
+		for _, value := range ns.typesValues() {
 			imports[value] = true
 		}
-	}
-
-	// Build sorted import lists for each namespace
-	for ns, imports := range importsMap {
-		importList := make([]string, 0, len(imports))
-		for imp := range imports {
-			importList = append(importList, imp)
+		ns.Imports = slices.Sorted(maps.Keys(imports))
+		if ns.HasPagedEndpoints {
+			setPageType(&ns, imports)
 		}
-		sort.Strings(importList)
-		namespaceMap[ns].Imports = importList
-		if namespaceMap[ns].HasPagedEndpoints {
-			setPageType(namespaceMap[ns], imports)
-		}
+		output.Namespaces = append(output.Namespaces, ns)
 	}
-
-	// Convert map to sorted slice
-	namespaces := make([]NamespaceInfo, 0, len(namespaceMap))
-	for _, ns := range namespaceMap {
-		namespaces = append(namespaces, *ns)
-	}
-
-	// Sort namespaces by name for consistent output
-	sort.Slice(namespaces, func(i, j int) bool {
-		return namespaces[i].Name < namespaces[j].Name
-	})
-
-	output.Namespaces = namespaces
 	output.Live = buildLive(output)
 
 	return output, nil
@@ -682,7 +591,7 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 			Required:   param.Required,
 			IsArray:    param.IsArray,
 			IsMap:      param.IsMap,
-			ItemIsText: param.IsArray && sendsText(param),
+			ItemIsText: param.IsArray && param.SendsText(),
 
 			ValueRules: param.ValueRules,
 
@@ -701,11 +610,6 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 		!codegen.IsLanguagePrimitive(ep.OutputType) &&
 		parseableTypes[ep.OutputType]
 
-	description := ep.Description
-	if ep.Docs != nil {
-		description = ep.Docs.Description
-	}
-
 	// A map argument's values are validated one by one; an object type's
 	// values run its own validate<T>, which the types package generates for
 	// each of its types (parseableTypes).
@@ -716,45 +620,47 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 	}
 
 	return EndpointInfo{
-		Name:             tsutil.ToCamelCase(ep.Name),
-		ToolName:         apigen.ToolName(ep.Namespace, ep.Name),
-		OperationID:      ep.HandlerName,
-		Title:            ep.Title,
-		Docs:             ep.Docs,
-		MCP:              ep.MCP,
-		RequiredPerms:    append([]string(nil), ep.RequiredPerms...),
-		Path:             ep.Path,
-		Method:           strings.ToUpper(httpMethod),
-		InputType:        ep.InputType,
-		InputChecks:      ep.InputChecks,
-		OutputType:       ep.OutputType,
-		OutputIsArray:    ep.OutputIsArray,
-		HasInput:         ep.HasInput,
-		InputRequired:    ep.InputRequired,
-		RequiresAuth:     ep.RequiresAuth,
-		PathParams:       tsPathParams,
-		QueryParams:      tsQueryParams,
-		ScalarArgs:       scalarArgs,
-		Description:      description,
-		TSPath:           tsPath,
-		Encrypted:        ep.Encrypted,
-		Filter:           ep.Filter,
-		FilterType:       filterTypeName(ep),
-		Sort:             ep.Sort,
-		SortTermType:     sortTermTypeName(ep),
-		SortType:         sortTypeName(ep),
-		Page:             ep.Page,
-		HasFileUpload:    ep.HasFileUpload,
-		FileUploadFields: fileUploadFields,
-		FileDownload:     ep.FileDownload,
-		BinaryStream:     ep.BinaryStream,
-		Export:           ep.Exports(),
-		Idempotent:       ep.Idempotent,
-		ClientTimeout:    ep.ClientTimeout(),
-		Subscribable:     ep.Subscribable,
-		WriteTable:       writeTable(ep.Operation),
-		ReadsByPost:      readsByPost(ep.Operation),
-		HasOutputParser:  hasOutputParser,
+		Name:                tsutil.ToCamelCase(ep.Name),
+		ToolName:            toolsutil.EndpointToolName(ep),
+		OperationID:         ep.HandlerName,
+		Title:               ep.Title,
+		Docs:                ep.Docs,
+		MCP:                 ep.MCP,
+		RequiredPerms:       append([]string(nil), ep.RequiredPerms...),
+		Path:                ep.Path,
+		Method:              strings.ToUpper(httpMethod),
+		InputType:           ep.InputType,
+		InputChecks:         ep.InputChecks,
+		OutputType:          ep.OutputType,
+		OutputIsArray:       ep.OutputIsArray,
+		HasInput:            ep.HasInput,
+		InputRequired:       ep.InputRequired,
+		RequiresAuth:        ep.RequiresAuth,
+		PathParams:          tsPathParams,
+		QueryParams:         tsQueryParams,
+		ScalarArgs:          scalarArgs,
+		Description:         ep.SDKDescription(),
+		TSPath:              tsPath,
+		Encrypted:           ep.Encrypted,
+		HasEncryptedBody:    ep.HasEncryptedBody(),
+		SubscribeDecodesRow: ep.SubscribeDecodesRow(),
+		Filter:              ep.Filter,
+		FilterType:          filterTypeName(ep),
+		Sort:                ep.Sort,
+		SortTermType:        sortTermTypeName(ep),
+		SortType:            sortTypeName(ep),
+		Page:                ep.Page,
+		HasFileUpload:       ep.HasFileUpload,
+		FileUploadFields:    fileUploadFields,
+		FileDownload:        ep.FileDownload,
+		BinaryStream:        ep.BinaryStream,
+		Export:              ep.Exports(),
+		Idempotent:          ep.Idempotent,
+		ClientTimeout:       ep.ClientTimeout(),
+		Subscribable:        ep.Subscribable,
+		WriteTable:          writeTable(ep.Operation),
+		ReadsByPost:         readsByPost(ep.Operation),
+		HasOutputParser:     hasOutputParser,
 
 		OutputIsArrayOfArrays: ep.OutputIsArrayOfArrays,
 		OutputIsMap:           ep.OutputIsMap,
@@ -1130,7 +1036,7 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 
 	// Generate tool calling bindings if apiOutput is provided
 	if apiOutput != nil {
-		toolsOutput, err := GenerateTools(output, apiOutput, clock)
+		toolsOutput, err := ToolsFor(apiOutput, output, clock)
 		if err != nil {
 			return fmt.Errorf("failed to generate tools: %w", err)
 		}
@@ -1279,9 +1185,6 @@ func customTemplateFuncs() template.FuncMap {
 		"js_regexp": func(pattern string) string {
 			source, flags := patterndialect.JavaScript(pattern)
 			return "new RegExp(" + tsutil.Quote(source) + ", '" + flags + "')"
-		},
-		"has_encrypted_body": func(method string, encrypted bool) bool {
-			return encrypted && apigen.EncryptedBodyMethod(method)
 		},
 		"query_params_type": func(params []QueryParam) string {
 			// Generate TypeScript type for query params object
@@ -1579,14 +1482,6 @@ func toPascalCaseToolName(name string) string {
 		}
 	}
 	return result.String()
-}
-
-// sendsText reports whether a parameter's value is text on the wire: not a
-// number or a boolean, whose text never is empty or holds a comma or
-// surrounding space.
-func sendsText(param apigen.Param) bool {
-	return !param.IsInt && !param.IsFloat && !param.IsBool &&
-		param.Type != codegen.PrimitiveNumber && param.Type != codegen.PrimitiveBoolean
 }
 
 func normalizeTSTypeIdentifier(typeName string) string {

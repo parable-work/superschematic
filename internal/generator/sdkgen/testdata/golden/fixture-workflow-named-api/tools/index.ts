@@ -19,14 +19,14 @@ export interface IssueStatusTransitionParams {
   to?: IssueStatusState;
 }
 
-export interface IssuesGetIssueParams {
-  id: string;
-}
-
 export interface IssuesCreateIssueParams {
   stateId?: CreateIssueInput['stateId'];
   teamId: string;
   title: string;
+}
+
+export interface IssuesGetIssueParams {
+  id: string;
 }
 
 export interface TeamsCreateTeamParams {
@@ -152,8 +152,8 @@ export interface AnthropicTool {
  * Tool name constants
  */
 export const ISSUE_STATUS_TRANSITION = 'issue.status.transition' as const;
-export const ISSUES_GET_ISSUE = 'issues.getIssue' as const;
 export const ISSUES_CREATE_ISSUE = 'issues.createIssue' as const;
+export const ISSUES_GET_ISSUE = 'issues.getIssue' as const;
 export const TEAMS_CREATE_TEAM = 'teams.createTeam' as const;
 export const TEAMS_CREATE_TEAM_STATE = 'teams.createTeamState' as const;
 
@@ -162,8 +162,8 @@ export const TEAMS_CREATE_TEAM_STATE = 'teams.createTeamState' as const;
  */
 export type ToolName =
   | typeof ISSUE_STATUS_TRANSITION
-  | typeof ISSUES_GET_ISSUE
   | typeof ISSUES_CREATE_ISSUE
+  | typeof ISSUES_GET_ISSUE
   | typeof TEAMS_CREATE_TEAM
   | typeof TEAMS_CREATE_TEAM_STATE;
 
@@ -172,8 +172,8 @@ export type ToolName =
  */
 export const TOOL_NAMES: ToolName[] = [
   ISSUE_STATUS_TRANSITION,
-  ISSUES_GET_ISSUE,
   ISSUES_CREATE_ISSUE,
+  ISSUES_GET_ISSUE,
   TEAMS_CREATE_TEAM,
   TEAMS_CREATE_TEAM_STATE,
 ];
@@ -224,6 +224,47 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `IssueStatusTransitionResult object`
     }
   },
+  [ISSUES_CREATE_ISSUE]: {
+    name: 'issues.createIssue',
+    operationId: 'IssuesCreateIssueHandler',
+    title: `Create issue`,
+    mcp: {
+      hidden: false,
+      name: `Create issue`,
+      handle: 'create_issue',
+      description: `A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).`,
+      invocationPolicy: 'auto',
+      _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+    },
+    capability: 'issues.create-issue',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).`,
+    namespace: 'issues',
+    methodName: 'createIssue',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:102f89f7256e1b914146fd987a7822ef6f9585c8fd9c1b72a61d7e5cb01fe364',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        stateId: {"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":["string","null"],"x-superschematic-scalar":"Identity.UUID"},
+        teamId: {"description":"teamId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        title: {"description":"A string value","type":"string"},
+      },
+      required: ['teamId', 'title']
+    },
+    returns: {
+      type: 'object',
+      description: `IssueView object`
+    }
+  },
   [ISSUES_GET_ISSUE]: {
     name: 'issues.getIssue',
     operationId: 'IssuesGetIssueHandler',
@@ -261,47 +302,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
         id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
       required: ['id']
-    },
-    returns: {
-      type: 'object',
-      description: `IssueView object`
-    }
-  },
-  [ISSUES_CREATE_ISSUE]: {
-    name: 'issues.createIssue',
-    operationId: 'IssuesCreateIssueHandler',
-    title: `Create issue`,
-    mcp: {
-      hidden: false,
-      name: `Create issue`,
-      handle: 'create_issue',
-      description: `A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).`,
-      invocationPolicy: 'auto',
-      _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
-    },
-    capability: 'issues.create-issue',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).`,
-    namespace: 'issues',
-    methodName: 'createIssue',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:102f89f7256e1b914146fd987a7822ef6f9585c8fd9c1b72a61d7e5cb01fe364',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        stateId: {"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":["string","null"],"x-superschematic-scalar":"Identity.UUID"},
-        teamId: {"description":"teamId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        title: {"description":"A string value","type":"string"},
-      },
-      required: ['teamId', 'title']
     },
     returns: {
       type: 'object',
@@ -412,18 +412,6 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'issues.getIssue',
-    description: `One issue.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
-    }
-  },
-  {
     name: 'issues.createIssue',
     description: `A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).`,
     parameters: {
@@ -435,6 +423,18 @@ export const openAIFunctions: OpenAIFunction[] = [
         title: {"description":"A string value","type":"string"},
       },
       required: ['teamId', 'title']
+    }
+  },
+  {
+    name: 'issues.getIssue',
+    description: `One issue.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
     }
   },
   {
@@ -487,18 +487,6 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'issues.getIssue',
-    description: `One issue.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
-    }
-  },
-  {
     name: 'issues.createIssue',
     description: `A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).`,
     input_schema: {
@@ -510,6 +498,18 @@ export const anthropicTools: AnthropicTool[] = [
         title: {"description":"A string value","type":"string"},
       },
       required: ['teamId', 'title']
+    }
+  },
+  {
+    name: 'issues.getIssue',
+    description: `One issue.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
     }
   },
   {
@@ -546,8 +546,8 @@ export const anthropicTools: AnthropicTool[] = [
  */
 export type ToolParams = {
   [ISSUE_STATUS_TRANSITION]: IssueStatusTransitionParams;
-  [ISSUES_GET_ISSUE]: IssuesGetIssueParams;
   [ISSUES_CREATE_ISSUE]: IssuesCreateIssueParams;
+  [ISSUES_GET_ISSUE]: IssuesGetIssueParams;
   [TEAMS_CREATE_TEAM]: TeamsCreateTeamParams;
   [TEAMS_CREATE_TEAM_STATE]: TeamsCreateTeamStateParams;
 };
@@ -577,10 +577,10 @@ export async function invokeTool<T extends ToolName>(
   switch (toolName) {
     case ISSUE_STATUS_TRANSITION:
       return sdk.issue.status.transition((params as IssueStatusTransitionParams).id, { from: (params as IssueStatusTransitionParams).from, state: (params as IssueStatusTransitionParams).state, to: (params as IssueStatusTransitionParams).to });
-    case ISSUES_GET_ISSUE:
-      return sdk.issues.getIssue((params as IssuesGetIssueParams).id);
     case ISSUES_CREATE_ISSUE:
       return sdk.issues.createIssue((params as IssuesCreateIssueParams).teamId, { title: (params as IssuesCreateIssueParams).title, stateId: (params as IssuesCreateIssueParams).stateId });
+    case ISSUES_GET_ISSUE:
+      return sdk.issues.getIssue((params as IssuesGetIssueParams).id);
     case TEAMS_CREATE_TEAM:
       return sdk.teams.createTeam({ name: (params as TeamsCreateTeamParams).name });
     case TEAMS_CREATE_TEAM_STATE:

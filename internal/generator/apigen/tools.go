@@ -13,6 +13,13 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
+// SDKModel belongs to the API output whose resolved endpoints and tool
+// hooks define its tools. A copy of that output may have a different set
+// of endpoints and cannot implicitly inherit its SDK model.
+type SDKModel interface {
+	SourceAPI() *APIOutput
+}
+
 // The vendor-extension keys the SDK tool documents carry by default. A
 // distribution renames them, or adds its own, with a ToolHook.
 const (

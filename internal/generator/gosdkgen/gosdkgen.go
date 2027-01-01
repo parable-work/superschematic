@@ -5,7 +5,6 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,6 +19,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
+	"github.com/parable-work/superschematic/internal/generator/sdkmodel"
 	"github.com/parable-work/superschematic/internal/generator/toolsutil"
 	"github.com/parable-work/superschematic/internal/profile"
 	ir "github.com/parable-work/superschematic/ir"
@@ -649,6 +649,11 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 	if apiOutput == nil || len(apiOutput.Endpoints) == 0 {
 		return nil, nil
 	}
+	plan, err := sdkmodel.Group(apiOutput)
+	if err != nil {
+		return nil, err
+	}
+
 	names := apiOutput.Naming.OrDefault()
 	if modulePath == "" {
 		modulePath = names.GoSDKModule(apiOutput.SchemaName)
@@ -659,7 +664,7 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 
 	// Any operation that needs a caller gives the SDK its token methods,
 	// public API or not, as in the TypeScript SDK.
-	hasAuth := apiOutput.HasAuth
+	hasAuth := plan.Auth
 	output := &SDKOutput{
 		SchemaName:     apiOutput.SchemaName,
 		ModulePath:     modulePath,
@@ -680,140 +685,84 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 	}
 
 	symbols := scalarSymbols(apiOutput.Scalars)
-	namespaceMap := make(map[string]*NamespaceInfo)
-	// Each namespace's API endpoints, and the converted endpoints of its
-	// behavior operations by handler, which its members hold (D103).
-	apiEndpoints := make(map[string][]apigen.EndpointInfo)
-	behaviorEndpoints := make(map[string]EndpointInfo)
-	for _, endpoint := range apiOutput.Endpoints {
-		if endpoint.IsWebhook {
-			continue
-		}
-		nsName := endpoint.Namespace
-		if nsName == "" {
-			nsName = "root"
-		}
 
-		ns, ok := namespaceMap[nsName]
-		if !ok {
-			ns = &NamespaceInfo{
-				Name:       nsName,
-				StructName: goutil.GoPublicIdentifier(nsName) + "Namespace",
-				FieldName:  goutil.GoPrivateIdentifier(nsName),
-			}
-			namespaceMap[nsName] = ns
-		}
-		if endpoint.IsScopedEndpoint {
-			ns.IsScopedNS = true
-			ns.ScopeParamName = endpoint.ScopeParamName
-			ns.ScopeFieldName = goutil.GoPrivateIdentifier(endpoint.ScopeParamName)
-			ns.ScopeFieldGoName = goutil.GoPublicIdentifier(endpoint.ScopeParamName)
-		}
+	output.HasShareLinks = plan.ShareLinks
+	output.HasFilteredEndpoints = plan.Filter
+	output.HasExports = plan.Export
+	output.HasPagedEndpoints = plan.Page
+	output.HasOperationTimeouts = plan.Timeout
+	output.HasSubscribableEndpoints = plan.Subscribe
+	output.MultiplexWebSocketPath = plan.MultiplexWebSocketPath
 
-		// A behavior operation is a method of its use's member, named for
-		// the operation, its structs prefixed by the member's (D103).
-		apiEndpoints[nsName] = append(apiEndpoints[nsName], endpoint)
-		marker := endpoint.BehaviorOperation()
-		prefix := goutil.GoPublicIdentifier(nsName)
-		if marker != nil {
-			prefix += codegen.ToPascalCase(marker.Use)
+	output.HasSortedEndpoints = plan.Sort
+	for _, group := range plan.Namespaces {
+		stem := goutil.GoPublicIdentifier(group.Name)
+		ns := NamespaceInfo{
+			Name: group.Name, StructName: stem + "Namespace", FieldName: goutil.GoPrivateIdentifier(group.Name),
+			IsScopedNS: group.Scoped, ScopeParamName: group.Scope.Name,
 		}
-		converted := convertEndpoint(endpoint, ns.IsScopedNS, ns.ScopeParamName, prefix, symbols)
-		if marker != nil {
-			converted.MethodName = codegen.ToPascalCase(marker.Operation)
+		if group.Scoped {
+			ns.ScopeFieldName = goutil.GoPrivateIdentifier(group.Scope.Name)
+			ns.ScopeFieldGoName = goutil.GoPublicIdentifier(group.Scope.Name)
 		}
-		if endpointUsesTypes(converted) {
-			ns.RequiresTypes = true
-		}
-		for _, arg := range converted.ScalarArgs {
-			if (arg.IsArrayOfArrays || arg.IsMap) && !arg.IsGoPrimitive {
-				output.ValidatesListElements = true
-			}
-		}
-		for _, arg := range converted.ScalarArgs {
-			if arg.ValidatePrecision != nil {
-				output.HasDecimalArgRules = true
-			}
-			if arg.ValidateDimensions != nil {
-				output.HasVectorArgRules = true
-			}
-		}
-		for _, param := range converted.QueryParams {
-			output.QueryPatterns = append(output.QueryPatterns, param.ValidatePattern)
-			if param.ValidatePrecision != nil {
-				output.HasDecimalArgRules = true
-			}
-			if param.ValidateDimensions != nil {
-				output.HasVectorArgRules = true
-			}
-			if !param.IsArray {
-				continue
-			}
-			output.HasQueryLists = true
-			if !param.IsGoPrimitive {
-				output.ValidatesListElements = true
-			}
-			if param.ItemIsText {
-				output.ChecksQueryListItems = true
-			}
-		}
-		if endpoint.Operation != nil && endpoint.Operation.OpenToLinks {
-			output.HasShareLinks = true
-		}
-		if converted.Page != nil {
-			output.HasPagedEndpoints = true
-		}
-		if converted.ExportGoType != "" {
-			output.HasExports = true
-		}
-		if converted.ClientTimeout > 0 {
-			output.HasOperationTimeouts = true
-		}
-		if converted.Subscribable != nil {
-			output.HasSubscribableEndpoints = true
-		}
-		if converted.Sort != nil {
-			output.HasSortedEndpoints = true
-		}
-		if converted.Filter != nil {
-			output.HasFilteredEndpoints = true
-		}
-		if marker != nil {
-			behaviorEndpoints[endpoint.HandlerName] = converted
-			continue
-		}
-		ns.Endpoints = append(ns.Endpoints, converted)
-	}
-	if apiOutput.HasMultiplexWebSocket() {
-		output.MultiplexWebSocketPath = apiOutput.MultiplexWebSocketPath()
-	}
+		convert := func(endpoint apigen.EndpointInfo) EndpointInfo {
+			// A behavior operation is a method of its use's member, named for
+			// the operation, its structs prefixed by the member's (D103).
 
-	// Each namespace's behavior uses become its members (D103), checked
-	// against its own operations.
-	for _, nsName := range slices.Sorted(maps.Keys(apiEndpoints)) {
-		endpoints := apiEndpoints[nsName]
-		members, err := toolsutil.BehaviorMembers(nsName, endpoints)
-		if err != nil {
-			return nil, err
-		}
-		for _, member := range members {
-			info := MemberInfo{
-				FieldName:  codegen.ToPascalCase(member.Use),
-				StructName: goutil.GoPublicIdentifier(nsName) + codegen.ToPascalCase(member.Use) + "Operations",
-				Use:        member.Use, Type: member.Type, Behavior: member.Behavior,
+			marker := endpoint.BehaviorOperation()
+			prefix := stem
+			if marker != nil {
+				prefix += codegen.ToPascalCase(marker.Use)
 			}
-			for _, ep := range member.Endpoints {
-				info.Endpoints = append(info.Endpoints, behaviorEndpoints[ep.HandlerName])
+			converted := convertEndpoint(endpoint, ns.IsScopedNS, ns.ScopeParamName, prefix, symbols)
+			if marker != nil {
+				converted.MethodName = codegen.ToPascalCase(marker.Operation)
 			}
-			namespaceMap[nsName].Members = append(namespaceMap[nsName].Members, info)
-		}
-	}
+			if endpointUsesTypes(converted) {
+				ns.RequiresTypes = true
+			}
+			for _, arg := range converted.ScalarArgs {
+				if (arg.IsArrayOfArrays || arg.IsMap) && !arg.IsGoPrimitive {
+					output.ValidatesListElements = true
+				}
+			}
+			for _, arg := range converted.ScalarArgs {
+				if arg.ValidatePrecision != nil {
+					output.HasDecimalArgRules = true
+				}
+				if arg.ValidateDimensions != nil {
+					output.HasVectorArgRules = true
+				}
+			}
+			for _, param := range converted.QueryParams {
+				output.QueryPatterns = append(output.QueryPatterns, param.ValidatePattern)
+				if param.ValidatePrecision != nil {
+					output.HasDecimalArgRules = true
+				}
+				if param.ValidateDimensions != nil {
+					output.HasVectorArgRules = true
+				}
+				if !param.IsArray {
+					continue
+				}
+				output.HasQueryLists = true
+				if !param.IsGoPrimitive {
+					output.ValidatesListElements = true
+				}
+				if param.ItemIsText {
+					output.ChecksQueryListItems = true
+				}
+			}
 
-	namespaces := make([]NamespaceInfo, 0, len(namespaceMap))
-	for _, ns := range namespaceMap {
-		sort.Slice(ns.Endpoints, func(i, j int) bool {
-			return ns.Endpoints[i].MethodName < ns.Endpoints[j].MethodName
-		})
+			return converted
+		}
+		member := func(m toolsutil.BehaviorMember, endpoints []EndpointInfo) MemberInfo {
+			return MemberInfo{
+				FieldName: codegen.ToPascalCase(m.Use), StructName: stem + codegen.ToPascalCase(m.Use) + "Operations",
+				Use: m.Use, Type: m.Type, Behavior: m.Behavior, Endpoints: endpoints,
+			}
+		}
+		ns.Endpoints, ns.Members = sdkmodel.Convert(group, convert, func(e *EndpointInfo) string { return e.MethodName }, member)
 		for _, ep := range ns.AllEndpoints() {
 			if ep.HasQueryParams || (ep.HasScalarArgs && ep.HTTPMethod == "GET") || ep.Page != nil {
 				ns.NeedsURLPkg = true
@@ -844,12 +793,9 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 				}
 			}
 		}
-		namespaces = append(namespaces, *ns)
+
+		output.Namespaces = append(output.Namespaces, ns)
 	}
-	sort.Slice(namespaces, func(i, j int) bool {
-		return namespaces[i].Name < namespaces[j].Name
-	})
-	output.Namespaces = namespaces
 	output.QueryPatterns = goutil.DistinctPatterns(output.QueryPatterns)
 
 	return output, nil
@@ -935,7 +881,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 	}
 
 	methodName := goutil.GoPublicIdentifier(ep.Name)
-	hasEncryptedBody := ep.Encrypted && apigen.EncryptedBodyMethod(sdkHTTPMethod)
+	hasEncryptedBody := ep.HasEncryptedBody()
 
 	// A paged operation's list is one level (D60): its method returns a
 	// page of the list's items.
@@ -966,7 +912,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 	if ep.Subscribable != nil {
 		subscribeMethodName = "Subscribe" + methodName
 		subscribeGoType = outputGoType
-		if ep.Subscribable.IsDelta() && (ep.Page != nil || (ep.OutputArrayDepth() == 1 && !ep.OutputIsMap)) {
+		if ep.SubscribeDecodesRow() {
 			subscribeGoType = qualifyType(ep.OutputType, scalarSymbols)
 			subscribeDecodesRow = true
 		}
@@ -999,7 +945,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		QueryStructName:         nsPrefix + methodName + "QueryParams",
 		// The query struct holds the query parameters, the sort (D60) and the filter (D106).
 		HasQueryParams:      len(queryParams) > 0 || ep.Filter != nil || ep.Sort != nil,
-		Description:         ep.Description,
+		Description:         ep.SDKDescription(),
 		Encrypted:           ep.Encrypted,
 		HasEncryptedBody:    hasEncryptedBody,
 		HasFileUpload:       ep.HasFileUpload,
@@ -1252,19 +1198,13 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 	}
 
 	if apiOutput != nil && len(apiOutput.Endpoints) > 0 {
-		typescriptSDKOutput, err := sdkgen.Generate(apiOutput, nil, clock)
-		if err != nil {
-			return fmt.Errorf("failed to derive shared tools metadata: %w", err)
-		}
-		toolsOutput, err := sdkgen.GenerateTools(typescriptSDKOutput, apiOutput, clock)
+		toolsOutput, err := sdkgen.ToolsFor(apiOutput, nil, clock)
 		if err != nil {
 			return fmt.Errorf("failed to generate tools metadata: %w", err)
 		}
 
 		if toolsOutput != nil && len(toolsOutput.Tools) > 0 {
-			toolsOutput.SchemaName = output.SchemaName
-			toolsOutput.SDKClassName = output.SDKStructName
-			fitToolBindingsToGoMethods(toolsOutput, output)
+			toolsOutput = toolsForGo(toolsOutput, output)
 
 			if err := toolsutil.WriteDocuments(
 				filepath.Join(outputDir, "tools"),
@@ -1285,6 +1225,22 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 	}
 
 	return nil
+}
+
+// toolsForGo gives the Go writer its own binding records. The method
+// argument slices are replaced by fitToolBindingsToGoMethods.
+func toolsForGo(shared *sdkgen.ToolsOutput, output *SDKOutput) *sdkgen.ToolsOutput {
+	tools := *shared
+	tools.SchemaName = output.SchemaName
+	tools.SDKClassName = output.SDKStructName
+	tools.Tools = slices.Clone(shared.Tools)
+	tools.VisibleTools = slices.Clone(shared.VisibleTools)
+	tools.Namespaces = slices.Clone(shared.Namespaces)
+	for i := range tools.Namespaces {
+		tools.Namespaces[i].Tools = slices.Clone(shared.Namespaces[i].Tools)
+	}
+	fitToolBindingsToGoMethods(&tools, output)
+	return &tools
 }
 
 // fitToolBindingsToGoMethods fits the method-argument binding, which

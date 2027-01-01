@@ -14,6 +14,7 @@ package tsgen
 import (
 	"embed"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -572,7 +573,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		})
 	}
 
-	enumLookup := buildEnumLookup(output.Enums, imported.enumNames)
+	enumLookup := codegen.BuildEnumLookup(output.Enums, maps.Keys(imported.enumNames))
 
 	objectTypes := codegen.ExtractTypes(schema, codegenScalars, extraction, localObjectRoles...)
 	objectTypes = codegen.AddVersionFields(objectTypes, extraction)
@@ -652,21 +653,6 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	}
 
 	return output, nil
-}
-
-// buildEnumLookup reports whether a type name refers to a local or imported enum.
-func buildEnumLookup(localEnums []codegen.EnumInfo, importedEnumNames map[string]bool) codegen.EnumLookup {
-	known := make(map[string]struct{}, len(localEnums)+len(importedEnumNames))
-	for _, e := range localEnums {
-		known[e.Name] = struct{}{}
-	}
-	for name := range importedEnumNames {
-		known[name] = struct{}{}
-	}
-	return func(typeName string) bool {
-		_, ok := known[typeName]
-		return ok
-	}
 }
 
 // convertScalars converts codegen.ScalarInfo to tsgen.ScalarInfo.

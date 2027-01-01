@@ -18,7 +18,9 @@ import type {
 export interface AccountCapabilitiesParams {
 }
 
-export interface AccountListApiKeysParams {
+export interface AccountChangePasswordParams {
+  current: ChangePasswordInput['current'];
+  password: ChangePasswordInput['password'];
 }
 
 export interface AccountCreateApiKeyParams {
@@ -29,12 +31,10 @@ export interface AccountCreateApiKeyParams {
   permissions?: string[];
 }
 
-export interface AccountRevokeApiKeyParams {
-  id: string;
+export interface AccountListApiKeysParams {
 }
 
-export interface AccountRotateApiKeyParams {
-  id: string;
+export interface AccountListSessionsParams {
 }
 
 export interface AccountLoginParams {
@@ -49,11 +49,6 @@ export interface AccountLogoutParams {
 export interface AccountMeParams {
 }
 
-export interface AccountChangePasswordParams {
-  current: ChangePasswordInput['current'];
-  password: ChangePasswordInput['password'];
-}
-
 export interface AccountRegisterParams {
   login: RegisterInput['login'];
   name?: RegisterInput['name'];
@@ -61,33 +56,25 @@ export interface AccountRegisterParams {
   session?: SessionTransport;
 }
 
-export interface AccountListSessionsParams {
+export interface AccountRevokeApiKeyParams {
+  id: string;
 }
 
 export interface AccountRevokeSessionParams {
   id: string;
 }
 
-export interface AccountAdminListRolesParams {
+export interface AccountRotateApiKeyParams {
+  id: string;
+}
+
+export interface AccountAdminApproveUserParams {
+  id: string;
 }
 
 export interface AccountAdminCreateRoleParams {
   name: string;
   permissions: string[];
-}
-
-export interface AccountAdminDeleteRoleParams {
-  id: string;
-}
-
-export interface AccountAdminUpdateRoleParams {
-  id: string;
-  name: string;
-  permissions: string[];
-}
-
-export interface AccountAdminListUsersParams {
-  pending?: boolean;
 }
 
 export interface AccountAdminCreateUserParams {
@@ -96,11 +83,7 @@ export interface AccountAdminCreateUserParams {
   password: CreateUserInput['password'];
 }
 
-export interface AccountAdminGetUserParams {
-  id: string;
-}
-
-export interface AccountAdminApproveUserParams {
+export interface AccountAdminDeleteRoleParams {
   id: string;
 }
 
@@ -112,8 +95,29 @@ export interface AccountAdminEnableUserParams {
   id: string;
 }
 
+export interface AccountAdminGetUserParams {
+  id: string;
+}
+
+export interface AccountAdminGrantRoleParams {
+  id: string;
+  roleId: string;
+}
+
+export interface AccountAdminListRolesParams {
+}
+
 export interface AccountAdminListUserApiKeysParams {
   id: string;
+}
+
+export interface AccountAdminListUsersParams {
+  pending?: boolean;
+}
+
+export interface AccountAdminRevokeRoleParams {
+  id: string;
+  roleId: string;
 }
 
 export interface AccountAdminRevokeUserApiKeyParams {
@@ -126,14 +130,10 @@ export interface AccountAdminSetUserPasswordParams {
   password: SetPasswordInput['password'];
 }
 
-export interface AccountAdminRevokeRoleParams {
+export interface AccountAdminUpdateRoleParams {
   id: string;
-  roleId: string;
-}
-
-export interface AccountAdminGrantRoleParams {
-  id: string;
-  roleId: string;
+  name: string;
+  permissions: string[];
 }
 
 export interface GreetingGreetParams {
@@ -251,32 +251,32 @@ export interface AnthropicTool {
  * Tool name constants
  */
 export const ACCOUNT_CAPABILITIES = 'account.capabilities' as const;
-export const ACCOUNT_LIST_API_KEYS = 'account.listApiKeys' as const;
+export const ACCOUNT_CHANGE_PASSWORD = 'account.changePassword' as const;
 export const ACCOUNT_CREATE_API_KEY = 'account.createApiKey' as const;
-export const ACCOUNT_REVOKE_API_KEY = 'account.revokeApiKey' as const;
-export const ACCOUNT_ROTATE_API_KEY = 'account.rotateApiKey' as const;
+export const ACCOUNT_LIST_API_KEYS = 'account.listApiKeys' as const;
+export const ACCOUNT_LIST_SESSIONS = 'account.listSessions' as const;
 export const ACCOUNT_LOGIN = 'account.login' as const;
 export const ACCOUNT_LOGOUT = 'account.logout' as const;
 export const ACCOUNT_ME = 'account.me' as const;
-export const ACCOUNT_CHANGE_PASSWORD = 'account.changePassword' as const;
 export const ACCOUNT_REGISTER = 'account.register' as const;
-export const ACCOUNT_LIST_SESSIONS = 'account.listSessions' as const;
+export const ACCOUNT_REVOKE_API_KEY = 'account.revokeApiKey' as const;
 export const ACCOUNT_REVOKE_SESSION = 'account.revokeSession' as const;
-export const ACCOUNT_ADMIN_LIST_ROLES = 'account-admin.listRoles' as const;
-export const ACCOUNT_ADMIN_CREATE_ROLE = 'account-admin.createRole' as const;
-export const ACCOUNT_ADMIN_DELETE_ROLE = 'account-admin.deleteRole' as const;
-export const ACCOUNT_ADMIN_UPDATE_ROLE = 'account-admin.updateRole' as const;
-export const ACCOUNT_ADMIN_LIST_USERS = 'account-admin.listUsers' as const;
-export const ACCOUNT_ADMIN_CREATE_USER = 'account-admin.createUser' as const;
-export const ACCOUNT_ADMIN_GET_USER = 'account-admin.getUser' as const;
+export const ACCOUNT_ROTATE_API_KEY = 'account.rotateApiKey' as const;
 export const ACCOUNT_ADMIN_APPROVE_USER = 'account-admin.approveUser' as const;
+export const ACCOUNT_ADMIN_CREATE_ROLE = 'account-admin.createRole' as const;
+export const ACCOUNT_ADMIN_CREATE_USER = 'account-admin.createUser' as const;
+export const ACCOUNT_ADMIN_DELETE_ROLE = 'account-admin.deleteRole' as const;
 export const ACCOUNT_ADMIN_DISABLE_USER = 'account-admin.disableUser' as const;
 export const ACCOUNT_ADMIN_ENABLE_USER = 'account-admin.enableUser' as const;
+export const ACCOUNT_ADMIN_GET_USER = 'account-admin.getUser' as const;
+export const ACCOUNT_ADMIN_GRANT_ROLE = 'account-admin.grantRole' as const;
+export const ACCOUNT_ADMIN_LIST_ROLES = 'account-admin.listRoles' as const;
 export const ACCOUNT_ADMIN_LIST_USER_API_KEYS = 'account-admin.listUserApiKeys' as const;
+export const ACCOUNT_ADMIN_LIST_USERS = 'account-admin.listUsers' as const;
+export const ACCOUNT_ADMIN_REVOKE_ROLE = 'account-admin.revokeRole' as const;
 export const ACCOUNT_ADMIN_REVOKE_USER_API_KEY = 'account-admin.revokeUserApiKey' as const;
 export const ACCOUNT_ADMIN_SET_USER_PASSWORD = 'account-admin.setUserPassword' as const;
-export const ACCOUNT_ADMIN_REVOKE_ROLE = 'account-admin.revokeRole' as const;
-export const ACCOUNT_ADMIN_GRANT_ROLE = 'account-admin.grantRole' as const;
+export const ACCOUNT_ADMIN_UPDATE_ROLE = 'account-admin.updateRole' as const;
 export const GREETING_GREET = 'greeting.greet' as const;
 
 /**
@@ -284,32 +284,32 @@ export const GREETING_GREET = 'greeting.greet' as const;
  */
 export type ToolName =
   | typeof ACCOUNT_CAPABILITIES
-  | typeof ACCOUNT_LIST_API_KEYS
+  | typeof ACCOUNT_CHANGE_PASSWORD
   | typeof ACCOUNT_CREATE_API_KEY
-  | typeof ACCOUNT_REVOKE_API_KEY
-  | typeof ACCOUNT_ROTATE_API_KEY
+  | typeof ACCOUNT_LIST_API_KEYS
+  | typeof ACCOUNT_LIST_SESSIONS
   | typeof ACCOUNT_LOGIN
   | typeof ACCOUNT_LOGOUT
   | typeof ACCOUNT_ME
-  | typeof ACCOUNT_CHANGE_PASSWORD
   | typeof ACCOUNT_REGISTER
-  | typeof ACCOUNT_LIST_SESSIONS
+  | typeof ACCOUNT_REVOKE_API_KEY
   | typeof ACCOUNT_REVOKE_SESSION
-  | typeof ACCOUNT_ADMIN_LIST_ROLES
-  | typeof ACCOUNT_ADMIN_CREATE_ROLE
-  | typeof ACCOUNT_ADMIN_DELETE_ROLE
-  | typeof ACCOUNT_ADMIN_UPDATE_ROLE
-  | typeof ACCOUNT_ADMIN_LIST_USERS
-  | typeof ACCOUNT_ADMIN_CREATE_USER
-  | typeof ACCOUNT_ADMIN_GET_USER
+  | typeof ACCOUNT_ROTATE_API_KEY
   | typeof ACCOUNT_ADMIN_APPROVE_USER
+  | typeof ACCOUNT_ADMIN_CREATE_ROLE
+  | typeof ACCOUNT_ADMIN_CREATE_USER
+  | typeof ACCOUNT_ADMIN_DELETE_ROLE
   | typeof ACCOUNT_ADMIN_DISABLE_USER
   | typeof ACCOUNT_ADMIN_ENABLE_USER
+  | typeof ACCOUNT_ADMIN_GET_USER
+  | typeof ACCOUNT_ADMIN_GRANT_ROLE
+  | typeof ACCOUNT_ADMIN_LIST_ROLES
   | typeof ACCOUNT_ADMIN_LIST_USER_API_KEYS
+  | typeof ACCOUNT_ADMIN_LIST_USERS
+  | typeof ACCOUNT_ADMIN_REVOKE_ROLE
   | typeof ACCOUNT_ADMIN_REVOKE_USER_API_KEY
   | typeof ACCOUNT_ADMIN_SET_USER_PASSWORD
-  | typeof ACCOUNT_ADMIN_REVOKE_ROLE
-  | typeof ACCOUNT_ADMIN_GRANT_ROLE
+  | typeof ACCOUNT_ADMIN_UPDATE_ROLE
   | typeof GREETING_GREET;
 
 /**
@@ -317,32 +317,32 @@ export type ToolName =
  */
 export const TOOL_NAMES: ToolName[] = [
   ACCOUNT_CAPABILITIES,
-  ACCOUNT_LIST_API_KEYS,
+  ACCOUNT_CHANGE_PASSWORD,
   ACCOUNT_CREATE_API_KEY,
-  ACCOUNT_REVOKE_API_KEY,
-  ACCOUNT_ROTATE_API_KEY,
+  ACCOUNT_LIST_API_KEYS,
+  ACCOUNT_LIST_SESSIONS,
   ACCOUNT_LOGIN,
   ACCOUNT_LOGOUT,
   ACCOUNT_ME,
-  ACCOUNT_CHANGE_PASSWORD,
   ACCOUNT_REGISTER,
-  ACCOUNT_LIST_SESSIONS,
+  ACCOUNT_REVOKE_API_KEY,
   ACCOUNT_REVOKE_SESSION,
-  ACCOUNT_ADMIN_LIST_ROLES,
-  ACCOUNT_ADMIN_CREATE_ROLE,
-  ACCOUNT_ADMIN_DELETE_ROLE,
-  ACCOUNT_ADMIN_UPDATE_ROLE,
-  ACCOUNT_ADMIN_LIST_USERS,
-  ACCOUNT_ADMIN_CREATE_USER,
-  ACCOUNT_ADMIN_GET_USER,
+  ACCOUNT_ROTATE_API_KEY,
   ACCOUNT_ADMIN_APPROVE_USER,
+  ACCOUNT_ADMIN_CREATE_ROLE,
+  ACCOUNT_ADMIN_CREATE_USER,
+  ACCOUNT_ADMIN_DELETE_ROLE,
   ACCOUNT_ADMIN_DISABLE_USER,
   ACCOUNT_ADMIN_ENABLE_USER,
+  ACCOUNT_ADMIN_GET_USER,
+  ACCOUNT_ADMIN_GRANT_ROLE,
+  ACCOUNT_ADMIN_LIST_ROLES,
   ACCOUNT_ADMIN_LIST_USER_API_KEYS,
+  ACCOUNT_ADMIN_LIST_USERS,
+  ACCOUNT_ADMIN_REVOKE_ROLE,
   ACCOUNT_ADMIN_REVOKE_USER_API_KEY,
   ACCOUNT_ADMIN_SET_USER_PASSWORD,
-  ACCOUNT_ADMIN_REVOKE_ROLE,
-  ACCOUNT_ADMIN_GRANT_ROLE,
+  ACCOUNT_ADMIN_UPDATE_ROLE,
   GREETING_GREET,
 ];
 
@@ -380,11 +380,14 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `Capabilities object`
     }
   },
-  [ACCOUNT_LIST_API_KEYS]: {
-    name: 'account.listApiKeys',
-    operationId: 'AccountListApiKeysHandler',
+  [ACCOUNT_CHANGE_PASSWORD]: {
+    name: 'account.changePassword',
+    operationId: 'AccountChangePasswordHandler',
     title: ``,
-    mcp: null,
+    mcp: {
+      hidden: true,
+      hiddenReason: `It carries a password, which an agent does not hold.`
+    },
     capability: '',
     lifecycle: '',
     visibility: '',
@@ -392,26 +395,25 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `Lists the caller's API keys that are not revoked, newest first, each without its token. (Requires authentication)`,
+    description: `Changes the caller's password, given their current one, and ends their other sessions. It answers true. (Requires authentication)`,
     namespace: 'account',
-    methodName: 'listApiKeys',
+    methodName: 'changePassword',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
+    inputSchemaDigest: 'sha256:df57aca9178b213799b156af5198e91973a0aab3155b37ea8aaadd76256e4e56',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        current: {"description":"The caller's current password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
+        password: {"description":"The new password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
+      },
+      required: ['current', 'password']
     },
     returns: {
-      type: 'array',
-      description: `Array of ApiKey`,
-      items: {
-        type: 'object',
-        description: `ApiKey object`
-      }
+      type: 'boolean',
+      description: `A boolean value (true or false)`
     }
   },
   [ACCOUNT_CREATE_API_KEY]: {
@@ -453,9 +455,9 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `CreatedApiKey object`
     }
   },
-  [ACCOUNT_REVOKE_API_KEY]: {
-    name: 'account.revokeApiKey',
-    operationId: 'AccountRevokeApiKeyHandler',
+  [ACCOUNT_LIST_API_KEYS]: {
+    name: 'account.listApiKeys',
+    operationId: 'AccountListApiKeysHandler',
     title: ``,
     mcp: null,
     capability: '',
@@ -465,34 +467,33 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `Revokes an API key of the caller's, which authenticates no request after. It answers true. (Requires authentication)`,
+    description: `Lists the caller's API keys that are not revoked, newest first, each without its token. (Requires authentication)`,
     namespace: 'account',
-    methodName: 'revokeApiKey',
+    methodName: 'listApiKeys',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
+    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
+      }
     },
     returns: {
-      type: 'boolean',
-      description: `A boolean value (true or false)`
+      type: 'array',
+      description: `Array of ApiKey`,
+      items: {
+        type: 'object',
+        description: `ApiKey object`
+      }
     }
   },
-  [ACCOUNT_ROTATE_API_KEY]: {
-    name: 'account.rotateApiKey',
-    operationId: 'AccountRotateApiKeyHandler',
+  [ACCOUNT_LIST_SESSIONS]: {
+    name: 'account.listSessions',
+    operationId: 'AccountListSessionsHandler',
     title: ``,
-    mcp: {
-      hidden: true,
-      hiddenReason: `It answers a credential, which an agent's context should not hold.`
-    },
+    mcp: null,
     capability: '',
     lifecycle: '',
     visibility: '',
@@ -500,24 +501,26 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. (Requires authentication)`,
+    description: `Lists the caller's active sessions, newest first, never a token or hash. (Requires authentication)`,
     namespace: 'account',
-    methodName: 'rotateApiKey',
+    methodName: 'listSessions',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
+    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
+      }
     },
     returns: {
-      type: 'object',
-      description: `CreatedApiKey object`
+      type: 'array',
+      description: `Array of IdentitySession`,
+      items: {
+        type: 'object',
+        description: `IdentitySession object`
+      }
     }
   },
   [ACCOUNT_LOGIN]: {
@@ -617,42 +620,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `CurrentUser object`
     }
   },
-  [ACCOUNT_CHANGE_PASSWORD]: {
-    name: 'account.changePassword',
-    operationId: 'AccountChangePasswordHandler',
-    title: ``,
-    mcp: {
-      hidden: true,
-      hiddenReason: `It carries a password, which an agent does not hold.`
-    },
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `Changes the caller's password, given their current one, and ends their other sessions. It answers true. (Requires authentication)`,
-    namespace: 'account',
-    methodName: 'changePassword',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:df57aca9178b213799b156af5198e91973a0aab3155b37ea8aaadd76256e4e56',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        current: {"description":"The caller's current password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
-        password: {"description":"The new password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
-      },
-      required: ['current', 'password']
-    },
-    returns: {
-      type: 'boolean',
-      description: `A boolean value (true or false)`
-    }
-  },
   [ACCOUNT_REGISTER]: {
     name: 'account.register',
     operationId: 'AccountRegisterHandler',
@@ -691,9 +658,9 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `RegisterResult object`
     }
   },
-  [ACCOUNT_LIST_SESSIONS]: {
-    name: 'account.listSessions',
-    operationId: 'AccountListSessionsHandler',
+  [ACCOUNT_REVOKE_API_KEY]: {
+    name: 'account.revokeApiKey',
+    operationId: 'AccountRevokeApiKeyHandler',
     title: ``,
     mcp: null,
     capability: '',
@@ -703,26 +670,24 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `Lists the caller's active sessions, newest first, never a token or hash. (Requires authentication)`,
+    description: `Revokes an API key of the caller's, which authenticates no request after. It answers true. (Requires authentication)`,
     namespace: 'account',
-    methodName: 'listSessions',
+    methodName: 'revokeApiKey',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
+    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
     },
     returns: {
-      type: 'array',
-      description: `Array of IdentitySession`,
-      items: {
-        type: 'object',
-        description: `IdentitySession object`
-      }
+      type: 'boolean',
+      description: `A boolean value (true or false)`
     }
   },
   [ACCOUNT_REVOKE_SESSION]: {
@@ -757,9 +722,44 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `A boolean value (true or false)`
     }
   },
-  [ACCOUNT_ADMIN_LIST_ROLES]: {
-    name: 'account-admin.listRoles',
-    operationId: 'AccountAdminListRolesHandler',
+  [ACCOUNT_ROTATE_API_KEY]: {
+    name: 'account.rotateApiKey',
+    operationId: 'AccountRotateApiKeyHandler',
+    title: ``,
+    mcp: {
+      hidden: true,
+      hiddenReason: `It answers a credential, which an agent's context should not hold.`
+    },
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. (Requires authentication)`,
+    namespace: 'account',
+    methodName: 'rotateApiKey',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'object',
+      description: `CreatedApiKey object`
+    }
+  },
+  [ACCOUNT_ADMIN_APPROVE_USER]: {
+    name: 'account-admin.approveUser',
+    operationId: 'AccountAdminApproveUserHandler',
     title: ``,
     mcp: null,
     capability: '',
@@ -767,28 +767,26 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     visibility: '',
     audience: '',
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['identity.roles.read'],
+    requiredPermissions: ['identity.users.write'],
     replay: null,
-    description: `Lists the roles and the permissions each grants. (Requires authentication)`,
+    description: `Approves a user who registered to wait for approval, who can then sign in with the roles register granted them. The caller's own permissions must cover those roles'. (Requires authentication)`,
     namespace: 'account-admin',
-    methodName: 'listRoles',
+    methodName: 'approveUser',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
+    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
     },
     returns: {
-      type: 'array',
-      description: `Array of IdentityRole`,
-      items: {
-        type: 'object',
-        description: `IdentityRole object`
-      }
+      type: 'object',
+      description: `IdentityUser object`
     }
   },
   [ACCOUNT_ADMIN_CREATE_ROLE]: {
@@ -822,107 +820,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     returns: {
       type: 'object',
       description: `IdentityRole object`
-    }
-  },
-  [ACCOUNT_ADMIN_DELETE_ROLE]: {
-    name: 'account-admin.deleteRole',
-    operationId: 'AccountAdminDeleteRoleHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['identity.roles.write'],
-    replay: null,
-    description: `Deletes a role and every grant of it. It answers true. (Requires authentication)`,
-    namespace: 'account-admin',
-    methodName: 'deleteRole',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
-    },
-    returns: {
-      type: 'boolean',
-      description: `A boolean value (true or false)`
-    }
-  },
-  [ACCOUNT_ADMIN_UPDATE_ROLE]: {
-    name: 'account-admin.updateRole',
-    operationId: 'AccountAdminUpdateRoleHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['identity.roles.write'],
-    replay: null,
-    description: `Renames a role or replaces its permissions. The caller's own permissions must cover each permission given. (Requires authentication)`,
-    namespace: 'account-admin',
-    methodName: 'updateRole',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:406e67f07f0dda7c874002d0e4a978138de68ae45755e022a012ccb2b03405db',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        name: {"description":"A string value","type":"string"},
-        permissions: {"description":"The permissions the role grants.","items":{"description":"A string value","type":"string"},"type":"array"},
-      },
-      required: ['id', 'name', 'permissions']
-    },
-    returns: {
-      type: 'object',
-      description: `IdentityRole object`
-    }
-  },
-  [ACCOUNT_ADMIN_LIST_USERS]: {
-    name: 'account-admin.listUsers',
-    operationId: 'AccountAdminListUsersHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['identity.users.read'],
-    replay: null,
-    description: `Lists the users and the roles each holds. (Requires authentication)`,
-    namespace: 'account-admin',
-    methodName: 'listUsers',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:baf325147686f2d9265e3aa0e89436d6ceebdd3ed46226fb0b1e39ba8e99d838',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        pending: {"description":"true lists the users waiting for approval alone, false the others; every user when absent.","type":["boolean","null"]},
-      }
-    },
-    returns: {
-      type: 'array',
-      description: `Array of IdentityUser`,
-      items: {
-        type: 'object',
-        description: `IdentityUser object`
-      }
     }
   },
   [ACCOUNT_ADMIN_CREATE_USER]: {
@@ -962,9 +859,9 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `IdentityUser object`
     }
   },
-  [ACCOUNT_ADMIN_GET_USER]: {
-    name: 'account-admin.getUser',
-    operationId: 'AccountAdminGetUserHandler',
+  [ACCOUNT_ADMIN_DELETE_ROLE]: {
+    name: 'account-admin.deleteRole',
+    operationId: 'AccountAdminDeleteRoleHandler',
     title: ``,
     mcp: null,
     capability: '',
@@ -972,11 +869,11 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     visibility: '',
     audience: '',
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['identity.users.read'],
+    requiredPermissions: ['identity.roles.write'],
     replay: null,
-    description: `One user and the roles they hold. (Requires authentication)`,
+    description: `Deletes a role and every grant of it. It answers true. (Requires authentication)`,
     namespace: 'account-admin',
-    methodName: 'getUser',
+    methodName: 'deleteRole',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
@@ -990,40 +887,8 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       required: ['id']
     },
     returns: {
-      type: 'object',
-      description: `IdentityUser object`
-    }
-  },
-  [ACCOUNT_ADMIN_APPROVE_USER]: {
-    name: 'account-admin.approveUser',
-    operationId: 'AccountAdminApproveUserHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['identity.users.write'],
-    replay: null,
-    description: `Approves a user who registered to wait for approval, who can then sign in with the roles register granted them. The caller's own permissions must cover those roles'. (Requires authentication)`,
-    namespace: 'account-admin',
-    methodName: 'approveUser',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
-    },
-    returns: {
-      type: 'object',
-      description: `IdentityUser object`
+      type: 'boolean',
+      description: `A boolean value (true or false)`
     }
   },
   [ACCOUNT_ADMIN_DISABLE_USER]: {
@@ -1090,6 +955,105 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `IdentityUser object`
     }
   },
+  [ACCOUNT_ADMIN_GET_USER]: {
+    name: 'account-admin.getUser',
+    operationId: 'AccountAdminGetUserHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['identity.users.read'],
+    replay: null,
+    description: `One user and the roles they hold. (Requires authentication)`,
+    namespace: 'account-admin',
+    methodName: 'getUser',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'object',
+      description: `IdentityUser object`
+    }
+  },
+  [ACCOUNT_ADMIN_GRANT_ROLE]: {
+    name: 'account-admin.grantRole',
+    operationId: 'AccountAdminGrantRoleHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['identity.roles.write'],
+    replay: null,
+    description: `Grants a user a role. The caller's own permissions must cover the role's. (Requires authentication)`,
+    namespace: 'account-admin',
+    methodName: 'grantRole',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:ad1c69aab1e27698cf2ad062120044b78ae2d7e0897e57e6c6e7f34877a94390',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id', 'roleId']
+    },
+    returns: {
+      type: 'object',
+      description: `IdentityUser object`
+    }
+  },
+  [ACCOUNT_ADMIN_LIST_ROLES]: {
+    name: 'account-admin.listRoles',
+    operationId: 'AccountAdminListRolesHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['identity.roles.read'],
+    replay: null,
+    description: `Lists the roles and the permissions each grants. (Requires authentication)`,
+    namespace: 'account-admin',
+    methodName: 'listRoles',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+      }
+    },
+    returns: {
+      type: 'array',
+      description: `Array of IdentityRole`,
+      items: {
+        type: 'object',
+        description: `IdentityRole object`
+      }
+    }
+  },
   [ACCOUNT_ADMIN_LIST_USER_API_KEYS]: {
     name: 'account-admin.listUserApiKeys',
     operationId: 'AccountAdminListUserApiKeysHandler',
@@ -1124,6 +1088,74 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
         type: 'object',
         description: `ApiKey object`
       }
+    }
+  },
+  [ACCOUNT_ADMIN_LIST_USERS]: {
+    name: 'account-admin.listUsers',
+    operationId: 'AccountAdminListUsersHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['identity.users.read'],
+    replay: null,
+    description: `Lists the users and the roles each holds. (Requires authentication)`,
+    namespace: 'account-admin',
+    methodName: 'listUsers',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:baf325147686f2d9265e3aa0e89436d6ceebdd3ed46226fb0b1e39ba8e99d838',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        pending: {"description":"true lists the users waiting for approval alone, false the others; every user when absent.","type":["boolean","null"]},
+      }
+    },
+    returns: {
+      type: 'array',
+      description: `Array of IdentityUser`,
+      items: {
+        type: 'object',
+        description: `IdentityUser object`
+      }
+    }
+  },
+  [ACCOUNT_ADMIN_REVOKE_ROLE]: {
+    name: 'account-admin.revokeRole',
+    operationId: 'AccountAdminRevokeRoleHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['identity.roles.write'],
+    replay: null,
+    description: `Revokes a role from a user. (Requires authentication)`,
+    namespace: 'account-admin',
+    methodName: 'revokeRole',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:ad1c69aab1e27698cf2ad062120044b78ae2d7e0897e57e6c6e7f34877a94390',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id', 'roleId']
+    },
+    returns: {
+      type: 'object',
+      description: `IdentityUser object`
     }
   },
   [ACCOUNT_ADMIN_REVOKE_USER_API_KEY]: {
@@ -1195,9 +1227,9 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `A boolean value (true or false)`
     }
   },
-  [ACCOUNT_ADMIN_REVOKE_ROLE]: {
-    name: 'account-admin.revokeRole',
-    operationId: 'AccountAdminRevokeRoleHandler',
+  [ACCOUNT_ADMIN_UPDATE_ROLE]: {
+    name: 'account-admin.updateRole',
+    operationId: 'AccountAdminUpdateRoleHandler',
     title: ``,
     mcp: null,
     capability: '',
@@ -1207,58 +1239,26 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: ['identity.roles.write'],
     replay: null,
-    description: `Revokes a role from a user. (Requires authentication)`,
+    description: `Renames a role or replaces its permissions. The caller's own permissions must cover each permission given. (Requires authentication)`,
     namespace: 'account-admin',
-    methodName: 'revokeRole',
+    methodName: 'updateRole',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:ad1c69aab1e27698cf2ad062120044b78ae2d7e0897e57e6c6e7f34877a94390',
+    inputSchemaDigest: 'sha256:406e67f07f0dda7c874002d0e4a978138de68ae45755e022a012ccb2b03405db',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        name: {"description":"A string value","type":"string"},
+        permissions: {"description":"The permissions the role grants.","items":{"description":"A string value","type":"string"},"type":"array"},
       },
-      required: ['id', 'roleId']
+      required: ['id', 'name', 'permissions']
     },
     returns: {
       type: 'object',
-      description: `IdentityUser object`
-    }
-  },
-  [ACCOUNT_ADMIN_GRANT_ROLE]: {
-    name: 'account-admin.grantRole',
-    operationId: 'AccountAdminGrantRoleHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['identity.roles.write'],
-    replay: null,
-    description: `Grants a user a role. The caller's own permissions must cover the role's. (Requires authentication)`,
-    namespace: 'account-admin',
-    methodName: 'grantRole',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:ad1c69aab1e27698cf2ad062120044b78ae2d7e0897e57e6c6e7f34877a94390',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id', 'roleId']
-    },
-    returns: {
-      type: 'object',
-      description: `IdentityUser object`
+      description: `IdentityRole object`
     }
   },
   [GREETING_GREET]: {
@@ -1309,13 +1309,16 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'account.listApiKeys',
-    description: `Lists the caller's API keys that are not revoked, newest first, each without its token. (Requires authentication)`,
+    name: 'account.changePassword',
+    description: `Changes the caller's password, given their current one, and ends their other sessions. It answers true. (Requires authentication)`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        current: {"description":"The caller's current password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
+        password: {"description":"The new password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
+      },
+      required: ['current', 'password']
     }
   },
   {
@@ -1335,27 +1338,23 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'account.revokeApiKey',
-    description: `Revokes an API key of the caller's, which authenticates no request after. It answers true. (Requires authentication)`,
+    name: 'account.listApiKeys',
+    description: `Lists the caller's API keys that are not revoked, newest first, each without its token. (Requires authentication)`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
+      }
     }
   },
   {
-    name: 'account.rotateApiKey',
-    description: `Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. (Requires authentication)`,
+    name: 'account.listSessions',
+    description: `Lists the caller's active sessions, newest first, never a token or hash. (Requires authentication)`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
+      }
     }
   },
   {
@@ -1393,19 +1392,6 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'account.changePassword',
-    description: `Changes the caller's password, given their current one, and ends their other sessions. It answers true. (Requires authentication)`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        current: {"description":"The caller's current password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
-        password: {"description":"The new password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
-      },
-      required: ['current', 'password']
-    }
-  },
-  {
     name: 'account.register',
     description: `Creates a user with the login, name and password given, who waits for an administrator's approval: it answers 202 with pending true and starts no session. The first administrator, when the set names one, is signed in as login does.`,
     parameters: {
@@ -1421,13 +1407,15 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'account.listSessions',
-    description: `Lists the caller's active sessions, newest first, never a token or hash. (Requires authentication)`,
+    name: 'account.revokeApiKey',
+    description: `Revokes an API key of the caller's, which authenticates no request after. It answers true. (Requires authentication)`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
     }
   },
   {
@@ -1443,13 +1431,27 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'account-admin.listRoles',
-    description: `Lists the roles and the permissions each grants. (Requires authentication)`,
+    name: 'account.rotateApiKey',
+    description: `Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. (Requires authentication)`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
+    name: 'account-admin.approveUser',
+    description: `Approves a user who registered to wait for approval, who can then sign in with the roles register granted them. The caller's own permissions must cover those roles'. (Requires authentication)`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
     }
   },
   {
@@ -1463,43 +1465,6 @@ export const openAIFunctions: OpenAIFunction[] = [
         permissions: {"description":"The permissions the role grants.","items":{"description":"A string value","type":"string"},"type":"array"},
       },
       required: ['name', 'permissions']
-    }
-  },
-  {
-    name: 'account-admin.deleteRole',
-    description: `Deletes a role and every grant of it. It answers true. (Requires authentication)`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
-    }
-  },
-  {
-    name: 'account-admin.updateRole',
-    description: `Renames a role or replaces its permissions. The caller's own permissions must cover each permission given. (Requires authentication)`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        name: {"description":"A string value","type":"string"},
-        permissions: {"description":"The permissions the role grants.","items":{"description":"A string value","type":"string"},"type":"array"},
-      },
-      required: ['id', 'name', 'permissions']
-    }
-  },
-  {
-    name: 'account-admin.listUsers',
-    description: `Lists the users and the roles each holds. (Requires authentication)`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        pending: {"description":"true lists the users waiting for approval alone, false the others; every user when absent.","type":["boolean","null"]},
-      }
     }
   },
   {
@@ -1517,20 +1482,8 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'account-admin.getUser',
-    description: `One user and the roles they hold. (Requires authentication)`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
-    }
-  },
-  {
-    name: 'account-admin.approveUser',
-    description: `Approves a user who registered to wait for approval, who can then sign in with the roles register granted them. The caller's own permissions must cover those roles'. (Requires authentication)`,
+    name: 'account-admin.deleteRole',
+    description: `Deletes a role and every grant of it. It answers true. (Requires authentication)`,
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1565,6 +1518,41 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
+    name: 'account-admin.getUser',
+    description: `One user and the roles they hold. (Requires authentication)`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
+    name: 'account-admin.grantRole',
+    description: `Grants a user a role. The caller's own permissions must cover the role's. (Requires authentication)`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id', 'roleId']
+    }
+  },
+  {
+    name: 'account-admin.listRoles',
+    description: `Lists the roles and the permissions each grants. (Requires authentication)`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+      }
+    }
+  },
+  {
     name: 'account-admin.listUserApiKeys',
     description: `Lists a user's API keys that are not revoked, newest first, each without its token. (Requires authentication)`,
     parameters: {
@@ -1574,6 +1562,30 @@ export const openAIFunctions: OpenAIFunction[] = [
         id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
       required: ['id']
+    }
+  },
+  {
+    name: 'account-admin.listUsers',
+    description: `Lists the users and the roles each holds. (Requires authentication)`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        pending: {"description":"true lists the users waiting for approval alone, false the others; every user when absent.","type":["boolean","null"]},
+      }
+    }
+  },
+  {
+    name: 'account-admin.revokeRole',
+    description: `Revokes a role from a user. (Requires authentication)`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id', 'roleId']
     }
   },
   {
@@ -1603,29 +1615,17 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'account-admin.revokeRole',
-    description: `Revokes a role from a user. (Requires authentication)`,
+    name: 'account-admin.updateRole',
+    description: `Renames a role or replaces its permissions. The caller's own permissions must cover each permission given. (Requires authentication)`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        name: {"description":"A string value","type":"string"},
+        permissions: {"description":"The permissions the role grants.","items":{"description":"A string value","type":"string"},"type":"array"},
       },
-      required: ['id', 'roleId']
-    }
-  },
-  {
-    name: 'account-admin.grantRole',
-    description: `Grants a user a role. The caller's own permissions must cover the role's. (Requires authentication)`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id', 'roleId']
+      required: ['id', 'name', 'permissions']
     }
   },
   {
@@ -1656,13 +1656,16 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'account.listApiKeys',
-    description: `Lists the caller's API keys that are not revoked, newest first, each without its token. (Requires authentication)`,
+    name: 'account.changePassword',
+    description: `Changes the caller's password, given their current one, and ends their other sessions. It answers true. (Requires authentication)`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        current: {"description":"The caller's current password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
+        password: {"description":"The new password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
+      },
+      required: ['current', 'password']
     }
   },
   {
@@ -1682,27 +1685,23 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'account.revokeApiKey',
-    description: `Revokes an API key of the caller's, which authenticates no request after. It answers true. (Requires authentication)`,
+    name: 'account.listApiKeys',
+    description: `Lists the caller's API keys that are not revoked, newest first, each without its token. (Requires authentication)`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
+      }
     }
   },
   {
-    name: 'account.rotateApiKey',
-    description: `Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. (Requires authentication)`,
+    name: 'account.listSessions',
+    description: `Lists the caller's active sessions, newest first, never a token or hash. (Requires authentication)`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
+      }
     }
   },
   {
@@ -1740,19 +1739,6 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'account.changePassword',
-    description: `Changes the caller's password, given their current one, and ends their other sessions. It answers true. (Requires authentication)`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        current: {"description":"The caller's current password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
-        password: {"description":"The new password.","maxLength":128,"minLength":8,"type":"string","x-superschematic-scalar":"Auth.Password"},
-      },
-      required: ['current', 'password']
-    }
-  },
-  {
     name: 'account.register',
     description: `Creates a user with the login, name and password given, who waits for an administrator's approval: it answers 202 with pending true and starts no session. The first administrator, when the set names one, is signed in as login does.`,
     input_schema: {
@@ -1768,13 +1754,15 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'account.listSessions',
-    description: `Lists the caller's active sessions, newest first, never a token or hash. (Requires authentication)`,
+    name: 'account.revokeApiKey',
+    description: `Revokes an API key of the caller's, which authenticates no request after. It answers true. (Requires authentication)`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
     }
   },
   {
@@ -1790,13 +1778,27 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'account-admin.listRoles',
-    description: `Lists the roles and the permissions each grants. (Requires authentication)`,
+    name: 'account.rotateApiKey',
+    description: `Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key. (Requires authentication)`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
+    name: 'account-admin.approveUser',
+    description: `Approves a user who registered to wait for approval, who can then sign in with the roles register granted them. The caller's own permissions must cover those roles'. (Requires authentication)`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
     }
   },
   {
@@ -1810,43 +1812,6 @@ export const anthropicTools: AnthropicTool[] = [
         permissions: {"description":"The permissions the role grants.","items":{"description":"A string value","type":"string"},"type":"array"},
       },
       required: ['name', 'permissions']
-    }
-  },
-  {
-    name: 'account-admin.deleteRole',
-    description: `Deletes a role and every grant of it. It answers true. (Requires authentication)`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
-    }
-  },
-  {
-    name: 'account-admin.updateRole',
-    description: `Renames a role or replaces its permissions. The caller's own permissions must cover each permission given. (Requires authentication)`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        name: {"description":"A string value","type":"string"},
-        permissions: {"description":"The permissions the role grants.","items":{"description":"A string value","type":"string"},"type":"array"},
-      },
-      required: ['id', 'name', 'permissions']
-    }
-  },
-  {
-    name: 'account-admin.listUsers',
-    description: `Lists the users and the roles each holds. (Requires authentication)`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        pending: {"description":"true lists the users waiting for approval alone, false the others; every user when absent.","type":["boolean","null"]},
-      }
     }
   },
   {
@@ -1864,20 +1829,8 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'account-admin.getUser',
-    description: `One user and the roles they hold. (Requires authentication)`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
-    }
-  },
-  {
-    name: 'account-admin.approveUser',
-    description: `Approves a user who registered to wait for approval, who can then sign in with the roles register granted them. The caller's own permissions must cover those roles'. (Requires authentication)`,
+    name: 'account-admin.deleteRole',
+    description: `Deletes a role and every grant of it. It answers true. (Requires authentication)`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
@@ -1912,6 +1865,41 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
+    name: 'account-admin.getUser',
+    description: `One user and the roles they hold. (Requires authentication)`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
+    name: 'account-admin.grantRole',
+    description: `Grants a user a role. The caller's own permissions must cover the role's. (Requires authentication)`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id', 'roleId']
+    }
+  },
+  {
+    name: 'account-admin.listRoles',
+    description: `Lists the roles and the permissions each grants. (Requires authentication)`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+      }
+    }
+  },
+  {
     name: 'account-admin.listUserApiKeys',
     description: `Lists a user's API keys that are not revoked, newest first, each without its token. (Requires authentication)`,
     input_schema: {
@@ -1921,6 +1909,30 @@ export const anthropicTools: AnthropicTool[] = [
         id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
       required: ['id']
+    }
+  },
+  {
+    name: 'account-admin.listUsers',
+    description: `Lists the users and the roles each holds. (Requires authentication)`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        pending: {"description":"true lists the users waiting for approval alone, false the others; every user when absent.","type":["boolean","null"]},
+      }
+    }
+  },
+  {
+    name: 'account-admin.revokeRole',
+    description: `Revokes a role from a user. (Requires authentication)`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id', 'roleId']
     }
   },
   {
@@ -1950,29 +1962,17 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'account-admin.revokeRole',
-    description: `Revokes a role from a user. (Requires authentication)`,
+    name: 'account-admin.updateRole',
+    description: `Renames a role or replaces its permissions. The caller's own permissions must cover each permission given. (Requires authentication)`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        name: {"description":"A string value","type":"string"},
+        permissions: {"description":"The permissions the role grants.","items":{"description":"A string value","type":"string"},"type":"array"},
       },
-      required: ['id', 'roleId']
-    }
-  },
-  {
-    name: 'account-admin.grantRole',
-    description: `Grants a user a role. The caller's own permissions must cover the role's. (Requires authentication)`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        roleId: {"description":"roleId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id', 'roleId']
+      required: ['id', 'name', 'permissions']
     }
   },
   {
@@ -1992,32 +1992,32 @@ export const anthropicTools: AnthropicTool[] = [
  */
 export type ToolParams = {
   [ACCOUNT_CAPABILITIES]: AccountCapabilitiesParams;
-  [ACCOUNT_LIST_API_KEYS]: AccountListApiKeysParams;
+  [ACCOUNT_CHANGE_PASSWORD]: AccountChangePasswordParams;
   [ACCOUNT_CREATE_API_KEY]: AccountCreateApiKeyParams;
-  [ACCOUNT_REVOKE_API_KEY]: AccountRevokeApiKeyParams;
-  [ACCOUNT_ROTATE_API_KEY]: AccountRotateApiKeyParams;
+  [ACCOUNT_LIST_API_KEYS]: AccountListApiKeysParams;
+  [ACCOUNT_LIST_SESSIONS]: AccountListSessionsParams;
   [ACCOUNT_LOGIN]: AccountLoginParams;
   [ACCOUNT_LOGOUT]: AccountLogoutParams;
   [ACCOUNT_ME]: AccountMeParams;
-  [ACCOUNT_CHANGE_PASSWORD]: AccountChangePasswordParams;
   [ACCOUNT_REGISTER]: AccountRegisterParams;
-  [ACCOUNT_LIST_SESSIONS]: AccountListSessionsParams;
+  [ACCOUNT_REVOKE_API_KEY]: AccountRevokeApiKeyParams;
   [ACCOUNT_REVOKE_SESSION]: AccountRevokeSessionParams;
-  [ACCOUNT_ADMIN_LIST_ROLES]: AccountAdminListRolesParams;
-  [ACCOUNT_ADMIN_CREATE_ROLE]: AccountAdminCreateRoleParams;
-  [ACCOUNT_ADMIN_DELETE_ROLE]: AccountAdminDeleteRoleParams;
-  [ACCOUNT_ADMIN_UPDATE_ROLE]: AccountAdminUpdateRoleParams;
-  [ACCOUNT_ADMIN_LIST_USERS]: AccountAdminListUsersParams;
-  [ACCOUNT_ADMIN_CREATE_USER]: AccountAdminCreateUserParams;
-  [ACCOUNT_ADMIN_GET_USER]: AccountAdminGetUserParams;
+  [ACCOUNT_ROTATE_API_KEY]: AccountRotateApiKeyParams;
   [ACCOUNT_ADMIN_APPROVE_USER]: AccountAdminApproveUserParams;
+  [ACCOUNT_ADMIN_CREATE_ROLE]: AccountAdminCreateRoleParams;
+  [ACCOUNT_ADMIN_CREATE_USER]: AccountAdminCreateUserParams;
+  [ACCOUNT_ADMIN_DELETE_ROLE]: AccountAdminDeleteRoleParams;
   [ACCOUNT_ADMIN_DISABLE_USER]: AccountAdminDisableUserParams;
   [ACCOUNT_ADMIN_ENABLE_USER]: AccountAdminEnableUserParams;
+  [ACCOUNT_ADMIN_GET_USER]: AccountAdminGetUserParams;
+  [ACCOUNT_ADMIN_GRANT_ROLE]: AccountAdminGrantRoleParams;
+  [ACCOUNT_ADMIN_LIST_ROLES]: AccountAdminListRolesParams;
   [ACCOUNT_ADMIN_LIST_USER_API_KEYS]: AccountAdminListUserApiKeysParams;
+  [ACCOUNT_ADMIN_LIST_USERS]: AccountAdminListUsersParams;
+  [ACCOUNT_ADMIN_REVOKE_ROLE]: AccountAdminRevokeRoleParams;
   [ACCOUNT_ADMIN_REVOKE_USER_API_KEY]: AccountAdminRevokeUserApiKeyParams;
   [ACCOUNT_ADMIN_SET_USER_PASSWORD]: AccountAdminSetUserPasswordParams;
-  [ACCOUNT_ADMIN_REVOKE_ROLE]: AccountAdminRevokeRoleParams;
-  [ACCOUNT_ADMIN_GRANT_ROLE]: AccountAdminGrantRoleParams;
+  [ACCOUNT_ADMIN_UPDATE_ROLE]: AccountAdminUpdateRoleParams;
   [GREETING_GREET]: GreetingGreetParams;
 };
 
@@ -2046,58 +2046,58 @@ export async function invokeTool<T extends ToolName>(
   switch (toolName) {
     case ACCOUNT_CAPABILITIES:
       return sdk.account.capabilities();
-    case ACCOUNT_LIST_API_KEYS:
-      return sdk.account.listApiKeys();
+    case ACCOUNT_CHANGE_PASSWORD:
+      return sdk.account.changePassword({ current: (params as AccountChangePasswordParams).current, password: (params as AccountChangePasswordParams).password });
     case ACCOUNT_CREATE_API_KEY:
       return sdk.account.createApiKey({ name: (params as AccountCreateApiKeyParams).name, expiresInSeconds: (params as AccountCreateApiKeyParams).expiresInSeconds, permissions: (params as AccountCreateApiKeyParams).permissions, allowedOrigins: (params as AccountCreateApiKeyParams).allowedOrigins, allowedAddresses: (params as AccountCreateApiKeyParams).allowedAddresses });
-    case ACCOUNT_REVOKE_API_KEY:
-      return sdk.account.revokeApiKey((params as AccountRevokeApiKeyParams).id);
-    case ACCOUNT_ROTATE_API_KEY:
-      return sdk.account.rotateApiKey((params as AccountRotateApiKeyParams).id);
+    case ACCOUNT_LIST_API_KEYS:
+      return sdk.account.listApiKeys();
+    case ACCOUNT_LIST_SESSIONS:
+      return sdk.account.listSessions();
     case ACCOUNT_LOGIN:
       return sdk.account.login({ login: (params as AccountLoginParams).login, password: (params as AccountLoginParams).password, session: (params as AccountLoginParams).session });
     case ACCOUNT_LOGOUT:
       return sdk.account.logout();
     case ACCOUNT_ME:
       return sdk.account.me();
-    case ACCOUNT_CHANGE_PASSWORD:
-      return sdk.account.changePassword({ current: (params as AccountChangePasswordParams).current, password: (params as AccountChangePasswordParams).password });
     case ACCOUNT_REGISTER:
       return sdk.account.register({ login: (params as AccountRegisterParams).login, name: (params as AccountRegisterParams).name, password: (params as AccountRegisterParams).password, session: (params as AccountRegisterParams).session });
-    case ACCOUNT_LIST_SESSIONS:
-      return sdk.account.listSessions();
+    case ACCOUNT_REVOKE_API_KEY:
+      return sdk.account.revokeApiKey((params as AccountRevokeApiKeyParams).id);
     case ACCOUNT_REVOKE_SESSION:
       return sdk.account.revokeSession((params as AccountRevokeSessionParams).id);
-    case ACCOUNT_ADMIN_LIST_ROLES:
-      return sdk.accountAdmin.listRoles();
-    case ACCOUNT_ADMIN_CREATE_ROLE:
-      return sdk.accountAdmin.createRole({ name: (params as AccountAdminCreateRoleParams).name, permissions: (params as AccountAdminCreateRoleParams).permissions });
-    case ACCOUNT_ADMIN_DELETE_ROLE:
-      return sdk.accountAdmin.deleteRole((params as AccountAdminDeleteRoleParams).id);
-    case ACCOUNT_ADMIN_UPDATE_ROLE:
-      return sdk.accountAdmin.updateRole((params as AccountAdminUpdateRoleParams).id, { name: (params as AccountAdminUpdateRoleParams).name, permissions: (params as AccountAdminUpdateRoleParams).permissions });
-    case ACCOUNT_ADMIN_LIST_USERS:
-      return sdk.accountAdmin.listUsers({ pending: (params as AccountAdminListUsersParams).pending });
-    case ACCOUNT_ADMIN_CREATE_USER:
-      return sdk.accountAdmin.createUser({ login: (params as AccountAdminCreateUserParams).login, name: (params as AccountAdminCreateUserParams).name, password: (params as AccountAdminCreateUserParams).password });
-    case ACCOUNT_ADMIN_GET_USER:
-      return sdk.accountAdmin.getUser((params as AccountAdminGetUserParams).id);
+    case ACCOUNT_ROTATE_API_KEY:
+      return sdk.account.rotateApiKey((params as AccountRotateApiKeyParams).id);
     case ACCOUNT_ADMIN_APPROVE_USER:
       return sdk.accountAdmin.approveUser((params as AccountAdminApproveUserParams).id);
+    case ACCOUNT_ADMIN_CREATE_ROLE:
+      return sdk.accountAdmin.createRole({ name: (params as AccountAdminCreateRoleParams).name, permissions: (params as AccountAdminCreateRoleParams).permissions });
+    case ACCOUNT_ADMIN_CREATE_USER:
+      return sdk.accountAdmin.createUser({ login: (params as AccountAdminCreateUserParams).login, name: (params as AccountAdminCreateUserParams).name, password: (params as AccountAdminCreateUserParams).password });
+    case ACCOUNT_ADMIN_DELETE_ROLE:
+      return sdk.accountAdmin.deleteRole((params as AccountAdminDeleteRoleParams).id);
     case ACCOUNT_ADMIN_DISABLE_USER:
       return sdk.accountAdmin.disableUser((params as AccountAdminDisableUserParams).id);
     case ACCOUNT_ADMIN_ENABLE_USER:
       return sdk.accountAdmin.enableUser((params as AccountAdminEnableUserParams).id);
+    case ACCOUNT_ADMIN_GET_USER:
+      return sdk.accountAdmin.getUser((params as AccountAdminGetUserParams).id);
+    case ACCOUNT_ADMIN_GRANT_ROLE:
+      return sdk.accountAdmin.grantRole((params as AccountAdminGrantRoleParams).id, (params as AccountAdminGrantRoleParams).roleId);
+    case ACCOUNT_ADMIN_LIST_ROLES:
+      return sdk.accountAdmin.listRoles();
     case ACCOUNT_ADMIN_LIST_USER_API_KEYS:
       return sdk.accountAdmin.listUserApiKeys((params as AccountAdminListUserApiKeysParams).id);
+    case ACCOUNT_ADMIN_LIST_USERS:
+      return sdk.accountAdmin.listUsers({ pending: (params as AccountAdminListUsersParams).pending });
+    case ACCOUNT_ADMIN_REVOKE_ROLE:
+      return sdk.accountAdmin.revokeRole((params as AccountAdminRevokeRoleParams).id, (params as AccountAdminRevokeRoleParams).roleId);
     case ACCOUNT_ADMIN_REVOKE_USER_API_KEY:
       return sdk.accountAdmin.revokeUserApiKey((params as AccountAdminRevokeUserApiKeyParams).id, (params as AccountAdminRevokeUserApiKeyParams).keyId);
     case ACCOUNT_ADMIN_SET_USER_PASSWORD:
       return sdk.accountAdmin.setUserPassword((params as AccountAdminSetUserPasswordParams).id, { password: (params as AccountAdminSetUserPasswordParams).password });
-    case ACCOUNT_ADMIN_REVOKE_ROLE:
-      return sdk.accountAdmin.revokeRole((params as AccountAdminRevokeRoleParams).id, (params as AccountAdminRevokeRoleParams).roleId);
-    case ACCOUNT_ADMIN_GRANT_ROLE:
-      return sdk.accountAdmin.grantRole((params as AccountAdminGrantRoleParams).id, (params as AccountAdminGrantRoleParams).roleId);
+    case ACCOUNT_ADMIN_UPDATE_ROLE:
+      return sdk.accountAdmin.updateRole((params as AccountAdminUpdateRoleParams).id, { name: (params as AccountAdminUpdateRoleParams).name, permissions: (params as AccountAdminUpdateRoleParams).permissions });
     case GREETING_GREET:
       return sdk.greeting.greet();
     default:

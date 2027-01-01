@@ -21,6 +21,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/rustapigen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
+	"github.com/parable-work/superschematic/internal/generator/sdkmodel"
 	"github.com/parable-work/superschematic/internal/generator/toolsutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -509,6 +510,11 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 	if apiOutput == nil || len(apiOutput.Endpoints) == 0 {
 		return nil, nil
 	}
+	plan, err := sdkmodel.Group(apiOutput)
+	if err != nil {
+		return nil, err
+	}
+
 	names := apiOutput.Naming.OrDefault()
 	if crateName == "" {
 		crateName = names.RustSDKCrate(apiOutput.SchemaName)
@@ -524,7 +530,7 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 		TypesCrate:       typesCrate,
 		TypesCrateModule: rustutil.CrateNameToModulePath(typesCrate),
 		SDKStructName:    SDKStructName(apiOutput.SchemaName),
-		HasAuth:          apiOutput.HasAuth,
+		HasAuth:          plan.Auth,
 		HasPushDevices:   hasPushDevices,
 		HasPathParams:    hasPushDevices,
 		Timestamp:        clock.RFC3339(),
@@ -538,144 +544,75 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 	output.HasInputSchemas = inputSchemasJSON != ""
 	output.InputSchemasJSON = inputSchemasJSON
 
-	namespaceMap := make(map[string]*NamespaceInfo)
-	// Each namespace's API endpoints, and the converted endpoints of its
-	// behavior operations by handler, which its members hold (D103).
-	apiEndpoints := make(map[string][]apigen.EndpointInfo)
-	behaviorEndpoints := make(map[string]EndpointInfo)
-	for _, endpoint := range apiOutput.Endpoints {
-		if endpoint.IsWebhook {
-			continue
-		}
-		nsName := endpoint.Namespace
-		if nsName == "" {
-			nsName = "root"
-		}
+	output.HasShareLinks = plan.ShareLinks
+	output.HasFilteredEndpoints = plan.Filter
+	output.HasExports = plan.Export
+	output.HasPagedEndpoints = plan.Page
+	output.HasOperationTimeouts = plan.Timeout
+	output.HasSubscribableEndpoints = plan.Subscribe
+	output.MultiplexWebSocketPath = plan.MultiplexWebSocketPath
 
-		ns, ok := namespaceMap[nsName]
-		if !ok {
-			ns = &NamespaceInfo{
-				Name:       nsName,
-				ModuleName: toRustModuleName(nsName),
-				StructName: toRustTypeName(nsName) + "Namespace",
-				FieldName:  toRustFieldName(nsName),
-			}
-			namespaceMap[nsName] = ns
+	output.HasEncryptedEndpoints = plan.EncryptedBody
+	output.HasFileDownloads = plan.Download
+	output.HasIdempotentEndpoints = plan.Idempotent
+	for _, group := range plan.Namespaces {
+		stem := toRustTypeName(group.Name)
+		ns := NamespaceInfo{
+			Name: group.Name, ModuleName: toRustModuleName(group.Name),
+			StructName: stem + "Namespace", FieldName: toRustFieldName(group.Name),
+			IsScopedNS: group.Scoped, ScopeParamName: group.Scope.Name,
 		}
+		if group.Scoped {
+			ns.ScopeFieldName = toRustFieldName(group.Scope.Name)
+		}
+		convert := func(endpoint apigen.EndpointInfo) EndpointInfo {
+			converted := convertEndpoint(endpoint, group.Scoped, group.Scope.Name, mapValueSchemas)
+			if marker := endpoint.BehaviorOperation(); marker != nil {
+				converted.MethodName = toRustMethodName(codegen.ToSnakeCase(marker.Operation))
+			}
+			for _, arg := range converted.ScalarArgs {
+				if arg.ValidatePrecision != nil {
+					output.HasDecimalArgRules = true
+				}
+			}
+			for _, param := range converted.QueryParams {
+				if param.ItemIsText {
+					output.ChecksQueryListItems = true
+				}
+				if param.ValidatePrecision != nil {
+					output.HasDecimalArgRules = true
+				}
+			}
+			if converted.ValidatesMapValues {
+				output.ValidatesMapValues = true
+			}
+			if len(converted.PathArgs) > 0 {
+				output.HasPathParams = true
+			}
 
-		if endpoint.IsScopedEndpoint {
-			ns.IsScopedNS = true
-			ns.ScopeParamName = endpoint.ScopeParamName
-			ns.ScopeFieldName = toRustFieldName(endpoint.ScopeParamName)
+			if converted.Filter != nil && converted.Filter.Or {
+				output.HasFilterGroups = true
+			}
+			if converted.Idempotent && len(converted.FileUploadFields) > 0 {
+				output.HasIdempotentUploads = true
+			}
+			return converted
 		}
-
-		converted := convertEndpoint(endpoint, ns.IsScopedNS, ns.ScopeParamName, mapValueSchemas)
-		apiEndpoints[nsName] = append(apiEndpoints[nsName], endpoint)
-		if endpoint.Operation != nil && endpoint.Operation.OpenToLinks {
-			output.HasShareLinks = true
-		}
-		marker := endpoint.BehaviorOperation()
-		if marker != nil {
-			// A behavior operation is a method of its use's member, named
-			// for the operation (D103).
-			converted.MethodName = toRustMethodName(codegen.ToSnakeCase(marker.Operation))
-		}
-		for _, arg := range converted.ScalarArgs {
-			if arg.ValidatePrecision != nil {
-				output.HasDecimalArgRules = true
+		member := func(m toolsutil.BehaviorMember, endpoints []EndpointInfo) MemberInfo {
+			return MemberInfo{
+				FieldName: toRustFieldName(codegen.ToSnakeCase(m.Use)), StructName: stem + codegen.ToPascalCase(m.Use) + "Operations",
+				Use: m.Use, Type: m.Type, Behavior: m.Behavior, Endpoints: endpoints,
 			}
 		}
-		for _, param := range converted.QueryParams {
-			if param.ItemIsText {
-				output.ChecksQueryListItems = true
-			}
-			if param.ValidatePrecision != nil {
-				output.HasDecimalArgRules = true
-			}
-		}
-		if converted.ValidatesMapValues {
-			output.ValidatesMapValues = true
-		}
-		if len(converted.PathArgs) > 0 {
-			output.HasPathParams = true
-		}
-		if converted.Page != nil {
-			output.HasPagedEndpoints = true
-		}
-		if converted.Export {
-			output.HasExports = true
-		}
-		if converted.Subscribable {
-			output.HasSubscribableEndpoints = true
-		}
-		if converted.FileDownload {
-			output.HasFileDownloads = true
-		}
-		if converted.Filter != nil {
-			output.HasFilteredEndpoints = true
-			output.HasFilterGroups = output.HasFilterGroups || converted.Filter.Or
-		}
-		if converted.HasEncryptedBody {
-			output.HasEncryptedEndpoints = true
-		}
-		if converted.ClientTimeout > 0 {
-			output.HasOperationTimeouts = true
-		}
-		if converted.Idempotent {
-			output.HasIdempotentEndpoints = true
-			output.HasIdempotentUploads = output.HasIdempotentUploads || len(converted.FileUploadFields) > 0
-		}
-		if marker != nil {
-			behaviorEndpoints[endpoint.HandlerName] = converted
-			continue
-		}
-		ns.Endpoints = append(ns.Endpoints, converted)
-	}
-	if apiOutput.HasMultiplexWebSocket() {
-		output.MultiplexWebSocketPath = apiOutput.MultiplexWebSocketPath()
-	}
-
-	// Each namespace's behavior uses become its members (D103), checked
-	// against its own operations.
-	for _, nsName := range slices.Sorted(maps.Keys(apiEndpoints)) {
-		endpoints := apiEndpoints[nsName]
-		members, err := toolsutil.BehaviorMembers(nsName, endpoints)
-		if err != nil {
-			return nil, err
-		}
-		for _, member := range members {
-			info := MemberInfo{
-				FieldName:  toRustFieldName(codegen.ToSnakeCase(member.Use)),
-				StructName: toRustTypeName(nsName) + codegen.ToPascalCase(member.Use) + "Operations",
-				Use:        member.Use, Type: member.Type, Behavior: member.Behavior,
-			}
-			for _, ep := range member.Endpoints {
-				info.Endpoints = append(info.Endpoints, behaviorEndpoints[ep.HandlerName])
-			}
-			namespaceMap[nsName].Members = append(namespaceMap[nsName].Members, info)
-		}
-	}
-	for _, ns := range namespaceMap {
+		ns.Endpoints, ns.Members = sdkmodel.Convert(group, convert, func(e *EndpointInfo) string { return e.MethodName }, member)
 		for i := range ns.Members {
 			ns.Members[i].Client = "client.clone()"
 			if i == len(ns.Members)-1 && !ns.KeepsClient() {
 				ns.Members[i].Client = "client"
 			}
 		}
+		output.Namespaces = append(output.Namespaces, ns)
 	}
-
-	namespaces := make([]NamespaceInfo, 0, len(namespaceMap))
-	for _, ns := range namespaceMap {
-		sort.Slice(ns.Endpoints, func(i, j int) bool {
-			return ns.Endpoints[i].MethodName < ns.Endpoints[j].MethodName
-		})
-		namespaces = append(namespaces, *ns)
-	}
-	sort.Slice(namespaces, func(i, j int) bool {
-		return namespaces[i].Name < namespaces[j].Name
-	})
-	output.Namespaces = namespaces
-
 	return output, nil
 }
 
@@ -920,7 +857,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 			RustType:   rustType,
 			Required:   param.Required,
 			IsArray:    param.IsArray,
-			ItemIsText: param.IsArray && sendsText(param),
+			ItemIsText: param.IsArray && param.SendsText(),
 			ValueRules: runtimeRules(param.ValueRules),
 			IsSort:     param.Sort != nil,
 		})
@@ -990,7 +927,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 	}
 
 	methodHTTP := strings.ToUpper(ep.Method)
-	hasEncryptedBody := ep.Encrypted && apigen.EncryptedBodyMethod(methodHTTP)
+	hasEncryptedBody := ep.HasEncryptedBody()
 	supportsListAll, listAllPageSize := listAllPagination(ep, pathParams, pathQueryBindings, queryParams, scalarArgs, hasRequiredQueryParams)
 
 	converted := EndpointInfo{
@@ -1019,7 +956,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		QueryStructName:        methodPrefix + "QueryParams",
 		HasQueryParams:         len(queryParams) > 0,
 		HasRequiredQueryParams: hasRequiredQueryParams,
-		Description:            ep.Description,
+		Description:            ep.SDKDescription(),
 		Encrypted:              ep.Encrypted,
 		HasEncryptedBody:       hasEncryptedBody,
 		HasFileUpload:          ep.HasFileUpload,
@@ -1068,7 +1005,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		converted.Subscribable = true
 		converted.SubscribeMethodName = "subscribe_" + converted.MethodName
 		converted.SubscribeRustType = converted.OutputRustType
-		if ep.Subscribable.IsDelta() && (ep.Page != nil || (ep.OutputArrayDepth() == 1 && !ep.OutputIsMap)) {
+		if ep.SubscribeDecodesRow() {
 			converted.SubscribeRustType = outputType(ep.OutputType, ep.OutputArrayDepth()-1, false, false)
 			converted.SubscribeDecodesRow = true
 		}
@@ -1113,23 +1050,20 @@ func convertFilterFields(filter *apigen.FilterInfo) []FilterField {
 // the request by the bounds the route reads it with, which reads an empty
 // cursor as none: an empty one is left out, the first page.
 func pageQueryParams(page *apigen.PageInfo) []QueryParam {
-	maxLength := ir.PageCursorMaxLength
-	minLimit, maxLimit := 1.0, float64(page.MaxLimit)
+	cursor, limit := page.QueryBounds()
 	return []QueryParam{
 		{
-			Name:              apigen.PageCursorParam,
-			RustName:          toRustFieldName(apigen.PageCursorParam),
-			RustType:          "String",
-			ValidateMaxLength: &maxLength,
-			ValidatePattern:   ir.PageCursorPattern,
-			EmptyIsAbsent:     true,
+			Name:          apigen.PageCursorParam,
+			RustName:      toRustFieldName(apigen.PageCursorParam),
+			RustType:      "String",
+			ValueRules:    cursor,
+			EmptyIsAbsent: true,
 		},
 		{
-			Name:        apigen.PageLimitParam,
-			RustName:    toRustFieldName(apigen.PageLimitParam),
-			RustType:    "i64",
-			ValidateMin: &minLimit,
-			ValidateMax: &maxLimit,
+			Name:       apigen.PageLimitParam,
+			RustName:   toRustFieldName(apigen.PageLimitParam),
+			RustType:   "i64",
+			ValueRules: limit,
 		},
 	}
 }
@@ -1297,6 +1231,11 @@ func WriteSDKWithTools(output *SDKOutput, apiOutput *apigen.APIOutput, outputDir
 		return err
 	}
 
+	generator := codegen.NewFileGenerator(templatesFS, templateFuncs())
+	generateFile := func(templateName, outputPath string, data any) error {
+		return generator.GenerateFile(codegen.NewFileConfig(templatesFS, templateName, outputPath, data, nil))
+	}
+
 	files := []struct {
 		templateName string
 		outputPath   string
@@ -1372,25 +1311,6 @@ func WriteSDKWithTools(output *SDKOutput, apiOutput *apigen.APIOutput, outputDir
 	return nil
 }
 
-func generateFile(templateName, outputPath string, data interface{}, customFuncs ...template.FuncMap) error {
-	funcs := templateFuncs()
-	if len(customFuncs) > 0 && customFuncs[0] != nil {
-		funcs = codegen.MergeTemplateFuncs(funcs, customFuncs[0])
-	}
-
-	return codegen.GenerateFile(
-		codegen.NewFileConfig(templatesFS, templateName, outputPath, data, funcs),
-	)
-}
-
-// sendsText reports whether a parameter's value is text on the wire: not a
-// number or a boolean, whose text never is empty or holds a comma or
-// surrounding space.
-func sendsText(param apigen.Param) bool {
-	return !param.IsInt && !param.IsFloat && !param.IsBool &&
-		param.Type != codegen.PrimitiveNumber && param.Type != codegen.PrimitiveBoolean
-}
-
 // runtimeRules drops a zero list minimum: a Rust collection length is
 // unsigned, so the check is always true and `len() < 0` draws a compiler
 // warning. A positive minimum is kept.
@@ -1450,58 +1370,10 @@ func mapURLParamToRust(typeName string) string {
 }
 
 func toRustTypeName(name string) string {
-	normalized := codegen.ToSnakeCase(strings.TrimSpace(name))
-	if normalized == "" {
-		return "Value"
-	}
-
-	var cleaned strings.Builder
-	for _, r := range normalized {
-		switch {
-		case unicode.IsLetter(r), unicode.IsDigit(r):
-			cleaned.WriteRune(unicode.ToLower(r))
-		default:
-			cleaned.WriteRune('_')
-		}
-	}
-	normalized = rustutil.CollapseUnderscores(strings.Trim(cleaned.String(), "_"))
-	if normalized == "" {
-		return "Value"
-	}
-
-	parts := strings.Split(normalized, "_")
-	var b strings.Builder
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-
-		wroteFirst := false
-		for _, r := range part {
-			if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-				continue
-			}
-			if !wroteFirst {
-				if unicode.IsDigit(r) {
-					b.WriteRune('N')
-				}
-				b.WriteRune(unicode.ToUpper(r))
-				wroteFirst = true
-				continue
-			}
-			b.WriteRune(unicode.ToLower(r))
-		}
-	}
-
-	result := b.String()
-	if result == "" {
-		return "Value"
-	}
-	if result[0] >= '0' && result[0] <= '9' {
-		return "N" + result
-	}
-	return result
+	parts := strings.FieldsFunc(codegen.ToSnakeCase(strings.TrimSpace(name)), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	return rustutil.PascalIdentifier(parts, "Value")
 }
 
 func toRustMethodName(name string) string {

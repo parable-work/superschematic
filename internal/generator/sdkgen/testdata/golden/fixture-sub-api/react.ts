@@ -178,14 +178,19 @@ export function useLiveWrite<A extends unknown[], R>(call: (...args: A) => Promi
   return useWriteState<A, R>((args) => call(...args));
 }
 
-/** Reads orders.orderFeed live: its result, kept current by subscribeOrderFeed. */
-export function useOrderFeed(params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]): QueryState<Streamed<OrdersNamespace['subscribeOrderFeed']>[]> {
-  return useLiveQuery(useFixtureSubApiLive().orders.orderFeed(params));
+/** Reads orders.getOrder live: its result, kept current by subscribeGetOrder. */
+export function useGetOrder(id: MethodArgs<OrdersNamespace['subscribeGetOrder']>[0]): QueryState<Streamed<OrdersNamespace['subscribeGetOrder']>> {
+  return useLiveQuery(useFixtureSubApiLive().orders.getOrder(id));
 }
 
 /** Reads orders.listOrders live: its result, kept current by subscribeListOrders. */
 export function useListOrders(): QueryState<Streamed<OrdersNamespace['subscribeListOrders']>> {
   return useLiveQuery(useFixtureSubApiLive().orders.listOrders());
+}
+
+/** Reads orders.orderFeed live: its result, kept current by subscribeOrderFeed. */
+export function useOrderFeed(params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]): QueryState<Streamed<OrdersNamespace['subscribeOrderFeed']>[]> {
+  return useLiveQuery(useFixtureSubApiLive().orders.orderFeed(params));
 }
 
 /** Reads orders.pagedOrders live: its result, kept current by subscribePagedOrders. */
@@ -196,11 +201,6 @@ export function usePagedOrders(params?: MethodArgs<OrdersNamespace['subscribePag
 /** Reads orders.pagedOrders live a page at a time: the rows of the pages read, and loadMore. */
 export function usePagedOrdersPages(params?: MethodArgs<OrdersNamespace['subscribePagedOrders']>[0]): LivePages<PageItem<Streamed<OrdersNamespace['subscribePagedOrders']>>> {
   return useLivePages(useFixtureSubApiLive().orders.pagedOrdersPages(params));
-}
-
-/** Reads orders.getOrder live: its result, kept current by subscribeGetOrder. */
-export function useGetOrder(id: MethodArgs<OrdersNamespace['subscribeGetOrder']>[0]): QueryState<Streamed<OrdersNamespace['subscribeGetOrder']>> {
-  return useLiveQuery(useFixtureSubApiLive().orders.getOrder(id));
 }
 
 /**

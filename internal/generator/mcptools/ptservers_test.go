@@ -1,10 +1,6 @@
 package mcptools
 
-import (
-	"testing"
-
-	"github.com/parable-work/superschematic/internal/generator/apigen"
-)
+import "testing"
 
 // TestPtServersEmptyBody: a tool sends {} when its call gives no member of a
 // body the route requires, and only where no member is required (#1360).
@@ -21,8 +17,7 @@ func TestPtServersEmptyBody(t *testing.T) {
 		"an optional body":      {false, []ToolArgument{id, limit}, []string{"id"}, false},
 		"no body argument":      {true, []ToolArgument{id}, []string{"id"}, false},
 	} {
-		api := &apigen.APIOutput{Endpoints: []apigen.EndpointInfo{{HandlerName: "Subtree", InputRequired: c.input}}}
-		if got := emptyBodyOf(api, "Subtree", c.arguments, c.required); got != c.want {
+		if got := emptyBodyOf(c.input, c.arguments, c.required); got != c.want {
 			t.Errorf("%s: %t, want %t", name, got, c.want)
 		}
 	}

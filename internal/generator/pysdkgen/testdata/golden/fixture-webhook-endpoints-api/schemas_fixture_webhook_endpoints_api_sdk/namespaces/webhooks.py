@@ -400,6 +400,7 @@ class WebhooksNamespace:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def create_webhook_endpoint(self, input_data: CreateWebhookEndpointInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> WebhookEndpointSecret:
+        "Registers a URL that receives a signed POST each time an event happens. The endpoint is the caller's, and receives what the caller may read, until it is disabled or deleted. The answer holds the signing secret, which nothing can read again."
         path = "/api/webhook-endpoints"
         if input_data is None:
             raise ValidationError(
@@ -419,6 +420,7 @@ class WebhooksNamespace:
         )
         return self._coerce_response(response, "WebhookEndpointSecret", False)
     def delete_webhook_endpoint(self, endpoint_id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> bool:
+        "Deletes a webhook endpoint. What was still to be sent to it is not sent."
         path = f"/api/webhook-endpoints/{path_segment(endpoint_id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -432,6 +434,7 @@ class WebhooksNamespace:
         )
         return self._coerce_response(response, "", False)
     def disable_webhook_endpoint(self, endpoint_id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> WebhookEndpoint:
+        "Stops sending to a webhook endpoint, and keeps it, until its owner enables it again."
         path = f"/api/webhook-endpoints/{path_segment(endpoint_id)}/disable"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -445,6 +448,7 @@ class WebhooksNamespace:
         )
         return self._coerce_response(response, "WebhookEndpoint", False)
     def enable_webhook_endpoint(self, endpoint_id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> WebhookEndpoint:
+        "Enables the caller's endpoint again. It receives what happens from now on, and nothing of what happened while it was disabled."
         path = f"/api/webhook-endpoints/{path_segment(endpoint_id)}/enable"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -458,6 +462,7 @@ class WebhooksNamespace:
         )
         return self._coerce_response(response, "WebhookEndpoint", False)
     def get_webhook_delivery(self, endpoint_id: str, delivery_id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> WebhookDelivery:
+        "Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's."
         path = f"/api/webhook-endpoints/{path_segment(endpoint_id)}/deliveries/{path_segment(delivery_id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -471,6 +476,7 @@ class WebhooksNamespace:
         )
         return self._coerce_response(response, "WebhookDelivery", False)
     def get_webhook_endpoint(self, endpoint_id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> WebhookEndpoint:
+        "Reads one webhook endpoint, with no secret: the caller's own, or anyone's for a caller who may manage them, who sees the origin of its URL alone."
         path = f"/api/webhook-endpoints/{path_segment(endpoint_id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -484,6 +490,7 @@ class WebhooksNamespace:
         )
         return self._coerce_response(response, "WebhookEndpoint", False)
     def list_webhook_deliveries(self, endpoint_id: str, state: WebhookDeliveryState | None = None, *, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Page[WebhookDelivery]:
+        "Lists what was sent to a webhook endpoint, and what is still to be, newest first, a page at a time. state keeps those in one state."
         path = f"/api/webhook-endpoints/{path_segment(endpoint_id)}/deliveries"
         query_params: dict[str, Any] | None = {}
         if state is not None:
@@ -530,6 +537,7 @@ class WebhooksNamespace:
                 raise SDKError("list_webhook_deliveries returned the cursor it was sent")
             cursor = page.next
     def list_webhook_endpoints(self, all: bool | None = None, *, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Page[WebhookEndpoint]:
+        "Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them."
         path = "/api/webhook-endpoints"
         query_params: dict[str, Any] | None = {}
         if all is not None:
@@ -576,6 +584,7 @@ class WebhooksNamespace:
                 raise SDKError("list_webhook_endpoints returned the cursor it was sent")
             cursor = page.next
     def list_webhook_events(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[WebhookEvent]:
+        "Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends."
         path = "/api/webhook-events"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -589,6 +598,7 @@ class WebhooksNamespace:
         )
         return self._coerce_response(response, "WebhookEvent", True)
     def redeliver_webhook_delivery(self, endpoint_id: str, delivery_id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> WebhookDelivery:
+        "Sends a delivery of the caller's endpoint again, with the body and the webhook-id it had: a dead one is tried again at once, and a delivered one is sent once more as a new delivery."
         path = f"/api/webhook-endpoints/{path_segment(endpoint_id)}/deliveries/{path_segment(delivery_id)}/redeliver"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -602,6 +612,7 @@ class WebhooksNamespace:
         )
         return self._coerce_response(response, "WebhookDelivery", False)
     def rotate_webhook_endpoint_secret(self, endpoint_id: str, input_data: RotateWebhookEndpointSecretInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> WebhookEndpointSecret:
+        "Gives the caller's endpoint a new signing secret, answered once. The old one signs each delivery beside it for overlapSeconds, so a receiver can change over without missing one."
         path = f"/api/webhook-endpoints/{path_segment(endpoint_id)}/rotate-secret"
         if input_data is None:
             raise ValidationError(
@@ -621,6 +632,7 @@ class WebhooksNamespace:
         )
         return self._coerce_response(response, "WebhookEndpointSecret", False)
     def test_webhook_endpoint(self, endpoint_id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> WebhookDelivery:
+        "Sends one delivery of the event webhook.test, with no data, to the caller's endpoint, signed as any other."
         path = f"/api/webhook-endpoints/{path_segment(endpoint_id)}/test"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -634,6 +646,7 @@ class WebhooksNamespace:
         )
         return self._coerce_response(response, "WebhookDelivery", False)
     def update_webhook_endpoint(self, endpoint_id: str, input_data: UpdateWebhookEndpointInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> WebhookEndpoint:
+        "Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event."
         path = f"/api/webhook-endpoints/{path_segment(endpoint_id)}"
         if input_data is None:
             raise ValidationError(

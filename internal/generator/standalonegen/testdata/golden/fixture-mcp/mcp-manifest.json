@@ -14,6 +14,121 @@
       "_meta": {
         "invocationPolicy": "auto",
         "superschematic/operation-guidance": {
+          "doNotUseWhen": "Do not use to list orders; call list_orders.",
+          "errors": [
+            {
+              "code": "order_not_found",
+              "commonCorrection": "Take the identifier from a list_orders result.",
+              "description": "No order has that identifier."
+            }
+          ],
+          "success": "Returns the order with its status and total.",
+          "useWhen": "Use when you have an order identifier."
+        },
+        "ui": {
+          "resourceUri": "ui://orders/detail"
+        }
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "readOnlyHint": true
+      },
+      "confirmation": {
+        "policy": {
+          "key": "invocationPolicy",
+          "value": "auto"
+        },
+        "required": false
+      },
+      "description": "Returns one order by its identifier.",
+      "extensions": {
+        "audit": {},
+        "mcp": {},
+        "tool": {}
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "id parameter",
+            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string",
+            "x-superschematic-scalar": "Identity.UUID"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "inputSchemaDigest": "sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0",
+      "modelInputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "get_order",
+      "openapiExtensions": {
+        "x-superschematic-docs": {
+          "audience": "shoppers",
+          "capability": "orders.get",
+          "description": "Returns one order by its identifier.",
+          "doNotUseWhen": "Do not use to list orders; call list_orders.",
+          "errors": [
+            {
+              "code": "order_not_found",
+              "commonCorrection": "Take the identifier from a list_orders result.",
+              "description": "No order has that identifier."
+            }
+          ],
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [],
+            "idempotencyKeyPointers": [],
+            "mode": "read_only"
+          },
+          "success": "Returns the order with its status and total.",
+          "title": "Get an order",
+          "useWhen": "Use when you have an order identifier.",
+          "visibility": "public"
+        }
+      },
+      "operation": {
+        "arguments": [
+          {
+            "in": "path",
+            "key": "id",
+            "name": "id"
+          }
+        ],
+        "key": "getOrder",
+        "method": "GET",
+        "operationId": "OrderGetOrderHandler",
+        "path": "/api/orders/{id}",
+        "requiredPermissions": [],
+        "requiresAuth": false
+      },
+      "replay": {
+        "expectedRevisionPointers": [],
+        "idempotencyKeyPointers": [],
+        "mode": "read_only"
+      },
+      "title": "Get an order"
+    },
+    {
+      "_meta": {
+        "invocationPolicy": "auto",
+        "superschematic/operation-guidance": {
           "doNotUseWhen": "",
           "errors": [],
           "success": "",
@@ -136,259 +251,6 @@
         "mode": "read_only"
       },
       "title": "List orders"
-    },
-    {
-      "_meta": {
-        "invocationPolicy": "auto",
-        "superschematic/operation-guidance": {
-          "doNotUseWhen": "Do not use to list orders; call list_orders.",
-          "errors": [
-            {
-              "code": "order_not_found",
-              "commonCorrection": "Take the identifier from a list_orders result.",
-              "description": "No order has that identifier."
-            }
-          ],
-          "success": "Returns the order with its status and total.",
-          "useWhen": "Use when you have an order identifier."
-        },
-        "ui": {
-          "resourceUri": "ui://orders/detail"
-        }
-      },
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "readOnlyHint": true
-      },
-      "confirmation": {
-        "policy": {
-          "key": "invocationPolicy",
-          "value": "auto"
-        },
-        "required": false
-      },
-      "description": "Returns one order by its identifier.",
-      "extensions": {
-        "audit": {},
-        "mcp": {},
-        "tool": {}
-      },
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "description": "id parameter",
-            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
-            "type": "string",
-            "x-superschematic-scalar": "Identity.UUID"
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "type": "object"
-      },
-      "inputSchemaDigest": "sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0",
-      "modelInputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "type": "object"
-      },
-      "name": "get_order",
-      "openapiExtensions": {
-        "x-superschematic-docs": {
-          "audience": "shoppers",
-          "capability": "orders.get",
-          "description": "Returns one order by its identifier.",
-          "doNotUseWhen": "Do not use to list orders; call list_orders.",
-          "errors": [
-            {
-              "code": "order_not_found",
-              "commonCorrection": "Take the identifier from a list_orders result.",
-              "description": "No order has that identifier."
-            }
-          ],
-          "lifecycle": "active",
-          "mappingStatus": "mapped",
-          "replay": {
-            "expectedRevisionPointers": [],
-            "idempotencyKeyPointers": [],
-            "mode": "read_only"
-          },
-          "success": "Returns the order with its status and total.",
-          "title": "Get an order",
-          "useWhen": "Use when you have an order identifier.",
-          "visibility": "public"
-        }
-      },
-      "operation": {
-        "arguments": [
-          {
-            "in": "path",
-            "key": "id",
-            "name": "id"
-          }
-        ],
-        "key": "getOrder",
-        "method": "GET",
-        "operationId": "OrderGetOrderHandler",
-        "path": "/api/orders/{id}",
-        "requiredPermissions": [],
-        "requiresAuth": false
-      },
-      "replay": {
-        "expectedRevisionPointers": [],
-        "idempotencyKeyPointers": [],
-        "mode": "read_only"
-      },
-      "title": "Get an order"
-    },
-    {
-      "_meta": {
-        "invocationPolicy": "ask",
-        "superschematic/boundaries": {
-          "confirmationRequired": true
-        },
-        "superschematic/operation-guidance": {
-          "doNotUseWhen": "",
-          "errors": [],
-          "success": "",
-          "useWhen": ""
-        }
-      },
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "readOnlyHint": false
-      },
-      "boundaries": {
-        "confirmationRequired": true
-      },
-      "confirmation": {
-        "argument": "confirmationToken",
-        "policy": {
-          "key": "invocationPolicy",
-          "value": "ask"
-        },
-        "required": true
-      },
-      "description": "Changes an order's note when its revision still matches.",
-      "extensions": {
-        "audit": {},
-        "mcp": {},
-        "tool": {}
-      },
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "description": "id parameter",
-            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
-            "type": "string",
-            "x-superschematic-scalar": "Identity.UUID"
-          },
-          "note": {
-            "description": "A string value",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "revision": {
-            "description": "A numeric value",
-            "type": "number"
-          }
-        },
-        "required": [
-          "id",
-          "revision"
-        ],
-        "type": "object"
-      },
-      "inputSchemaDigest": "sha256:3a7a5f56db6c146b0d3870be165bf7dee89766c877091d99404bbbf26cd2d29b",
-      "modelInputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
-            "type": "string"
-          },
-          "note": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "revision": {
-            "type": "number"
-          }
-        },
-        "required": [
-          "id",
-          "revision"
-        ],
-        "type": "object"
-      },
-      "name": "update_order",
-      "openapiExtensions": {
-        "x-superschematic-docs": {
-          "capability": "orders.update",
-          "description": "Changes an order's note when its revision still matches.",
-          "lifecycle": "active",
-          "mappingStatus": "mapped",
-          "replay": {
-            "expectedRevisionPointers": [
-              "/revision"
-            ],
-            "idempotencyKeyPointers": [],
-            "mode": "compare_and_swap"
-          },
-          "title": "Update an order",
-          "visibility": "public"
-        }
-      },
-      "operation": {
-        "arguments": [
-          {
-            "in": "path",
-            "key": "id",
-            "name": "id"
-          },
-          {
-            "in": "body",
-            "key": "revision",
-            "name": "revision"
-          },
-          {
-            "in": "body",
-            "key": "note",
-            "name": "note"
-          }
-        ],
-        "key": "updateOrder",
-        "method": "PATCH",
-        "operationId": "OrderUpdateOrderHandler",
-        "path": "/api/orders/{id}",
-        "requiredPermissions": [],
-        "requiresAuth": false
-      },
-      "replay": {
-        "expectedRevisionPointers": [
-          "/revision"
-        ],
-        "idempotencyKeyPointers": [],
-        "mode": "compare_and_swap"
-      },
-      "title": "Update an order"
     },
     {
       "_meta": {
@@ -604,6 +466,144 @@
         "mode": "idempotent"
       },
       "title": "Open a return"
+    },
+    {
+      "_meta": {
+        "invocationPolicy": "ask",
+        "superschematic/boundaries": {
+          "confirmationRequired": true
+        },
+        "superschematic/operation-guidance": {
+          "doNotUseWhen": "",
+          "errors": [],
+          "success": "",
+          "useWhen": ""
+        }
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "readOnlyHint": false
+      },
+      "boundaries": {
+        "confirmationRequired": true
+      },
+      "confirmation": {
+        "argument": "confirmationToken",
+        "policy": {
+          "key": "invocationPolicy",
+          "value": "ask"
+        },
+        "required": true
+      },
+      "description": "Changes an order's note when its revision still matches.",
+      "extensions": {
+        "audit": {},
+        "mcp": {},
+        "tool": {}
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "id parameter",
+            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string",
+            "x-superschematic-scalar": "Identity.UUID"
+          },
+          "note": {
+            "description": "A string value",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "description": "A numeric value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "inputSchemaDigest": "sha256:3a7a5f56db6c146b0d3870be165bf7dee89766c877091d99404bbbf26cd2d29b",
+      "modelInputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "name": "update_order",
+      "openapiExtensions": {
+        "x-superschematic-docs": {
+          "capability": "orders.update",
+          "description": "Changes an order's note when its revision still matches.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [
+              "/revision"
+            ],
+            "idempotencyKeyPointers": [],
+            "mode": "compare_and_swap"
+          },
+          "title": "Update an order",
+          "visibility": "public"
+        }
+      },
+      "operation": {
+        "arguments": [
+          {
+            "in": "path",
+            "key": "id",
+            "name": "id"
+          },
+          {
+            "in": "body",
+            "key": "revision",
+            "name": "revision"
+          },
+          {
+            "in": "body",
+            "key": "note",
+            "name": "note"
+          }
+        ],
+        "key": "updateOrder",
+        "method": "PATCH",
+        "operationId": "OrderUpdateOrderHandler",
+        "path": "/api/orders/{id}",
+        "requiredPermissions": [],
+        "requiresAuth": false
+      },
+      "replay": {
+        "expectedRevisionPointers": [
+          "/revision"
+        ],
+        "idempotencyKeyPointers": [],
+        "mode": "compare_and_swap"
+      },
+      "title": "Update an order"
     }
   ]
 }

@@ -568,6 +568,8 @@ func TestRustFieldNames(t *testing.T) {
 		"match":    "r#match",
 		"self":     "self_",
 		"1stPlace": "_1st_place",
+		"x/@y":     "x_y",
+		"!!!":      "value",
 	}
 	for in, want := range cases {
 		if got := toRustFieldName(in); got != want {

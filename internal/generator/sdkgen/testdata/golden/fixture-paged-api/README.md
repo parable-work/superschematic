@@ -29,10 +29,8 @@ const sdk = new FixturePagedApiSDK({
 #### CatalogNamespace
 
 ```typescript
-// Example: placeBasket
-const result = await sdk.catalog.placeBasket({
-  // Input data
-});
+// Example: getItem
+const result = await sdk.catalog.getItem();
 ```
 
 ### Paged Lists

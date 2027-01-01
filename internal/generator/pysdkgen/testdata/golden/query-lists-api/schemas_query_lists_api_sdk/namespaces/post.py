@@ -465,6 +465,7 @@ class PostNamespace:
         if validation_errors:
             raise ValidationError(validation_errors)
     def count_posts(self, ids: list[str], shades: list[Shade] | None = None, ranks: list[int] | None = None, codes: list[str] | None = None, tags: list[str] | None = None, flags: list[bool] | None = None, limit: float | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> float:
+        "Count the posts that match every filter."
         path = "/api/posts/count"
         query_params: dict[str, Any] | None = {}
         if not ids:

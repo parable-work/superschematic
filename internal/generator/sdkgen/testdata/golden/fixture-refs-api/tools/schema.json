@@ -4,8 +4,8 @@
   "description": "LLM tool calling bindings for fixture-refs-api API",
   "tools": [
     {
-      "name": "catalog.placeBasket",
-      "operationId": "CatalogPlaceBasketHandler",
+      "name": "catalog.getItem",
+      "operationId": "CatalogGetItemHandler",
       "title": "",
       "capability": "",
       "lifecycle": "",
@@ -13,28 +13,27 @@
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "description": "placeBasket endpoint",
+      "description": "getItem endpoint",
       "namespace": "catalog",
-      "methodName": "placeBasket",
-      "httpMethod": "POST",
-      "httpPath": "/api/baskets",
+      "methodName": "getItem",
+      "httpMethod": "GET",
+      "httpPath": "/api/items/{itemId}",
       "requiresAuth": false,
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:b6796cf1f679b3dd4e995a27ceba7c5a5ab4df8e4527a847083de32f54dce905",
+      "inputSchemaDigest": "sha256:6a972ce8b265ab956da376d2ac8b7dc5638f92203bf046c5553e5522612443c5",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "giftSku": {"description":"A gift named by its sku, with every member said.","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":["string","null"],"x-superschematic-reference":{"label":"name","options":"catalog.listItems","search":"q","target":"ItemView","value":"sku"},"x-superschematic-scalar":"Identity.Slug"},
-          "lines": {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"}
+          "itemId": {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"}
         },
-        "required": ["lines"]
+        "required": ["itemId"]
       },
       "returns": {
         "type": "object",
-        "description": "BasketView object"
+        "description": "ItemView object"
       }
     },
     {
@@ -76,8 +75,8 @@
       }
     },
     {
-      "name": "catalog.getItem",
-      "operationId": "CatalogGetItemHandler",
+      "name": "catalog.listKinds",
+      "operationId": "CatalogListKindsHandler",
       "title": "",
       "capability": "",
       "lifecycle": "",
@@ -85,27 +84,63 @@
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "description": "getItem endpoint",
+      "description": "listKinds endpoint",
       "namespace": "catalog",
-      "methodName": "getItem",
+      "methodName": "listKinds",
       "httpMethod": "GET",
-      "httpPath": "/api/items/{itemId}",
+      "httpPath": "/api/kinds",
       "requiresAuth": false,
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:6a972ce8b265ab956da376d2ac8b7dc5638f92203bf046c5553e5522612443c5",
+      "inputSchemaDigest": "sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "itemId": {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"}
+        }
+      },
+      "returns": {
+        "type": "array",
+        "description": "Array of KindView",
+        "items": {
+          "type": "object",
+          "description": "KindView object"
+        }
+      }
+    },
+    {
+      "name": "catalog.placeBasket",
+      "operationId": "CatalogPlaceBasketHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "placeBasket endpoint",
+      "namespace": "catalog",
+      "methodName": "placeBasket",
+      "httpMethod": "POST",
+      "httpPath": "/api/baskets",
+      "requiresAuth": false,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:b6796cf1f679b3dd4e995a27ceba7c5a5ab4df8e4527a847083de32f54dce905",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "giftSku": {"description":"A gift named by its sku, with every member said.","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":["string","null"],"x-superschematic-reference":{"label":"name","options":"catalog.listItems","search":"q","target":"ItemView","value":"sku"},"x-superschematic-scalar":"Identity.Slug"},
+          "lines": {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"}
         },
-        "required": ["itemId"]
+        "required": ["lines"]
       },
       "returns": {
         "type": "object",
-        "description": "ItemView object"
+        "description": "BasketView object"
       }
     },
     {
@@ -140,41 +175,6 @@
       "returns": {
         "type": "object",
         "description": "ShelfEntry object"
-      }
-    },
-    {
-      "name": "catalog.listKinds",
-      "operationId": "CatalogListKindsHandler",
-      "title": "",
-      "capability": "",
-      "lifecycle": "",
-      "visibility": "",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": null,
-      "description": "listKinds endpoint",
-      "namespace": "catalog",
-      "methodName": "listKinds",
-      "httpMethod": "GET",
-      "httpPath": "/api/kinds",
-      "requiresAuth": false,
-      "requiredPermissions": [],
-      "isScoped": false,
-      "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-        }
-      },
-      "returns": {
-        "type": "array",
-        "description": "Array of KindView",
-        "items": {
-          "type": "object",
-          "description": "KindView object"
-        }
       }
     }
   ]

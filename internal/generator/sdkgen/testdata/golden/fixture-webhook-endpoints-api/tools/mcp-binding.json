@@ -76,41 +76,6 @@
       ]
     },
     {
-      "toolName": "webhooks.listWebhookEndpoints",
-      "apiId": "fixture-webhook-endpoints-api",
-      "namespace": "webhooks",
-      "methodName": "listWebhookEndpoints",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "all",
-          "required": false,
-          "kind": "query",
-          "target": "query.all"
-        },
-        {
-          "toolParameter": "cursor",
-          "required": false,
-          "kind": "query",
-          "target": "query.cursor"
-        },
-        {
-          "toolParameter": "limit",
-          "required": false,
-          "kind": "query",
-          "target": "query.limit"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "query",
-          "target": "query",
-          "sources": ["all", "cursor", "limit"]
-        }
-      ]
-    },
-    {
       "toolName": "webhooks.createWebhookEndpoint",
       "apiId": "fixture-webhook-endpoints-api",
       "namespace": "webhooks",
@@ -181,10 +146,10 @@
       ]
     },
     {
-      "toolName": "webhooks.getWebhookEndpoint",
+      "toolName": "webhooks.disableWebhookEndpoint",
       "apiId": "fixture-webhook-endpoints-api",
       "namespace": "webhooks",
-      "methodName": "getWebhookEndpoint",
+      "methodName": "disableWebhookEndpoint",
       "isScoped": false,
       "arguments": [
         {
@@ -204,10 +169,33 @@
       ]
     },
     {
-      "toolName": "webhooks.updateWebhookEndpoint",
+      "toolName": "webhooks.enableWebhookEndpoint",
       "apiId": "fixture-webhook-endpoints-api",
       "namespace": "webhooks",
-      "methodName": "updateWebhookEndpoint",
+      "methodName": "enableWebhookEndpoint",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "endpointId",
+          "required": true,
+          "kind": "path",
+          "target": "path.endpointId"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["endpointId"]
+        }
+      ]
+    },
+    {
+      "toolName": "webhooks.getWebhookDelivery",
+      "apiId": "fixture-webhook-endpoints-api",
+      "namespace": "webhooks",
+      "methodName": "getWebhookDelivery",
       "isScoped": false,
       "arguments": [
         {
@@ -217,22 +205,33 @@
           "target": "path.endpointId"
         },
         {
-          "toolParameter": "url",
-          "required": false,
-          "kind": "input",
-          "target": "input.url"
-        },
+          "toolParameter": "deliveryId",
+          "required": true,
+          "kind": "path",
+          "target": "path.deliveryId"
+        }
+      ],
+      "methodArgs": [
         {
-          "toolParameter": "filter",
-          "required": false,
-          "kind": "input",
-          "target": "input.filter"
-        },
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["endpointId", "deliveryId"]
+        }
+      ]
+    },
+    {
+      "toolName": "webhooks.getWebhookEndpoint",
+      "apiId": "fixture-webhook-endpoints-api",
+      "namespace": "webhooks",
+      "methodName": "getWebhookEndpoint",
+      "isScoped": false,
+      "arguments": [
         {
-          "toolParameter": "description",
-          "required": false,
-          "kind": "input",
-          "target": "input.description"
+          "toolParameter": "endpointId",
+          "required": true,
+          "kind": "path",
+          "target": "path.endpointId"
         }
       ],
       "methodArgs": [
@@ -241,12 +240,6 @@
           "kind": "path",
           "target": "path",
           "sources": ["endpointId"]
-        },
-        {
-          "position": 1,
-          "kind": "input",
-          "target": "input",
-          "sources": ["url", "filter", "description"]
         }
       ]
     },
@@ -298,32 +291,49 @@
       ]
     },
     {
-      "toolName": "webhooks.getWebhookDelivery",
+      "toolName": "webhooks.listWebhookEndpoints",
       "apiId": "fixture-webhook-endpoints-api",
       "namespace": "webhooks",
-      "methodName": "getWebhookDelivery",
+      "methodName": "listWebhookEndpoints",
       "isScoped": false,
       "arguments": [
         {
-          "toolParameter": "endpointId",
-          "required": true,
-          "kind": "path",
-          "target": "path.endpointId"
+          "toolParameter": "all",
+          "required": false,
+          "kind": "query",
+          "target": "query.all"
         },
         {
-          "toolParameter": "deliveryId",
-          "required": true,
-          "kind": "path",
-          "target": "path.deliveryId"
+          "toolParameter": "cursor",
+          "required": false,
+          "kind": "query",
+          "target": "query.cursor"
+        },
+        {
+          "toolParameter": "limit",
+          "required": false,
+          "kind": "query",
+          "target": "query.limit"
         }
       ],
       "methodArgs": [
         {
           "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["endpointId", "deliveryId"]
+          "kind": "query",
+          "target": "query",
+          "sources": ["all", "cursor", "limit"]
         }
+      ]
+    },
+    {
+      "toolName": "webhooks.listWebhookEvents",
+      "apiId": "fixture-webhook-endpoints-api",
+      "namespace": "webhooks",
+      "methodName": "listWebhookEvents",
+      "isScoped": false,
+      "arguments": [
+      ],
+      "methodArgs": [
       ]
     },
     {
@@ -352,52 +362,6 @@
           "kind": "path",
           "target": "path",
           "sources": ["endpointId", "deliveryId"]
-        }
-      ]
-    },
-    {
-      "toolName": "webhooks.disableWebhookEndpoint",
-      "apiId": "fixture-webhook-endpoints-api",
-      "namespace": "webhooks",
-      "methodName": "disableWebhookEndpoint",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "endpointId",
-          "required": true,
-          "kind": "path",
-          "target": "path.endpointId"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["endpointId"]
-        }
-      ]
-    },
-    {
-      "toolName": "webhooks.enableWebhookEndpoint",
-      "apiId": "fixture-webhook-endpoints-api",
-      "namespace": "webhooks",
-      "methodName": "enableWebhookEndpoint",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "endpointId",
-          "required": true,
-          "kind": "path",
-          "target": "path.endpointId"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["endpointId"]
         }
       ]
     },
@@ -466,14 +430,50 @@
       ]
     },
     {
-      "toolName": "webhooks.listWebhookEvents",
+      "toolName": "webhooks.updateWebhookEndpoint",
       "apiId": "fixture-webhook-endpoints-api",
       "namespace": "webhooks",
-      "methodName": "listWebhookEvents",
+      "methodName": "updateWebhookEndpoint",
       "isScoped": false,
       "arguments": [
+        {
+          "toolParameter": "endpointId",
+          "required": true,
+          "kind": "path",
+          "target": "path.endpointId"
+        },
+        {
+          "toolParameter": "url",
+          "required": false,
+          "kind": "input",
+          "target": "input.url"
+        },
+        {
+          "toolParameter": "filter",
+          "required": false,
+          "kind": "input",
+          "target": "input.filter"
+        },
+        {
+          "toolParameter": "description",
+          "required": false,
+          "kind": "input",
+          "target": "input.description"
+        }
       ],
       "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["endpointId"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["url", "filter", "description"]
+        }
       ]
     }
   ]

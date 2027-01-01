@@ -17,14 +17,32 @@
       ]
     },
     {
-      "toolName": "account.listApiKeys",
+      "toolName": "account.changePassword",
       "apiId": "fixture-user-routes-api",
       "namespace": "account",
-      "methodName": "listApiKeys",
+      "methodName": "changePassword",
       "isScoped": false,
       "arguments": [
+        {
+          "toolParameter": "current",
+          "required": true,
+          "kind": "input",
+          "target": "input.current"
+        },
+        {
+          "toolParameter": "password",
+          "required": true,
+          "kind": "input",
+          "target": "input.password"
+        }
       ],
       "methodArgs": [
+        {
+          "position": 0,
+          "kind": "input",
+          "target": "input",
+          "sources": ["current", "password"]
+        }
       ]
     },
     {
@@ -75,49 +93,25 @@
       ]
     },
     {
-      "toolName": "account.revokeApiKey",
+      "toolName": "account.listApiKeys",
       "apiId": "fixture-user-routes-api",
       "namespace": "account",
-      "methodName": "revokeApiKey",
+      "methodName": "listApiKeys",
       "isScoped": false,
       "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        }
       ],
       "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
-        }
       ]
     },
     {
-      "toolName": "account.rotateApiKey",
+      "toolName": "account.listSessions",
       "apiId": "fixture-user-routes-api",
       "namespace": "account",
-      "methodName": "rotateApiKey",
+      "methodName": "listSessions",
       "isScoped": false,
       "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        }
       ],
       "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
-        }
       ]
     },
     {
@@ -178,35 +172,6 @@
       ]
     },
     {
-      "toolName": "account.changePassword",
-      "apiId": "fixture-user-routes-api",
-      "namespace": "account",
-      "methodName": "changePassword",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "current",
-          "required": true,
-          "kind": "input",
-          "target": "input.current"
-        },
-        {
-          "toolParameter": "password",
-          "required": true,
-          "kind": "input",
-          "target": "input.password"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "input",
-          "target": "input",
-          "sources": ["current", "password"]
-        }
-      ]
-    },
-    {
       "toolName": "account.register",
       "apiId": "fixture-user-routes-api",
       "namespace": "account",
@@ -248,14 +213,26 @@
       ]
     },
     {
-      "toolName": "account.listSessions",
+      "toolName": "account.revokeApiKey",
       "apiId": "fixture-user-routes-api",
       "namespace": "account",
-      "methodName": "listSessions",
+      "methodName": "revokeApiKey",
       "isScoped": false,
       "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
       ],
       "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
       ]
     },
     {
@@ -282,14 +259,49 @@
       ]
     },
     {
-      "toolName": "account-admin.listRoles",
+      "toolName": "account.rotateApiKey",
       "apiId": "fixture-user-routes-api",
-      "namespace": "account-admin",
-      "methodName": "listRoles",
+      "namespace": "account",
+      "methodName": "rotateApiKey",
       "isScoped": false,
       "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
       ],
       "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    },
+    {
+      "toolName": "account-admin.approveUser",
+      "apiId": "fixture-user-routes-api",
+      "namespace": "account-admin",
+      "methodName": "approveUser",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
       ]
     },
     {
@@ -318,93 +330,6 @@
           "kind": "input",
           "target": "input",
           "sources": ["name", "permissions"]
-        }
-      ]
-    },
-    {
-      "toolName": "account-admin.deleteRole",
-      "apiId": "fixture-user-routes-api",
-      "namespace": "account-admin",
-      "methodName": "deleteRole",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
-        }
-      ]
-    },
-    {
-      "toolName": "account-admin.updateRole",
-      "apiId": "fixture-user-routes-api",
-      "namespace": "account-admin",
-      "methodName": "updateRole",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        },
-        {
-          "toolParameter": "name",
-          "required": true,
-          "kind": "input",
-          "target": "input.name"
-        },
-        {
-          "toolParameter": "permissions",
-          "required": true,
-          "kind": "input",
-          "target": "input.permissions"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
-        },
-        {
-          "position": 1,
-          "kind": "input",
-          "target": "input",
-          "sources": ["name", "permissions"]
-        }
-      ]
-    },
-    {
-      "toolName": "account-admin.listUsers",
-      "apiId": "fixture-user-routes-api",
-      "namespace": "account-admin",
-      "methodName": "listUsers",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "pending",
-          "required": false,
-          "kind": "scalar",
-          "target": "input.pending"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "input",
-          "target": "input",
-          "sources": ["pending"]
         }
       ]
     },
@@ -444,33 +369,10 @@
       ]
     },
     {
-      "toolName": "account-admin.getUser",
+      "toolName": "account-admin.deleteRole",
       "apiId": "fixture-user-routes-api",
       "namespace": "account-admin",
-      "methodName": "getUser",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
-        }
-      ]
-    },
-    {
-      "toolName": "account-admin.approveUser",
-      "apiId": "fixture-user-routes-api",
-      "namespace": "account-admin",
-      "methodName": "approveUser",
+      "methodName": "deleteRole",
       "isScoped": false,
       "arguments": [
         {
@@ -536,6 +438,69 @@
       ]
     },
     {
+      "toolName": "account-admin.getUser",
+      "apiId": "fixture-user-routes-api",
+      "namespace": "account-admin",
+      "methodName": "getUser",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    },
+    {
+      "toolName": "account-admin.grantRole",
+      "apiId": "fixture-user-routes-api",
+      "namespace": "account-admin",
+      "methodName": "grantRole",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "roleId",
+          "required": true,
+          "kind": "path",
+          "target": "path.roleId"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id", "roleId"]
+        }
+      ]
+    },
+    {
+      "toolName": "account-admin.listRoles",
+      "apiId": "fixture-user-routes-api",
+      "namespace": "account-admin",
+      "methodName": "listRoles",
+      "isScoped": false,
+      "arguments": [
+      ],
+      "methodArgs": [
+      ]
+    },
+    {
       "toolName": "account-admin.listUserApiKeys",
       "apiId": "fixture-user-routes-api",
       "namespace": "account-admin",
@@ -555,6 +520,58 @@
           "kind": "path",
           "target": "path",
           "sources": ["id"]
+        }
+      ]
+    },
+    {
+      "toolName": "account-admin.listUsers",
+      "apiId": "fixture-user-routes-api",
+      "namespace": "account-admin",
+      "methodName": "listUsers",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "pending",
+          "required": false,
+          "kind": "scalar",
+          "target": "input.pending"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "input",
+          "target": "input",
+          "sources": ["pending"]
+        }
+      ]
+    },
+    {
+      "toolName": "account-admin.revokeRole",
+      "apiId": "fixture-user-routes-api",
+      "namespace": "account-admin",
+      "methodName": "revokeRole",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "roleId",
+          "required": true,
+          "kind": "path",
+          "target": "path.roleId"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id", "roleId"]
         }
       ]
     },
@@ -623,10 +640,10 @@
       ]
     },
     {
-      "toolName": "account-admin.revokeRole",
+      "toolName": "account-admin.updateRole",
       "apiId": "fixture-user-routes-api",
       "namespace": "account-admin",
-      "methodName": "revokeRole",
+      "methodName": "updateRole",
       "isScoped": false,
       "arguments": [
         {
@@ -636,39 +653,16 @@
           "target": "path.id"
         },
         {
-          "toolParameter": "roleId",
+          "toolParameter": "name",
           "required": true,
-          "kind": "path",
-          "target": "path.roleId"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id", "roleId"]
-        }
-      ]
-    },
-    {
-      "toolName": "account-admin.grantRole",
-      "apiId": "fixture-user-routes-api",
-      "namespace": "account-admin",
-      "methodName": "grantRole",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
+          "kind": "input",
+          "target": "input.name"
         },
         {
-          "toolParameter": "roleId",
+          "toolParameter": "permissions",
           "required": true,
-          "kind": "path",
-          "target": "path.roleId"
+          "kind": "input",
+          "target": "input.permissions"
         }
       ],
       "methodArgs": [
@@ -676,7 +670,13 @@
           "position": 0,
           "kind": "path",
           "target": "path",
-          "sources": ["id", "roleId"]
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["name", "permissions"]
         }
       ]
     },

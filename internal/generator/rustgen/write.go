@@ -23,13 +23,15 @@ func WriteTypes(output *ModuleOutput, outputDir string) error {
 
 	hasTypes := len(output.Types) > 0 || len(output.ImportedTypes) > 0
 
+	generator := codegen.NewFileGenerator(templatesFS, customTemplateFuncs())
+	write := func(templateName, outputPath string) error {
+		return generateFile(generator, templateName, outputPath, output)
+	}
 	rootFiles := []codegen.ConditionalFile{
 		{Condition: true, Template: "cargo.tmpl", Filename: "Cargo.toml"},
 		{Condition: true, Template: "readme.tmpl", Filename: "README.md"},
 	}
-	if err := codegen.WriteConditionalFiles(rootFiles, outputDir, func(templateName, outputPath string) error {
-		return generateFile(templateName, outputPath, output)
-	}); err != nil {
+	if err := codegen.WriteConditionalFiles(rootFiles, outputDir, write); err != nil {
 		return err
 	}
 	if err := writeRuntimeSchemas(output.RuntimeSchemas, outputDir); err != nil {
@@ -51,14 +53,12 @@ func WriteTypes(output *ModuleOutput, outputDir string) error {
 		{Condition: len(output.Queues) > 0, Template: "queues.tmpl", Filename: QueuesFile},
 		{Condition: output.ORM != nil, Template: "orm.tmpl", Filename: ORMFile},
 	}
-	if err := codegen.WriteConditionalFiles(srcFiles, srcDir, func(templateName, outputPath string) error {
-		return generateFile(templateName, outputPath, output)
-	}); err != nil {
+	if err := codegen.WriteConditionalFiles(srcFiles, srcDir, write); err != nil {
 		return err
 	}
 	for _, graph := range output.VersionGraphs {
 		data := versionGraphFile{Graph: graph, Naming: output.Naming}
-		if err := generateFile("versiongraph.tmpl", filepath.Join(srcDir, versionGraphFileName(graph)), data); err != nil {
+		if err := generateFile(generator, "versiongraph.tmpl", filepath.Join(srcDir, versionGraphFileName(graph)), data); err != nil {
 			return err
 		}
 	}
@@ -72,44 +72,10 @@ type versionGraphFile struct {
 	Naming naming.Naming
 }
 
-// generateFile generates a file from an embedded template. Rust sources are
-// run through a whitespace normalizer: template control flow leaves runs of
-// blank lines behind, and rustfmt is not guaranteed to be installed at
-// generation time. Blank lines never affect Rust syntax, so collapsing them
-// is safe.
-func generateFile(templateName, outputPath string, output any) error {
-	cfg := codegen.NewFileConfig(templatesFS, templateName, outputPath, output, customTemplateFuncs())
+func generateFile(generator *codegen.FileGenerator, templateName, outputPath string, data any) error {
+	cfg := codegen.NewFileConfig(templatesFS, templateName, outputPath, data, nil)
 	if strings.HasSuffix(outputPath, ".rs") {
-		cfg.FormatOutput = normalizeRustWhitespace
+		cfg.FormatOutput = codegen.NormalizeWhitespace
 	}
-	return codegen.GenerateFile(cfg)
-}
-
-// normalizeRustWhitespace trims trailing whitespace, collapses runs of blank
-// lines to a single blank line, and ensures exactly one trailing newline.
-func normalizeRustWhitespace(src []byte) ([]byte, error) {
-	lines := strings.Split(string(src), "\n")
-	var out []string
-	blankRun := 0
-	for _, line := range lines {
-		trimmed := strings.TrimRight(line, " \t")
-		if trimmed == "" {
-			blankRun++
-			if blankRun > 1 {
-				continue
-			}
-		} else {
-			blankRun = 0
-		}
-		out = append(out, trimmed)
-	}
-
-	for len(out) > 0 && out[len(out)-1] == "" {
-		out = out[:len(out)-1]
-	}
-	for len(out) > 0 && out[0] == "" {
-		out = out[1:]
-	}
-
-	return []byte(strings.Join(out, "\n") + "\n"), nil
+	return generator.GenerateFile(cfg)
 }

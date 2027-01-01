@@ -6,6 +6,40 @@
   "sdkClassName": "FixtureSubApiSDK",
   "tools": [
     {
+      "toolName": "orders.getOrder",
+      "apiId": "fixture-sub-api",
+      "namespace": "orders",
+      "methodName": "getOrder",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    },
+    {
+      "toolName": "orders.listOrders",
+      "apiId": "fixture-sub-api",
+      "namespace": "orders",
+      "methodName": "listOrders",
+      "isScoped": false,
+      "arguments": [
+      ],
+      "methodArgs": [
+      ]
+    },
+    {
       "toolName": "orders.orderFeed",
       "apiId": "fixture-sub-api",
       "namespace": "orders",
@@ -29,14 +63,32 @@
       ]
     },
     {
-      "toolName": "orders.listOrders",
+      "toolName": "orders.pagedOrders",
       "apiId": "fixture-sub-api",
       "namespace": "orders",
-      "methodName": "listOrders",
+      "methodName": "pagedOrders",
       "isScoped": false,
       "arguments": [
+        {
+          "toolParameter": "cursor",
+          "required": false,
+          "kind": "query",
+          "target": "query.cursor"
+        },
+        {
+          "toolParameter": "limit",
+          "required": false,
+          "kind": "query",
+          "target": "query.limit"
+        }
       ],
       "methodArgs": [
+        {
+          "position": 0,
+          "kind": "query",
+          "target": "query",
+          "sources": ["cursor", "limit"]
+        }
       ]
     },
     {
@@ -71,58 +123,6 @@
           "kind": "option",
           "target": "options",
           "sources": ["idempotencyKey"]
-        }
-      ]
-    },
-    {
-      "toolName": "orders.pagedOrders",
-      "apiId": "fixture-sub-api",
-      "namespace": "orders",
-      "methodName": "pagedOrders",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "cursor",
-          "required": false,
-          "kind": "query",
-          "target": "query.cursor"
-        },
-        {
-          "toolParameter": "limit",
-          "required": false,
-          "kind": "query",
-          "target": "query.limit"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "query",
-          "target": "query",
-          "sources": ["cursor", "limit"]
-        }
-      ]
-    },
-    {
-      "toolName": "orders.getOrder",
-      "apiId": "fixture-sub-api",
-      "namespace": "orders",
-      "methodName": "getOrder",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
         }
       ]
     },

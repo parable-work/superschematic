@@ -740,6 +740,7 @@ class TaskApprovalsOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def list_sign_offs(self, id: str, input_data: TaskApprovalsListSignOffsInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TaskApprovalsListSignOffsResult:
+        "Lists the instance's sign-offs, oldest first, one page at a time, the consumed ones included; with state, only those for it."
         path = f"/api/task/{path_segment(id)}/approvals/list-sign-offs"
         if input_data is None:
             raise ValidationError(
@@ -759,6 +760,7 @@ class TaskApprovalsOperations:
         )
         return self._coerce_response(response, "TaskApprovalsListSignOffsResult", False)
     def sign_off(self, id: str, input_data: TaskApprovalsSignOffInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TaskApprovalsSignOffResult:
+        "Signs off on the instance for a gated state, as the caller. Needs the permission of one of the gate's requirements, and is refused unless it counts toward one of them now: for the instance's creator unless the requirement allows it, for a caller the requirement does not count, excludes or whose proof falls short, while the instance is in the state, and for a caller whose sign-off for the state is not yet consumed."
         path = f"/api/task/{path_segment(id)}/approvals/sign-off"
         if input_data is None:
             raise ValidationError(
@@ -778,6 +780,7 @@ class TaskApprovalsOperations:
         )
         return self._coerce_response(response, "TaskApprovalsSignOffResult", False)
     def withdraw_sign_off(self, id: str, input_data: TaskApprovalsWithdrawSignOffInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TaskApprovalsWithdrawSignOffResult:
+        "Withdraws the caller's sign-off for a gated state, one not yet consumed."
         path = f"/api/task/{path_segment(id)}/approvals/withdraw-sign-off"
         if input_data is None:
             raise ValidationError(
@@ -1141,6 +1144,7 @@ class TaskStatusOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def transition(self, id: str, input_data: TaskStatusTransitionInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TaskStatusTransitionResult:
+        "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it."
         path = f"/api/task/{path_segment(id)}/status/transition"
         if input_data is None:
             raise ValidationError(

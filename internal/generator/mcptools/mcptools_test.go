@@ -77,7 +77,8 @@ func TestBuildAndManifestSurfaceLimitsAndBoundaries(t *testing.T) {
 	taskTTL := 300
 	taskPoll := 1000
 	payOp := &ir.FieldDef{
-		Name: "payInvoice",
+		Name:       "payInvoice",
+		Idempotent: &ir.IdempotentConfig{Required: true},
 		Autonomy: &ir.OperationAutonomy{
 			Class: ir.AgentClassMoneyMovement,
 			Mode:  ir.AutonomyAsk,
@@ -146,6 +147,12 @@ func TestBuildAndManifestSurfaceLimitsAndBoundaries(t *testing.T) {
 	}
 
 	payTool := ep.Tools[0]
+	if payTool.Autonomy == payOp.Autonomy || payTool.Task == payOp.MCP.Task || payTool.source.idempotent == payOp.Idempotent {
+		t.Fatal("routed tools must own their operation metadata")
+	}
+	if payTool.Autonomy == nil || payTool.Task == nil || payTool.source.idempotent == nil || !payTool.source.idempotent.Required {
+		t.Fatal("routed payment tool lost its operation metadata")
+	}
 	if payTool.Meta[MetaLimitsKey] == nil {
 		t.Fatalf("expected %s on pay_invoice _meta, got %+v", MetaLimitsKey, payTool.Meta)
 	}

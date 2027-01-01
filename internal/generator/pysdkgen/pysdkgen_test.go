@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
@@ -55,6 +56,20 @@ func TestWriteSDKGolden(t *testing.T) {
 	}
 	if len(got) == 0 {
 		t.Fatal("expected non-empty sdk.py")
+	}
+	// Each execution of the shared namespace template uses its own data.
+	if len(sdkOutput.Namespaces) < 2 {
+		t.Fatal("expected multiple namespaces in fixture-api")
+	}
+	for _, ns := range sdkOutput.Namespaces {
+		path := filepath.Join(outDir, sdkOutput.PackageName, "namespaces", ns.ModuleName+".py")
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "class " + ns.ClassName + ":"; !strings.Contains(string(content), want) {
+			t.Errorf("%s does not contain %q", path, want)
+		}
 	}
 }
 
@@ -162,5 +177,16 @@ func TestGenerateConfiguredPackageNames(t *testing.T) {
 	}
 	if sdkOutput.TypesPackage != "custom_api_types" {
 		t.Fatalf("TypesPackage = %q, want %q", sdkOutput.TypesPackage, "custom_api_types")
+	}
+}
+
+func TestPythonIdentifierKeywords(t *testing.T) {
+	for in, want := range map[string]string{
+		"None": "none", "true": "true", "False": "false",
+		"class": "class_", "match": "match_", "case": "case_",
+	} {
+		if got := toPythonIdentifier(in); got != want {
+			t.Errorf("toPythonIdentifier(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

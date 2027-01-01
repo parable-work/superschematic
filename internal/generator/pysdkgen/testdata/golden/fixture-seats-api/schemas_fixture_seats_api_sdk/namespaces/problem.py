@@ -740,6 +740,7 @@ class ProblemSeatsOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def leave_seat(self, id: str, input_data: ProblemSeatsLeaveSeatInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ProblemSeatsLeaveSeatResult:
+        "Unseats a subject from a seat: the caller, which needs no permission, or another, with the seat's assign permission. The subject the seat's fromField holds cannot leave while it holds them. A subject not seated is answered unchanged."
         path = f"/api/problem/{path_segment(id)}/seats/leave-seat"
         if input_data is None:
             raise ValidationError(
@@ -759,6 +760,7 @@ class ProblemSeatsOperations:
         )
         return self._coerce_response(response, "ProblemSeatsLeaveSeatResult", False)
     def list_seats(self, id: str, input_data: ProblemSeatsListSeatsInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ProblemSeatsListSeatsResult:
+        "Lists the subjects seated on the row, by seat in code point order, each seat's fromField subject first and then the others in the order they were seated; with seat, only its subjects."
         path = f"/api/problem/{path_segment(id)}/seats/list-seats"
         if input_data is None:
             raise ValidationError(
@@ -778,6 +780,7 @@ class ProblemSeatsOperations:
         )
         return self._coerce_response(response, "ProblemSeatsListSeatsResult", False)
     def take_seat(self, id: str, input_data: ProblemSeatsTakeSeatInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ProblemSeatsTakeSeatResult:
+        "Seats a subject in a seat: the caller, with the seat's take permission when it names one, or another, with its assign permission. A full seat refuses it, or unseats the subject seated longest when its onFull is displace. A subject seated already is answered unchanged."
         path = f"/api/problem/{path_segment(id)}/seats/take-seat"
         if input_data is None:
             raise ValidationError(
@@ -1141,6 +1144,7 @@ class ProblemStatusOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def transition(self, id: str, input_data: ProblemStatusTransitionInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ProblemStatusTransitionResult:
+        "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it."
         path = f"/api/problem/{path_segment(id)}/status/transition"
         if input_data is None:
             raise ValidationError(

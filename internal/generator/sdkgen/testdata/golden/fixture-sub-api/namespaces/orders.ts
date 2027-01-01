@@ -24,39 +24,38 @@ export class OrdersNamespace {
   }
 
   /**
-   * orderFeed endpoint
+   * getOrder endpoint
    * @requires Authentication
-   * @param params - Optional query parameters
+   * @param id - id parameter
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Array of OrderView
+   * @returns OrderView
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async orderFeed(
-    params?: any,
+  public async getOrder(
+    id: string,
     signal?: any,
     ...extraArgs: any[]
-  ): Promise<OrderView[]> {
+  ): Promise<OrderView> {
     // Make GET request
-    const result = await this.client.get<OrderView[]>(
-      `/api/order-feed`,
-      { ...toRequestOptions(signal), params }
+    const result = await this.client.get<OrderView>(
+      `/api/orders/${encodeURIComponent(id)}`,
+      { ...toRequestOptions(signal) }
     );
-    return Array.isArray(result) ? result.map(parseOrderViewFromJSON) : result;
+    return parseOrderViewFromJSON(result);
   }
 
   /**
-   * Subscribes to live updates of orderFeed over Server-Sent Events (#696).
+   * Subscribes to live updates of getOrder over Server-Sent Events (#696).
    * Yields the initial result and every subsequent changed result, reconnecting
    * automatically with Last-Event-ID. Stop the stream by aborting options.signal
    * or breaking out of the for-await loop.
    */
-  public async *subscribeOrderFeed(
-    params?: any,
+  public async *subscribeGetOrder(
+    id: string,
     options?: AbortSignal | SubscribeOptions
   ): AsyncIterable<OrderView> {
     const decode = (result: any): OrderView => {
-      // A delta subscription's item frame carries one row of the list (#927).
       return parseOrderViewFromJSON(result);
     };
     const subscribeOptions = toSubscribeOptions(options);
@@ -66,9 +65,9 @@ export class OrdersNamespace {
       // that never opened sends the subscription over its own stream below.
       try {
         yield* subscribeOptions.multiplex.stream<OrderView>(
-          'orders.orderFeed',
+          'orders.getOrder',
           {
-            ...toMultiplexParams(params),
+            'id': id,
           },
           subscribeOptions,
           decode
@@ -81,8 +80,8 @@ export class OrdersNamespace {
       }
     }
     yield* this.client.subscribe<OrderView>(
-      `/api/order-feed`,
-      { ...subscribeOptions, params },
+      `/api/orders/${encodeURIComponent(id)}`,
+      { ...subscribeOptions },
       decode
     );
   }
@@ -146,44 +145,67 @@ export class OrdersNamespace {
   }
 
   /**
-   * placeOrder endpoint
+   * orderFeed endpoint
    * @requires Authentication
-   * @param total - total argument
+   * @param params - Optional query parameters
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns OrderView
+   * @returns Array of OrderView
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async placeOrder(
-    total: any,
+  public async orderFeed(
+    params?: any,
     signal?: any,
     ...extraArgs: any[]
-  ): Promise<OrderView> {
-    let requestSignal = signal;
-    let scalarInput = {
-      total,
+  ): Promise<OrderView[]> {
+    // Make GET request
+    const result = await this.client.get<OrderView[]>(
+      `/api/order-feed`,
+      { ...toRequestOptions(signal), params }
+    );
+    return Array.isArray(result) ? result.map(parseOrderViewFromJSON) : result;
+  }
+
+  /**
+   * Subscribes to live updates of orderFeed over Server-Sent Events (#696).
+   * Yields the initial result and every subsequent changed result, reconnecting
+   * automatically with Last-Event-ID. Stop the stream by aborting options.signal
+   * or breaking out of the for-await loop.
+   */
+  public async *subscribeOrderFeed(
+    params?: any,
+    options?: AbortSignal | SubscribeOptions
+  ): AsyncIterable<OrderView> {
+    const decode = (result: any): OrderView => {
+      // A delta subscription's item frame carries one row of the list (#927).
+      return parseOrderViewFromJSON(result);
     };
-    if (typeof total === 'object' && total !== null && !Array.isArray(total)) {
-      scalarInput = total;
-    }
-    // Validate scalar arguments before sending request
-    const errors = newValidationErrors();
-    {
-      // Bare-primitive argument: presence check only, no scalar validator.
-      if (scalarInput.total === undefined || scalarInput.total === null) {
-        setFieldErrors(errors, "total", [{ validator: "required", message: "total is required" }]);
+    const subscribeOptions = toSubscribeOptions(options);
+    if (subscribeOptions.multiplex) {
+      // One socket for many subscriptions (#698): the route's path and query
+      // parameters, by their names on the route, in the SUB frame. A socket
+      // that never opened sends the subscription over its own stream below.
+      try {
+        yield* subscribeOptions.multiplex.stream<OrderView>(
+          'orders.orderFeed',
+          {
+            ...toMultiplexParams(params),
+          },
+          subscribeOptions,
+          decode
+        );
+        return;
+      } catch (error) {
+        if (!(error instanceof MultiplexUnavailableError)) {
+          throw error;
+        }
       }
     }
-    if (Object.keys(errors).length > 0) {
-      throw new ValidationError(errors);
-    }
-    // Make POST request
-    const result = await this.client.post<OrderView>(
-      `/api/orders`,
-      scalarInput,
-      { ...toRequestOptions(requestSignal, true) }
+    yield* this.client.subscribe<OrderView>(
+      `/api/order-feed`,
+      { ...subscribeOptions, params },
+      decode
     );
-    return parseOrderViewFromJSON(result);
   }
 
   /**
@@ -293,66 +315,44 @@ export class OrdersNamespace {
   }
 
   /**
-   * getOrder endpoint
+   * placeOrder endpoint
    * @requires Authentication
-   * @param id - id parameter
+   * @param total - total argument
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
    * @returns OrderView
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async getOrder(
-    id: string,
+  public async placeOrder(
+    total: any,
     signal?: any,
     ...extraArgs: any[]
   ): Promise<OrderView> {
-    // Make GET request
-    const result = await this.client.get<OrderView>(
-      `/api/orders/${encodeURIComponent(id)}`,
-      { ...toRequestOptions(signal) }
-    );
-    return parseOrderViewFromJSON(result);
-  }
-
-  /**
-   * Subscribes to live updates of getOrder over Server-Sent Events (#696).
-   * Yields the initial result and every subsequent changed result, reconnecting
-   * automatically with Last-Event-ID. Stop the stream by aborting options.signal
-   * or breaking out of the for-await loop.
-   */
-  public async *subscribeGetOrder(
-    id: string,
-    options?: AbortSignal | SubscribeOptions
-  ): AsyncIterable<OrderView> {
-    const decode = (result: any): OrderView => {
-      return parseOrderViewFromJSON(result);
+    let requestSignal = signal;
+    let scalarInput = {
+      total,
     };
-    const subscribeOptions = toSubscribeOptions(options);
-    if (subscribeOptions.multiplex) {
-      // One socket for many subscriptions (#698): the route's path and query
-      // parameters, by their names on the route, in the SUB frame. A socket
-      // that never opened sends the subscription over its own stream below.
-      try {
-        yield* subscribeOptions.multiplex.stream<OrderView>(
-          'orders.getOrder',
-          {
-            'id': id,
-          },
-          subscribeOptions,
-          decode
-        );
-        return;
-      } catch (error) {
-        if (!(error instanceof MultiplexUnavailableError)) {
-          throw error;
-        }
+    if (typeof total === 'object' && total !== null && !Array.isArray(total)) {
+      scalarInput = total;
+    }
+    // Validate scalar arguments before sending request
+    const errors = newValidationErrors();
+    {
+      // Bare-primitive argument: presence check only, no scalar validator.
+      if (scalarInput.total === undefined || scalarInput.total === null) {
+        setFieldErrors(errors, "total", [{ validator: "required", message: "total is required" }]);
       }
     }
-    yield* this.client.subscribe<OrderView>(
-      `/api/orders/${encodeURIComponent(id)}`,
-      { ...subscribeOptions },
-      decode
+    if (Object.keys(errors).length > 0) {
+      throw new ValidationError(errors);
+    }
+    // Make POST request
+    const result = await this.client.post<OrderView>(
+      `/api/orders`,
+      scalarInput,
+      { ...toRequestOptions(requestSignal, true) }
     );
+    return parseOrderViewFromJSON(result);
   }
 
   /**

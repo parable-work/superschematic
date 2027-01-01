@@ -92,8 +92,8 @@ sdk.clearToken();
 #### OrdersNamespace
 
 ```typescript
-// Example: orderFeed
-const result = await sdk.orders.orderFeed();
+// Example: getOrder
+const result = await sdk.orders.getOrder();
 ```
 
 ### Paged Lists

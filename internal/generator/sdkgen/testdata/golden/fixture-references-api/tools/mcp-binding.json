@@ -6,6 +6,70 @@
   "sdkClassName": "FixtureReferencesApiSDK",
   "tools": [
     {
+      "toolName": "note.addReference",
+      "apiId": "fixture-references-api",
+      "namespace": "note",
+      "methodName": "addReference",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "to",
+          "required": true,
+          "kind": "input",
+          "target": "input.to"
+        },
+        {
+          "toolParameter": "role",
+          "required": false,
+          "kind": "input",
+          "target": "input.role"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["to", "role"]
+        }
+      ]
+    },
+    {
+      "toolName": "note.attachments",
+      "apiId": "fixture-references-api",
+      "namespace": "note",
+      "methodName": "attachments",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    },
+    {
       "toolName": "note.backlinks",
       "apiId": "fixture-references-api",
       "namespace": "note",
@@ -37,29 +101,6 @@
           "kind": "query",
           "target": "query",
           "sources": ["limit"]
-        }
-      ]
-    },
-    {
-      "toolName": "note.attachments",
-      "apiId": "fixture-references-api",
-      "namespace": "note",
-      "methodName": "attachments",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
         }
       ]
     },
@@ -119,47 +160,6 @@
           "kind": "input",
           "target": "input",
           "sources": ["name", "mediaType", "size", "sha256", "caption"]
-        }
-      ]
-    },
-    {
-      "toolName": "note.download",
-      "apiId": "fixture-references-api",
-      "namespace": "note",
-      "methodName": "download",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        },
-        {
-          "toolParameter": "file",
-          "required": true,
-          "kind": "path",
-          "target": "path.file"
-        },
-        {
-          "toolParameter": "variant",
-          "required": false,
-          "kind": "query",
-          "target": "query.variant"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id", "file"]
-        },
-        {
-          "position": 1,
-          "kind": "query",
-          "target": "query",
-          "sources": ["variant"]
         }
       ]
     },
@@ -230,6 +230,47 @@
           "kind": "path",
           "target": "path",
           "sources": ["id", "file"]
+        }
+      ]
+    },
+    {
+      "toolName": "note.download",
+      "apiId": "fixture-references-api",
+      "namespace": "note",
+      "methodName": "download",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "file",
+          "required": true,
+          "kind": "path",
+          "target": "path.file"
+        },
+        {
+          "toolParameter": "variant",
+          "required": false,
+          "kind": "query",
+          "target": "query.variant"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id", "file"]
+        },
+        {
+          "position": 1,
+          "kind": "query",
+          "target": "query",
+          "sources": ["variant"]
         }
       ]
     },
@@ -310,47 +351,6 @@
       ]
     },
     {
-      "toolName": "note.addReference",
-      "apiId": "fixture-references-api",
-      "namespace": "note",
-      "methodName": "addReference",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        },
-        {
-          "toolParameter": "to",
-          "required": true,
-          "kind": "input",
-          "target": "input.to"
-        },
-        {
-          "toolParameter": "role",
-          "required": false,
-          "kind": "input",
-          "target": "input.role"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
-        },
-        {
-          "position": 1,
-          "kind": "input",
-          "target": "input",
-          "sources": ["to", "role"]
-        }
-      ]
-    },
-    {
       "toolName": "note.removeReference",
       "apiId": "fixture-references-api",
       "namespace": "note",
@@ -392,6 +392,70 @@
       ]
     },
     {
+      "toolName": "ticket.addReference",
+      "apiId": "fixture-references-api",
+      "namespace": "ticket",
+      "methodName": "addReference",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "to",
+          "required": true,
+          "kind": "input",
+          "target": "input.to"
+        },
+        {
+          "toolParameter": "role",
+          "required": false,
+          "kind": "input",
+          "target": "input.role"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["to", "role"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket.attachments",
+      "apiId": "fixture-references-api",
+      "namespace": "ticket",
+      "methodName": "attachments",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    },
+    {
       "toolName": "ticket.backlinks",
       "apiId": "fixture-references-api",
       "namespace": "ticket",
@@ -423,29 +487,6 @@
           "kind": "query",
           "target": "query",
           "sources": ["limit"]
-        }
-      ]
-    },
-    {
-      "toolName": "ticket.attachments",
-      "apiId": "fixture-references-api",
-      "namespace": "ticket",
-      "methodName": "attachments",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
         }
       ]
     },
@@ -505,76 +546,6 @@
           "kind": "input",
           "target": "input",
           "sources": ["name", "mediaType", "size", "sha256", "caption"]
-        }
-      ]
-    },
-    {
-      "toolName": "ticket.removeAttachment",
-      "apiId": "fixture-references-api",
-      "namespace": "ticket",
-      "methodName": "removeAttachment",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        },
-        {
-          "toolParameter": "file",
-          "required": true,
-          "kind": "path",
-          "target": "path.file"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id", "file"]
-        }
-      ]
-    },
-    {
-      "toolName": "ticket.download",
-      "apiId": "fixture-references-api",
-      "namespace": "ticket",
-      "methodName": "download",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        },
-        {
-          "toolParameter": "file",
-          "required": true,
-          "kind": "path",
-          "target": "path.file"
-        },
-        {
-          "toolParameter": "variant",
-          "required": false,
-          "kind": "query",
-          "target": "query.variant"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id", "file"]
-        },
-        {
-          "position": 1,
-          "kind": "query",
-          "target": "query",
-          "sources": ["variant"]
         }
       ]
     },
@@ -649,6 +620,47 @@
       ]
     },
     {
+      "toolName": "ticket.download",
+      "apiId": "fixture-references-api",
+      "namespace": "ticket",
+      "methodName": "download",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "file",
+          "required": true,
+          "kind": "path",
+          "target": "path.file"
+        },
+        {
+          "toolParameter": "variant",
+          "required": false,
+          "kind": "query",
+          "target": "query.variant"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id", "file"]
+        },
+        {
+          "position": 1,
+          "kind": "query",
+          "target": "query",
+          "sources": ["variant"]
+        }
+      ]
+    },
+    {
       "toolName": "ticket.fileAttachment",
       "apiId": "fixture-references-api",
       "namespace": "ticket",
@@ -702,6 +714,29 @@
       ]
     },
     {
+      "toolName": "ticket.getTicket",
+      "apiId": "fixture-references-api",
+      "namespace": "ticket",
+      "methodName": "getTicket",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    },
+    {
       "toolName": "ticket.references",
       "apiId": "fixture-references-api",
       "namespace": "ticket",
@@ -725,10 +760,10 @@
       ]
     },
     {
-      "toolName": "ticket.addReference",
+      "toolName": "ticket.removeAttachment",
       "apiId": "fixture-references-api",
       "namespace": "ticket",
-      "methodName": "addReference",
+      "methodName": "removeAttachment",
       "isScoped": false,
       "arguments": [
         {
@@ -738,16 +773,10 @@
           "target": "path.id"
         },
         {
-          "toolParameter": "to",
+          "toolParameter": "file",
           "required": true,
-          "kind": "input",
-          "target": "input.to"
-        },
-        {
-          "toolParameter": "role",
-          "required": false,
-          "kind": "input",
-          "target": "input.role"
+          "kind": "path",
+          "target": "path.file"
         }
       ],
       "methodArgs": [
@@ -755,13 +784,7 @@
           "position": 0,
           "kind": "path",
           "target": "path",
-          "sources": ["id"]
-        },
-        {
-          "position": 1,
-          "kind": "input",
-          "target": "input",
-          "sources": ["to", "role"]
+          "sources": ["id", "file"]
         }
       ]
     },
@@ -803,29 +826,6 @@
           "kind": "input",
           "target": "input",
           "sources": ["to", "role"]
-        }
-      ]
-    },
-    {
-      "toolName": "ticket.getTicket",
-      "apiId": "fixture-references-api",
-      "namespace": "ticket",
-      "methodName": "getTicket",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
         }
       ]
     }

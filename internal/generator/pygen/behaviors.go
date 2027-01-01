@@ -99,7 +99,7 @@ func pythonBehaviorField(member behaviortypes.Member) string {
 // pythonEnumMember is an enum value's member name: its PascalCase name,
 // with a trailing underscore for a keyword (None, True, False).
 func pythonEnumMember(name string) string {
-	if _, keyword := pythonKeywords[name]; keyword {
+	if IsKeyword(name) {
 		return name + "_"
 	}
 	return name

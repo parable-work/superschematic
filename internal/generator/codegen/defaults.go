@@ -4,7 +4,9 @@ package codegen
 import (
 	"bytes"
 	"encoding/json"
+	"iter"
 	"strconv"
+	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -14,6 +16,19 @@ import (
 // Per-language generators construct an EnumLookup from their list of local +
 // imported enums and pass it into ClassifyDefault.
 type EnumLookup func(typeName string) bool
+
+// BuildEnumLookup records the local and imported enum names visible to
+// one module. An imported name may also be present among the local names.
+func BuildEnumLookup(local []EnumInfo, imported iter.Seq[string]) EnumLookup {
+	known := make(map[string]bool, len(local))
+	for _, enum := range local {
+		known[enum.Name] = true
+	}
+	for name := range imported {
+		known[name] = true
+	}
+	return func(name string) bool { return known[name] }
+}
 
 // DefaultLiteralKind classifies how the raw @default value string should be
 // parsed and rendered as a typed literal.
@@ -38,6 +53,28 @@ const (
 	// the value the text parses to, JSONDefault, not the text (#1055).
 	DefaultLiteralJSON
 )
+
+// PrimitiveDefault checks the spelling of a boolean or numeric default.
+// Keep the numeric text for each generator to add its own type suffix.
+func PrimitiveDefault(raw string, kind DefaultLiteralKind) (string, bool) {
+	text := strings.TrimSpace(raw)
+	switch kind {
+	case DefaultLiteralBool:
+		text = strings.ToLower(text)
+		if text == "true" || text == "false" {
+			return text, true
+		}
+	case DefaultLiteralInt:
+		if _, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return text, true
+		}
+	case DefaultLiteralFloat:
+		if _, err := strconv.ParseFloat(text, 64); err == nil {
+			return text, true
+		}
+	}
+	return "", false
+}
 
 // JSONDefault is the default of a field that holds any JSON value, as the
 // compact JSON of the value the schema's text parses to. ok is false for a

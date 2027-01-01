@@ -65,10 +65,10 @@ export { newIdempotencyKey } from './client';
  * optimistic change is typed by it.
  */
 export interface FixtureSubApiReads {
-  'orders.orderFeed': { args: [params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]]; data: Streamed<OrdersNamespace['subscribeOrderFeed']>[] };
-  'orders.listOrders': { args: []; data: Streamed<OrdersNamespace['subscribeListOrders']> };
-  'orders.pagedOrders': { args: [params?: MethodArgs<OrdersNamespace['subscribePagedOrders']>[0]]; data: Streamed<OrdersNamespace['subscribePagedOrders']> };
   'orders.getOrder': { args: [id: MethodArgs<OrdersNamespace['subscribeGetOrder']>[0]]; data: Streamed<OrdersNamespace['subscribeGetOrder']> };
+  'orders.listOrders': { args: []; data: Streamed<OrdersNamespace['subscribeListOrders']> };
+  'orders.orderFeed': { args: [params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]]; data: Streamed<OrdersNamespace['subscribeOrderFeed']>[] };
+  'orders.pagedOrders': { args: [params?: MethodArgs<OrdersNamespace['subscribePagedOrders']>[0]]; data: Streamed<OrdersNamespace['subscribePagedOrders']> };
 }
 
 /**
@@ -77,8 +77,8 @@ export interface FixtureSubApiReads {
  * it changes, or every read for a write that names no table.
  */
 export interface FixtureSubApiWrites {
-  'orders.placeOrder': { method: OrdersNamespace['placeOrder']; touches: 'orders.orderFeed' | 'orders.listOrders' | 'orders.pagedOrders' | 'orders.getOrder' };
-  'orders.updateOrderStatus': { method: OrdersNamespace['updateOrderStatus']; touches: 'orders.orderFeed' | 'orders.listOrders' | 'orders.pagedOrders' | 'orders.getOrder' };
+  'orders.placeOrder': { method: OrdersNamespace['placeOrder']; touches: 'orders.getOrder' | 'orders.listOrders' | 'orders.orderFeed' | 'orders.pagedOrders' };
+  'orders.updateOrderStatus': { method: OrdersNamespace['updateOrderStatus']; touches: 'orders.getOrder' | 'orders.listOrders' | 'orders.orderFeed' | 'orders.pagedOrders' };
 }
 
 /** What FixtureSubApiLive takes beside its SDK: the store's options, and where its reads go. */
@@ -213,14 +213,12 @@ export class OrdersLive {
   ) {}
 
   /**
-   * orderFeed's result, kept current by the SDK's subscribeOrderFeed: its delta
-   * frames applied to the list, by each row's id.
+   * getOrder's result, kept current by the SDK's subscribeGetOrder.
    */
-  public orderFeed(params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]): Query<Streamed<OrdersNamespace['subscribeOrderFeed']>[]> {
-    return this.live.store.query('orders.orderFeed', [params], {
+  public getOrder(id: MethodArgs<OrdersNamespace['subscribeGetOrder']>[0]): Query<Streamed<OrdersNamespace['subscribeGetOrder']>> {
+    return this.live.store.query('orders.getOrder', [id], {
       open: (options) =>
-        this.live.sdk.orders.subscribeOrderFeed(params, this.live.streamOptions(options)),
-      delta: 'rows',
+        this.live.sdk.orders.subscribeGetOrder(id, this.live.streamOptions(options)),
       tables: ['Order'],
       minIntervalMs: 250,
     });
@@ -233,6 +231,20 @@ export class OrdersLive {
     return this.live.store.query('orders.listOrders', [], {
       open: (options) =>
         this.live.sdk.orders.subscribeListOrders(this.live.streamOptions(options)),
+      tables: ['Order'],
+      minIntervalMs: 250,
+    });
+  }
+
+  /**
+   * orderFeed's result, kept current by the SDK's subscribeOrderFeed: its delta
+   * frames applied to the list, by each row's id.
+   */
+  public orderFeed(params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]): Query<Streamed<OrdersNamespace['subscribeOrderFeed']>[]> {
+    return this.live.store.query('orders.orderFeed', [params], {
+      open: (options) =>
+        this.live.sdk.orders.subscribeOrderFeed(params, this.live.streamOptions(options)),
+      delta: 'rows',
       tables: ['Order'],
       minIntervalMs: 250,
     });
@@ -262,17 +274,5 @@ export class OrdersLive {
       (cursor) => this.pagedOrders({ ...params, cursor }),
       params?.cursor ?? undefined
     );
-  }
-
-  /**
-   * getOrder's result, kept current by the SDK's subscribeGetOrder.
-   */
-  public getOrder(id: MethodArgs<OrdersNamespace['subscribeGetOrder']>[0]): Query<Streamed<OrdersNamespace['subscribeGetOrder']>> {
-    return this.live.store.query('orders.getOrder', [id], {
-      open: (options) =>
-        this.live.sdk.orders.subscribeGetOrder(id, this.live.streamOptions(options)),
-      tables: ['Order'],
-      minIntervalMs: 250,
-    });
   }
 }

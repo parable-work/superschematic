@@ -19,19 +19,10 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/patterndialect"
 	"github.com/parable-work/superschematic/internal/generator/pygen"
+	"github.com/parable-work/superschematic/internal/generator/sdkmodel"
 	"github.com/parable-work/superschematic/internal/generator/toolsutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
-
-var pythonKeywords = map[string]struct{}{
-	"false": {}, "none": {}, "true": {}, "and": {}, "as": {}, "assert": {},
-	"async": {}, "await": {}, "break": {}, "class": {}, "continue": {}, "def": {},
-	"del": {}, "elif": {}, "else": {}, "except": {}, "finally": {}, "for": {},
-	"from": {}, "global": {}, "if": {}, "import": {}, "in": {}, "is": {},
-	"lambda": {}, "nonlocal": {}, "not": {}, "or": {}, "pass": {}, "raise": {},
-	"return": {}, "try": {}, "while": {}, "with": {}, "yield": {}, "match": {},
-	"case": {},
-}
 
 var (
 	nonIdentifierPattern = regexp.MustCompile(`[^a-zA-Z0-9_]+`)
@@ -508,6 +499,11 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 	if apiOutput == nil || len(apiOutput.Endpoints) == 0 {
 		return nil, nil
 	}
+	plan, err := sdkmodel.Group(apiOutput)
+	if err != nil {
+		return nil, err
+	}
+
 	names := apiOutput.Naming.OrDefault()
 	resolvedPackageName := resolvePythonSDKPackageName(packageName, apiOutput.SchemaName, names)
 	resolvedTypesPackage := resolvePythonTypesPackageName(typesPackage, apiOutput.SchemaName, names)
@@ -519,221 +515,115 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 		SDKClassName:       toPythonClassName(apiOutput.SchemaName) + "SDK",
 		Author:             names.PackageAuthor,
 		Namespaces:         nil,
-		HasAuth:            apiOutput.HasAuth,
+		HasAuth:            plan.Auth,
 		HasPushDevices:     apiOutput.Deps.Wiring != nil && apiOutput.Deps.Wiring.PushDevices,
 		RaisesReaderErrors: names.Python.RaisesSDKReaderErrors(),
 		Timestamp:          clock.RFC3339(),
 		Version:            "1.0.0",
 	}
 
-	namespaceMap := make(map[string]*NamespaceInfo)
-	importsByNamespace := make(map[string]map[string]struct{})
-	jsonTypesByNamespace := make(map[string]map[string]struct{})
-	unionsByNamespace := make(map[string]map[string]struct{})
-	unionArgsByNamespace := make(map[string]map[string]struct{})
-	// Each namespace's API endpoints, and the converted endpoints of its
-	// behavior operations by handler, which its members hold (D103).
-	apiEndpoints := make(map[string][]apigen.EndpointInfo)
-	behaviorEndpoints := make(map[string]EndpointInfo)
+	output.HasShareLinks = plan.ShareLinks
+	output.HasFilteredEndpoints = plan.Filter
+	output.HasExports = plan.Export
+	output.HasPagedEndpoints = plan.Page
+	output.HasOperationTimeouts = plan.Timeout
+	output.HasSubscribableEndpoints = plan.Subscribe
+	output.MultiplexWebSocketPath = plan.MultiplexWebSocketPath
 
-	output.HasShareLinks = apiOutput.OpensToLinks()
-	for _, endpoint := range apiOutput.Endpoints {
-		if endpoint.IsWebhook {
-			continue
+	for _, group := range plan.Namespaces {
+		namespace := NamespaceInfo{
+			Name: group.Name, ModuleName: toPythonIdentifier(group.Name),
+			ClassName: toPythonClassName(group.Name) + "Namespace", AccessorName: toPythonIdentifier(group.Name),
+			IsScopedNS: group.Scoped, scopeParamOriginal: group.Scope.Name,
+			HasAuth: group.Auth, HasEncryptedPayload: group.EncryptedBody,
+			HasFilteredEndpoints: group.Filter, HasSortedEndpoints: group.Sort,
+			HasExports: group.Export, HasBinaryStream: group.BinaryStream, HasPagedEndpoints: group.Page,
+			HasSubscribableEndpoints: group.Subscribe, HasIdempotentEndpoints: group.Idempotent,
 		}
-		namespaceName := endpoint.Namespace
-		if namespaceName == "" {
-			namespaceName = "root"
-		}
-
-		namespace, exists := namespaceMap[namespaceName]
-		if !exists {
-			namespace = &NamespaceInfo{
-				Name:         namespaceName,
-				ModuleName:   toPythonIdentifier(namespaceName),
-				ClassName:    toPythonClassName(namespaceName) + "Namespace",
-				AccessorName: toPythonIdentifier(namespaceName),
-				Endpoints:    []EndpointInfo{},
-				Imports:      []string{},
-			}
-			namespaceMap[namespaceName] = namespace
-			importsByNamespace[namespaceName] = make(map[string]struct{})
-			jsonTypesByNamespace[namespaceName] = make(map[string]struct{})
-			unionsByNamespace[namespaceName] = make(map[string]struct{})
-			unionArgsByNamespace[namespaceName] = make(map[string]struct{})
-		}
-
-		if endpoint.IsScopedEndpoint {
-			namespace.IsScopedNS = true
-			if namespace.scopeParamOriginal == "" {
-				namespace.scopeParamOriginal = endpoint.ScopeParamName
-			}
-			namespace.ScopeParamName = toPythonIdentifier(namespace.scopeParamOriginal)
-			if namespace.ScopeParamType == "" {
-				namespace.ScopeParamType = pythonParamType(findPathParam(endpoint.PathParams, namespace.scopeParamOriginal))
-			}
+		if group.Scoped {
+			namespace.ScopeParamName = toPythonIdentifier(group.Scope.Name)
+			namespace.ScopeParamType = pythonParamType(group.Scope)
 			if namespace.ScopeParamType == "" {
 				namespace.ScopeParamType = "str"
 			}
 		}
+		imports := make(map[string]struct{})
+		jsonTypes := make(map[string]struct{})
+		unions := make(map[string]struct{})
+		unionArgs := make(map[string]struct{})
+		convert := func(endpoint apigen.EndpointInfo) EndpointInfo {
+			converted := convertEndpoint(endpoint, group.Scoped, group.Scope.Name)
+			if _, ok := apiOutput.TypeUnions[endpoint.OutputType]; ok && converted.OutputModelName != "" {
+				converted.OutputIsUnion = true
+				unions[converted.OutputModelName] = struct{}{}
+			}
+			if marker := endpoint.BehaviorOperation(); marker != nil {
+				converted.MethodName = toPythonIdentifier(codegen.ToSnakeCase(marker.Operation))
+			}
+			for _, arg := range endpoint.ScalarArgs {
+				if _, isUnion := apiOutput.TypeUnions[arg.Type]; isUnion {
+					unionArgs[arg.Type] = struct{}{}
+				}
+			}
+			for _, arg := range converted.ScalarArgs {
+				if arg.IsArrayOfArrays {
+					namespace.HasListOfListsArgs = true
+				}
+				if arg.IsMap {
+					namespace.HasMapArgs = true
+				}
+				if arg.KeepsNull {
+					namespace.HasUnsetArgs = true
+					output.HasUnsetArgs = true
+				}
+				if arg.isJSONValue() {
+					imports[arg.valueType()] = struct{}{}
+					jsonTypes[arg.valueType()] = struct{}{}
+				}
+				if arg.ValidatePrecision != nil || arg.ValidateDimensions != nil {
+					namespace.HasDigitArgRules = true
+				}
+			}
+			for _, param := range converted.QueryParams {
+				if param.IsArray {
+					namespace.HasQueryLists = true
+				}
+				if param.ValidatePrecision != nil || param.ValidateDimensions != nil {
+					namespace.HasDigitArgRules = true
+				}
+				if param.HasIn() {
+					namespace.HasMemberRules = true
+				}
+			}
+			if converted.PathIsFString {
+				namespace.HasPathParams = true
+				output.HasPathParams = true
+			}
+			if converted.OutputIsArrayOfArrays && converted.OutputModelName != "" {
+				namespace.HasListOfListsModelOutput = true
+			}
+			if converted.OutputIsMap && converted.OutputModelName != "" {
+				namespace.HasMapModelOutput = true
+			}
 
-		converted := convertEndpoint(endpoint, namespace.IsScopedNS, namespace.scopeParamOriginal)
-		if _, isUnion := apiOutput.TypeUnions[endpoint.OutputType]; isUnion && converted.OutputModelName != "" {
-			converted.OutputIsUnion = true
-			unionsByNamespace[namespaceName][converted.OutputModelName] = struct{}{}
+			collectNamespaceImports(imports, endpoint)
+			return converted
 		}
-		apiEndpoints[namespaceName] = append(apiEndpoints[namespaceName], endpoint)
-		if marker := endpoint.BehaviorOperation(); marker != nil {
-			// A behavior operation is a method of its use's member, named
-			// for the operation (D103).
-			converted.MethodName = toPythonIdentifier(codegen.ToSnakeCase(marker.Operation))
-			behaviorEndpoints[endpoint.HandlerName] = converted
-		} else {
-			namespace.Endpoints = append(namespace.Endpoints, converted)
-		}
-
-		if endpoint.RequiresAuth {
-			namespace.HasAuth = true
-			output.HasAuth = true
-		}
-		if converted.HasEncryptedBody {
-			namespace.HasEncryptedPayload = true
-		}
-		if converted.Filter != nil {
-			namespace.HasFilteredEndpoints = true
-			output.HasFilteredEndpoints = true
-		}
-		if converted.Sort != nil {
-			namespace.HasSortedEndpoints = true
-		}
-		if converted.Export {
-			namespace.HasExports = true
-			output.HasExports = true
-		} else if converted.BinaryStreamContentType != "" {
-			namespace.HasBinaryStream = true
-		}
-		for _, arg := range endpoint.ScalarArgs {
-			if _, isUnion := apiOutput.TypeUnions[arg.Type]; isUnion {
-				unionArgsByNamespace[namespaceName][arg.Type] = struct{}{}
+		member := func(m toolsutil.BehaviorMember, endpoints []EndpointInfo) MemberInfo {
+			return MemberInfo{
+				FieldName: toPythonIdentifier(codegen.ToSnakeCase(m.Use)), ClassName: toPythonClassName(group.Name) + codegen.ToPascalCase(m.Use) + "Operations",
+				Use: m.Use, Type: m.Type, Behavior: m.Behavior, Endpoints: endpoints,
+				Doc: toolsutil.BehaviorMemberDoc(m.Type, m.Use, m.Behavior),
 			}
 		}
-		for _, arg := range converted.ScalarArgs {
-			if arg.IsArrayOfArrays {
-				namespace.HasListOfListsArgs = true
-			}
-			if arg.IsMap {
-				namespace.HasMapArgs = true
-			}
-			if arg.KeepsNull {
-				namespace.HasUnsetArgs = true
-				output.HasUnsetArgs = true
-			}
-			if arg.isJSONValue() {
-				importsByNamespace[namespaceName][arg.valueType()] = struct{}{}
-				jsonTypesByNamespace[namespaceName][arg.valueType()] = struct{}{}
-			}
-			if arg.ValidatePrecision != nil || arg.ValidateDimensions != nil {
-				namespace.HasDigitArgRules = true
-			}
-		}
-		for _, param := range converted.QueryParams {
-			if param.IsArray {
-				namespace.HasQueryLists = true
-			}
-			if param.ValidatePrecision != nil || param.ValidateDimensions != nil {
-				namespace.HasDigitArgRules = true
-			}
-			if param.HasIn() {
-				namespace.HasMemberRules = true
-			}
-		}
-		if converted.PathIsFString {
-			namespace.HasPathParams = true
-			output.HasPathParams = true
-		}
-		if converted.OutputIsArrayOfArrays && converted.OutputModelName != "" {
-			namespace.HasListOfListsModelOutput = true
-		}
-		if converted.OutputIsMap && converted.OutputModelName != "" {
-			namespace.HasMapModelOutput = true
-		}
-		if converted.Paged {
-			namespace.HasPagedEndpoints = true
-			output.HasPagedEndpoints = true
-		}
-		if converted.Subscribable {
-			namespace.HasSubscribableEndpoints = true
-			output.HasSubscribableEndpoints = true
-		}
-		if converted.Idempotent {
-			namespace.HasIdempotentEndpoints = true
-		}
-		if converted.ClientTimeout > 0 {
-			output.HasOperationTimeouts = true
-		}
-
-		collectNamespaceImports(importsByNamespace[namespaceName], endpoint)
+		namespace.Endpoints, namespace.Members = sdkmodel.Convert(group, convert, func(e *EndpointInfo) string { return e.MethodName }, member)
+		namespace.Imports = slices.Sorted(maps.Keys(imports))
+		setPageType(&namespace)
+		namespace.JSONValueTypes = slices.Sorted(maps.Keys(jsonTypes))
+		namespace.UnionOutputTypes = slices.Sorted(maps.Keys(unions))
+		namespace.UnionArgumentTypes = slices.Sorted(maps.Keys(unionArgs))
+		output.Namespaces = append(output.Namespaces, namespace)
 	}
-	if apiOutput.HasMultiplexWebSocket() {
-		output.MultiplexWebSocketPath = apiOutput.MultiplexWebSocketPath()
-	}
-
-	// Each namespace's behavior uses become its members (D103), checked
-	// against its own operations.
-	for _, name := range slices.Sorted(maps.Keys(apiEndpoints)) {
-		endpoints := apiEndpoints[name]
-		members, err := toolsutil.BehaviorMembers(name, endpoints)
-		if err != nil {
-			return nil, err
-		}
-		for _, member := range members {
-			info := MemberInfo{
-				FieldName: toPythonIdentifier(codegen.ToSnakeCase(member.Use)),
-				ClassName: toPythonClassName(name) + codegen.ToPascalCase(member.Use) + "Operations",
-				Use:       member.Use, Type: member.Type, Behavior: member.Behavior,
-				Doc: toolsutil.BehaviorMemberDoc(member.Type, member.Use, member.Behavior),
-			}
-			for _, ep := range member.Endpoints {
-				info.Endpoints = append(info.Endpoints, behaviorEndpoints[ep.HandlerName])
-			}
-			namespaceMap[name].Members = append(namespaceMap[name].Members, info)
-		}
-	}
-
-	for name, importSet := range importsByNamespace {
-		namespaceMap[name].Imports = slices.Sorted(maps.Keys(importSet))
-	}
-	for _, namespace := range namespaceMap {
-		setPageType(namespace)
-	}
-	for name, jsonTypes := range jsonTypesByNamespace {
-		if len(jsonTypes) > 0 {
-			namespaceMap[name].JSONValueTypes = slices.Sorted(maps.Keys(jsonTypes))
-		}
-	}
-	for name, unions := range unionsByNamespace {
-		if len(unions) > 0 {
-			namespaceMap[name].UnionOutputTypes = slices.Sorted(maps.Keys(unions))
-		}
-	}
-	for name, unions := range unionArgsByNamespace {
-		if len(unions) > 0 {
-			namespaceMap[name].UnionArgumentTypes = slices.Sorted(maps.Keys(unions))
-		}
-	}
-
-	namespaces := make([]NamespaceInfo, 0, len(namespaceMap))
-	for _, namespace := range namespaceMap {
-		sort.Slice(namespace.Endpoints, func(i, j int) bool {
-			return namespace.Endpoints[i].MethodName < namespace.Endpoints[j].MethodName
-		})
-		namespaces = append(namespaces, *namespace)
-	}
-	sort.Slice(namespaces, func(i, j int) bool {
-		return namespaces[i].Name < namespaces[j].Name
-	})
-	output.Namespaces = namespaces
-
 	return output, nil
 }
 
@@ -902,7 +792,7 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 	sdkPath := endpoint.Path
 	sdkHTTPMethod := endpoint.Method
 	pathTemplate, pathIsFString := convertPathToPythonTemplate(sdkPath, endpoint.PathParams, isScopedNS, scopeParamOriginal)
-	hasEncryptedBody := endpoint.Encrypted && apigen.EncryptedBodyMethod(sdkHTTPMethod)
+	hasEncryptedBody := endpoint.HasEncryptedBody()
 	// Endpoints with an explicit input object can require a JSON body even on GET
 	// (for example, GET /api/users/events with UserEventsSearchInput).
 	// Scalar-arg-only GET endpoints still use query parameters.
@@ -922,7 +812,7 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 		HTTPMethod:           strings.ToUpper(sdkHTTPMethod),
 		PathTemplate:         pathTemplate,
 		PathIsFString:        pathIsFString,
-		Description:          endpoint.Description,
+		Description:          endpoint.SDKDescription(),
 		InputType:            endpoint.InputType,
 		OutputTypeHint:       pythonOutputType(endpoint),
 		OutputModelName:      outputModelName(endpoint.OutputType),
@@ -987,7 +877,7 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 	if endpoint.Subscribable != nil {
 		converted.Subscribable = true
 		converted.SubscribeMethodName = "subscribe_" + converted.MethodName
-		if endpoint.Subscribable.IsDelta() && (endpoint.Page != nil || (endpoint.OutputArrayDepth() == 1 && !endpoint.OutputIsMap)) {
+		if endpoint.SubscribeDecodesRow() {
 			converted.SubscribeDecodesRow = true
 			converted.SubscribeRowTypeHint = pythonPageItemType(endpoint)
 		}
@@ -1069,25 +959,22 @@ func convertFilterFields(filter *apigen.FilterInfo, filterTypeName string) []Fil
 // at its name; the route reads an empty cursor as none, so an empty one is
 // left out, the first page.
 func pageQueryParams(page *apigen.PageInfo) []QueryParam {
-	maxLength := ir.PageCursorMaxLength
-	minLimit, maxLimit := 1.0, float64(page.MaxLimit)
+	cursor, limit := page.QueryBounds()
 	return []QueryParam{
 		{
-			Name:              apigen.PageCursorParam,
-			PyName:            apigen.PageCursorParam,
-			PyType:            "str",
-			ValidateMaxLength: &maxLength,
-			ValidatePattern:   ir.PageCursorPattern,
-			EmptyIsAbsent:     true,
-			Paging:            true,
+			Name:          apigen.PageCursorParam,
+			PyName:        apigen.PageCursorParam,
+			PyType:        "str",
+			ValueRules:    cursor,
+			EmptyIsAbsent: true,
+			Paging:        true,
 		},
 		{
-			Name:        apigen.PageLimitParam,
-			PyName:      apigen.PageLimitParam,
-			PyType:      "int",
-			ValidateMin: &minLimit,
-			ValidateMax: &maxLimit,
-			Paging:      true,
+			Name:       apigen.PageLimitParam,
+			PyName:     apigen.PageLimitParam,
+			PyType:     "int",
+			ValueRules: limit,
+			Paging:     true,
 		},
 	}
 }
@@ -1420,16 +1307,6 @@ func isPythonBuiltinType(pyType string) bool {
 	}
 }
 
-// findPathParam returns the path parameter named name, or the zero Param.
-func findPathParam(pathParams []apigen.PathParam, name string) apigen.PathParam {
-	for _, pathParam := range pathParams {
-		if pathParam.Name == name {
-			return pathParam
-		}
-	}
-	return apigen.PathParam{}
-}
-
 func toPythonIdentifier(name string) string {
 	if strings.TrimSpace(name) == "" {
 		return "value"
@@ -1445,7 +1322,7 @@ func toPythonIdentifier(name string) string {
 	if normalized[0] >= '0' && normalized[0] <= '9' {
 		normalized = "v_" + normalized
 	}
-	if _, isKeyword := pythonKeywords[normalized]; isKeyword {
+	if pygen.IsKeyword(normalized) {
 		return normalized + "_"
 	}
 	return normalized
@@ -1490,6 +1367,14 @@ func WriteSDK(output *SDKOutput, outputDir string) error {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return fmt.Errorf("failed to create directory %s: %w", dir, err)
 		}
+	}
+
+	// A schema pattern is RE2's syntax: the SDK holds it rewritten so re
+	// matches what RE2 matches (patterndialect).
+	funcs := template.FuncMap{"pythonPattern": patterndialect.Python, "pyString": pygen.Quote}
+	generator := codegen.NewFileGenerator(templatesFS, funcs)
+	generateFile := func(templateName, outputPath string, data any) error {
+		return generator.GenerateFile(codegen.NewFileConfig(templatesFS, templateName, outputPath, data, nil))
 	}
 
 	if err := generateFile("pyproject.tmpl", filepath.Join(outputDir, "pyproject.toml"), output); err != nil {
@@ -1539,13 +1424,6 @@ func WriteSDK(output *SDKOutput, outputDir string) error {
 	}
 
 	return nil
-}
-
-func generateFile(templateName, outputPath string, data interface{}) error {
-	// A schema pattern is RE2's syntax: the SDK holds it rewritten so re
-	// matches what RE2 matches (patterndialect).
-	funcs := template.FuncMap{"pythonPattern": patterndialect.Python, "pyString": pygen.Quote}
-	return codegen.GenerateFile(codegen.NewFileConfig(templatesFS, templateName, outputPath, data, funcs))
 }
 
 // FormatSDK runs ruff format on the generated Python SDK files.

@@ -61,23 +61,34 @@ export class AccountNamespace {
   }
 
   /**
-   * Lists the caller's API keys that are not revoked, newest first, each without its token.
+   * Changes the caller's password, given their current one, and ends their other sessions. It answers true.
    * @requires Authentication
+   * @param input - Request payload
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Array of ApiKey
+   * @returns boolean
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async listApiKeys(
+  public async changePassword(
+    input: ChangePasswordInput,
     signal?: any,
     ...extraArgs: any[]
-  ): Promise<ApiKey[]> {
-    // Make GET request
-    const result = await this.client.get<ApiKey[]>(
-      `/api/auth/keys`,
+  ): Promise<boolean> {
+    if (input === null || input === undefined) {
+      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
+    }
+    // Validate input before sending request
+    const validationErrors: ValidationResult = validateChangePasswordInput(input);
+    if (validationErrors !== true) {
+      throw new ValidationError(validationErrors);
+    }
+    // Make POST request
+    const result = await this.client.post<boolean>(
+      `/api/auth/password`,
+      input,
       { ...toRequestOptions(signal) }
     );
-    return Array.isArray(result) ? result.map(parseApiKeyFromJSON) : result;
+    return result;
   }
 
   /**
@@ -112,49 +123,43 @@ export class AccountNamespace {
   }
 
   /**
-   * Revokes an API key of the caller's, which authenticates no request after. It answers true.
+   * Lists the caller's API keys that are not revoked, newest first, each without its token.
    * @requires Authentication
-   * @param id - id parameter
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns boolean
+   * @returns Array of ApiKey
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async revokeApiKey(
-    id: string,
+  public async listApiKeys(
     signal?: any,
     ...extraArgs: any[]
-  ): Promise<boolean> {
-    // Make DELETE request; config.data carries its input or its arguments as
-    // the body, where the route reads them.
-    const result = await this.client.delete<boolean>(
-      `/api/auth/keys/${encodeURIComponent(id)}`,
+  ): Promise<ApiKey[]> {
+    // Make GET request
+    const result = await this.client.get<ApiKey[]>(
+      `/api/auth/keys`,
       { ...toRequestOptions(signal) }
     );
-    return result;
+    return Array.isArray(result) ? result.map(parseApiKeyFromJSON) : result;
   }
 
   /**
-   * Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key.
+   * Lists the caller's active sessions, newest first, never a token or hash.
    * @requires Authentication
-   * @param id - id parameter
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns CreatedApiKey
+   * @returns Array of IdentitySession
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async rotateApiKey(
-    id: string,
+  public async listSessions(
     signal?: any,
     ...extraArgs: any[]
-  ): Promise<CreatedApiKey> {
-    // Make POST request
-    const result = await this.client.post<CreatedApiKey>(
-      `/api/auth/keys/${encodeURIComponent(id)}/rotate`,
-      undefined,
+  ): Promise<IdentitySession[]> {
+    // Make GET request
+    const result = await this.client.get<IdentitySession[]>(
+      `/api/auth/sessions`,
       { ...toRequestOptions(signal) }
     );
-    return parseCreatedApiKeyFromJSON(result);
+    return Array.isArray(result) ? result.map(parseIdentitySessionFromJSON) : result;
   }
 
   /**
@@ -229,37 +234,6 @@ export class AccountNamespace {
   }
 
   /**
-   * Changes the caller's password, given their current one, and ends their other sessions. It answers true.
-   * @requires Authentication
-   * @param input - Request payload
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns boolean
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async changePassword(
-    input: ChangePasswordInput,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<boolean> {
-    if (input === null || input === undefined) {
-      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
-    }
-    // Validate input before sending request
-    const validationErrors: ValidationResult = validateChangePasswordInput(input);
-    if (validationErrors !== true) {
-      throw new ValidationError(validationErrors);
-    }
-    // Make POST request
-    const result = await this.client.post<boolean>(
-      `/api/auth/password`,
-      input,
-      { ...toRequestOptions(signal) }
-    );
-    return result;
-  }
-
-  /**
    * Creates a user with the login, name and password given, who waits for an administrator's approval: it answers 202 with pending true and starts no session. The first administrator, when the set names one, is signed in as login does.
    * @param input - Request payload
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
@@ -290,23 +264,26 @@ export class AccountNamespace {
   }
 
   /**
-   * Lists the caller's active sessions, newest first, never a token or hash.
+   * Revokes an API key of the caller's, which authenticates no request after. It answers true.
    * @requires Authentication
+   * @param id - id parameter
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Array of IdentitySession
+   * @returns boolean
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async listSessions(
+  public async revokeApiKey(
+    id: string,
     signal?: any,
     ...extraArgs: any[]
-  ): Promise<IdentitySession[]> {
-    // Make GET request
-    const result = await this.client.get<IdentitySession[]>(
-      `/api/auth/sessions`,
+  ): Promise<boolean> {
+    // Make DELETE request; config.data carries its input or its arguments as
+    // the body, where the route reads them.
+    const result = await this.client.delete<boolean>(
+      `/api/auth/keys/${encodeURIComponent(id)}`,
       { ...toRequestOptions(signal) }
     );
-    return Array.isArray(result) ? result.map(parseIdentitySessionFromJSON) : result;
+    return result;
   }
 
   /**
@@ -330,5 +307,28 @@ export class AccountNamespace {
       { ...toRequestOptions(signal) }
     );
     return result;
+  }
+
+  /**
+   * Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key.
+   * @requires Authentication
+   * @param id - id parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns CreatedApiKey
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async rotateApiKey(
+    id: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<CreatedApiKey> {
+    // Make POST request
+    const result = await this.client.post<CreatedApiKey>(
+      `/api/auth/keys/${encodeURIComponent(id)}/rotate`,
+      undefined,
+      { ...toRequestOptions(signal) }
+    );
+    return parseCreatedApiKeyFromJSON(result);
   }
 }

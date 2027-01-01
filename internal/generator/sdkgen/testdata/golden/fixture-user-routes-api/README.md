@@ -134,8 +134,8 @@ const result = await sdk.account.capabilities();
 #### AccountAdminNamespace
 
 ```typescript
-// Example: listRoles
-const result = await sdk.accountAdmin.listRoles();
+// Example: approveUser
+const result = await sdk.accountAdmin.approveUser();
 ```
 
 #### GreetingNamespace

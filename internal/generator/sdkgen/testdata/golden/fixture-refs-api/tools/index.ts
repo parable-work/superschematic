@@ -11,9 +11,8 @@ import type {
  * Tool parameter types for type-safe invocation
  */
 
-export interface CatalogPlaceBasketParams {
-  giftSku?: BasketInput['giftSku'];
-  lines: BasketLine[];
+export interface CatalogGetItemParams {
+  itemId: string;
 }
 
 export interface CatalogListItemsParams {
@@ -22,16 +21,17 @@ export interface CatalogListItemsParams {
   q?: string;
 }
 
-export interface CatalogGetItemParams {
-  itemId: string;
+export interface CatalogListKindsParams {
+}
+
+export interface CatalogPlaceBasketParams {
+  giftSku?: BasketInput['giftSku'];
+  lines: BasketLine[];
 }
 
 export interface CatalogShelveItemParams {
   itemId: string;
   kind: ItemKind;
-}
-
-export interface CatalogListKindsParams {
 }
 
 /**
@@ -147,40 +147,40 @@ export interface AnthropicTool {
 /**
  * Tool name constants
  */
-export const CATALOG_PLACE_BASKET = 'catalog.placeBasket' as const;
-export const CATALOG_LIST_ITEMS = 'catalog.listItems' as const;
 export const CATALOG_GET_ITEM = 'catalog.getItem' as const;
-export const CATALOG_SHELVE_ITEM = 'catalog.shelveItem' as const;
+export const CATALOG_LIST_ITEMS = 'catalog.listItems' as const;
 export const CATALOG_LIST_KINDS = 'catalog.listKinds' as const;
+export const CATALOG_PLACE_BASKET = 'catalog.placeBasket' as const;
+export const CATALOG_SHELVE_ITEM = 'catalog.shelveItem' as const;
 
 /**
  * Union type of all tool names
  */
 export type ToolName =
-  | typeof CATALOG_PLACE_BASKET
-  | typeof CATALOG_LIST_ITEMS
   | typeof CATALOG_GET_ITEM
-  | typeof CATALOG_SHELVE_ITEM
-  | typeof CATALOG_LIST_KINDS;
+  | typeof CATALOG_LIST_ITEMS
+  | typeof CATALOG_LIST_KINDS
+  | typeof CATALOG_PLACE_BASKET
+  | typeof CATALOG_SHELVE_ITEM;
 
 /**
  * All available tools as an array of names
  */
 export const TOOL_NAMES: ToolName[] = [
-  CATALOG_PLACE_BASKET,
-  CATALOG_LIST_ITEMS,
   CATALOG_GET_ITEM,
-  CATALOG_SHELVE_ITEM,
+  CATALOG_LIST_ITEMS,
   CATALOG_LIST_KINDS,
+  CATALOG_PLACE_BASKET,
+  CATALOG_SHELVE_ITEM,
 ];
 
 /**
  * Complete tool definitions with metadata
  */
 export const toolDefinitions: Record<ToolName, ToolDefinition> = {
-  [CATALOG_PLACE_BASKET]: {
-    name: 'catalog.placeBasket',
-    operationId: 'CatalogPlaceBasketHandler',
+  [CATALOG_GET_ITEM]: {
+    name: 'catalog.getItem',
+    operationId: 'CatalogGetItemHandler',
     title: ``,
     mcp: null,
     capability: '',
@@ -190,25 +190,24 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `placeBasket endpoint`,
+    description: `getItem endpoint`,
     namespace: 'catalog',
-    methodName: 'placeBasket',
+    methodName: 'getItem',
     requiresAuth: false,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:b6796cf1f679b3dd4e995a27ceba7c5a5ab4df8e4527a847083de32f54dce905',
+    inputSchemaDigest: 'sha256:6a972ce8b265ab956da376d2ac8b7dc5638f92203bf046c5553e5522612443c5',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        giftSku: {"description":"A gift named by its sku, with every member said.","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":["string","null"],"x-superschematic-reference":{"label":"name","options":"catalog.listItems","search":"q","target":"ItemView","value":"sku"},"x-superschematic-scalar":"Identity.Slug"},
-        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
+        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},
       },
-      required: ['lines']
+      required: ['itemId']
     },
     returns: {
       type: 'object',
-      description: `BasketView object`
+      description: `ItemView object`
     }
   },
   [CATALOG_LIST_ITEMS]: {
@@ -249,9 +248,9 @@ a UI names the references' values through.`,
       }
     }
   },
-  [CATALOG_GET_ITEM]: {
-    name: 'catalog.getItem',
-    operationId: 'CatalogGetItemHandler',
+  [CATALOG_LIST_KINDS]: {
+    name: 'catalog.listKinds',
+    operationId: 'CatalogListKindsHandler',
     title: ``,
     mcp: null,
     capability: '',
@@ -261,24 +260,59 @@ a UI names the references' values through.`,
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `getItem endpoint`,
+    description: `listKinds endpoint`,
     namespace: 'catalog',
-    methodName: 'getItem',
+    methodName: 'listKinds',
     requiresAuth: false,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:6a972ce8b265ab956da376d2ac8b7dc5638f92203bf046c5553e5522612443c5',
+    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},
+      }
+    },
+    returns: {
+      type: 'array',
+      description: `Array of KindView`,
+      items: {
+        type: 'object',
+        description: `KindView object`
+      }
+    }
+  },
+  [CATALOG_PLACE_BASKET]: {
+    name: 'catalog.placeBasket',
+    operationId: 'CatalogPlaceBasketHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `placeBasket endpoint`,
+    namespace: 'catalog',
+    methodName: 'placeBasket',
+    requiresAuth: false,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:b6796cf1f679b3dd4e995a27ceba7c5a5ab4df8e4527a847083de32f54dce905',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        giftSku: {"description":"A gift named by its sku, with every member said.","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":["string","null"],"x-superschematic-reference":{"label":"name","options":"catalog.listItems","search":"q","target":"ItemView","value":"sku"},"x-superschematic-scalar":"Identity.Slug"},
+        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
       },
-      required: ['itemId']
+      required: ['lines']
     },
     returns: {
       type: 'object',
-      description: `ItemView object`
+      description: `BasketView object`
     }
   },
   [CATALOG_SHELVE_ITEM]: {
@@ -314,40 +348,6 @@ code.`,
       type: 'object',
       description: `ShelfEntry object`
     }
-  },
-  [CATALOG_LIST_KINDS]: {
-    name: 'catalog.listKinds',
-    operationId: 'CatalogListKindsHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `listKinds endpoint`,
-    namespace: 'catalog',
-    methodName: 'listKinds',
-    requiresAuth: false,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-      }
-    },
-    returns: {
-      type: 'array',
-      description: `Array of KindView`,
-      items: {
-        type: 'object',
-        description: `KindView object`
-      }
-    }
   }
 };
 
@@ -357,16 +357,15 @@ code.`,
  */
 export const openAIFunctions: OpenAIFunction[] = [
   {
-    name: 'catalog.placeBasket',
-    description: `placeBasket endpoint`,
+    name: 'catalog.getItem',
+    description: `getItem endpoint`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        giftSku: {"description":"A gift named by its sku, with every member said.","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":["string","null"],"x-superschematic-reference":{"label":"name","options":"catalog.listItems","search":"q","target":"ItemView","value":"sku"},"x-superschematic-scalar":"Identity.Slug"},
-        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
+        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},
       },
-      required: ['lines']
+      required: ['itemId']
     }
   },
   {
@@ -384,15 +383,26 @@ a UI names the references' values through.`,
     }
   },
   {
-    name: 'catalog.getItem',
-    description: `getItem endpoint`,
+    name: 'catalog.listKinds',
+    description: `listKinds endpoint`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},
+      }
+    }
+  },
+  {
+    name: 'catalog.placeBasket',
+    description: `placeBasket endpoint`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        giftSku: {"description":"A gift named by its sku, with every member said.","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":["string","null"],"x-superschematic-reference":{"label":"name","options":"catalog.listItems","search":"q","target":"ItemView","value":"sku"},"x-superschematic-scalar":"Identity.Slug"},
+        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
       },
-      required: ['itemId']
+      required: ['lines']
     }
   },
   {
@@ -407,16 +417,6 @@ code.`,
         kind: {"description":"A ItemKind value","enum":["book","game"],"type":"string","x-superschematic-reference":{"label":"name","options":"catalog.listKinds","target":"KindView","value":"code"}},
       },
       required: ['itemId', 'kind']
-    }
-  },
-  {
-    name: 'catalog.listKinds',
-    description: `listKinds endpoint`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-      }
     }
   }
 ];
@@ -427,16 +427,15 @@ code.`,
  */
 export const anthropicTools: AnthropicTool[] = [
   {
-    name: 'catalog.placeBasket',
-    description: `placeBasket endpoint`,
+    name: 'catalog.getItem',
+    description: `getItem endpoint`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        giftSku: {"description":"A gift named by its sku, with every member said.","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":["string","null"],"x-superschematic-reference":{"label":"name","options":"catalog.listItems","search":"q","target":"ItemView","value":"sku"},"x-superschematic-scalar":"Identity.Slug"},
-        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
+        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},
       },
-      required: ['lines']
+      required: ['itemId']
     }
   },
   {
@@ -454,15 +453,26 @@ a UI names the references' values through.`,
     }
   },
   {
-    name: 'catalog.getItem',
-    description: `getItem endpoint`,
+    name: 'catalog.listKinds',
+    description: `listKinds endpoint`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},
+      }
+    }
+  },
+  {
+    name: 'catalog.placeBasket',
+    description: `placeBasket endpoint`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        giftSku: {"description":"A gift named by its sku, with every member said.","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":["string","null"],"x-superschematic-reference":{"label":"name","options":"catalog.listItems","search":"q","target":"ItemView","value":"sku"},"x-superschematic-scalar":"Identity.Slug"},
+        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-reference":{"label":"name","lookup":"ids","options":"catalog.listItems","search":"q","target":"ItemView","value":"id"},"x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
       },
-      required: ['itemId']
+      required: ['lines']
     }
   },
   {
@@ -478,16 +488,6 @@ code.`,
       },
       required: ['itemId', 'kind']
     }
-  },
-  {
-    name: 'catalog.listKinds',
-    description: `listKinds endpoint`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-      }
-    }
   }
 ];
 
@@ -495,11 +495,11 @@ code.`,
  * Parameter types for each tool, mapped by tool name
  */
 export type ToolParams = {
-  [CATALOG_PLACE_BASKET]: CatalogPlaceBasketParams;
-  [CATALOG_LIST_ITEMS]: CatalogListItemsParams;
   [CATALOG_GET_ITEM]: CatalogGetItemParams;
-  [CATALOG_SHELVE_ITEM]: CatalogShelveItemParams;
+  [CATALOG_LIST_ITEMS]: CatalogListItemsParams;
   [CATALOG_LIST_KINDS]: CatalogListKindsParams;
+  [CATALOG_PLACE_BASKET]: CatalogPlaceBasketParams;
+  [CATALOG_SHELVE_ITEM]: CatalogShelveItemParams;
 };
 
 /**
@@ -525,16 +525,16 @@ export async function invokeTool<T extends ToolName>(
   params: ToolParams[T]
 ): Promise<unknown> {
   switch (toolName) {
-    case CATALOG_PLACE_BASKET:
-      return sdk.catalog.placeBasket({ lines: (params as CatalogPlaceBasketParams).lines, giftSku: (params as CatalogPlaceBasketParams).giftSku });
-    case CATALOG_LIST_ITEMS:
-      return sdk.catalog.listItems({ q: (params as CatalogListItemsParams).q, ids: (params as CatalogListItemsParams).ids, inStock: (params as CatalogListItemsParams).inStock });
     case CATALOG_GET_ITEM:
       return sdk.catalog.getItem((params as CatalogGetItemParams).itemId);
-    case CATALOG_SHELVE_ITEM:
-      return sdk.catalog.shelveItem((params as CatalogShelveItemParams).itemId, { kind: (params as CatalogShelveItemParams).kind });
+    case CATALOG_LIST_ITEMS:
+      return sdk.catalog.listItems({ q: (params as CatalogListItemsParams).q, ids: (params as CatalogListItemsParams).ids, inStock: (params as CatalogListItemsParams).inStock });
     case CATALOG_LIST_KINDS:
       return sdk.catalog.listKinds();
+    case CATALOG_PLACE_BASKET:
+      return sdk.catalog.placeBasket({ lines: (params as CatalogPlaceBasketParams).lines, giftSku: (params as CatalogPlaceBasketParams).giftSku });
+    case CATALOG_SHELVE_ITEM:
+      return sdk.catalog.shelveItem((params as CatalogShelveItemParams).itemId, { kind: (params as CatalogShelveItemParams).kind });
     default:
       throw new Error(`Unknown tool: ${toolName}`);
   }

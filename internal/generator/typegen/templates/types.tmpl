@@ -1301,18 +1301,8 @@ func (d *durationDecode) report(errors ValidationErrors, name string, current an
 func check{{.Symbol}}Text(text string) (string, []ValidationError) {
 	var ruleErrs []ValidationError
 {{- range .Rules}}
-{{- if eq .Validator "minLength"}}
-	if utf8.RuneCountInString(text) < {{printf "%v" .Value}} {
-		ruleErrs = append(ruleErrs, ValidationError{Validator: "minLength", Message: "{{escapeString .Message}}"})
-	}
-{{- else if eq .Validator "maxLength"}}
-	if utf8.RuneCountInString(text) > {{printf "%v" .Value}} {
-		ruleErrs = append(ruleErrs, ValidationError{Validator: "maxLength", Message: "{{escapeString .Message}}"})
-	}
-{{- else if eq .Validator "pattern"}}
-	if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString(text) {
-		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "{{escapeString .Message}}"})
-	}
+{{- if eq .Validator "minLength" "maxLength" "pattern"}}
+{{- template "ruleCheck" (ruleCheck . "text" "text" "")}}
 {{- end}}
 {{- end}}
 	if len(ruleErrs) > 0 {
@@ -1638,19 +1628,7 @@ func validate{{.Symbol}}Value(value {{.Symbol}}, required bool) (bool, []Validat
 		}
 	}
 {{- else}}
-{{- if eq .Validator "minLength"}}
-	if utf8.RuneCountInString({{validationStringExpr $check.Field "value"}}) < {{printf "%v" .Value}} {
-{{- else if eq .Validator "maxLength"}}
-	if utf8.RuneCountInString({{validationStringExpr $check.Field "value"}}) > {{printf "%v" .Value}} {
-{{- else if eq .Validator "pattern"}}
-	if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $check.Field "value"}}) {
-{{- else if eq .Validator "min"}}
-	if float64(value) < {{printf "%v" .Value}} {
-{{- else if eq .Validator "max"}}
-	if float64(value) > {{printf "%v" .Value}} {
-{{- end}}
-		ruleErrs = append(ruleErrs, ValidationError{Validator: "{{.Validator}}", Message: "{{escapeString .Message}}"})
-	}
+{{- template "ruleCheck" (ruleCheck . "value" (validationStringExpr $check.Field "value") "")}}
 {{- end}}
 {{- end}}
 	if len(ruleErrs) > 0 {
@@ -2238,7 +2216,7 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 	if t.{{.GoName}}.IsSet() && !t.{{.GoName}}.IsNull() {
 	{{end}}
 	{{range .Validations}}
-	{{if or (eq .Validator "minLength") (eq .Validator "maxLength") (eq .Validator "pattern") (eq .Validator "min") (eq .Validator "max")}}
+	{{if not (eq .Validator "required" "listMin" "listMax" "in" "reservedWord")}}
 	for key, item := range t.{{$field.GoName}}{{if $field.UsesWrapper}}.Value{{end}} {
 		{{if or (hasPrefix $field.GoType "map[string]*") (hasPrefix $field.GoType "InputField[map[string]*")}}
 		if item == nil {
@@ -2248,333 +2226,54 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 		{{else}}
 		value := item
 		{{end}}
-		{{if eq .Validator "minLength"}}
-		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) < {{printf "%v" .Value}} {
-		{{else if eq .Validator "maxLength"}}
-		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) > {{printf "%v" .Value}} {
-		{{else if eq .Validator "pattern"}}
-		if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "value"}}) {
-		{{else if eq .Validator "min"}}
-		if float64(value) < {{printf "%v" .Value}} {
-		{{else if eq .Validator "max"}}
-		if float64(value) > {{printf "%v" .Value}} {
-		{{end}}
-			errors.AddFieldError(fmt.Sprintf("{{$field.Name}}[%s]", key), "{{.Validator}}", "{{escapeString .Message}}")
-		}
+		{{template "ruleCheck" (ruleCheck . "value" (validationStringExpr $field "value") (printf "fmt.Sprintf(%q, key)" (print $field.Name "[%s]")))}}
 	}
 	{{end}}
 	{{end}}
 	{{if .UsesWrapper}}
 	}
 	{{end}}
-	{{else if .UsesWrapper}}
+	{{else}}
+	{{if .UsesWrapper}}
 	if t.{{.GoName}}.IsSet() && !t.{{.GoName}}.IsNull() {
 		value := t.{{.GoName}}.Value
-		{{range .Validations}}
-		{{if ne .Validator "required"}}
-		{{if eq .Validator "listMin"}}
-		{{if not (isZeroListMinimum .)}}
-		{{if $field.IsArray}}
-		if len(value) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "listMin", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{end}}
-		{{else if eq .Validator "listMax"}}
-		{{if $field.IsArray}}
-		if len(value) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "listMax", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{else if eq .Validator "in"}}
-		if {{outsidePart $field "value" .}} {
-			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "minLength"}}
-		{{if $field.IsArray}}
-		for i, item := range value {
-			if utf8.RuneCountInString({{validationStringExpr $field "item"}}) < {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "minLength", "{{escapeString .Message}}")
-			}
-		}
-		{{else}}
-		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "minLength", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{else if eq .Validator "maxLength"}}
-		{{if $field.IsArray}}
-		for i, item := range value {
-			if utf8.RuneCountInString({{validationStringExpr $field "item"}}) > {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "maxLength", "{{escapeString .Message}}")
-			}
-		}
-		{{else}}
-		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "maxLength", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{else if eq .Validator "pattern"}}
-		{{if $field.IsArray}}
-		for i, item := range value {
-			if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "item"}}) {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "pattern", "{{escapeString .Message}}")
-			}
-		}
-		{{else}}
-		if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "value"}}) {
-			errors.AddFieldError("{{$field.Name}}", "pattern", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{else if eq .Validator "min"}}
-		{{if $field.IsArray}}
-		for i, item := range value {
-			if float64(item) < {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "min", "{{escapeString .Message}}")
-			}
-		}
-		{{else}}
-		if float64(value) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "min", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{else if eq .Validator "max"}}
-		{{if $field.IsArray}}
-		for i, item := range value {
-			if float64(item) > {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "max", "{{escapeString .Message}}")
-			}
-		}
-		{{else}}
-		if float64(value) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "max", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{end}}
-		{{end}}
-		{{end}}
-	}
 	{{else if .Required}}
 	{{if isRequiredStringField .}}if t.requiredStrings.missing("{{.Name}}", t.{{.GoName}}) {
 		errors.AddFieldError("{{.Name}}", "required", "required field")
 	} else {{end}}{
 		value := t.{{.GoName}}
-		{{range .Validations}}
-		{{if ne .Validator "required"}}
-		{{if eq .Validator "listMin"}}
-		{{if not (isZeroListMinimum .)}}
-		{{if $field.IsArray}}
-		if len(value) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "listMin", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{end}}
-		{{else if eq .Validator "listMax"}}
-		{{if $field.IsArray}}
-		if len(value) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "listMax", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{else if eq .Validator "in"}}
-		if {{outsidePart $field "value" .}} {
-			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "minLength"}}
-		{{if $field.IsArray}}
-		for i, item := range value {
-			if utf8.RuneCountInString({{validationStringExpr $field "item"}}) < {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "minLength", "{{escapeString .Message}}")
-			}
-		}
-		{{else}}
-		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "minLength", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{else if eq .Validator "maxLength"}}
-		{{if $field.IsArray}}
-		for i, item := range value {
-			if utf8.RuneCountInString({{validationStringExpr $field "item"}}) > {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "maxLength", "{{escapeString .Message}}")
-			}
-		}
-		{{else}}
-		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "maxLength", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{else if eq .Validator "pattern"}}
-		{{if $field.IsArray}}
-		for i, item := range value {
-			if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "item"}}) {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "pattern", "{{escapeString .Message}}")
-			}
-		}
-		{{else}}
-		if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "value"}}) {
-			errors.AddFieldError("{{$field.Name}}", "pattern", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{else if eq .Validator "min"}}
-		{{if $field.IsArray}}
-		for i, item := range value {
-			if float64(item) < {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "min", "{{escapeString .Message}}")
-			}
-		}
-		{{else}}
-		if float64(value) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "min", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{else if eq .Validator "max"}}
-		{{if $field.IsArray}}
-		for i, item := range value {
-			if float64(item) > {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "max", "{{escapeString .Message}}")
-			}
-		}
-		{{else}}
-		if float64(value) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "max", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{end}}
-		{{end}}
-		{{end}}
-	}
-	{{else}}
-	{{if .IsArray}}
+	{{else if .IsArray}}
 	if t.{{.GoName}} != nil {
 		value := t.{{.GoName}}
-		{{range .Validations}}
-		{{if ne .Validator "required"}}
-		{{if eq .Validator "listMin"}}
-		{{if not (isZeroListMinimum .)}}
-		if len(value) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "listMin", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{else if eq .Validator "listMax"}}
-		if len(value) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "listMax", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "minLength"}}
-		for i, item := range value {
-			if utf8.RuneCountInString({{validationStringExpr $field "item"}}) < {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "minLength", "{{escapeString .Message}}")
-			}
-		}
-		{{else if eq .Validator "maxLength"}}
-		for i, item := range value {
-			if utf8.RuneCountInString({{validationStringExpr $field "item"}}) > {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "maxLength", "{{escapeString .Message}}")
-			}
-		}
-		{{else if eq .Validator "pattern"}}
-		for i, item := range value {
-			if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "item"}}) {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "pattern", "{{escapeString .Message}}")
-			}
-		}
-		{{else if eq .Validator "min"}}
-		for i, item := range value {
-			if float64(item) < {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "min", "{{escapeString .Message}}")
-			}
-		}
-		{{else if eq .Validator "max"}}
-		for i, item := range value {
-			if float64(item) > {{printf "%v" .Value}} {
-				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
-				errors.AddFieldError(fieldKey, "max", "{{escapeString .Message}}")
-			}
-		}
-		{{end}}
-		{{end}}
-		{{end}}
-	}
 	{{else if hasPrefix .GoType "*"}}
 	if t.{{.GoName}} != nil {
 		value := *t.{{.GoName}}
-		{{range .Validations}}
-		{{if ne .Validator "required"}}
-		{{if eq .Validator "in"}}
-		if {{outsidePart $field "value" .}} {
-			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "minLength"}}
-		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "minLength", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "maxLength"}}
-		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "maxLength", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "pattern"}}
-		if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "value"}}) {
-			errors.AddFieldError("{{$field.Name}}", "pattern", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "min"}}
-		if float64(value) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "min", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "max"}}
-		if float64(value) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "max", "{{escapeString .Message}}")
-		}
-		{{end}}
-		{{end}}
-		{{end}}
-	}
 	{{else}}
 	if !reflect.ValueOf(t.{{.GoName}}).IsZero() {
 		value := t.{{.GoName}}
+	{{end}}
 		{{range .Validations}}
-		{{if ne .Validator "required"}}
-		{{if eq .Validator "in"}}
+		{{if or (eq .Validator "required" "reservedWord") (isZeroListMinimum .)}}
+		{{continue}}
+		{{else if eq .Validator "listMin" "listMax"}}
+		{{if $field.IsArray}}
+		{{template "ruleCheck" (ruleCheck . "value" "" (printf "%q" $field.Name))}}
+		{{end}}
+		{{else if eq .Validator "in"}}
+		{{if or $field.Required $field.UsesWrapper (not $field.IsArray)}}
 		if {{outsidePart $field "value" .}} {
 			errors.AddFieldError("{{$field.Name}}", "in", "{{escapeString .Message}}")
 		}
-		{{else if eq .Validator "minLength"}}
-		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "minLength", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "maxLength"}}
-		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "maxLength", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "pattern"}}
-		if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "value"}}) {
-			errors.AddFieldError("{{$field.Name}}", "pattern", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "min"}}
-		if float64(value) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "min", "{{escapeString .Message}}")
-		}
-		{{else if eq .Validator "max"}}
-		if float64(value) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$field.Name}}", "max", "{{escapeString .Message}}")
-		}
 		{{end}}
+		{{else if $field.IsArray}}
+		for i, item := range value {
+			{{- template "ruleCheck" (ruleCheck . "item" (validationStringExpr $field "item") (printf "fmt.Sprintf(%q, i)" (print $field.Name "[%d]")) "fieldKey")}}
+		}
+		{{else}}
+		{{template "ruleCheck" (ruleCheck . "value" (validationStringExpr $field "value") (printf "%q" $field.Name))}}
 		{{end}}
 		{{end}}
 	}
-	{{end}}
 	{{end}}
 	{{end}}{{end}}
 	{{- with digitRulesCheck .}}
@@ -3513,6 +3212,28 @@ func {{.AccessorName}}() {{.Type}} {
 {{- end}}
 		}
 {{- end}}
+{{- /* Every value rule has one check. The caller supplies the container
+       loop and any nil guard so rules run in declaration order. */}}
+{{- define "ruleCheck"}}
+{{- if eq .Validator "listMin" "listMax"}}
+	if len({{.Expr}}) {{if eq .Validator "listMin"}}<{{else}}>{{end}} {{.Value}} {
+{{- else if eq .Validator "minLength" "maxLength"}}
+	if utf8.RuneCountInString({{.Text}}) {{if eq .Validator "minLength"}}<{{else}}>{{end}} {{.Value}} {
+{{- else if eq .Validator "pattern"}}
+	if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{.Text}}) {
+{{- else if eq .Validator "min" "max"}}
+	if float64({{.Expr}}) {{if eq .Validator "min"}}<{{else}}>{{end}} {{.Value}} {
+{{- end}}
+{{- if .Path}}
+{{- if .PathVar}}
+		{{.PathVar}} := {{.Path}}
+{{- end}}
+		errors.AddFieldError({{or .PathVar .Path}}, "{{.Validator}}", "{{escapeString .Message}}")
+{{- else}}
+		ruleErrs = append(ruleErrs, ValidationError{Validator: "{{.Validator}}", Message: "{{escapeString .Message}}"})
+{{- end}}
+	}
+{{- end}}
 
 {{- define "nestedListValidate"}}
 {{- $f := .Field}}
@@ -3530,15 +3251,7 @@ func {{.AccessorName}}() {{.Type}} {
 		value := t.{{$f.GoName}}
 {{- end}}
 {{- range .ListBounds}}
-{{- if eq .Validator "listMin"}}
-		if len(value) < {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$f.Name}}", "listMin", "{{escapeString .Message}}")
-		}
-{{- else}}
-		if len(value) > {{printf "%v" .Value}} {
-			errors.AddFieldError("{{$f.Name}}", "listMax", "{{escapeString .Message}}")
-		}
-{{- end}}
+{{- template "ruleCheck" (ruleCheck . "value" "" (printf "%q" $f.Name))}}
 {{- end}}
 		for i, inner := range value {
 			if inner == nil {
@@ -3563,27 +3276,7 @@ func {{.AccessorName}}() {{.Type}} {
 				}
 {{- end}}
 {{- range .ElemRules}}
-{{- if eq .Validator "minLength"}}
-				if utf8.RuneCountInString({{validationStringExpr $f "item"}}) < {{printf "%v" .Value}} {
-					errors.AddFieldError(fmt.Sprintf("{{$f.Name}}[%d][%d]", i, j), "minLength", "{{escapeString .Message}}")
-				}
-{{- else if eq .Validator "maxLength"}}
-				if utf8.RuneCountInString({{validationStringExpr $f "item"}}) > {{printf "%v" .Value}} {
-					errors.AddFieldError(fmt.Sprintf("{{$f.Name}}[%d][%d]", i, j), "maxLength", "{{escapeString .Message}}")
-				}
-{{- else if eq .Validator "pattern"}}
-				if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $f "item"}}) {
-					errors.AddFieldError(fmt.Sprintf("{{$f.Name}}[%d][%d]", i, j), "pattern", "{{escapeString .Message}}")
-				}
-{{- else if eq .Validator "min"}}
-				if float64(item) < {{printf "%v" .Value}} {
-					errors.AddFieldError(fmt.Sprintf("{{$f.Name}}[%d][%d]", i, j), "min", "{{escapeString .Message}}")
-				}
-{{- else if eq .Validator "max"}}
-				if float64(item) > {{printf "%v" .Value}} {
-					errors.AddFieldError(fmt.Sprintf("{{$f.Name}}[%d][%d]", i, j), "max", "{{escapeString .Message}}")
-				}
-{{- end}}
+{{- template "ruleCheck" (ruleCheck . "item" (validationStringExpr $f "item") (printf "fmt.Sprintf(%q, i, j)" (print $f.Name "[%d][%d]")))}}
 {{- end}}
 			}
 {{- else}}

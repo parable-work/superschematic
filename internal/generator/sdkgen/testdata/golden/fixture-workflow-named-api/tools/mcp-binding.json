@@ -53,29 +53,6 @@
       ]
     },
     {
-      "toolName": "issues.getIssue",
-      "apiId": "fixture-workflow-named-api",
-      "namespace": "issues",
-      "methodName": "getIssue",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "id",
-          "required": true,
-          "kind": "path",
-          "target": "path.id"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
-        }
-      ]
-    },
-    {
       "toolName": "issues.createIssue",
       "apiId": "fixture-workflow-named-api",
       "namespace": "issues",
@@ -113,6 +90,29 @@
           "kind": "input",
           "target": "input",
           "sources": ["title", "stateId"]
+        }
+      ]
+    },
+    {
+      "toolName": "issues.getIssue",
+      "apiId": "fixture-workflow-named-api",
+      "namespace": "issues",
+      "methodName": "getIssue",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
         }
       ]
     },

@@ -1,19 +1,6 @@
 {
   "functions": [
     {
-      "name": "order.listOrders",
-      "description": "Lists orders by status.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "limit": {"description":"A numeric value","maximum":100,"minimum":1,"type":"number"},
-          "statuses": {"description":"Array of OrderStatus values","items":{"description":"A OrderStatus value","enum":["open","shipped"],"type":"string"},"maxItems":2,"minItems":1,"type":"array"}
-        },
-        "required": ["statuses"]
-      }
-    },
-    {
       "name": "order.getOrder",
       "description": "Returns one order by its identifier.",
       "parameters": {
@@ -26,17 +13,16 @@
       }
     },
     {
-      "name": "order.updateOrder",
-      "description": "Changes an order's note when its revision still matches.",
+      "name": "order.listOrders",
+      "description": "Lists orders by status.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "note": {"description":"A string value","type":["string","null"]},
-          "revision": {"description":"A numeric value","type":"number"}
+          "limit": {"description":"A numeric value","maximum":100,"minimum":1,"type":"number"},
+          "statuses": {"description":"Array of OrderStatus values","items":{"description":"A OrderStatus value","enum":["open","shipped"],"type":"string"},"maxItems":2,"minItems":1,"type":"array"}
         },
-        "required": ["id", "revision"]
+        "required": ["statuses"]
       }
     },
     {
@@ -53,6 +39,20 @@
           "requestId": {"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
         },
         "required": ["labels", "orderId", "pickup", "reason", "requestId"]
+      }
+    },
+    {
+      "name": "order.updateOrder",
+      "description": "Changes an order's note when its revision still matches.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "note": {"description":"A string value","type":["string","null"]},
+          "revision": {"description":"A numeric value","type":"number"}
+        },
+        "required": ["id", "revision"]
       }
     }
   ]

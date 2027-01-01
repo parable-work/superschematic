@@ -42,6 +42,40 @@
       }
     },
     {
+      "name": "paint.nameTones",
+      "operationId": "PaintNameTonesHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "A body argument that is a map of enums.",
+      "namespace": "paint",
+      "methodName": "nameTones",
+      "httpMethod": "PUT",
+      "httpPath": "/api/paint/{id}/tone-names",
+      "requiresAuth": false,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:ddd43d09afa8b9c8ea246ef8a76f77be6d1242967841f4cd231192263f0dec71",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "toneByName": {"additionalProperties":{"description":"A Tone value","enum":["warm","cool"],"type":"string"},"description":"Map of Tone values","type":"object"}
+        },
+        "required": ["id", "toneByName"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "PaintView object"
+      }
+    },
+    {
       "name": "paint.paint",
       "operationId": "PaintPaintHandler",
       "title": "",
@@ -193,40 +227,6 @@
           "tone": {"description":"A Tone value","enum":["warm","cool"],"type":"string"}
         },
         "required": ["id", "tone"]
-      },
-      "returns": {
-        "type": "object",
-        "description": "PaintView object"
-      }
-    },
-    {
-      "name": "paint.nameTones",
-      "operationId": "PaintNameTonesHandler",
-      "title": "",
-      "capability": "",
-      "lifecycle": "",
-      "visibility": "",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": null,
-      "description": "A body argument that is a map of enums.",
-      "namespace": "paint",
-      "methodName": "nameTones",
-      "httpMethod": "PUT",
-      "httpPath": "/api/paint/{id}/tone-names",
-      "requiresAuth": false,
-      "requiredPermissions": [],
-      "isScoped": false,
-      "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:ddd43d09afa8b9c8ea246ef8a76f77be6d1242967841f4cd231192263f0dec71",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "toneByName": {"additionalProperties":{"description":"A Tone value","enum":["warm","cool"],"type":"string"},"description":"Map of Tone values","type":"object"}
-        },
-        "required": ["id", "toneByName"]
       },
       "returns": {
         "type": "object",

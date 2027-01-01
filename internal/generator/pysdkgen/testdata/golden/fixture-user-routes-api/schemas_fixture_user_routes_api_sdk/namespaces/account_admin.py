@@ -384,6 +384,7 @@ class AccountAdminNamespace:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def approve_user(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> IdentityUser:
+        "Approves a user who registered to wait for approval, who can then sign in with the roles register granted them. The caller's own permissions must cover those roles'."
         path = f"/api/auth/admin/users/{path_segment(id)}/approve"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -397,6 +398,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "IdentityUser", False)
     def create_role(self, input_data: RoleInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> IdentityRole:
+        "Creates a role. The caller's own permissions must cover each permission it grants."
         path = "/api/auth/admin/roles"
         if input_data is None:
             raise ValidationError(
@@ -416,6 +418,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "IdentityRole", False)
     def create_user(self, input_data: CreateUserInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> IdentityUser:
+        "Creates a user with the login, name and password given."
         path = "/api/auth/admin/users"
         if input_data is None:
             raise ValidationError(
@@ -435,6 +438,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "IdentityUser", False)
     def delete_role(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> bool:
+        "Deletes a role and every grant of it. It answers true."
         path = f"/api/auth/admin/roles/{path_segment(id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -448,6 +452,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "", False)
     def disable_user(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> IdentityUser:
+        "Disables a user, who can no longer sign in, and ends their sessions."
         path = f"/api/auth/admin/users/{path_segment(id)}/disable"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -461,6 +466,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "IdentityUser", False)
     def enable_user(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> IdentityUser:
+        "Enables a disabled user."
         path = f"/api/auth/admin/users/{path_segment(id)}/enable"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -474,6 +480,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "IdentityUser", False)
     def get_user(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> IdentityUser:
+        "One user and the roles they hold."
         path = f"/api/auth/admin/users/{path_segment(id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -487,6 +494,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "IdentityUser", False)
     def grant_role(self, id: str, role_id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> IdentityUser:
+        "Grants a user a role. The caller's own permissions must cover the role's."
         path = f"/api/auth/admin/users/{path_segment(id)}/roles/{path_segment(role_id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -500,6 +508,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "IdentityUser", False)
     def list_roles(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[IdentityRole]:
+        "Lists the roles and the permissions each grants."
         path = "/api/auth/admin/roles"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -513,6 +522,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "IdentityRole", True)
     def list_user_api_keys(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[ApiKey]:
+        "Lists a user's API keys that are not revoked, newest first, each without its token."
         path = f"/api/auth/admin/users/{path_segment(id)}/keys"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -526,6 +536,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "ApiKey", True)
     def list_users(self, pending: bool | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[IdentityUser]:
+        "Lists the users and the roles each holds."
         path = "/api/auth/admin/users"
         query_params: dict[str, Any] | None = None
         if pending is not None:
@@ -545,6 +556,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "IdentityUser", True)
     def revoke_role(self, id: str, role_id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> IdentityUser:
+        "Revokes a role from a user."
         path = f"/api/auth/admin/users/{path_segment(id)}/roles/{path_segment(role_id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -558,6 +570,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "IdentityUser", False)
     def revoke_user_api_key(self, id: str, key_id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> bool:
+        "Revokes an API key of a user's, which authenticates no request after. It answers true."
         path = f"/api/auth/admin/users/{path_segment(id)}/keys/{path_segment(key_id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -571,6 +584,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "", False)
     def set_user_password(self, id: str, input_data: SetPasswordInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> bool:
+        "Sets a user's password and ends their sessions. It answers true."
         path = f"/api/auth/admin/users/{path_segment(id)}/password"
         if input_data is None:
             raise ValidationError(
@@ -590,6 +604,7 @@ class AccountAdminNamespace:
         )
         return self._coerce_response(response, "", False)
     def update_role(self, id: str, input_data: RoleInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> IdentityRole:
+        "Renames a role or replaces its permissions. The caller's own permissions must cover each permission given."
         path = f"/api/auth/admin/roles/{path_segment(id)}"
         if input_data is None:
             raise ValidationError(

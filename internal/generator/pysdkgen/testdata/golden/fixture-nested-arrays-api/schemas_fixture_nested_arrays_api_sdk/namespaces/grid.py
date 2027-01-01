@@ -425,6 +425,7 @@ class GridNamespace:
         )
         return self._coerce_response(response, "GridView", False)
     def grid_labels(self, id: str, limit: float | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[list[str]]:
+        "One grid's labels as a bare list of lists, at most `limit` rows."
         path = f"/api/grids/{path_segment(id)}/labels"
         query_params: dict[str, Any] | None = {}
         if limit is not None:
@@ -442,6 +443,7 @@ class GridNamespace:
         )
         return self._coerce_response(response, "", True)
     def replace_labels(self, id: str, labels: list[list[str]], timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> GridView:
+        "Replace a grid's labels; the body argument is a list of lists."
         path = f"/api/grids/{path_segment(id)}/labels"
         query_params: dict[str, Any] | None = None
         payload: dict[str, Any] = {}
@@ -461,6 +463,7 @@ class GridNamespace:
         )
         return self._coerce_response(response, "GridView", False)
     def save_grid(self, input_data: SaveGridInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> GridView:
+        "Store a grid from a request body."
         path = "/api/grids"
         if input_data is None:
             raise ValidationError(

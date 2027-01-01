@@ -380,6 +380,7 @@ class IssuesNamespace:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def create_issue(self, team_id: str, input_data: CreateIssueInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> IssueView:
+        "A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817)."
         path = f"/api/teams/{path_segment(team_id)}/issues"
         if input_data is None:
             raise ValidationError(
@@ -399,6 +400,7 @@ class IssuesNamespace:
         )
         return self._coerce_response(response, "IssueView", False)
     def get_issue(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> IssueView:
+        "One issue."
         path = f"/api/issues/{path_segment(id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(

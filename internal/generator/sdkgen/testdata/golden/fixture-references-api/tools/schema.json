@@ -4,50 +4,47 @@
   "description": "LLM tool calling bindings for fixture-references-api API",
   "tools": [
     {
-      "name": "note.backlinks",
-      "operationId": "NoteBacklinksHandler",
-      "title": "Note: backlinks",
+      "name": "note.addReference",
+      "operationId": "NoteAddReferenceHandler",
+      "title": "Note: add reference",
       "mcp": {
         "hidden": false,
-        "name": "Note: backlinks",
-        "handle": "note_backlinks",
-        "description": "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
+        "name": "Note: add reference",
+        "handle": "note_add_reference",
+        "description": "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.",
         "invocationPolicy": "auto",
-        "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":false},
+        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
         "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
       },
-      "capability": "note.backlinks",
+      "capability": "note.add-reference",
       "lifecycle": "active",
       "visibility": "public",
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": {
-        "mode": "read_only",
-        "idempotencyKeyPointers": [],
-        "expectedRevisionPointers": []
-      },
-      "description": "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
+      "replay": null,
+      "description": "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.",
       "namespace": "note",
-      "methodName": "backlinks",
-      "httpMethod": "GET",
-      "httpPath": "/api/note/{id}/backlinks",
+      "methodName": "addReference",
+      "httpMethod": "POST",
+      "httpPath": "/api/note/{id}/references",
       "requiresAuth": true,
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:87741759f4231a0cd11c52bcbd7e323b0aee119ba840b575e7c7587258efe4d5",
+      "inputSchemaDigest": "sha256:e3c535e09d6bd7914b60b2e161923de0ffbb6fef3cb90b99cb5e0fdac331c5d9",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "id": {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "limit": {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+          "role": {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
+          "to": {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"}
         },
-        "required": ["id"]
+        "required": ["id", "to"]
       },
       "returns": {
         "type": "object",
-        "description": "RowBacklinks object"
+        "description": "RowReference object"
       }
     },
     {
@@ -101,6 +98,53 @@
       }
     },
     {
+      "name": "note.backlinks",
+      "operationId": "NoteBacklinksHandler",
+      "title": "Note: backlinks",
+      "mcp": {
+        "hidden": false,
+        "name": "Note: backlinks",
+        "handle": "note_backlinks",
+        "description": "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "note.backlinks",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "description": "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
+      "namespace": "note",
+      "methodName": "backlinks",
+      "httpMethod": "GET",
+      "httpPath": "/api/note/{id}/backlinks",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:87741759f4231a0cd11c52bcbd7e323b0aee119ba840b575e7c7587258efe4d5",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "limit": {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "RowBacklinks object"
+      }
+    },
+    {
       "name": "note.beginUpload",
       "operationId": "NoteBeginUploadHandler",
       "title": "Note: begin upload",
@@ -140,49 +184,6 @@
       "returns": {
         "type": "object",
         "description": "RowAttachmentBegun object"
-      }
-    },
-    {
-      "name": "note.download",
-      "operationId": "NoteDownloadHandler",
-      "title": "Note: download",
-      "mcp": {
-        "hidden": true,
-        "hiddenReason": "A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723)."
-      },
-      "capability": "note.download",
-      "lifecycle": "active",
-      "visibility": "public",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": {
-        "mode": "read_only",
-        "idempotencyKeyPointers": [],
-        "expectedRevisionPointers": []
-      },
-      "description": "Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.",
-      "namespace": "note",
-      "methodName": "download",
-      "httpMethod": "GET",
-      "httpPath": "/api/note/{id}/files/{file}",
-      "requiresAuth": true,
-      "requiredPermissions": [],
-      "isScoped": false,
-      "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:3eb57e307b0f8348fdcda8c7dfb11375ef05aefe63ca866bfda2fb87ac63dd79",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "file": {"description":"The id of the file, one of the row's.","type":"string"},
-          "id": {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "variant": {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"}
-        },
-        "required": ["file", "id"]
-      },
-      "returns": {
-        "type": "object",
-        "description": "RowAttachmentDownload object"
       }
     },
     {
@@ -260,6 +261,49 @@
       "returns": {
         "type": "object",
         "description": "RowAttachment object"
+      }
+    },
+    {
+      "name": "note.download",
+      "operationId": "NoteDownloadHandler",
+      "title": "Note: download",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723)."
+      },
+      "capability": "note.download",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "description": "Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.",
+      "namespace": "note",
+      "methodName": "download",
+      "httpMethod": "GET",
+      "httpPath": "/api/note/{id}/files/{file}",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:3eb57e307b0f8348fdcda8c7dfb11375ef05aefe63ca866bfda2fb87ac63dd79",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file": {"description":"The id of the file, one of the row's.","type":"string"},
+          "id": {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "variant": {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"}
+        },
+        "required": ["file", "id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "RowAttachmentDownload object"
       }
     },
     {
@@ -354,50 +398,6 @@
       }
     },
     {
-      "name": "note.addReference",
-      "operationId": "NoteAddReferenceHandler",
-      "title": "Note: add reference",
-      "mcp": {
-        "hidden": false,
-        "name": "Note: add reference",
-        "handle": "note_add_reference",
-        "description": "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.",
-        "invocationPolicy": "auto",
-        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
-        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
-      },
-      "capability": "note.add-reference",
-      "lifecycle": "active",
-      "visibility": "public",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": null,
-      "description": "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.",
-      "namespace": "note",
-      "methodName": "addReference",
-      "httpMethod": "POST",
-      "httpPath": "/api/note/{id}/references",
-      "requiresAuth": true,
-      "requiredPermissions": [],
-      "isScoped": false,
-      "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:e3c535e09d6bd7914b60b2e161923de0ffbb6fef3cb90b99cb5e0fdac331c5d9",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "id": {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "role": {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
-          "to": {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"}
-        },
-        "required": ["id", "to"]
-      },
-      "returns": {
-        "type": "object",
-        "description": "RowReference object"
-      }
-    },
-    {
       "name": "note.removeReference",
       "operationId": "NoteRemoveReferenceHandler",
       "title": "Note: remove reference",
@@ -437,50 +437,47 @@
       }
     },
     {
-      "name": "ticket.backlinks",
-      "operationId": "TicketBacklinksHandler",
-      "title": "Ticket: backlinks",
+      "name": "ticket.addReference",
+      "operationId": "TicketAddReferenceHandler",
+      "title": "Ticket: add reference",
       "mcp": {
         "hidden": false,
-        "name": "Ticket: backlinks",
-        "handle": "ticket_backlinks",
-        "description": "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
+        "name": "Ticket: add reference",
+        "handle": "ticket_add_reference",
+        "description": "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.",
         "invocationPolicy": "auto",
-        "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":false},
+        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
         "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
       },
-      "capability": "ticket.backlinks",
+      "capability": "ticket.add-reference",
       "lifecycle": "active",
       "visibility": "public",
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": {
-        "mode": "read_only",
-        "idempotencyKeyPointers": [],
-        "expectedRevisionPointers": []
-      },
-      "description": "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
+      "replay": null,
+      "description": "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.",
       "namespace": "ticket",
-      "methodName": "backlinks",
-      "httpMethod": "GET",
-      "httpPath": "/api/ticket/{id}/backlinks",
+      "methodName": "addReference",
+      "httpMethod": "POST",
+      "httpPath": "/api/ticket/{id}/references",
       "requiresAuth": true,
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:dc6cbd83520dd140ac9043bb15653b9d58a7a150e31106bbec048e5de11234db",
+      "inputSchemaDigest": "sha256:8dfc2fd94bde6fd16f0bef577736d5dd986497b4ecefbb18279502a2909889fd",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "limit": {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+          "role": {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
+          "to": {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"}
         },
-        "required": ["id"]
+        "required": ["id", "to"]
       },
       "returns": {
         "type": "object",
-        "description": "RowBacklinks object"
+        "description": "RowReference object"
       }
     },
     {
@@ -534,6 +531,53 @@
       }
     },
     {
+      "name": "ticket.backlinks",
+      "operationId": "TicketBacklinksHandler",
+      "title": "Ticket: backlinks",
+      "mcp": {
+        "hidden": false,
+        "name": "Ticket: backlinks",
+        "handle": "ticket_backlinks",
+        "description": "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "ticket.backlinks",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "description": "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
+      "namespace": "ticket",
+      "methodName": "backlinks",
+      "httpMethod": "GET",
+      "httpPath": "/api/ticket/{id}/backlinks",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:dc6cbd83520dd140ac9043bb15653b9d58a7a150e31106bbec048e5de11234db",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "limit": {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "RowBacklinks object"
+      }
+    },
+    {
       "name": "ticket.beginUpload",
       "operationId": "TicketBeginUploadHandler",
       "title": "Ticket: begin upload",
@@ -573,87 +617,6 @@
       "returns": {
         "type": "object",
         "description": "RowAttachmentBegun object"
-      }
-    },
-    {
-      "name": "ticket.removeAttachment",
-      "operationId": "TicketRemoveAttachmentHandler",
-      "title": "Ticket: remove attachment",
-      "mcp": {
-        "hidden": true,
-        "hiddenReason": "A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723)."
-      },
-      "capability": "ticket.remove-attachment",
-      "lifecycle": "active",
-      "visibility": "public",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": null,
-      "description": "Removes one of the row's files; its object is released once no file names it.",
-      "namespace": "ticket",
-      "methodName": "removeAttachment",
-      "httpMethod": "DELETE",
-      "httpPath": "/api/ticket/{id}/files/{file}",
-      "requiresAuth": true,
-      "requiredPermissions": [],
-      "isScoped": false,
-      "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:3708971223279ee5debbdbeab7cb480dee32813750e7c06670814dd2b8e78e0f",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "file": {"description":"The id of the file, one of the row's.","type":"string"},
-          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
-        },
-        "required": ["file", "id"]
-      },
-      "returns": {
-        "type": "boolean",
-        "description": "A boolean value (true or false)"
-      }
-    },
-    {
-      "name": "ticket.download",
-      "operationId": "TicketDownloadHandler",
-      "title": "Ticket: download",
-      "mcp": {
-        "hidden": true,
-        "hiddenReason": "A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723)."
-      },
-      "capability": "ticket.download",
-      "lifecycle": "active",
-      "visibility": "public",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": {
-        "mode": "read_only",
-        "idempotencyKeyPointers": [],
-        "expectedRevisionPointers": []
-      },
-      "description": "Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.",
-      "namespace": "ticket",
-      "methodName": "download",
-      "httpMethod": "GET",
-      "httpPath": "/api/ticket/{id}/files/{file}",
-      "requiresAuth": true,
-      "requiredPermissions": [],
-      "isScoped": false,
-      "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:73e29451006c1b5609c82d2dcac168085890c09b824913bc2c4834936d77d228",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "file": {"description":"The id of the file, one of the row's.","type":"string"},
-          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "variant": {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"}
-        },
-        "required": ["file", "id"]
-      },
-      "returns": {
-        "type": "object",
-        "description": "RowAttachmentDownload object"
       }
     },
     {
@@ -734,6 +697,49 @@
       }
     },
     {
+      "name": "ticket.download",
+      "operationId": "TicketDownloadHandler",
+      "title": "Ticket: download",
+      "mcp": {
+        "hidden": true,
+        "hiddenReason": "A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723)."
+      },
+      "capability": "ticket.download",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "description": "Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.",
+      "namespace": "ticket",
+      "methodName": "download",
+      "httpMethod": "GET",
+      "httpPath": "/api/ticket/{id}/files/{file}",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:73e29451006c1b5609c82d2dcac168085890c09b824913bc2c4834936d77d228",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file": {"description":"The id of the file, one of the row's.","type":"string"},
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "variant": {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"}
+        },
+        "required": ["file", "id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "RowAttachmentDownload object"
+      }
+    },
+    {
       "name": "ticket.fileAttachment",
       "operationId": "TicketFileAttachmentHandler",
       "title": "Ticket: file attachment",
@@ -772,6 +778,39 @@
       "returns": {
         "type": "object",
         "description": "RowAttachment object"
+      }
+    },
+    {
+      "name": "ticket.getTicket",
+      "operationId": "TicketGetTicketHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "getTicket endpoint (Requires authentication)",
+      "namespace": "ticket",
+      "methodName": "getTicket",
+      "httpMethod": "GET",
+      "httpPath": "/api/tickets/{id}",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "Ticket object"
       }
     },
     {
@@ -825,47 +864,41 @@
       }
     },
     {
-      "name": "ticket.addReference",
-      "operationId": "TicketAddReferenceHandler",
-      "title": "Ticket: add reference",
+      "name": "ticket.removeAttachment",
+      "operationId": "TicketRemoveAttachmentHandler",
+      "title": "Ticket: remove attachment",
       "mcp": {
-        "hidden": false,
-        "name": "Ticket: add reference",
-        "handle": "ticket_add_reference",
-        "description": "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.",
-        "invocationPolicy": "auto",
-        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
-        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+        "hidden": true,
+        "hiddenReason": "A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723)."
       },
-      "capability": "ticket.add-reference",
+      "capability": "ticket.remove-attachment",
       "lifecycle": "active",
       "visibility": "public",
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "description": "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.",
+      "description": "Removes one of the row's files; its object is released once no file names it.",
       "namespace": "ticket",
-      "methodName": "addReference",
-      "httpMethod": "POST",
-      "httpPath": "/api/ticket/{id}/references",
+      "methodName": "removeAttachment",
+      "httpMethod": "DELETE",
+      "httpPath": "/api/ticket/{id}/files/{file}",
       "requiresAuth": true,
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:8dfc2fd94bde6fd16f0bef577736d5dd986497b4ecefbb18279502a2909889fd",
+      "inputSchemaDigest": "sha256:3708971223279ee5debbdbeab7cb480dee32813750e7c06670814dd2b8e78e0f",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "role": {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
-          "to": {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"}
+          "file": {"description":"The id of the file, one of the row's.","type":"string"},
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
         },
-        "required": ["id", "to"]
+        "required": ["file", "id"]
       },
       "returns": {
-        "type": "object",
-        "description": "RowReference object"
+        "type": "boolean",
+        "description": "A boolean value (true or false)"
       }
     },
     {
@@ -905,39 +938,6 @@
       "returns": {
         "type": "object",
         "description": "RowReferencesRemoved object"
-      }
-    },
-    {
-      "name": "ticket.getTicket",
-      "operationId": "TicketGetTicketHandler",
-      "title": "",
-      "capability": "",
-      "lifecycle": "",
-      "visibility": "",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": null,
-      "description": "getTicket endpoint (Requires authentication)",
-      "namespace": "ticket",
-      "methodName": "getTicket",
-      "httpMethod": "GET",
-      "httpPath": "/api/tickets/{id}",
-      "requiresAuth": true,
-      "requiredPermissions": [],
-      "isScoped": false,
-      "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
-        },
-        "required": ["id"]
-      },
-      "returns": {
-        "type": "object",
-        "description": "Ticket object"
       }
     }
   ]
