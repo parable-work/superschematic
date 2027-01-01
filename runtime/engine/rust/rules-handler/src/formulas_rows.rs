@@ -479,9 +479,7 @@ fn moments_problem(
 
 // is_date says whether a text is YYYY-MM-DD, of a day there is.
 fn is_date(text: &str) -> bool {
-    text.len() == 10
-        && !text.starts_with(['+', '-'])
-        && civil::ms_of(&format!("{text}T00:00:00Z")).is_some()
+    civil::date_of(text).is_some()
 }
 
 // is_instant says whether a text is RFC 3339 as the schema loader reads it:

@@ -2,12 +2,12 @@
 //! `AgentRun` transcripts, approvals, and optional `./vfs` metrics (#943).
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::civil::{from_days, parse_rfc3339};
+use crate::civil::{parse_rfc3339, wire_millis as rfc3339_millis};
 
 fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
     if max_bytes >= s.len() {
@@ -18,21 +18,6 @@ fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
         i -= 1;
     }
     i
-}
-
-fn rfc3339_millis(time: SystemTime) -> String {
-    let millis = time
-        .duration_since(UNIX_EPOCH)
-        .map_or(0i128, |d| d.as_millis() as i128);
-    let secs = millis.div_euclid(1000);
-    let ms = millis.rem_euclid(1000);
-    let days = secs.div_euclid(86_400) as i64;
-    let rem = secs.rem_euclid(86_400);
-    let (year, month, day) = from_days(days);
-    let hour = rem / 3600;
-    let minute = (rem % 3600) / 60;
-    let second = rem % 60;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z")
 }
 
 fn redact_text(text: &str, secrets: &[String]) -> String {

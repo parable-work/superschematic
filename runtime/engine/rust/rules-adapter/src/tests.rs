@@ -4465,6 +4465,7 @@ fn run_update_forwards_list_ops_and_skips_sql_on_idempotent_noop() {
 /// databases.
 #[test]
 fn a_merge_the_database_refuses_to_commit_runs_again_held_in_the_draft() {
+    let core = superschematic_rules_behaviors::core();
     let mut table = order_table();
     table.uses[0].id = "Collaborative".into();
     table.uses[0].behavior = "Collaborative".into();
@@ -4481,9 +4482,10 @@ fn a_merge_the_database_refuses_to_commit_runs_again_held_in_the_draft() {
         "editDocument",
         "annotate",
         "removeAnnotation",
+        "repointLinks",
     ] {
         let mut run = command(operation);
-        assert!(run::held_in_draft(&table, &mut run, "title is taken").expect("runs again"));
+        assert!(run::held_in_draft(&core, &table, &mut run, "title is taken").expect("runs again"));
         let Action::Operation { params, .. } = &run.action else {
             panic!("still the operation");
         };
@@ -4495,13 +4497,53 @@ fn a_merge_the_database_refuses_to_commit_runs_again_held_in_the_draft() {
             })
         );
         // Put off already, the refusal stands.
-        assert!(!run::held_in_draft(&table, &mut run, "title is taken").expect("stands"));
+        assert!(!run::held_in_draft(&core, &table, &mut run, "title is taken").expect("stands"));
     }
-    let refused = run::held_in_draft(&table, &mut command("commit"), "title is taken")
+    let refused = run::held_in_draft(&core, &table, &mut command("commit"), "title is taken")
         .expect_err("an invalid draft");
     let refusal = refused.refusal().expect("a refusal");
     assert_eq!((refusal.code, refusal.status), (Code::Vetoed, 422));
-    assert!(!run::held_in_draft(&table, &mut command("readDraft"), "x").expect("stands"));
+    assert!(!run::held_in_draft(&core, &table, &mut command("readDraft"), "x").expect("stands"));
     table.uses[0].behavior = "Workflow".into();
-    assert!(!run::held_in_draft(&table, &mut command("applyUpdate"), "x").expect("stands"));
+    assert!(!run::held_in_draft(&core, &table, &mut command("applyUpdate"), "x").expect("stands"));
+}
+
+#[test]
+fn a_new_merge_opts_into_deferral_in_its_declaration_alone() {
+    struct Editing;
+    impl Behavior for Editing {
+        type Config = ();
+
+        fn declaration(&self) -> Declaration {
+            let mut declaration = Declaration::new("Editing")
+                .operation("mergeText", true)
+                .operation("applyUpdate", true);
+            declaration.operations[0].defers_commit = true;
+            declaration
+        }
+
+        fn parse_config(&self, _: &Value, _: &ConfigTarget<'_>) -> Result<(), ConfigError> {
+            Ok(())
+        }
+    }
+
+    let core = Core::new().with(Editing);
+    let mut table = order_table();
+    table.uses[0].behavior = "Editing".into();
+    let run = |operation: &str| {
+        command(Action::Operation {
+            key: KEY.into(),
+            use_id: table.uses[0].id.clone(),
+            operation: operation.into(),
+            params: json!({}),
+        })
+    };
+    assert!(run::held_in_draft(&core, &table, &mut run("mergeText"), "taken").unwrap());
+    assert!(!run::held_in_draft(&core, &table, &mut run("applyUpdate"), "taken").unwrap());
+    // The retry capability is internal. The operation's wire schema is unchanged.
+    let declared = core.declaration("Editing").unwrap();
+    assert_eq!(
+        serde_json::to_value(&declared.operations[0]).unwrap(),
+        json!({"name": "mergeText", "writes": true})
+    );
 }

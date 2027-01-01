@@ -44,7 +44,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use superschematic_rules::{
     Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, Hook,
-    SchemaIssue, Stop, SubRow, ValidationIssue, ValidationRequest, Veto, View,
+    SchemaIssue, Stop, SubRow, ValidationIssue, ValidationRequest, Veto, View, DEFER_COMMIT_REASON,
     MAX_SIGNAL_DATA_BYTES,
 };
 use superschematic_rules_document::edit::Point;
@@ -105,7 +105,6 @@ const MERGING: [&str; 5] = [
     REMOVE_ANNOTATION,
     REPOINT_LINKS,
 ];
-const DEFER_COMMIT_REASON: &str = "_deferCommitReason";
 
 // Signals.
 const SIGNAL_DRAFT_UPDATE: &str = "draftUpdate";
@@ -320,7 +319,11 @@ impl Behavior for Collaborative {
     type Config = CollaborativeConfig;
 
     fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
+        let mut declaration = declared::declaration(DECLARATION);
+        for operation in &mut declaration.operations {
+            operation.defers_commit = MERGING.contains(&operation.name.as_str());
+        }
+        declaration
     }
 
     fn parse_config(

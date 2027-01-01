@@ -45,129 +45,14 @@ pub fn to_storage_precision(secs: i64, subsec_nanos: u32) -> i64 {
 
 /// Format UTC microseconds as RFC 3339 UTC with 6 fractional digits.
 pub fn format_utc_micros(utc_micros: i64) -> String {
-    let secs = utc_micros.div_euclid(1_000_000);
-    let micros = utc_micros.rem_euclid(1_000_000);
-    let days = secs.div_euclid(86_400);
-    let secs_of_day = secs.rem_euclid(86_400);
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    let second = secs_of_day % 60;
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{micros:06}Z")
+    crate::civil::format_rfc3339(utc_micros.into(), crate::civil::Precision::Micros)
 }
 
 /// Parse an RFC 3339 timestamp string into UTC microseconds, truncating sub-microsecond precision.
 pub fn parse_utc_micros(input: &str) -> Result<i64, AuditError> {
-    let s = input.trim();
-    if s.len() < 20 {
-        return Err(AuditError::InvalidTimestamp(input.to_owned()));
-    }
-    let bytes = s.as_bytes();
-    if bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || (bytes[10] != b'T' && bytes[10] != b't' && bytes[10] != b' ')
-        || bytes[13] != b':'
-        || bytes[16] != b':'
-    {
-        return Err(AuditError::InvalidTimestamp(input.to_owned()));
-    }
-    let year: i64 = s[0..4]
-        .parse()
-        .map_err(|_| AuditError::InvalidTimestamp(input.to_owned()))?;
-    let month: u32 = s[5..7]
-        .parse()
-        .map_err(|_| AuditError::InvalidTimestamp(input.to_owned()))?;
-    let day: u32 = s[8..10]
-        .parse()
-        .map_err(|_| AuditError::InvalidTimestamp(input.to_owned()))?;
-    let hour: i64 = s[11..13]
-        .parse()
-        .map_err(|_| AuditError::InvalidTimestamp(input.to_owned()))?;
-    let minute: i64 = s[14..16]
-        .parse()
-        .map_err(|_| AuditError::InvalidTimestamp(input.to_owned()))?;
-    let second: i64 = s[17..19]
-        .parse()
-        .map_err(|_| AuditError::InvalidTimestamp(input.to_owned()))?;
-    // As the engine's audit crate checks them: a field out of its range is
-    // no instant, and a day of 0 would underflow days_from_civil.
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || !(0..=23).contains(&hour)
-        || !(0..=59).contains(&minute)
-        || !(0..=60).contains(&second)
-    {
-        return Err(AuditError::InvalidTimestamp(input.to_owned()));
-    }
-    let rest = &s[19..];
-    let (frac_micros, tz_part) = if let Some(after_dot) = rest.strip_prefix('.') {
-        let digit_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
-        if digit_len == 0 {
-            return Err(AuditError::InvalidTimestamp(input.to_owned()));
-        }
-        let mut padded = [b'0'; 6];
-        for (i, b) in after_dot[..digit_len].bytes().take(6).enumerate() {
-            padded[i] = b;
-        }
-        let micros: i64 = std::str::from_utf8(&padded)
-            .unwrap()
-            .parse()
-            .map_err(|_| AuditError::InvalidTimestamp(input.to_owned()))?;
-        (micros, &after_dot[digit_len..])
-    } else {
-        (0, rest)
-    };
-    let offset_secs: i64 = if tz_part == "Z" || tz_part == "z" {
-        0
-    } else if tz_part.len() == 6
-        && (tz_part.starts_with('+') || tz_part.starts_with('-'))
-        && tz_part.as_bytes()[3] == b':'
-    {
-        let sign: i64 = if tz_part.starts_with('+') { 1 } else { -1 };
-        let oh: i64 = tz_part[1..3]
-            .parse()
-            .map_err(|_| AuditError::InvalidTimestamp(input.to_owned()))?;
-        let om: i64 = tz_part[4..6]
-            .parse()
-            .map_err(|_| AuditError::InvalidTimestamp(input.to_owned()))?;
-        sign * (oh * 3600 + om * 60)
-    } else if tz_part.len() == 3 && (tz_part.starts_with('+') || tz_part.starts_with('-')) {
-        let sign: i64 = if tz_part.starts_with('+') { 1 } else { -1 };
-        let oh: i64 = tz_part[1..3]
-            .parse()
-            .map_err(|_| AuditError::InvalidTimestamp(input.to_owned()))?;
-        sign * oh * 3600
-    } else {
-        return Err(AuditError::InvalidTimestamp(input.to_owned()));
-    };
-    let days = days_from_civil(year, month, day);
-    let utc_secs = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_secs;
-    Ok(utc_secs * 1_000_000 + frac_micros)
-}
-
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = year - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400) as u64;
-    let m = u64::from(month);
-    let d = u64::from(day);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe as i64 - 719_468
-}
-
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    (year, m as u32, d as u32)
+    crate::civil::parse_timestamp(input.trim(), crate::civil::Syntax::Audit)
+        .map(|at| at.micros())
+        .ok_or_else(|| AuditError::InvalidTimestamp(input.to_owned()))
 }
 
 /// Deterministic canonical JSON matching `superschematic-audit`, Go, and TypeScript.

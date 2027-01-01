@@ -14,52 +14,23 @@
 //! column is what the database gave: SQLite's storage class as JSON, or
 //! Postgres's `to_jsonb` of the column.
 
-use serde_json::{Number, Value};
+use serde_json::Value;
+pub use superschematic_rules::ids::hyphenate;
+use superschematic_rules::ids::{base62, uuid_of, UUID_TYPES};
+pub(crate) use superschematic_rules::real;
 use superschematic_rules::{civil, Refusal};
 use superschematic_rules_adapter::{Column, Convert};
 use superschematic_rules_handler::document::{Field, Kind};
-use superschematic_rules_handler::values::{base62, instant_of, iso_of, uuid_of};
+use superschematic_rules_handler::values::{instant_of, iso_of};
 
 /// The database a store's statements are written for: the adapter's.
 pub use superschematic_rules_adapter::sql::Dialect;
-
-/// The IR types whose wire form is base62 and whose column holds the
-/// hyphenated text (D79).
-const UUID_TYPES: [&str; 2] = ["Identity.UUID", "Identity.UserID"];
 
 /// The IR type of a column that holds JSON.
 const JSON_TYPE: &str = "Generic.JSON";
 
 pub(crate) fn internal(text: impl std::fmt::Display) -> Refusal {
     Refusal::internal(format!("runtime: {text}"))
-}
-
-/// A UUID's value as its lowercase hyphenated text.
-pub fn hyphenate(n: u128) -> String {
-    let hex = format!("{n:032x}");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
-}
-
-/// A double as the core's JSON holds it, as JavaScript writes one: a whole
-/// number below 1e21 with no fraction, so SQLite's `REAL` 2.0 reads back as
-/// the 2 a write gave it, as Postgres's `to_jsonb` writes it.
-pub(crate) fn real(x: f64) -> Value {
-    if x == 0.0 {
-        return Value::from(0);
-    }
-    if x.fract() == 0.0 && x.abs() < 1e21 {
-        if let Ok(whole) = format!("{x}").parse::<Number>() {
-            return Value::Number(whole);
-        }
-    }
-    Number::from_f64(x).map_or(Value::Null, Value::Number)
 }
 
 /// A number as it reads back from a column: a whole double as its digits.

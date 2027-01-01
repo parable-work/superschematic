@@ -8,15 +8,12 @@
 //! asynchronous Postgres client) writes the same loop over its own calls.
 
 use serde_json::Value;
-use superschematic_rules::{Caller, Code, Refusal};
+pub use superschematic_rules::MAX_ATTEMPTS;
+use superschematic_rules::{busy_request, Caller, Refusal};
 
 use crate::handler::{Context, Done, Handler, HandlerStep, Request};
 use crate::settle::{answered, settled};
 use crate::store::{Fresh, Store, StoreAnswer, StoreAnswers, StoreRead, Unit};
-
-/// How many times a request whose rows moved runs before it is refused as
-/// busy (D103's bound).
-pub const MAX_ATTEMPTS: usize = 8;
 
 /// How many rounds of reads one run of a request makes before it is
 /// refused as internal.
@@ -102,13 +99,7 @@ pub fn serve_publishing<S: Store>(
             }
         }
     }
-    Err(Refusal::new(
-        Code::Busy,
-        format!(
-            "{}: the rows kept moving while the request ran; it ran {MAX_ATTEMPTS} times and nothing was written, so it may be tried again",
-            kind_of(request)
-        ),
-    ))
+    Err(busy_request(&kind_of(request), MAX_ATTEMPTS))
 }
 
 // What a request whose unit applied came to: its response and the unit.

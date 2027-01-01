@@ -77,7 +77,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
 use crate::auth::{ActingFor, GrantReach, Principal, PrincipalKind};
-use crate::civil::from_days;
+use crate::civil;
 use crate::schema::{check_rich_text, rich_text_messages, RichTextSpec};
 use crate::uuid62::parse_uuid;
 
@@ -3219,96 +3219,14 @@ pub fn audit_user(subject: &str) -> Option<String> {
 /// column's default writes, so the times a repository stamps order with
 /// the ones the database stamped.
 pub fn rfc3339_millis(time: SystemTime) -> String {
-    let (seconds, millis) = match time.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(since) => (
-            i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
-            i64::from(since.subsec_millis()),
-        ),
-        Err(before) => {
-            let before = before.duration();
-            let whole = i64::try_from(before.as_secs()).unwrap_or(i64::MAX);
-            match i64::from(before.subsec_millis()) {
-                0 => (-whole, 0),
-                millis => (-whole - 1, 1000 - millis),
-            }
-        }
-    };
-    let (year, month, day) = from_days(seconds.div_euclid(86_400));
-    let of_day = seconds.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
-        of_day / 3600,
-        of_day % 3600 / 60,
-        of_day % 60
-    )
+    civil::format_rfc3339(civil::unix_millis(time).into(), civil::Precision::Millis)
 }
 
 /// A timestamp's RFC 3339 text as epoch milliseconds, the form the
 /// behaviors' core holds one in (D103), a fraction past the millisecond
 /// truncated; none for text that is no timestamp.
 pub fn epoch_millis(text: &str) -> Option<i64> {
-    let b = text.as_bytes();
-    if b.len() < 20
-        || b[4] != b'-'
-        || b[7] != b'-'
-        || !matches!(b[10], b'T' | b't' | b' ')
-        || b[13] != b':'
-        || b[16] != b':'
-    {
-        return None;
-    }
-    let number = |range: std::ops::Range<usize>| -> Option<i64> {
-        let digits = text.get(range)?;
-        if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        digits.parse().ok()
-    };
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
-        return None;
-    }
-    let mut rest = text.get(19..)?;
-    let mut millis = 0;
-    if let Some(after) = rest.strip_prefix('.') {
-        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        if digits == 0 {
-            return None;
-        }
-        let mut fraction: String = after[..digits].chars().take(3).collect();
-        while fraction.len() < 3 {
-            fraction.push('0');
-        }
-        millis = fraction.parse().ok()?;
-        rest = &after[digits..];
-    }
-    let offset = match rest.as_bytes() {
-        [b'Z' | b'z'] => 0,
-        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] | [sign @ (b'+' | b'-'), h1, h2, m1, m2] => {
-            let digits = [*h1, *h2, *m1, *m2];
-            if !digits.iter().all(u8::is_ascii_digit) {
-                return None;
-            }
-            let value = |pair: &[u8]| i64::from(pair[0] - b'0') * 10 + i64::from(pair[1] - b'0');
-            let minutes = value(&digits[..2]) * 60 + value(&digits[2..]);
-            if *sign == b'+' {
-                minutes * 60
-            } else {
-                -minutes * 60
-            }
-        }
-        _ => return None,
-    };
-    let seconds =
-        crate::civil::to_days(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second
-            - offset;
-    Some(seconds * 1000 + millis)
+    civil::column_millis(text)
 }
 
 /// `value` as the JSON object a repository reads: a create's input, an

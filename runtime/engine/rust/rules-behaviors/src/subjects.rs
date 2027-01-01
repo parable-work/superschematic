@@ -16,15 +16,11 @@
 //! in base62, any other text as it is.
 
 use serde_json::Value;
+use superschematic_rules::ids::{base62, hyphenate, hyphenated_value, UUID_TYPES};
+pub(crate) use superschematic_rules::ids::{base62 as uuid_wire, uuid_of as uuid_value};
 
 /// The IR types a field that holds a subject may have (D104).
-pub const SUBJECT_TYPES: [&str; 3] = ["string", "Identity.UUID", "Identity.UserID"];
-
-// The IR types whose values are UUIDs, compared by value.
-const UUID_TYPES: [&str; 2] = ["Identity.UUID", "Identity.UserID"];
-
-// base62's digits, in their order: the UUID scalar's wire form.
-const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+pub const SUBJECT_TYPES: [&str; 3] = ["string", UUID_TYPES[0], UUID_TYPES[1]];
 
 /// Whether a field of the IR type holds a subject.
 pub fn holds_subject(type_name: &str) -> bool {
@@ -69,7 +65,7 @@ pub fn subject_forms(type_name: &str, value: &str) -> Vec<String> {
     let Some(uuid) = uuid else {
         return vec![value.to_owned()];
     };
-    let lower = hyphenated(uuid);
+    let lower = hyphenate(uuid);
     let upper = lower.to_uppercase();
     let mut forms: Vec<String> = Vec::with_capacity(3);
     let own = [base62(uuid), lower.clone(), upper.clone()]
@@ -134,78 +130,10 @@ pub(crate) fn repointed(held: &str, from: &str, into: &str) -> Option<String> {
     }
     let into = uuid_value(into)?;
     Some(if hyphens {
-        hyphenated(into)
+        hyphenate(into)
     } else {
         base62(into)
     })
-}
-
-/// A UUID's value in its wire form, base62: what a behavior that makes the
-/// key of a row of a table keyed by a UUID writes it in (Blueprint's
-/// children, D149).
-pub(crate) fn uuid_wire(n: u128) -> String {
-    base62(n)
-}
-
-// base62 is a UUID's value in base62, its fewest digits.
-fn base62(mut n: u128) -> String {
-    let mut digits = Vec::new();
-    loop {
-        digits.push(BASE62[(n % 62) as usize]);
-        n /= 62;
-        if n == 0 {
-            break;
-        }
-    }
-    digits.reverse();
-    String::from_utf8(digits).unwrap_or_default()
-}
-
-// hyphenated is a UUID's value as lowercase 8-4-4-4-12 hexadecimal digits.
-fn hyphenated(n: u128) -> String {
-    let hex = format!("{n:032x}");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
-}
-
-/// A UUID's value from its hyphenated form (36 characters, `8-4-4-4-12`
-/// hexadecimal digits of either case) or its base62 form (1 to 22
-/// characters, case-sensitive, at most 2^128 - 1), as the adapters read a
-/// UUID; `None` for any other text.
-pub(crate) fn uuid_value(text: &str) -> Option<u128> {
-    if text.len() == 36 {
-        return hyphenated_value(text);
-    }
-    if text.is_empty() || text.len() > 22 {
-        return None;
-    }
-    text.bytes().try_fold(0u128, |n, byte| {
-        let digit = BASE62.iter().position(|c| *c == byte)?;
-        n.checked_mul(62)?.checked_add(digit as u128)
-    })
-}
-
-// hyphenated_value is a UUID's value from its hyphenated form alone (36
-// characters, `8-4-4-4-12` hexadecimal digits of either case); `None` for
-// any other text.
-fn hyphenated_value(text: &str) -> Option<u128> {
-    if text.len() != 36 {
-        return None;
-    }
-    let hyphenated = text.bytes().enumerate().all(|(i, byte)| match i {
-        8 | 13 | 18 | 23 => byte == b'-',
-        _ => byte.is_ascii_hexdigit(),
-    });
-    if !hyphenated {
-        return None;
-    }
-    u128::from_str_radix(&text.replace('-', ""), 16).ok()
 }
 
 #[cfg(test)]

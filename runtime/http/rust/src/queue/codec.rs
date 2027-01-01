@@ -539,16 +539,10 @@ pub(crate) fn timestamp(micros: i64, zone: bool) -> String {
         _ => {}
     }
     let unix = micros.saturating_add(POSTGRES_EPOCH_MICROS);
-    let seconds = unix.div_euclid(1_000_000);
-    let (year, month, day) = crate::civil::from_days(seconds.div_euclid(86_400));
-    let of_day = seconds.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{}{}",
-        of_day / 3600,
-        of_day % 3600 / 60,
-        of_day % 60,
+    crate::civil::format_timestamp(
+        unix.div_euclid(1_000_000).into(),
         fraction(unix.rem_euclid(1_000_000)),
-        if zone { "Z" } else { "" }
+        zone,
     )
 }
 

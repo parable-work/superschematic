@@ -126,41 +126,16 @@ pub(crate) mod time {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     pub fn text(time: SystemTime) -> String {
-        let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-        let secs = since.as_secs();
-        let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX);
-        let rest = secs % 86_400;
-        let (year, month, day) = crate::civil::from_days(days);
-        format!(
-            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-            rest / 3600,
-            rest % 3600 / 60,
-            rest % 60,
-            since.subsec_millis()
-        )
+        crate::civil::wire_millis(time)
     }
 
     pub fn parse(text: &str) -> Option<SystemTime> {
-        let b = text.as_bytes();
-        if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' {
+        // Provider records use uppercase T and Z only, and millisecond precision.
+        if text.as_bytes().get(10) != Some(&b'T') || !text.ends_with('Z') {
             return None;
         }
-        let num = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
-        let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
-        let (hour, minute, second) = (num(11..13)?, num(14..16)?, num(17..19)?);
-        let mut millis = 0;
-        if b.get(19) == Some(&b'.') {
-            let end = text[20..].find(|c: char| !c.is_ascii_digit())? + 20;
-            let digits = &text[20..end];
-            millis = format!("{digits:0<3}")[..3].parse::<u64>().ok()?;
-        }
-        if !text.ends_with('Z') {
-            return None;
-        }
-        let secs =
-            crate::civil::to_days(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
-        let secs = u64::try_from(secs).ok()?;
-        Some(UNIX_EPOCH + Duration::from_secs(secs) + Duration::from_millis(millis))
+        let at = crate::civil::parse_timestamp(text, crate::civil::Syntax::Column)?;
+        UNIX_EPOCH.checked_add(Duration::from_millis(at.millis().try_into().ok()?))
     }
 
     pub fn serialize<S: Serializer>(time: &SystemTime, s: S) -> Result<S::Ok, S::Error> {
@@ -183,6 +158,15 @@ pub(crate) mod time {
             let written = text(at);
             assert_eq!(written, "2026-11-25T12:00:00.123Z");
             assert_eq!(parse(&written), Some(at));
+            assert_eq!(parse("2026-11-25T12:00:00.123456789Z"), Some(at));
+            for invalid in [
+                "2026-11-25T12:00:00.Z",
+                "2026-11-25T12:00:00junkZ",
+                "2026-11-25T12:00:00+00:00",
+                "2026-11-25 12:00:00Z",
+            ] {
+                assert_eq!(parse(invalid), None, "{invalid}");
+            }
             assert_eq!(
                 parse("2026-11-25T12:00:00Z"),
                 Some(UNIX_EPOCH + Duration::from_secs(1_795_608_000))

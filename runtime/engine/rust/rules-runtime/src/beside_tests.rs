@@ -477,7 +477,7 @@ fn no_request_is_of_a_borrowed_type() {
         assert!(!json!(tools).to_string().contains("page_"), "{tools:?}");
         // A unit that writes one is a defect, and writes nothing.
         let refusal = Store::apply(
-            &mut both.runtime.store,
+            both.runtime.store(),
             &Unit::of(vec![
                 StoreWrite::Insert {
                     type_name: "Record".into(),

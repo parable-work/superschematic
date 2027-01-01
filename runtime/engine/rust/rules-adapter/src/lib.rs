@@ -117,9 +117,7 @@ pub use superschematic_rules::{
     SubRow, TypeSpec,
 };
 
-/// How many times a command whose row moved runs before it is refused as
-/// busy (D103).
-pub const MAX_ATTEMPTS: usize = 8;
+pub use superschematic_rules::{busy_refusal, MAX_ATTEMPTS};
 
 /// How many runs of one attempt the adapter makes before it refuses a run
 /// still asking as internal: the core's own bound.
@@ -458,24 +456,4 @@ impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
         Error::Database(Box::new(error))
     }
-}
-
-/// The refusal of a command whose row kept moving: `busy`, 503, of the
-/// class `EngineError` (D58), in the reference host's words, so every
-/// adapter refuses it alike: the operation's name (a deadline's, else the
-/// command's kind), the type, and the row's key when the command names one.
-pub fn busy_refusal(type_name: &str, command: &Command, attempts: usize) -> Refusal {
-    let key = command
-        .action
-        .key()
-        .filter(|key| !key.is_empty())
-        .map(|key| format!(" {key}"))
-        .unwrap_or_default();
-    Refusal::new(
-        Code::Busy,
-        format!(
-            "{} of {type_name}{key}: the row kept moving while the command ran; it ran {attempts} times and nothing was written, so it may be tried again",
-            command.action.name()
-        ),
-    )
 }

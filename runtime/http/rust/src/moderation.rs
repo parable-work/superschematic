@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use http::request::Parts;
@@ -127,15 +127,7 @@ pub fn duplicate_report(message: &str) -> ApiError {
 /// Formats `t` as UTC RFC 3339 (`2026-06-01T12:00:00.000Z`).
 #[must_use]
 pub fn format_rfc3339(t: SystemTime) -> String {
-    let dur = t.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO);
-    let total_secs = i64::try_from(dur.as_secs()).unwrap_or(i64::MAX);
-    let millis = dur.subsec_millis();
-    let (year, month, day) = civil::from_days(total_secs.div_euclid(86_400));
-    let of_day = total_secs.rem_euclid(86_400);
-    let hour = of_day / 3600;
-    let minute = (of_day % 3600) / 60;
-    let second = of_day % 60;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+    civil::wire_millis(t)
 }
 
 /// Subjects to check for active moderation restrictions: `principal.subject`

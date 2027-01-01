@@ -116,6 +116,20 @@ pub fn wall_text(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// The days since 1970-01-01 for a calendar date written as `YYYY-MM-DD`.
+/// A date has exactly four unsigned year digits and no time or zone.
+pub fn date_of(text: &str) -> Option<i64> {
+    if text.len() != 10 {
+        return None;
+    }
+    let mut at = Cursor {
+        text: text.as_bytes(),
+        at: 0,
+    };
+    let year = i64::from(at.digits(4)?);
+    at.month_day(year)
+}
+
 /// Epoch milliseconds from RFC 3339 text, with `T` or a space between the
 /// date and the time, any number of fraction digits (past the third
 /// dropped) and `Z`, an offset, or no zone, which is UTC: what
@@ -138,13 +152,7 @@ pub fn ms_of(text: &str) -> Option<i64> {
         _ => 0,
     };
     let year = at.digits(if sign == 0 { 4 } else { 6 })? as i64 * if sign < 0 { -1 } else { 1 };
-    at.expect(b'-')?;
-    let month = at.digits(2)?;
-    at.expect(b'-')?;
-    let day = at.digits(2)?;
-    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-        return None;
-    }
+    let days = at.month_day(year)?;
     match at.next()? {
         b'T' | b't' | b' ' => {}
         _ => return None,
@@ -169,14 +177,7 @@ pub fn ms_of(text: &str) -> Option<i64> {
     if at.at != at.text.len() {
         return None;
     }
-    Some(
-        to_days(year, i64::from(month), i64::from(day)) * DAY_MS
-            + hour * 3_600_000
-            + minute * 60_000
-            + second * 1000
-            + fraction
-            - offset,
-    )
+    Some(days * DAY_MS + hour * 3_600_000 + minute * 60_000 + second * 1000 + fraction - offset)
 }
 
 struct Cursor<'a> {
@@ -209,6 +210,18 @@ impl Cursor<'_> {
             n = n * 10 + u32::from(byte - b'0');
         }
         Some(n)
+    }
+
+    /// Finish a date after its year, checking both parts before counting days.
+    fn month_day(&mut self, year: i64) -> Option<i64> {
+        self.expect(b'-')?;
+        let month = self.digits(2)?;
+        self.expect(b'-')?;
+        let day = self.digits(2)?;
+        if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+            return None;
+        }
+        Some(to_days(year, i64::from(month), i64::from(day)))
     }
 
     /// A fraction's milliseconds: its first three digits, the rest dropped.
@@ -278,6 +291,28 @@ fn days_in_month(year: i64, month: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_dates_require_unsigned_digits_and_a_real_day() {
+        assert_eq!(date_of("1969-12-31"), Some(-1));
+        assert_eq!(date_of("1970-01-01"), Some(0));
+        assert_eq!(date_of("2000-02-29"), Some(to_days(2000, 2, 29)));
+        assert_eq!(date_of("0000-02-29"), Some(to_days(0, 2, 29)));
+        for invalid in [
+            "+026-01-05",
+            "2026-+1-05",
+            "2026-01-+5",
+            "2026-02-00",
+            "2026-13-01",
+            "1900-02-29",
+            "2026-04-31",
+            "2026-1-05",
+            "2026-01-05Z",
+            "2026-\u{e9}-05",
+        ] {
+            assert_eq!(date_of(invalid), None, "{invalid}");
+        }
+    }
 
     #[test]
     fn a_wall_date_time_is_its_canonical_text() {

@@ -108,7 +108,7 @@ mod within;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -299,12 +299,22 @@ pub struct Runtime {
     core: Arc<Core>,
     declarations: Arc<Declarations>,
     primary_namespace: String,
+    #[cfg(feature = "server")]
+    store: server::Primary,
+    #[cfg(not(feature = "server"))]
     store: RuntimeStore,
     namespaces: BTreeMap<String, RuntimeStore>,
     namespace_dir: Option<PathBuf>,
+    /// Defaults for a new namespace, available even when the primary
+    /// connection is busy serving another request.
+    dialect: Dialect,
+    sqlite_path: Option<PathBuf>,
+    bucket: Option<Arc<dyn Bucket>>,
+    #[cfg(feature = "server")]
+    dispatch: server::Dispatch,
     binaries: Binaries,
-    plans: Option<Box<dyn PlanRunner>>,
-    clock: Box<dyn Fn() -> i64 + Send>,
+    plans: Option<Arc<Mutex<dyn PlanRunner>>>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     runner: Caller,
     drain: Drain,
     policy: Policy,
@@ -365,12 +375,20 @@ impl Runtime {
             core,
             declarations,
             primary_namespace: DEFAULT_NAMESPACE.to_owned(),
+            dialect: store.dialect(),
+            sqlite_path: Self::sqlite_path(&store),
+            bucket: None,
+            #[cfg(feature = "server")]
+            dispatch: server::Dispatch::default(),
+            #[cfg(feature = "server")]
+            store: server::Primary::new(store),
+            #[cfg(not(feature = "server"))]
             store,
             namespaces: BTreeMap::new(),
             namespace_dir: None,
             binaries: Binaries::default(),
             plans: None,
-            clock: Box::new(system_millis),
+            clock: Arc::new(system_millis),
             runner: superschematic_rules_handler::access::system_caller(),
             drain: Drain::default(),
             policy: Policy::default(),
@@ -438,16 +456,20 @@ impl Runtime {
     }
 
     fn mount_conn(&mut self, namespace: String, conn: Conn) -> Result<(), Refusal> {
+        #[cfg(feature = "server")]
+        self.dispatch.check(&namespace)?;
         let mut store = RuntimeStore::new(conn, self.core.clone(), self.declarations.clone())?;
         store.set_namespace(&namespace);
         store.evaluates = self.formulas.is_some();
-        store.bucket.clone_from(&self.store.bucket);
+        store.bucket.clone_from(&self.bucket);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         if let Some(jit) = &self.jit {
             store.attach_jit(Arc::clone(jit));
         }
         if namespace == self.primary_namespace {
-            self.store = store;
+            self.dialect = store.dialect();
+            self.sqlite_path = Self::sqlite_path(&store);
+            *self.store() = store;
         } else {
             self.namespaces.insert(namespace, store);
         }
@@ -462,21 +484,28 @@ impl Runtime {
         }
     }
 
-    fn namespace_db_path(&self, namespace: &str) -> Option<PathBuf> {
-        if let Some(dir) = &self.namespace_dir {
-            return Some(dir.join(format!("{namespace}.db")));
-        }
-        match &self.store.db {
-            Conn::Sqlite(conn) if conn.path() != Path::new(":memory:") => Some(
-                PathBuf::from(format!("{}.namespaces", conn.path().display()))
-                    .join(format!("{namespace}.db")),
-            ),
+    fn sqlite_path(store: &RuntimeStore) -> Option<PathBuf> {
+        match &store.db {
+            Conn::Sqlite(conn) if conn.path() != Path::new(":memory:") => {
+                Some(conn.path().to_owned())
+            }
             _ => None,
         }
     }
 
+    fn namespace_db_path(&self, namespace: &str) -> Option<PathBuf> {
+        if let Some(dir) = &self.namespace_dir {
+            return Some(dir.join(format!("{namespace}.db")));
+        }
+        self.sqlite_path.as_ref().map(|path| {
+            PathBuf::from(format!("{}.namespaces", path.display())).join(format!("{namespace}.db"))
+        })
+    }
+
     pub(crate) fn store_for_ref(&self, namespace: &str) -> Option<&RuntimeStore> {
         let ns = self.effective_namespace(namespace);
+        #[cfg(feature = "server")]
+        self.dispatch.check(ns).ok()?;
         if ns == self.primary_namespace {
             Some(&self.store)
         } else {
@@ -495,6 +524,8 @@ impl Runtime {
                 "Invalid namespace {ns:?}: must be 1..=128 ASCII letters, digits, '-', '_', or '.' without '..'"
             )));
         }
+        #[cfg(feature = "server")]
+        self.dispatch.check(&ns)?;
         if ns == self.primary_namespace {
             return Ok(Some(&mut self.store));
         }
@@ -519,7 +550,7 @@ impl Runtime {
             self.mount_conn(ns.clone(), conn)?;
             return Ok(self.namespaces.get_mut(&ns));
         }
-        if matches!(&self.store.db, Conn::Sqlite(_)) {
+        if self.dialect == Dialect::Sqlite {
             if !create {
                 return Ok(None);
             }
@@ -604,13 +635,14 @@ impl Runtime {
     /// one a plan is applied in process, the Rust runner on a SQLite file
     /// and the Go runner's binary beside a Postgres database.
     pub fn with_plan_runner(mut self, runner: impl PlanRunner + 'static) -> Self {
-        self.plans = Some(Box::new(runner));
+        self.plans = Some(Arc::new(Mutex::new(runner)));
         self
     }
 
     /// The host with a clock of its own, in epoch milliseconds.
     pub fn with_clock(mut self, clock: impl Fn() -> i64 + Send + 'static) -> Self {
-        self.clock = Box::new(clock);
+        let clock = Mutex::new(clock);
+        self.clock = Arc::new(move || (clock.lock().unwrap_or_else(PoisonError::into_inner))());
         self
     }
 
@@ -643,6 +675,7 @@ impl Runtime {
         for store in self.namespaces.values_mut() {
             store.bucket = Some(Arc::clone(&bucket));
         }
+        self.bucket = Some(Arc::clone(&bucket));
         self.store.bucket = Some(bucket);
         self
     }
@@ -739,7 +772,7 @@ impl Runtime {
     }
 
     pub fn dialect(&self) -> Dialect {
-        self.store.dialect()
+        self.dialect
     }
 
     /// Serves one of the handler's requests as a caller, then, unless the
@@ -787,6 +820,24 @@ impl Runtime {
         }
     }
 
+    /// The transaction has finished. A failed drain must not prompt the
+    /// caller to retry a committed write or mask the original refusal.
+    /// Explicit drains still return their failures to the host.
+    fn drain_after_response(&mut self, namespace: &str) {
+        if self.drain == Drain::AfterEachRequest {
+            if let Err(refusal) = self.after_request(namespace) {
+                use std::io::Write;
+                // Both the database error and the queued payload can contain
+                // user data. Report only the namespace and refusal code.
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "runtime background drain failed for namespace {namespace:?} ({})",
+                    refusal.code
+                );
+            }
+        }
+    }
+
     /// What runs after a request: a page of the rows a publish left to
     /// compute again, the changes and the deadlines due, and a few rounds
     /// of the features' steps. What is left waits for the next request, or
@@ -829,8 +880,11 @@ impl Runtime {
             )
         };
         let ns = self.effective_namespace(namespace).to_owned();
-        if self.store_for_mut(&ns, false)?.is_none() {
-            return Ok(Vec::new());
+        match self.store_for_mut(&ns, false) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(Vec::new()),
+            Err(refusal) if refusal.code == Code::Busy => return Ok(Vec::new()),
+            Err(refusal) => return Err(refusal),
         }
         let clock = &self.clock;
         let store = if ns == self.primary_namespace {
@@ -1227,7 +1281,7 @@ impl Runtime {
     ) -> Result<Value, Refusal> {
         let dialect = self.dialect();
         let binaries = self.binaries.clone();
-        let has_bucket = self.store.bucket.is_some();
+        let has_bucket = self.bucket.is_some();
         let (core, declarations) = (self.core.clone(), self.declarations.clone());
         let formulas = self.formulas.clone();
         let host = sources::Host {
@@ -1417,9 +1471,17 @@ impl Runtime {
                     to: &checked.plan.to,
                     record: &document,
                 };
-                match runner.apply(&applying)? {
+                // PlanRunner is Send, not Sync. Share only the launch. A
+                // job may take an hour, during which another can launch.
+                let applied = runner
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .apply(&applying)?;
+                match applied {
                     Applied::Done => {}
                     Applied::Started(started) => {
+                        #[cfg(feature = "server")]
+                        self.dispatch.waiting();
                         Self::wait_on(store, &record, &checked.plan.hash, started)?;
                     }
                 }

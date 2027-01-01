@@ -17,6 +17,7 @@ use superschematic_rules::{
     DeadlineChange, DeadlineRef, KeyedRow, LinkedRows, OutboxEvent, Outcome, ReadRequest, Refusal,
     Row, RowChange, RowImage, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Side, Step,
     SubRow, SubRowChange, SubRowWrite, SubRowsPage, TableRef, TypeSpec, ValidationIssue, WriteKind,
+    DEFER_COMMIT_REASON,
 };
 
 use crate::condition::{and_clauses, count_clauses, page_clauses};
@@ -119,21 +120,6 @@ pub(crate) trait Store {
     }
 }
 
-/// The operations of a `Collaborative` that merge into the row's draft and
-/// then commit it.
-const COLLABORATIVE_MERGES: [&str; 5] = [
-    "applyUpdate",
-    "editDocument",
-    "annotate",
-    "removeAnnotation",
-    "repointLinks",
-];
-
-/// The parameter by which a host tells such an operation to keep its merge
-/// in the draft, for the reason it gives. No caller may send it: an
-/// operation's schema has no member of the name.
-const DEFER_COMMIT_REASON: &str = "_deferCommitReason";
-
 /// What follows a constraint's refusal of a unit, for a `Collaborative`
 /// operation whose commit it was: the core judges a draft by the schema,
 /// which does not say that a title is taken. A merge answers true, to run
@@ -142,6 +128,7 @@ const DEFER_COMMIT_REASON: &str = "_deferCommitReason";
 /// draft (#697, #1348). Any other command answers false, and the error
 /// stands.
 pub(crate) fn held_in_draft(
+    core: &Core,
     table: &Table,
     run: &mut Command,
     message: &str,
@@ -155,15 +142,17 @@ pub(crate) fn held_in_draft(
     else {
         return Ok(false);
     };
-    if !table
-        .uses
-        .iter()
-        .any(|used| used.id == *use_id && used.behavior == "Collaborative")
-    {
+    let Some(used) = table.uses.iter().find(|used| used.id == *use_id) else {
         return Ok(false);
-    }
+    };
+    let Some(declared) = core
+        .declaration(&used.behavior)
+        .and_then(|declaration| declaration.find_operation(operation))
+    else {
+        return Ok(false);
+    };
     let reason = json!({"code": "db_constraint", "message": message});
-    if operation == "commit" {
+    if used.behavior == "Collaborative" && operation == "commit" {
         let mut refusal = Refusal::new(
             Code::Vetoed,
             format!("merged draft failed database constraint: {message}"),
@@ -180,8 +169,7 @@ pub(crate) fn held_in_draft(
     }
     match params {
         Value::Object(params)
-            if COLLABORATIVE_MERGES.contains(&operation.as_str())
-                && !params.contains_key(DEFER_COMMIT_REASON) =>
+            if declared.defers_commit && !params.contains_key(DEFER_COMMIT_REASON) =>
         {
             params.insert(DEFER_COMMIT_REASON.to_owned(), reason);
             Ok(true)
@@ -615,7 +603,7 @@ async fn attempts_beside<S: Store>(
         // The unit the database refused is undone. The same merge again,
         // its commit put off, starts a run of its own.
         match store.constraint(&error) {
-            Some(message) if held_in_draft(table, &mut run, &message)? => {}
+            Some(message) if held_in_draft(host.core, table, &mut run, &message)? => {}
             _ => return Err(error),
         }
     }

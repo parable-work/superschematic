@@ -68,7 +68,9 @@ impl Conn {
             Conn::Sqlite(_) => Ok(()),
             #[cfg(feature = "postgres")]
             Conn::Postgres(conn) => {
-                conn.batch(&format!("SELECT pg_advisory_lock({})", pg::LOCK_KEY))
+                conn.batch(&format!("SELECT pg_advisory_lock({})", pg::LOCK_KEY))?;
+                conn.publishing = true;
+                Ok(())
             }
         }
     }
@@ -78,7 +80,9 @@ impl Conn {
             Conn::Sqlite(_) => Ok(()),
             #[cfg(feature = "postgres")]
             Conn::Postgres(conn) => {
-                conn.batch(&format!("SELECT pg_advisory_unlock({})", pg::LOCK_KEY))
+                let result = conn.batch(&format!("SELECT pg_advisory_unlock({})", pg::LOCK_KEY));
+                conn.publishing = false;
+                result
             }
         }
     }
@@ -422,7 +426,11 @@ impl Db for SqliteConn {
     }
 
     fn commit(&mut self) -> Result<(), Refusal> {
-        self.batch("COMMIT")
+        // SQLITE_BUSY leaves the transaction open. Return the commit
+        // failure, but release its write lock and pending changes first.
+        self.batch("COMMIT").inspect_err(|_| {
+            let _ = self.rollback();
+        })
     }
 
     fn rollback(&mut self) -> Result<(), Refusal> {
@@ -498,6 +506,10 @@ pub(crate) mod pg {
         /// Boxed, as it is many times a SQLite connection's size.
         client: Box<Client>,
         url: String,
+        // Never resume a transaction or a session advisory lock on a
+        // different connection. Either can be held during a publish.
+        in_transaction: bool,
+        pub(super) publishing: bool,
         /// The database and the schema it works in, once a request inside a
         /// host's transaction has asked.
         place: Option<(String, String)>,
@@ -667,12 +679,28 @@ pub(crate) mod pg {
         /// reads the URL as it was given.
         pub(crate) fn open(url: &str) -> Result<Self, Refusal> {
             let (text, tls) = tls_for(url).map_err(|error| internal(error.to_string()))?;
-            let client = Client::connect(&text, tls).map_err(failed)?;
+            let mut client = Client::connect(&text, tls).map_err(failed)?;
+            // Match SQLite's default wait for another writer. Preserve a
+            // finite timeout supplied by the operator or the URL.
+            client.batch_execute(
+                "SELECT set_config('lock_timeout', '5s', false) WHERE current_setting('lock_timeout') = '0'"
+            ).map_err(failed)?;
             Ok(PgConn {
                 client: Box::new(client),
+                in_transaction: false,
+                publishing: false,
                 url: url.to_owned(),
                 place: None,
             })
+        }
+
+        /// Reopen a lost idle connection before new work. Never retry a
+        /// statement that may already have run on the previous session.
+        fn ready(&mut self) -> Result<&mut Client, Refusal> {
+            if self.client.is_closed() && !self.in_transaction && !self.publishing {
+                *self = Self::open(&self.url)?;
+            }
+            Ok(&mut self.client)
         }
 
         pub(crate) fn client(&mut self) -> &mut Client {
@@ -682,6 +710,7 @@ pub(crate) mod pg {
         /// The names of the database and of the schema the connection works
         /// in, `none` for a search path that finds no schema.
         pub(crate) fn place(&mut self) -> Result<(&str, &str), Refusal> {
+            self.ready()?;
             if self.place.is_none() {
                 let row = self
                     .client
@@ -719,7 +748,7 @@ pub(crate) mod pg {
         }
 
         fn batch(&mut self, sql: &str) -> Result<(), Refusal> {
-            self.client.batch_execute(sql).map_err(failed)
+            self.ready()?.batch_execute(sql).map_err(failed)
         }
 
         fn query(
@@ -729,7 +758,7 @@ pub(crate) mod pg {
         ) -> Result<Vec<Map<String, Value>>, Refusal> {
             let texts = texts(params);
             let rows = self
-                .client
+                .ready()?
                 .query(&as_objects(sql), &bound(&texts))
                 .map_err(failed)?;
             objects_of(&rows)
@@ -737,25 +766,38 @@ pub(crate) mod pg {
 
         fn cells(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Refusal> {
             let texts = texts(params);
-            let rows = self.client.query(sql, &bound(&texts)).map_err(failed)?;
+            let rows = self.ready()?.query(sql, &bound(&texts)).map_err(failed)?;
             cells_of(&rows)
         }
 
         fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64, Refusal> {
             let texts = texts(params);
-            self.client.execute(sql, &bound(&texts)).map_err(failed)
+            self.ready()?.execute(sql, &bound(&texts)).map_err(failed)
         }
 
         fn begin(&mut self) -> Result<(), Refusal> {
-            self.batch(&format!("BEGIN; SELECT pg_advisory_xact_lock({LOCK_KEY})"))
+            let client = self.ready()?;
+            if let Err(error) =
+                client.batch_execute(&format!("BEGIN; SELECT pg_advisory_xact_lock({LOCK_KEY})"))
+            {
+                // A timeout on the second statement leaves BEGIN in effect.
+                let _ = client.batch_execute("ROLLBACK");
+                return Err(failed(error));
+            }
+            self.in_transaction = true;
+            Ok(())
         }
 
         fn commit(&mut self) -> Result<(), Refusal> {
-            self.batch("COMMIT")
+            let result = self.client.batch_execute("COMMIT").map_err(failed);
+            self.in_transaction = false;
+            result
         }
 
         fn rollback(&mut self) -> Result<(), Refusal> {
-            self.batch("ROLLBACK")
+            let result = self.client.batch_execute("ROLLBACK").map_err(failed);
+            self.in_transaction = false;
+            result
         }
 
         fn has_table(&mut self, table: &str) -> Result<bool, Refusal> {

@@ -593,9 +593,7 @@ impl Runtime {
         };
         let asking = Asking::new(caller, &may_read);
         let step = request.step(store, &asking, read);
-        if self.drain == crate::Drain::AfterEachRequest {
-            self.after_request(&ns)?;
-        }
+        self.drain_after_response(&ns);
         step?
     }
 

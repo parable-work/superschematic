@@ -3,12 +3,9 @@
 //! millisecond in a SQLite database, as the DDL's
 //! `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` writes one.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::civil;
-
-const NANOS_PER_SECOND: i128 = 1_000_000_000;
-const SECONDS_PER_DAY: i64 = 86_400;
 
 /// Nanoseconds since the Unix epoch, negative before it.
 fn unix_nanos(t: SystemTime) -> i128 {
@@ -18,125 +15,40 @@ fn unix_nanos(t: SystemTime) -> i128 {
     }
 }
 
-fn from_unix_nanos(nanos: i128) -> Option<SystemTime> {
-    let magnitude = u64::try_from(nanos.unsigned_abs() / 1_000_000_000).ok()?;
-    let rest = u32::try_from(nanos.unsigned_abs() % 1_000_000_000).ok()?;
-    let duration = Duration::new(magnitude, rest);
-    if nanos >= 0 {
-        UNIX_EPOCH.checked_add(duration)
-    } else {
-        UNIX_EPOCH.checked_sub(duration)
-    }
-}
-
-/// The date and time of `t` in UTC, and its nanoseconds.
-fn parts(t: SystemTime) -> ((i64, i64, i64), (i64, i64, i64), i128) {
-    let nanos = unix_nanos(t);
-    let seconds = i64::try_from(nanos.div_euclid(NANOS_PER_SECOND)).unwrap_or(0);
-    let fraction = nanos.rem_euclid(NANOS_PER_SECOND);
-    let days = seconds.div_euclid(SECONDS_PER_DAY);
-    let of_day = seconds.rem_euclid(SECONDS_PER_DAY);
-    (
-        civil::from_days(days),
-        (of_day / 3600, of_day % 3600 / 60, of_day % 60),
-        fraction,
-    )
-}
-
 /// `t` in RFC 3339 in UTC with as many fractional digits as it needs, as
 /// Go's `time.Time` encodes a UTC time in JSON: `2026-10-22T12:00:00Z`,
 /// `2026-10-22T12:00:00.5Z`.
 pub fn format_rfc3339(t: SystemTime) -> String {
-    let ((year, month, day), (hour, minute, second), fraction) = parts(t);
-    let mut out = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}");
-    if fraction > 0 {
-        let digits = format!("{fraction:09}");
-        out.push('.');
-        out.push_str(digits.trim_end_matches('0'));
-    }
-    out.push('Z');
-    out
+    let nanos = unix_nanos(t);
+    let fraction = format!(".{:09}", nanos.rem_euclid(1_000_000_000));
+    civil::format_timestamp(
+        nanos.div_euclid(1_000_000_000),
+        fraction.trim_end_matches('0').trim_end_matches('.'),
+        true,
+    )
 }
 
 /// `t` as a SQLite store writes it: UTC to the millisecond, truncated,
 /// `YYYY-MM-DDTHH:MM:SS.sssZ`, so every value has one width and compares as
 /// text in time order.
 pub fn format_sqlite(t: SystemTime) -> String {
-    let ((year, month, day), (hour, minute, second), fraction) = parts(t);
-    let millis = fraction / 1_000_000;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+    civil::format_rfc3339(
+        unix_nanos(t).div_euclid(1_000_000),
+        civil::Precision::Millis,
+    )
 }
 
 /// Reads a timestamp in any form a database returns one as text: RFC 3339
 /// with `T` or a space between the date and the time, a fraction of up to
 /// nine digits, and `Z`, an offset, or none (UTC).
 pub fn parse_timestamp(text: &str) -> Option<SystemTime> {
-    let b = text.as_bytes();
-    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') {
-        return None;
-    }
-    if b[13] != b':' || b[16] != b':' {
-        return None;
-    }
-    let number = |range: std::ops::Range<usize>| -> Option<i64> {
-        let digits = text.get(range)?;
-        digits
-            .bytes()
-            .all(|c| c.is_ascii_digit())
-            .then(|| digits.parse().ok())
-            .flatten()
-    };
-    let year = number(0..4)?;
-    let (month, day) = (number(5..7)?, number(8..10)?);
-    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
-        return None;
-    }
-    let mut rest = &text[19..];
-    let mut fraction: i128 = 0;
-    if let Some(after) = rest.strip_prefix('.') {
-        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        if digits == 0 || digits > 9 {
-            return None;
-        }
-        let padded = format!("{:0<9}", &after[..digits]);
-        fraction = padded.parse().ok()?;
-        rest = &after[digits..];
-    }
-    let offset_seconds: i64 = match rest {
-        "" | "Z" | "z" => 0,
-        _ => {
-            let sign = match rest.as_bytes()[0] {
-                b'+' => 1,
-                b'-' => -1,
-                _ => return None,
-            };
-            let offset = &rest[1..];
-            let (h, m) = match offset.len() {
-                2 => (offset, "00"),
-                4 => (&offset[..2], &offset[2..]),
-                5 if offset.as_bytes()[2] == b':' => (&offset[..2], &offset[3..]),
-                _ => return None,
-            };
-            let h: i64 = h.parse().ok()?;
-            let m: i64 = m.parse().ok()?;
-            sign * (h * 3600 + m * 60)
-        }
-    };
-    let seconds =
-        civil::to_days(year, month, day) * SECONDS_PER_DAY + hour * 3600 + minute * 60 + second
-            - offset_seconds;
-    from_unix_nanos(i128::from(seconds) * NANOS_PER_SECOND + fraction)
+    civil::identity_time(text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn a_time_round_trips_through_each_form() {
@@ -161,6 +73,16 @@ mod tests {
             parse_timestamp("2026-10-08T12:00:00"),
             Some(UNIX_EPOCH + Duration::from_secs(1_791_460_800))
         );
+        let before = UNIX_EPOCH - Duration::from_nanos(1);
+        for text in [
+            "1969-12-31 23:59:59.999999999",
+            "1970-01-01 00:59:59.999999999+01",
+            "1970-01-01 01:29:59.999999999+0130",
+        ] {
+            assert_eq!(parse_timestamp(text), Some(before), "{text}");
+        }
+        assert_eq!(format_sqlite(before), "1969-12-31T23:59:59.999Z");
+        assert_eq!(parse_timestamp("1970-01-01T00:00:00.1234567890Z"), None);
         assert_eq!(parse_timestamp("2026-10-08"), None);
         assert_eq!(parse_timestamp("2026-13-08T12:00:00Z"), None);
     }

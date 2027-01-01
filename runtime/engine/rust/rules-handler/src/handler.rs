@@ -19,6 +19,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use superschematic_rules::formulas::FormulaRunner;
+use superschematic_rules::ids::hyphenate;
 use superschematic_rules::{
     Action, Caller, Code, Command, Core, Outcome, Refusal, RowChange, RowWrite, SignalAccess, Step,
     TypeSpec, ValidationIssue,
@@ -1511,7 +1512,7 @@ impl<'a> Handler<'a> {
             } else {
                 context.id
             })),
-            None if model.key.kind == Kind::Text => Ok(hyphenated(context.id)),
+            None if model.key.kind == Kind::Text => Ok(hyphenate(context.id)),
             None => Err(ValidationIssue::new(
                 &path,
                 "required",
@@ -3531,20 +3532,6 @@ fn at_time(id: u128, now: i64) -> u128 {
     let random = id & ((1 << 76) - 1) & !(0x3 << 62);
     // The version (7) and the variant (RFC 9562's) in their bits.
     (time << 80) | (0x7 << 76) | random | (0x2 << 62)
-}
-
-/// A UUID's value as its lowercase hyphenated text: a string key's text
-/// when the host makes it.
-fn hyphenated(n: u128) -> String {
-    let hex = format!("{n:032x}");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
 }
 
 /// The refusal of a document whose relation points at a type with no

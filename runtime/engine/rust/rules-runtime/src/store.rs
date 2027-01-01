@@ -2074,7 +2074,10 @@ impl<C: Db> Store for RuntimeStore<C> {
     }
 
     fn commit(&mut self) -> Result<(), Refusal> {
-        self.db.commit()?;
+        if let Err(refusal) = self.db.commit() {
+            self.rests.rollback();
+            return Err(refusal);
+        }
         self.rests.commit();
         Ok(())
     }

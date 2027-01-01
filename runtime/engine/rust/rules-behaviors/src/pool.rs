@@ -96,6 +96,7 @@
 use std::cmp::Ordering;
 
 use serde_json::{json, Map, Value};
+use superschematic_rules::ids::UUID_TYPES;
 use superschematic_rules::{
     Behavior, Caller, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec,
     Hook, KeyedRow, SchemaIssue, Veto, View,
@@ -155,9 +156,6 @@ const MAX_REASON: usize = 256;
 
 // The members the configSchema takes.
 const CONFIG_KEYS: [&str; 4] = ["order", "outForMs", "permission", "recheckAfterMs"];
-
-// The IR types whose values a match compares in their base62 wire form.
-const UUID_TYPES: [&str; 2] = ["Identity.UUID", "Identity.UserID"];
 
 /// An owned field or field-anchored behavior value field that `match` and
 /// `prefer` may compare against (D104): either `<anchor>` for a field-anchored

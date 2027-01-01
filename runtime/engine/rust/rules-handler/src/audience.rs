@@ -33,6 +33,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use superschematic_rules::ids::hyphenate;
 use superschematic_rules::{Caller, Code, PermissionMatcher, Refusal, SchemaIssue};
 
 use crate::declarations::DeclaredOperation;
@@ -64,7 +65,7 @@ pub const MEMBERS_PRINCIPAL: &str = "00000000-0000-8000-8000-000000000e01";
 
 /// Whether a value is [`MEMBERS_PRINCIPAL`], in either form of a UUID.
 pub(crate) fn is_members(value: &str) -> bool {
-    uuid_of(value).is_some_and(|id| hyphenated(id) == MEMBERS_PRINCIPAL)
+    uuid_of(value).is_some_and(|id| hyphenate(id) == MEMBERS_PRINCIPAL)
 }
 
 /// What a caller lacks when it may not change whom a row is shared with, in
@@ -644,19 +645,6 @@ pub struct Reader {
     pub anonymous: bool,
 }
 
-/// A UUID's value as its lowercase hyphenated text.
-fn hyphenated(n: u128) -> String {
-    let hex = format!("{n:032x}");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
-}
-
 impl Reader {
     /// The reader a caller is, or `None` for the background `system` caller,
     /// which no audience holds.
@@ -670,7 +658,7 @@ impl Reader {
             .chain(caller.acting_for.as_deref().filter(|_| agent))
             .chain(caller.teams.iter().map(String::as_str));
         for subject in subjects {
-            if let Some(id) = uuid_of(subject).map(hyphenated) {
+            if let Some(id) = uuid_of(subject).map(hyphenate) {
                 if id != MEMBERS_PRINCIPAL && !ids.contains(&id) {
                     ids.push(id);
                 }
@@ -726,7 +714,7 @@ impl Reader {
         value
             .as_str()
             .and_then(uuid_of)
-            .is_some_and(|id| self.ids.contains(&hyphenated(id)))
+            .is_some_and(|id| self.ids.contains(&hyphenate(id)))
     }
 
     // in_list is whether a resolved list admits the reader: one with no

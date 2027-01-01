@@ -787,3 +787,46 @@ fn a_move_gives_every_row_its_audience() {
         .expect("a development store");
     common::audience::a_move_gives_every_row_its_audience(&database.open(), &binaries, &mut dev);
 }
+
+#[test]
+fn a_closed_serving_session_reopens_and_a_lock_timeout_does_not_poison_it() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let Some(database) = Database::new("session") else {
+        return;
+    };
+    let mut runtime = database.open()().with_binaries(binaries);
+    runtime.publish(&Publish::of(vec![common::v1()])).unwrap();
+    let client = runtime.postgres_client().unwrap();
+    let pid: i32 = client
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut other = database.client();
+    other
+        .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+        .unwrap();
+    // Make the loss visible to the synchronous client before the next request.
+    assert!(client.simple_query("SELECT 1").is_err());
+    let write = json!({"kind":"create", "type":"Project", "data":{"name":"Desk"}});
+    assert_eq!(common::ok(&mut runtime, write)["name"], "Desk");
+    let client = runtime.postgres_client().unwrap();
+    let timeout: String = client.query_one("SHOW lock_timeout", &[]).unwrap().get(0);
+    assert_ne!(timeout, "0");
+    client.batch_execute("SET lock_timeout = '30ms'").unwrap();
+    other
+        .batch_execute(
+            "SELECT pg_advisory_lock(hashtext('superschematic_runtime:' || current_schema()))",
+        )
+        .unwrap();
+    let next = json!({"kind":"create", "type":"Project", "data":{"name":"Lamp"}});
+    assert_eq!(
+        common::ask(&mut runtime, next.clone()).unwrap_err().code,
+        Code::Busy
+    );
+    other
+        .batch_execute("SELECT pg_advisory_unlock_all()")
+        .unwrap();
+    assert_eq!(common::ok(&mut runtime, next)["name"], "Lamp");
+}

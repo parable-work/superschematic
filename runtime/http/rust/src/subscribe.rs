@@ -397,43 +397,13 @@ pub fn is_delta_cursor_expired(cursor: &str, retention_window_seconds: u64, now_
         } else {
             n
         }
-    } else if let Some(ms) = parse_rfc3339_millis(head) {
-        ms
+    } else if let Some(at) = crate::civil::parse_timestamp(head, crate::civil::Syntax::Rfc3339) {
+        at.millis()
     } else {
         return false;
     };
     let cutoff = now_ms.saturating_sub((retention_window_seconds as i64).saturating_mul(1000));
     ts_ms < cutoff
-}
-
-fn parse_rfc3339_millis(s: &str) -> Option<i64> {
-    // Parse YYYY-MM-DDTHH:MM:SS(.fff)?Z in pure std without extra crates.
-    let bytes = s.as_bytes();
-    if bytes.len() < 20
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || (bytes[10] != b'T' && bytes[10] != b't')
-    {
-        return None;
-    }
-    let year: i64 = s[0..4].parse().ok()?;
-    let month: i64 = s[5..7].parse().ok()?;
-    let day: i64 = s[8..10].parse().ok()?;
-    let hour: i64 = s[11..13].parse().ok()?;
-    let min: i64 = s[14..16].parse().ok()?;
-    let sec: i64 = s[17..19].parse().ok()?;
-    let days = days_from_civil(year, month, day);
-    let secs = days * 86_400 + hour * 3_600 + min * 60 + sec;
-    Some(secs * 1000)
-}
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = y - i64::from(m <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 #[cfg(feature = "server")]
@@ -2221,6 +2191,25 @@ mod tests {
     use super::*;
     use http::HeaderValue;
     use serde_json::json;
+
+    #[test]
+    fn delta_cursor_expiration_uses_the_whole_timestamp() {
+        // The cutoff is exactly 1970-01-02T00:00:00.500Z.
+        let expired = |cursor| is_delta_cursor_expired(cursor, 60, 86_460_500);
+        assert!(!expired("1970-01-02T00:00:00.5Z|a"));
+        assert!(expired("1970-01-02T00:00:00.499999999Z|a"));
+        assert!(expired("1970-01-02T05:30:00.499+05:30|b"));
+        assert!(!expired("1970-01-01T22:30:00.500-01:30|c"));
+        for invalid in [
+            "1970-01-01T00:00:00Zjunk|d",
+            "1970-01-01T00:00:00.250+01:00junk|e",
+            "1970-01-01T00:00:00.250|f",
+            "1970-01-01T00:00:00+0100|g",
+            "1970-01-01 00:00:00Z|h",
+        ] {
+            assert!(!expired(invalid), "{invalid}");
+        }
+    }
 
     #[test]
     fn accepts_event_stream_header_parsing() {

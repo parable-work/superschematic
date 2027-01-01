@@ -39,7 +39,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{epoch_millis, rfc3339_millis, Error};
+#[cfg(feature = "server")]
+use super::rfc3339_millis;
+use super::{epoch_millis, Error};
 use crate::civil::to_days;
 
 /// The occurrences sub-table an occurrences source reads: the table,
@@ -229,12 +231,7 @@ fn date_days(text: &str) -> Option<i64> {
 
 /// Epoch milliseconds in RFC 3339, in UTC, to the millisecond.
 pub fn iso(millis: i64) -> String {
-    let time = if millis >= 0 {
-        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(millis.unsigned_abs())
-    } else {
-        std::time::SystemTime::UNIX_EPOCH - std::time::Duration::from_millis(millis.unsigned_abs())
-    };
-    rfc3339_millis(time)
+    crate::civil::format_rfc3339(millis.into(), crate::civil::Precision::Millis)
 }
 
 /// The date of epoch milliseconds, `YYYY-MM-DD`, in UTC.

@@ -1599,7 +1599,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             ));
         }
         let expires = found.expires_at.as_deref().and_then(epoch_millis);
-        let now = epoch_millis(&rfc3339_millis(SystemTime::now())).unwrap_or(0);
+        let now = crate::civil::unix_millis(SystemTime::now());
         if expires.is_none_or(|at| at <= now) {
             return Err(refused(
                 "expired",

@@ -1114,3 +1114,61 @@ fn a_sample_over_http_and_as_a_tool() {
     };
     common::samples::a_sample_over_http_and_as_a_tool(&opener(file("samples-http")), &binaries);
 }
+
+#[test]
+fn a_failed_drain_keeps_the_committed_response() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let mut runtime = opener(file("drain-error"))()
+        .with_binaries(binaries)
+        .with_drain(superschematic_rules_runtime::Drain::AfterEachRequest);
+    runtime
+        .publish(&Publish::of(vec![common::tickets()]))
+        .unwrap();
+    // Invoice writes do not touch the Ticket queue, but the drain reads it.
+    runtime
+        .sqlite()
+        .unwrap()
+        .execute_batch("DROP TABLE ticket_deadline_queue")
+        .unwrap();
+    let invoice = common::create(&mut runtime, "Invoice", json!({"title":"Rent"}));
+    assert_eq!(invoice["number"], "INV-01");
+    // The feature path also drains after obtaining its own answer.
+    let search = common::ok(&mut runtime, json!({"kind":"search", "q":"Rent"}));
+    assert_eq!(search["items"], json!([]));
+    assert!(
+        runtime.run_due().is_err(),
+        "explicit drains must still report the broken queue"
+    );
+    let count: i64 = runtime
+        .sqlite()
+        .unwrap()
+        .query_row("SELECT count(*) FROM invoice", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn a_busy_commit_rolls_back_before_the_next_request() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let path = file("commit-busy");
+    let mut runtime = opener(path.clone())().with_binaries(binaries);
+    runtime.publish(&Publish::of(vec![common::v1()])).unwrap();
+    let conn = runtime.sqlite().unwrap();
+    conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA busy_timeout=1")
+        .unwrap();
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT * FROM project")
+        .unwrap();
+    let write = json!({"kind":"create", "type":"Project", "data":{"name":"Desk"}});
+    let refused = common::ask(&mut runtime, write.clone()).unwrap_err();
+    assert_eq!(refused.code, Code::Busy);
+    assert!(runtime.sqlite().unwrap().is_autocommit());
+    reader.execute_batch("ROLLBACK").unwrap();
+    let project = common::ok(&mut runtime, write);
+    assert_eq!(project["name"], "Desk");
+}
