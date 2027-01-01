@@ -1005,7 +1005,7 @@ func (r *EntrySQLiteRepository) hydrate(ctx context.Context, rows []*types.Entry
 			related := map[types.IdentityUUID]*types.Account{}
 			if ctx, allowed := enterRelationHydration(ctx, "Entry", "account", "Account", childDefault); allowed && readsTarget {
 				target := &AccountSQLiteRepository{db: r.db, tx: r.tx}
-				found, err := target.findRelated(ctx, &AccountFilter{Id: &UUIDFilter{In: ids}}, &AccountFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.AccountIncludeDeleted})
+				found, err := target.findRelated(ctx, "", &AccountFilter{Id: &UUIDFilter{In: ids}}, &AccountFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.AccountIncludeDeleted})
 				if err != nil {
 					return fmt.Errorf("failed to fetch account: %w", err)
 				}
@@ -1048,7 +1048,7 @@ func (r *EntrySQLiteRepository) hydrate(ctx context.Context, rows []*types.Entry
 			related := map[types.IdentityUUID]*types.Account{}
 			if ctx, allowed := enterRelationHydration(ctx, "Entry", "transfer", "Account", childDefault); allowed && readsTarget {
 				target := &AccountSQLiteRepository{db: r.db, tx: r.tx}
-				found, err := target.findRelated(ctx, &AccountFilter{Id: &UUIDFilter{In: ids}}, &AccountFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.TransferIncludeDeleted})
+				found, err := target.findRelated(ctx, "", &AccountFilter{Id: &UUIDFilter{In: ids}}, &AccountFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.TransferIncludeDeleted})
 				if err != nil {
 					return fmt.Errorf("failed to fetch transfer: %w", err)
 				}
@@ -1183,6 +1183,12 @@ func (r *EntrySQLiteRepository) FindOne(ctx context.Context, filter *EntryFilter
 // FindMany retrieves multiple Entry records matching the filter, and how
 // many it matches in all, -1 when the options skip the count
 func (r *EntrySQLiteRepository) FindMany(ctx context.Context, filter *EntryFilter, opts *EntryFindOptions) ([]*types.Entry, int, error) {
+	return r.findMany(ctx, "", filter, opts)
+}
+
+// findMany applies the same filters to standalone reads and relation reads.
+// With partitionBy set, Limit applies separately to each parent's children.
+func (r *EntrySQLiteRepository) findMany(ctx context.Context, partitionBy string, filter *EntryFilter, opts *EntryFindOptions) ([]*types.Entry, int, error) {
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, 0, fmt.Errorf("fields must be specified in FindOptions for performance")
 	}
@@ -1197,7 +1203,10 @@ func (r *EntrySQLiteRepository) FindMany(ctx context.Context, filter *EntryFilte
 			orderByClause = ` ORDER BY entry.deleted_at DESC, entry.id DESC`
 		}
 	}
-	records, total, err := entrySQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
+	if partitionBy != "" && orderByClause == "" {
+		orderByClause = " ORDER BY " + `entry.id` + " ASC"
+	}
+	records, total, err := entrySQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1208,12 +1217,11 @@ func (r *EntrySQLiteRepository) FindMany(ctx context.Context, filter *EntryFilte
 	return rows, total, nil
 }
 
-// findRelated reads the rows filter finds as FindMany reads them, with no
-// count: the read that loads a relation's rows for another table's read.
-func (r *EntrySQLiteRepository) findRelated(ctx context.Context, filter *EntryFilter, opts *EntryFindOptions) ([]*types.Entry, error) {
-	skip := *opts
-	skip.SkipCount = true
-	rows, _, err := r.FindMany(ctx, filter, &skip)
+// findRelated reads a relation's rows with no count. Its callers set a Limit.
+func (r *EntrySQLiteRepository) findRelated(ctx context.Context, partitionBy string, filter *EntryFilter, opts *EntryFindOptions) ([]*types.Entry, error) {
+	related := *opts
+	related.SkipCount = true
+	rows, _, err := r.findMany(ctx, partitionBy, filter, &related)
 	return rows, err
 }
 

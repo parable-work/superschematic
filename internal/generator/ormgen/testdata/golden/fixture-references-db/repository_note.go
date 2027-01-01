@@ -1435,6 +1435,21 @@ func (r *NoteRepository) QueryRows(ctx context.Context, query string, args ...an
 	return results, nil
 }
 
+// Both dialects compare and assign whole list values on upsert. Reject
+// incremental changes before deciding whether to insert or update.
+func refuseNoteUpsertListOps(update *NoteUpdate) error {
+	if update == nil {
+		return nil
+	}
+	if len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
+		return fmt.Errorf("UpsertOne does not support Add/Remove list operations on audienceNamed; use UpdateOne")
+	}
+	if len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0 {
+		return fmt.Errorf("UpsertOne does not support Add/Remove list operations on effectiveAudience; use UpdateOne")
+	}
+	return nil
+}
+
 // UpsertOne inserts input, or, when a row already holds its value of the
 // unique key on, applies update to that row instead, and returns the row
 // (D79). The insert writes what CreateOne writes and the update what
@@ -1463,6 +1478,9 @@ func (r *NoteRepository) UpsertOneResult(ctx context.Context, input *types.Note,
 	var none UpsertResult[*types.Note]
 	if _, ok := noteUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Note has no unique key %q", string(on))
+	}
+	if err := refuseNoteUpsertListOps(update); err != nil {
+		return none, err
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
@@ -1501,13 +1519,13 @@ func noteUpdateSetsField(update *NoteUpdate) bool {
 	if update.Audience != nil {
 		return true
 	}
-	if update.AudienceNamed != nil || update.AudienceNamedSetNull || len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
+	if update.AudienceNamed != nil || update.AudienceNamedSetNull {
 		return true
 	}
 	if update.AgentAccess != nil {
 		return true
 	}
-	if update.EffectiveAudience != nil || update.EffectiveAudienceSetNull || len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0 {
+	if update.EffectiveAudience != nil || update.EffectiveAudienceSetNull {
 		return true
 	}
 	if update.EffectiveAgents != nil {

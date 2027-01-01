@@ -1133,8 +1133,9 @@ func (t *sqliteTable) orderBy(fields []string, desc []bool, quoted map[string]st
 
 // findMany reads the rows of where, in order (with optional relation sort
 // joins), a limit of them after offset, and how many it finds in all unless
-// skipCount, when it answers -1 (#664).
-func (t *sqliteTable) findMany(ctx context.Context, q sqliteQuerier, joins, where, order string, args []any, limit, offset int, skipCount bool) ([]sqliteRecord, int, error) {
+// skipCount, when it answers -1 (#664). A limited @hasMany read partitions
+// by the child table's foreign key before applying the limit (#1489).
+func (t *sqliteTable) findMany(ctx context.Context, q sqliteQuerier, joins, where, order, partitionBy string, args []any, limit, offset int, skipCount bool) ([]sqliteRecord, int, error) {
 	total := -1
 	if !skipCount {
 		countQuery, countArgs := sqliteRewriteSearch(ctx, q, fmt.Sprintf(t.st.count, where), args)
@@ -1152,7 +1153,15 @@ func (t *sqliteTable) findMany(ctx context.Context, q sqliteQuerier, joins, wher
 			return nil, 0, sqliteFailure(err)
 		}
 	}
-	records, err := t.query(ctx, q, fmt.Sprintf(t.st.findMany, t.st.qualifiedColumns, joins+where, order, buildLimitOffsetClauseTyped(limit, offset)), args...)
+	var query string
+	if partitionBy != "" {
+		columns := t.st.qualifiedColumns + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + order + ") AS _parent_rank"
+		ranked := fmt.Sprintf(t.st.findMany, columns, joins+where, "", "")
+		query = fmt.Sprintf("SELECT %s FROM (%s) WHERE _parent_rank <= %d ORDER BY _parent_rank", t.st.columns, ranked, limit)
+	} else {
+		query = fmt.Sprintf(t.st.findMany, t.st.qualifiedColumns, joins+where, order, buildLimitOffsetClauseTyped(limit, offset))
+	}
+	records, err := t.query(ctx, q, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -25,6 +25,9 @@ func TestFindManyWithTotalOnSQLite(t *testing.T) {
 		t.Skip("skipping SQLite compile and runtime test in -short mode")
 	}
 	schema := loadFindTotalSchema(t)
+	if err := addTestHasMany(schema, "Shelf", "books", "Book"); err != nil {
+		t.Fatal(err)
+	}
 	ormDir := generateORMModuleOf(t, schema, findTotalService, func(o *Options) {
 		o.Naming = findTotalWithTotal
 		o.SQLite = true
@@ -57,6 +60,7 @@ func TestFindManyWithTotalOnSQLite(t *testing.T) {
 	}
 	for _, name := range []string{
 		"TestSQLiteFindManyCountsOnlyWithTotal",
+		"TestSQLiteHasManyDefaultOrder",
 		"TestSQLiteFindManyWithNoLimitNeverReturnsPartOfTheRows",
 		"TestSQLiteListVersionsWithNoLimitNeverReturnsPartOfTheRows",
 	} {
@@ -116,6 +120,28 @@ func openFindTotal(t *testing.T, n int) (*SQLiteDatabase, context.Context) {
 		}
 	}
 	return db, ctx
+}
+
+// With no explicit order, a limited relation reads the lowest keys first.
+func TestSQLiteHasManyDefaultOrder(t *testing.T) {
+	db, ctx := openFindTotal(t, 3)
+	books, _, err := db.Book.FindMany(ctx, nil, &BookFindOptions{
+		Fields: BookFields{Id: true}, OrderBy: []BookOrderBy{{Field: BookOrderById}},
+	})
+	if err != nil || len(books) != 3 {
+		t.Fatalf("FindMany = %d books, %v", len(books), err)
+	}
+	shelves, total, err := db.Shelf.FindMany(ctx, nil, &ShelfFindOptions{
+		Fields: ShelfFields{BooksNested: &BookFields{Id: true}, BooksLimit: 2},
+		WithTotal: true,
+	})
+	if err != nil || total != 1 || len(shelves) != 1 {
+		t.Fatalf("FindMany = %d shelves, total %d, %v", len(shelves), total, err)
+	}
+	got := shelves[0].Books
+	if len(got) != 2 || *got[0].Id != *books[0].Id || *got[1].Id != *books[1].Id {
+		t.Fatalf("books = %+v, want the first two by id", got)
+	}
 }
 
 // Without WithTotal FindMany's total is the rows it returns; with it, every
