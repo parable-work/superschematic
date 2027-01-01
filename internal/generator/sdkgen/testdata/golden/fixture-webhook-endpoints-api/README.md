@@ -101,8 +101,10 @@ const result = await sdk.tickets.createTicket({
 #### WebhooksNamespace
 
 ```typescript
-// Example: listWebhookEndpoints
-const result = await sdk.webhooks.listWebhookEndpoints();
+// Example: createWebhookEndpoint
+const result = await sdk.webhooks.createWebhookEndpoint({
+  // Input data
+});
 ```
 
 ### Paged Lists

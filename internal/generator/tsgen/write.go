@@ -401,41 +401,11 @@ func writeVersionGraphs(generator *codegen.FileGenerator, output *ModuleOutput, 
 // actions leave runs of blank lines behind, and unlike Go output (gofmt)
 // there is no guaranteed external formatter at generation time.
 func generateFile(generator *codegen.FileGenerator, templateName, outputPath string, data interface{}) error {
-	cfg := codegen.NewFileConfig(templatesFS, templateName, outputPath, data, customTemplateFuncs())
+	cfg := codegen.NewFileConfig(templatesFS, templateName, outputPath, data, nil)
 	cfg.OutputDirExists = true
 	if strings.HasSuffix(outputPath, ".ts") {
-		cfg.FormatOutput = normalizeTSWhitespace
+		cfg.FormatOutput = codegen.NormalizeWhitespace
 		cfg.FormatProfileKind = "typescript"
 	}
 	return generator.GenerateFile(cfg)
-}
-
-// normalizeTSWhitespace trims trailing whitespace, collapses runs of blank
-// lines to a single blank line, and ensures exactly one trailing newline.
-func normalizeTSWhitespace(src []byte) ([]byte, error) {
-	lines := strings.Split(string(src), "\n")
-	var out []string
-	blankRun := 0
-	for _, line := range lines {
-		trimmed := strings.TrimRight(line, " \t")
-		if trimmed == "" {
-			blankRun++
-			if blankRun > 1 {
-				continue
-			}
-		} else {
-			blankRun = 0
-		}
-		out = append(out, trimmed)
-	}
-
-	for len(out) > 0 && out[len(out)-1] == "" {
-		out = out[:len(out)-1]
-	}
-	// Drop a leading blank line left behind by template headers.
-	for len(out) > 0 && out[0] == "" {
-		out = out[1:]
-	}
-
-	return []byte(strings.Join(out, "\n") + "\n"), nil
 }

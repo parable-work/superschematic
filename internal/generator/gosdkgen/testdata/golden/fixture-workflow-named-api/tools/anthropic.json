@@ -16,18 +16,6 @@
       }
     },
     {
-      "name": "issues.getIssue",
-      "description": "One issue.",
-      "input_schema": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
-        },
-        "required": ["id"]
-      }
-    },
-    {
       "name": "issues.createIssue",
       "description": "A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).",
       "input_schema": {
@@ -39,6 +27,18 @@
           "title": {"description":"A string value","type":"string"}
         },
         "required": ["teamId", "title"]
+      }
+    },
+    {
+      "name": "issues.getIssue",
+      "description": "One issue.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["id"]
       }
     },
     {

@@ -18,6 +18,7 @@ import (
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 //go:embed testdata/mcp_endpoint_go.go
@@ -47,6 +48,51 @@ func goMCPFixture(t *testing.T, guard func(op *ir.FieldDef)) (*ir.Schema, *schem
 		}
 	}
 	return schema, cfg
+}
+
+type toolEntryCounts map[string]int
+
+func (toolEntryCounts) Name() string { return "count-tools" }
+
+func (counts toolEntryCounts) Register(r *registry.Registry) error {
+	return r.RegisterToolHook(registry.ToolHook{
+		Name:      counts.Name(),
+		Extension: counts.Name(),
+		Entry: func(_ *ir.Schema, tool registry.ToolEntry) (registry.ToolEntryKeys, error) {
+			counts[tool.OperationID]++
+			return registry.ToolEntryKeys{}, nil
+		},
+	})
+}
+
+func TestMCPAndSDKsShareToolEntries(t *testing.T) {
+	counts := toolEntryCounts{}
+	reg, err := Assemble(naming.Default(), counts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, cfg := goMCPFixture(t, nil)
+	for _, output := range []string{"types", "sdk"} {
+		cfg.Outputs[output] = map[string]any{
+			LangTypeScript: map[string]any{"enabled": true},
+			LangGo:         map[string]any{"enabled": true},
+		}
+	}
+	result, err := Run(schema, cfg, Options{
+		Registry: reg, OutputRoot: testpaths.TempDir(t), Paths: testpaths.Local(t),
+		Naming: naming.Default(), Clock: codegen.FixedClock(time.Time{}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(counts) == 0 || result.Outputs["api"] == "" || result.Outputs["sdk-go"] == "" || result.Outputs["sdk-typescript"] == "" {
+		t.Fatalf("expected tools, the MCP router and two SDKs, got %v and %v", counts, result.Outputs)
+	}
+	for id, count := range counts {
+		if count != 1 {
+			t.Errorf("hook ran %d times for %q, want once", count, id)
+		}
+	}
 }
 
 func buildGoMCPFixture(t *testing.T, guard func(op *ir.FieldDef)) string {

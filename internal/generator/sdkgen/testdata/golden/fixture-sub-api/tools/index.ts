@@ -6,16 +6,15 @@ import type { FixtureSubApiSDK } from '../index';
  * Tool parameter types for type-safe invocation
  */
 
-export interface OrdersOrderFeedParams {
-  status?: string;
+export interface OrdersGetOrderParams {
+  id: string;
 }
 
 export interface OrdersListOrdersParams {
 }
 
-export interface OrdersPlaceOrderParams {
-  idempotencyKey?: string;
-  total: number;
+export interface OrdersOrderFeedParams {
+  status?: string;
 }
 
 export interface OrdersPagedOrdersParams {
@@ -23,8 +22,9 @@ export interface OrdersPagedOrdersParams {
   limit?: number;
 }
 
-export interface OrdersGetOrderParams {
-  id: string;
+export interface OrdersPlaceOrderParams {
+  idempotencyKey?: string;
+  total: number;
 }
 
 export interface OrdersUpdateOrderStatusParams {
@@ -145,33 +145,33 @@ export interface AnthropicTool {
 /**
  * Tool name constants
  */
-export const ORDERS_ORDER_FEED = 'orders.orderFeed' as const;
-export const ORDERS_LIST_ORDERS = 'orders.listOrders' as const;
-export const ORDERS_PLACE_ORDER = 'orders.placeOrder' as const;
-export const ORDERS_PAGED_ORDERS = 'orders.pagedOrders' as const;
 export const ORDERS_GET_ORDER = 'orders.getOrder' as const;
+export const ORDERS_LIST_ORDERS = 'orders.listOrders' as const;
+export const ORDERS_ORDER_FEED = 'orders.orderFeed' as const;
+export const ORDERS_PAGED_ORDERS = 'orders.pagedOrders' as const;
+export const ORDERS_PLACE_ORDER = 'orders.placeOrder' as const;
 export const ORDERS_UPDATE_ORDER_STATUS = 'orders.updateOrderStatus' as const;
 
 /**
  * Union type of all tool names
  */
 export type ToolName =
-  | typeof ORDERS_ORDER_FEED
-  | typeof ORDERS_LIST_ORDERS
-  | typeof ORDERS_PLACE_ORDER
-  | typeof ORDERS_PAGED_ORDERS
   | typeof ORDERS_GET_ORDER
+  | typeof ORDERS_LIST_ORDERS
+  | typeof ORDERS_ORDER_FEED
+  | typeof ORDERS_PAGED_ORDERS
+  | typeof ORDERS_PLACE_ORDER
   | typeof ORDERS_UPDATE_ORDER_STATUS;
 
 /**
  * All available tools as an array of names
  */
 export const TOOL_NAMES: ToolName[] = [
-  ORDERS_ORDER_FEED,
-  ORDERS_LIST_ORDERS,
-  ORDERS_PLACE_ORDER,
-  ORDERS_PAGED_ORDERS,
   ORDERS_GET_ORDER,
+  ORDERS_LIST_ORDERS,
+  ORDERS_ORDER_FEED,
+  ORDERS_PAGED_ORDERS,
+  ORDERS_PLACE_ORDER,
   ORDERS_UPDATE_ORDER_STATUS,
 ];
 
@@ -179,9 +179,9 @@ export const TOOL_NAMES: ToolName[] = [
  * Complete tool definitions with metadata
  */
 export const toolDefinitions: Record<ToolName, ToolDefinition> = {
-  [ORDERS_ORDER_FEED]: {
-    name: 'orders.orderFeed',
-    operationId: 'OrdersOrderFeedHandler',
+  [ORDERS_GET_ORDER]: {
+    name: 'orders.getOrder',
+    operationId: 'OrdersGetOrderHandler',
     title: ``,
     mcp: null,
     capability: '',
@@ -191,27 +191,24 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `orderFeed endpoint (Requires authentication)`,
+    description: `getOrder endpoint (Requires authentication)`,
     namespace: 'orders',
-    methodName: 'orderFeed',
+    methodName: 'getOrder',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:7285a8c98e1a56fb38ed499efe3e245831c559552045d67d08c4666078d9236c',
+    inputSchemaDigest: 'sha256:8ded2d8faa3d6e06bea67f0f23a3d8c5798ee8a66397486ae290c977c2b73b19',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        status: {"description":"A string value","type":"string"},
-      }
+        id: {"description":"id parameter","type":"string"},
+      },
+      required: ['id']
     },
     returns: {
-      type: 'array',
-      description: `Array of OrderView`,
-      items: {
-        type: 'object',
-        description: `OrderView object`
-      }
+      type: 'object',
+      description: `OrderView object`
     }
   },
   [ORDERS_LIST_ORDERS]: {
@@ -248,9 +245,9 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       }
     }
   },
-  [ORDERS_PLACE_ORDER]: {
-    name: 'orders.placeOrder',
-    operationId: 'OrdersPlaceOrderHandler',
+  [ORDERS_ORDER_FEED]: {
+    name: 'orders.orderFeed',
+    operationId: 'OrdersOrderFeedHandler',
     title: ``,
     mcp: null,
     capability: '',
@@ -260,25 +257,27 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `placeOrder endpoint (Requires authentication)`,
+    description: `orderFeed endpoint (Requires authentication)`,
     namespace: 'orders',
-    methodName: 'placeOrder',
+    methodName: 'orderFeed',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:0a2fea11eb7a3a1a91a3951b053fd90908fe3487572380987af48eb3d431f981',
+    inputSchemaDigest: 'sha256:7285a8c98e1a56fb38ed499efe3e245831c559552045d67d08c4666078d9236c',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        idempotencyKey: {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
-        total: {"description":"A numeric value","type":"number"},
-      },
-      required: ['total']
+        status: {"description":"A string value","type":"string"},
+      }
     },
     returns: {
-      type: 'object',
-      description: `OrderView object`
+      type: 'array',
+      description: `Array of OrderView`,
+      items: {
+        type: 'object',
+        description: `OrderView object`
+      }
     }
   },
   [ORDERS_PAGED_ORDERS]: {
@@ -318,9 +317,9 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       required: ['items', 'next']
     }
   },
-  [ORDERS_GET_ORDER]: {
-    name: 'orders.getOrder',
-    operationId: 'OrdersGetOrderHandler',
+  [ORDERS_PLACE_ORDER]: {
+    name: 'orders.placeOrder',
+    operationId: 'OrdersPlaceOrderHandler',
     title: ``,
     mcp: null,
     capability: '',
@@ -330,20 +329,21 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `getOrder endpoint (Requires authentication)`,
+    description: `placeOrder endpoint (Requires authentication)`,
     namespace: 'orders',
-    methodName: 'getOrder',
+    methodName: 'placeOrder',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:8ded2d8faa3d6e06bea67f0f23a3d8c5798ee8a66397486ae290c977c2b73b19',
+    inputSchemaDigest: 'sha256:0a2fea11eb7a3a1a91a3951b053fd90908fe3487572380987af48eb3d431f981',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","type":"string"},
+        idempotencyKey: {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
+        total: {"description":"A numeric value","type":"number"},
       },
-      required: ['id']
+      required: ['total']
     },
     returns: {
       type: 'object',
@@ -391,14 +391,15 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
  */
 export const openAIFunctions: OpenAIFunction[] = [
   {
-    name: 'orders.orderFeed',
-    description: `orderFeed endpoint (Requires authentication)`,
+    name: 'orders.getOrder',
+    description: `getOrder endpoint (Requires authentication)`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        status: {"description":"A string value","type":"string"},
-      }
+        id: {"description":"id parameter","type":"string"},
+      },
+      required: ['id']
     }
   },
   {
@@ -412,16 +413,14 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'orders.placeOrder',
-    description: `placeOrder endpoint (Requires authentication)`,
+    name: 'orders.orderFeed',
+    description: `orderFeed endpoint (Requires authentication)`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        idempotencyKey: {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
-        total: {"description":"A numeric value","type":"number"},
-      },
-      required: ['total']
+        status: {"description":"A string value","type":"string"},
+      }
     }
   },
   {
@@ -437,15 +436,16 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'orders.getOrder',
-    description: `getOrder endpoint (Requires authentication)`,
+    name: 'orders.placeOrder',
+    description: `placeOrder endpoint (Requires authentication)`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","type":"string"},
+        idempotencyKey: {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
+        total: {"description":"A numeric value","type":"number"},
       },
-      required: ['id']
+      required: ['total']
     }
   },
   {
@@ -469,14 +469,15 @@ export const openAIFunctions: OpenAIFunction[] = [
  */
 export const anthropicTools: AnthropicTool[] = [
   {
-    name: 'orders.orderFeed',
-    description: `orderFeed endpoint (Requires authentication)`,
+    name: 'orders.getOrder',
+    description: `getOrder endpoint (Requires authentication)`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        status: {"description":"A string value","type":"string"},
-      }
+        id: {"description":"id parameter","type":"string"},
+      },
+      required: ['id']
     }
   },
   {
@@ -490,16 +491,14 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'orders.placeOrder',
-    description: `placeOrder endpoint (Requires authentication)`,
+    name: 'orders.orderFeed',
+    description: `orderFeed endpoint (Requires authentication)`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        idempotencyKey: {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
-        total: {"description":"A numeric value","type":"number"},
-      },
-      required: ['total']
+        status: {"description":"A string value","type":"string"},
+      }
     }
   },
   {
@@ -515,15 +514,16 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'orders.getOrder',
-    description: `getOrder endpoint (Requires authentication)`,
+    name: 'orders.placeOrder',
+    description: `placeOrder endpoint (Requires authentication)`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","type":"string"},
+        idempotencyKey: {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
+        total: {"description":"A numeric value","type":"number"},
       },
-      required: ['id']
+      required: ['total']
     }
   },
   {
@@ -545,11 +545,11 @@ export const anthropicTools: AnthropicTool[] = [
  * Parameter types for each tool, mapped by tool name
  */
 export type ToolParams = {
-  [ORDERS_ORDER_FEED]: OrdersOrderFeedParams;
-  [ORDERS_LIST_ORDERS]: OrdersListOrdersParams;
-  [ORDERS_PLACE_ORDER]: OrdersPlaceOrderParams;
-  [ORDERS_PAGED_ORDERS]: OrdersPagedOrdersParams;
   [ORDERS_GET_ORDER]: OrdersGetOrderParams;
+  [ORDERS_LIST_ORDERS]: OrdersListOrdersParams;
+  [ORDERS_ORDER_FEED]: OrdersOrderFeedParams;
+  [ORDERS_PAGED_ORDERS]: OrdersPagedOrdersParams;
+  [ORDERS_PLACE_ORDER]: OrdersPlaceOrderParams;
   [ORDERS_UPDATE_ORDER_STATUS]: OrdersUpdateOrderStatusParams;
 };
 
@@ -576,16 +576,16 @@ export async function invokeTool<T extends ToolName>(
   params: ToolParams[T]
 ): Promise<unknown> {
   switch (toolName) {
-    case ORDERS_ORDER_FEED:
-      return sdk.orders.orderFeed({ status: (params as OrdersOrderFeedParams).status });
-    case ORDERS_LIST_ORDERS:
-      return sdk.orders.listOrders();
-    case ORDERS_PLACE_ORDER:
-      return sdk.orders.placeOrder({ total: (params as OrdersPlaceOrderParams).total }, (params as OrdersPlaceOrderParams).idempotencyKey !== undefined ? { idempotencyKey: (params as OrdersPlaceOrderParams).idempotencyKey } : undefined);
-    case ORDERS_PAGED_ORDERS:
-      return sdk.orders.pagedOrders({ cursor: (params as OrdersPagedOrdersParams).cursor, limit: (params as OrdersPagedOrdersParams).limit });
     case ORDERS_GET_ORDER:
       return sdk.orders.getOrder((params as OrdersGetOrderParams).id);
+    case ORDERS_LIST_ORDERS:
+      return sdk.orders.listOrders();
+    case ORDERS_ORDER_FEED:
+      return sdk.orders.orderFeed({ status: (params as OrdersOrderFeedParams).status });
+    case ORDERS_PAGED_ORDERS:
+      return sdk.orders.pagedOrders({ cursor: (params as OrdersPagedOrdersParams).cursor, limit: (params as OrdersPagedOrdersParams).limit });
+    case ORDERS_PLACE_ORDER:
+      return sdk.orders.placeOrder({ total: (params as OrdersPlaceOrderParams).total }, (params as OrdersPlaceOrderParams).idempotencyKey !== undefined ? { idempotencyKey: (params as OrdersPlaceOrderParams).idempotencyKey } : undefined);
     case ORDERS_UPDATE_ORDER_STATUS:
       return sdk.orders.updateOrderStatus((params as OrdersUpdateOrderStatusParams).id, { status: (params as OrdersUpdateOrderStatusParams).status });
     default:

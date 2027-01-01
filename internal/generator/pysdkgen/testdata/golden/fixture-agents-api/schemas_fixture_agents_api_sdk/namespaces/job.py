@@ -757,6 +757,7 @@ class JobLeaseOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def expire_holder(self, input_data: JobLeaseExpireHolderInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> JobLeaseExpireHolderResult:
+        "Expires every lease one principal holds on the schema's instances, active or not, as expire with that holder does on each: for a principal that is gone. With notRenewedAfter, an active lease renewed after that time is spared. Needs overridePermission; refused when the config names none."
         path = "/api/job/lease/expire-holder"
         if input_data is None:
             raise ValidationError(
@@ -776,6 +777,7 @@ class JobLeaseOperations:
         )
         return self._coerce_response(response, "JobLeaseExpireHolderResult", False)
     def acknowledge(self, id: str, input_data: JobLeaseAcknowledgeInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> GenericJSON:
+        "Marks directives of the lease as handled, so heartbeats stop delivering them. Only the holder, presenting the current token as Lease's precondition."
         path = f"/api/job/{path_segment(id)}/lease/acknowledge"
         if input_data is None:
             raise ValidationError(
@@ -795,6 +797,7 @@ class JobLeaseOperations:
         )
         return self._coerce_response(response, "", False)
     def acquire(self, id: str, input_data: JobLeaseAcquireInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> JobLeaseAcquireResult:
+        "Takes the lease for the caller and returns its fencing token. Refused while a lease is active, the caller's own included (heartbeat renews it), without acquirePermission when the config names one, and once the instance has had maxExpiries expiries. Over a lease that expired, it applies that expiry first."
         path = f"/api/job/{path_segment(id)}/lease/acquire"
         if input_data is None:
             raise ValidationError(
@@ -814,6 +817,7 @@ class JobLeaseOperations:
         )
         return self._coerce_response(response, "JobLeaseAcquireResult", False)
     def direct(self, id: str, input_data: JobLeaseDirectInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> JobLeaseDirectResult:
+        "Sends the holder of the active lease a directive, which its heartbeats deliver until it acknowledges it. With dedupeKey, a directive already sent under the lease with the key is not sent again. A principal needs directPermission, or overridePermission when that is absent, and is refused when the config names neither; another behavior of the type sends one with call(), as the principal it runs for, without either."
         path = f"/api/job/{path_segment(id)}/lease/direct"
         if input_data is None:
             raise ValidationError(
@@ -833,6 +837,7 @@ class JobLeaseOperations:
         )
         return self._coerce_response(response, "JobLeaseDirectResult", False)
     def expire(self, id: str, input_data: JobLeaseExpireInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> JobLeaseExpireResult:
+        "Applies the expiry of a lease past its expiry time or its longest hold: the holder is cleared, the token advances, the expiry is counted unless the instance is in a terminal state of its Workflow, and onExpiry or escalate moves the status. Any principal who may write the instance may call it; on any other instance it changes nothing. With holder, a principal with overridePermission expires that holder's lease at once, active or not, unless notRenewedAfter spares it. The engine's runner calls it on every lapsed lease, every sweepMs."
         path = f"/api/job/{path_segment(id)}/lease/expire"
         if input_data is None:
             raise ValidationError(
@@ -852,6 +857,7 @@ class JobLeaseOperations:
         )
         return self._coerce_response(response, "JobLeaseExpireResult", False)
     def heartbeat(self, id: str, input_data: JobLeaseHeartbeatInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> JobLeaseHeartbeatResult:
+        "Renews the lease, never past its longest hold, acknowledges the directives acknowledge names, and returns the directives sent under it that are not acknowledged. Only the holder, presenting the current token as Lease's precondition, while the lease is active: an expired lease cannot be renewed."
         path = f"/api/job/{path_segment(id)}/lease/heartbeat"
         if input_data is None:
             raise ValidationError(
@@ -871,6 +877,7 @@ class JobLeaseOperations:
         )
         return self._coerce_response(response, "JobLeaseHeartbeatResult", False)
     def release(self, id: str, input_data: JobLeaseReleaseInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> GenericJSON:
+        "Ends an active lease: the holder, presenting the current token as Lease's precondition, or a principal with overridePermission, who need not. The token advances, so the directives sent under the lease are not delivered again, and onExpiry moves the status when it is still one of its from states. With abandon, the holder gives the work up as failed: the release counts as an expiry, and escalate applies at the one that reaches maxExpiries."
         path = f"/api/job/{path_segment(id)}/lease/release"
         if input_data is None:
             raise ValidationError(
@@ -890,6 +897,7 @@ class JobLeaseOperations:
         )
         return self._coerce_response(response, "", False)
     def reset_expiries(self, id: str, input_data: JobLeaseResetExpiriesInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> JobLeaseResetExpiriesResult:
+        "Sets the instance's count of expiries back to 0, so a lease can be acquired again after maxExpiries. Needs overridePermission; refused when the config names none."
         path = f"/api/job/{path_segment(id)}/lease/reset-expiries"
         if input_data is None:
             raise ValidationError(
@@ -909,6 +917,7 @@ class JobLeaseOperations:
         )
         return self._coerce_response(response, "JobLeaseResetExpiriesResult", False)
     def view(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> JobLeaseViewResult:
+        "Reads what lease computes at a read of the Job row, as the caller."
         path = f"/api/job/{path_segment(id)}/lease/view"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -1266,6 +1275,7 @@ class JobRetriesOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def record_attempt(self, id: str, input_data: JobRetriesRecordAttemptInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> JobRetriesRecordAttemptResult:
+        "Records an attempt: a success without failure, or a failure of one of the config's classes, counted against its caps, and returns the class's hint. Decides whether its result is kept, and writes a kept result to resultField. Exhausts the instance at a terminal class, a failure past a cap or a stuck signature, moving its status to exhaustedState from the from states. Refused once the instance is exhausted, and without the config's permission."
         path = f"/api/job/{path_segment(id)}/retries/record-attempt"
         if input_data is None:
             raise ValidationError(
@@ -1629,6 +1639,7 @@ class JobStatusOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def transition(self, id: str, input_data: JobStatusTransitionInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> JobStatusTransitionResult:
+        "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it."
         path = f"/api/job/{path_segment(id)}/status/transition"
         if input_data is None:
             raise ValidationError(

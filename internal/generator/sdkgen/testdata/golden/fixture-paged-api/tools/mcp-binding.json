@@ -6,25 +6,25 @@
   "sdkClassName": "FixturePagedApiSDK",
   "tools": [
     {
-      "toolName": "catalog.placeBasket",
+      "toolName": "catalog.getItem",
       "apiId": "fixture-paged-api",
       "namespace": "catalog",
-      "methodName": "placeBasket",
+      "methodName": "getItem",
       "isScoped": false,
       "arguments": [
         {
-          "toolParameter": "lines",
+          "toolParameter": "itemId",
           "required": true,
-          "kind": "input",
-          "target": "input.lines"
+          "kind": "path",
+          "target": "path.itemId"
         }
       ],
       "methodArgs": [
         {
           "position": 0,
-          "kind": "input",
-          "target": "input",
-          "sources": ["lines"]
+          "kind": "path",
+          "target": "path",
+          "sources": ["itemId"]
         }
       ]
     },
@@ -72,29 +72,6 @@
           "kind": "query",
           "target": "query",
           "sources": ["ids", "inStock", "sort", "cursor", "limit"]
-        }
-      ]
-    },
-    {
-      "toolName": "catalog.getItem",
-      "apiId": "fixture-paged-api",
-      "namespace": "catalog",
-      "methodName": "getItem",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "itemId",
-          "required": true,
-          "kind": "path",
-          "target": "path.itemId"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["itemId"]
         }
       ]
     },
@@ -165,6 +142,29 @@
           "kind": "query",
           "target": "query",
           "sources": ["cursor", "limit"]
+        }
+      ]
+    },
+    {
+      "toolName": "catalog.placeBasket",
+      "apiId": "fixture-paged-api",
+      "namespace": "catalog",
+      "methodName": "placeBasket",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "lines",
+          "required": true,
+          "kind": "input",
+          "target": "input.lines"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "input",
+          "target": "input",
+          "sources": ["lines"]
         }
       ]
     }

@@ -46,6 +46,13 @@ var pythonKeywords = map[string]struct{}{
 	"case": {},
 }
 
+// IsKeyword reports whether a generated Python identifier is reserved.
+// Python keywords are case-sensitive, including False, None and True.
+func IsKeyword(name string) bool {
+	_, ok := pythonKeywords[name]
+	return ok
+}
+
 // ImportedTypeInfo describes a definition owned by a dependency package that
 // this module re-binds by name (object type, enum, or union).
 type ImportedTypeInfo struct {
@@ -689,7 +696,7 @@ func toPythonFieldName(name string) string {
 	if strings.HasPrefix(snakeName, "_") {
 		snakeName = strings.TrimLeft(snakeName, "_") + "_"
 	}
-	if _, isKeyword := pythonKeywords[snakeName]; isKeyword {
+	if IsKeyword(snakeName) {
 		return snakeName + "_"
 	}
 	return snakeName

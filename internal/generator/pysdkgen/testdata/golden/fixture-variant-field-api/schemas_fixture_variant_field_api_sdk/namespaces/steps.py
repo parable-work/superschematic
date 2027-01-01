@@ -380,6 +380,7 @@ class StepsNamespace:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def create_step(self, input_data: CreateStepInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> StepView:
+        "Records a step."
         path = "/api/steps"
         if input_data is None:
             raise ValidationError(
@@ -399,6 +400,7 @@ class StepsNamespace:
         )
         return self._coerce_response(response, "StepView", False)
     def get_step(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> StepView:
+        "One step."
         path = f"/api/steps/{path_segment(id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(

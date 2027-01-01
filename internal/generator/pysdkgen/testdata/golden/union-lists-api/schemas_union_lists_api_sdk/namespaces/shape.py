@@ -558,6 +558,7 @@ class ShapeNamespace:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def checkout(self, input_data: Checkout, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> str:
+        "Checks out an order, whose input holds a payment and shapes, and\nanswers the payment's kind."
         path = "/api/checkout"
         if input_data is None:
             raise ValidationError(
@@ -577,6 +578,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "", False)
     def draw_shape(self, shape: Shape, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Shape:
+        "Draws one shape, the whole body argument, and answers it."
         path = "/api/shapes"
         query_params: dict[str, Any] | None = None
         payload: dict[str, Any] = {}
@@ -596,6 +598,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "Shape", False)
     def draw_shapes(self, shapes: list[Shape], timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> str:
+        "Draws shapes, a list body argument, and answers how many."
         path = "/api/shapes/batch"
         query_params: dict[str, Any] | None = None
         payload: dict[str, Any] = {}
@@ -618,6 +621,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "", False)
     def find_shape(self, name: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Shape | None:
+        "The shape with a name, or null when no shape has it\n(Nullable<Shape>)."
         path = f"/api/shape-search/{path_segment(name)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -631,6 +635,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "Shape", False)
     def find_shapes(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[Shape] | None:
+        "The shapes found, or null when the search found none\n(Nullable<Shape[]>)."
         path = "/api/shape-search"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -644,6 +649,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "Shape", True)
     def get_drawing(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Drawing:
+        "One drawing, by its id."
         path = f"/api/drawings/{path_segment(id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -657,6 +663,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "Drawing", False)
     def get_marker(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Marker:
+        "One marker, by its id."
         path = f"/api/markers/{path_segment(id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -670,6 +677,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "Marker", False)
     def get_shape(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Shape:
+        "One shape, by its id."
         path = f"/api/shapes/{path_segment(id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -683,6 +691,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "Shape", False)
     def list_shapes(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[Shape]:
+        "Every shape, circles and squares mixed, in one list that does not\npage."
         path = "/api/shapes"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -696,6 +705,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "Shape", True)
     def page_shapes(self, *, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Page[Shape]:
+        "Every shape, a page at a time."
         path = "/api/shape-pages"
         query_params: dict[str, Any] | None = {}
         if cursor:
@@ -740,6 +750,7 @@ class ShapeNamespace:
                 raise SDKError("page_shapes returned the cursor it was sent")
             cursor = page.next
     def pay(self, payment: Payment, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> str:
+        "Takes a payment, the whole body argument, and answers its kind."
         path = "/api/payments"
         query_params: dict[str, Any] | None = None
         payload: dict[str, Any] = {}
@@ -759,6 +770,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "", False)
     def probe(self, input_data: Probe, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> str:
+        "Reads one probe, whose input holds the probe unions, and answers ok."
         path = "/api/probe"
         if input_data is None:
             raise ValidationError(
@@ -778,6 +790,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "", False)
     def shape_grid(self, rows: list[list[Shape]], timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> str:
+        "Draws rows of shapes, a list of lists body argument, and answers\nhow many."
         path = "/api/shapes/grid"
         query_params: dict[str, Any] | None = None
         payload: dict[str, Any] = {}
@@ -797,6 +810,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "", False)
     def shape_groups(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> dict[str, list[Shape]]:
+        "The shapes in named groups, a map of lists\n(Record<string, Shape[]>)."
         path = "/api/shape-groups"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -810,6 +824,7 @@ class ShapeNamespace:
         )
         return self._coerce_map_response(response, "Shape", True)
     def shape_rows(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[list[Shape]]:
+        "The shapes in rows, a list of lists."
         path = "/api/shapes/rows"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -823,6 +838,7 @@ class ShapeNamespace:
         )
         return self._coerce_list_of_lists_response(response, "Shape")
     def shapes_by_key(self, by_key: dict[str, Shape], timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> str:
+        "Draws named shapes, a map body argument, and answers how many."
         path = "/api/shapes/named"
         query_params: dict[str, Any] | None = None
         payload: dict[str, Any] = {}
@@ -842,6 +858,7 @@ class ShapeNamespace:
         )
         return self._coerce_response(response, "", False)
     def shapes_by_name(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> dict[str, Shape]:
+        "Every shape by its name, a map (Record<string, Shape>)."
         path = "/api/shape-index"
         query_params: dict[str, Any] | None = None
         response = self._client.request(

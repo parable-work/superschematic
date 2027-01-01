@@ -24,26 +24,9 @@ func formatGoDefaultLiteral(raw string, kind codegen.DefaultLiteralKind, field F
 		return "", false
 	}
 
-	trimmed := strings.TrimSpace(raw)
 	switch kind {
-	case codegen.DefaultLiteralBool:
-		switch strings.ToLower(trimmed) {
-		case "true":
-			return "true", true
-		case "false":
-			return "false", true
-		}
-		return "", false
-	case codegen.DefaultLiteralInt:
-		if _, err := strconv.ParseInt(trimmed, 10, 64); err != nil {
-			return "", false
-		}
-		return trimmed, true
-	case codegen.DefaultLiteralFloat:
-		if _, err := strconv.ParseFloat(trimmed, 64); err != nil {
-			return "", false
-		}
-		return trimmed, true
+	case codegen.DefaultLiteralBool, codegen.DefaultLiteralInt, codegen.DefaultLiteralFloat:
+		return codegen.PrimitiveDefault(raw, kind)
 	case codegen.DefaultLiteralString:
 		if isDurationTextField(field) {
 			return durationDefaultLiteral(raw, field)

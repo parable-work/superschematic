@@ -388,6 +388,7 @@ class NoteNamespace:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def add_reference(self, id: str, input_data: RowReferenceInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowReference:
+        "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there."
         path = f"/api/note/{path_segment(id)}/references"
         if input_data is None:
             raise ValidationError(
@@ -407,6 +408,7 @@ class NoteNamespace:
         )
         return self._coerce_response(response, "RowReference", False)
     def attachments(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[RowAttachment]:
+        "Lists the row's ready files, oldest first."
         path = f"/api/note/{path_segment(id)}/files"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -420,6 +422,7 @@ class NoteNamespace:
         )
         return self._coerce_response(response, "RowAttachment", True)
     def backlinks(self, id: str, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowBacklinks:
+        "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it."
         path = f"/api/note/{path_segment(id)}/backlinks"
         query_params: dict[str, Any] | None = {}
         if limit is not None:
@@ -437,6 +440,7 @@ class NoteNamespace:
         )
         return self._coerce_response(response, "RowBacklinks", False)
     def begin_upload(self, id: str, input_data: RowAttachmentBeginInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowAttachmentBegun:
+        "Starts an upload of a file to the row: a pending file, held to the table's bounds with the row's other files and uploads, and the URL the browser puts the file's bytes to, straight to the bucket, before it expires."
         path = f"/api/note/{path_segment(id)}/files"
         if input_data is None:
             raise ValidationError(
@@ -456,6 +460,7 @@ class NoteNamespace:
         )
         return self._coerce_response(response, "RowAttachmentBegun", False)
     def caption_attachment(self, id: str, file: str, input_data: RowAttachmentCaptionInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowAttachment:
+        "Sets or clears the caption of one of the row's files."
         path = f"/api/note/{path_segment(id)}/files/{path_segment(file)}/caption"
         if input_data is None:
             raise ValidationError(
@@ -475,6 +480,7 @@ class NoteNamespace:
         )
         return self._coerce_response(response, "RowAttachment", False)
     def complete_upload(self, id: str, file: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowAttachment:
+        "Checks an upload's bytes in the bucket against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed."
         path = f"/api/note/{path_segment(id)}/files/{path_segment(file)}/complete"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -488,6 +494,7 @@ class NoteNamespace:
         )
         return self._coerce_response(response, "RowAttachment", False)
     def download(self, id: str, file: str, variant: str | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowAttachmentDownload:
+        "Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks."
         path = f"/api/note/{path_segment(id)}/files/{path_segment(file)}"
         query_params: dict[str, Any] | None = {}
         if variant is not None:
@@ -505,6 +512,7 @@ class NoteNamespace:
         )
         return self._coerce_response(response, "RowAttachmentDownload", False)
     def file_attachment(self, id: str, file: str, input_data: RowAttachmentFileInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowAttachment:
+        "Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks."
         path = f"/api/note/{path_segment(id)}/files/{path_segment(file)}/file"
         if input_data is None:
             raise ValidationError(
@@ -524,6 +532,7 @@ class NoteNamespace:
         )
         return self._coerce_response(response, "RowAttachment", False)
     def references(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[RowReference]:
+        "Lists the references the row holds, oldest first, each to a row the caller can read."
         path = f"/api/note/{path_segment(id)}/references"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -537,6 +546,7 @@ class NoteNamespace:
         )
         return self._coerce_response(response, "RowReference", True)
     def remove_reference(self, id: str, input_data: RowReferenceInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowReferencesRemoved:
+        "Stops the row pointing at another row with the role, or with any role when none is given; answers how many references it removed."
         path = f"/api/note/{path_segment(id)}/references/remove"
         if input_data is None:
             raise ValidationError(

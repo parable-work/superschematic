@@ -9,8 +9,8 @@ import type {
  * Tool parameter types for type-safe invocation
  */
 
-export interface CatalogPlaceBasketParams {
-  lines: BasketLine[];
+export interface CatalogGetItemParams {
+  itemId: string;
 }
 
 export interface CatalogListItemsParams {
@@ -19,10 +19,6 @@ export interface CatalogListItemsParams {
   inStock?: boolean;
   limit?: number;
   sort?: CatalogListItemsSort;
-}
-
-export interface CatalogGetItemParams {
-  itemId: string;
 }
 
 export interface CatalogListPartsParams {
@@ -35,6 +31,10 @@ export interface CatalogListPartsParams {
 export interface CatalogListTagsParams {
   cursor?: string;
   limit?: number;
+}
+
+export interface CatalogPlaceBasketParams {
+  lines: BasketLine[];
 }
 
 /**
@@ -151,40 +151,40 @@ export interface AnthropicTool {
 /**
  * Tool name constants
  */
-export const CATALOG_PLACE_BASKET = 'catalog.placeBasket' as const;
-export const CATALOG_LIST_ITEMS = 'catalog.listItems' as const;
 export const CATALOG_GET_ITEM = 'catalog.getItem' as const;
+export const CATALOG_LIST_ITEMS = 'catalog.listItems' as const;
 export const CATALOG_LIST_PARTS = 'catalog.listParts' as const;
 export const CATALOG_LIST_TAGS = 'catalog.listTags' as const;
+export const CATALOG_PLACE_BASKET = 'catalog.placeBasket' as const;
 
 /**
  * Union type of all tool names
  */
 export type ToolName =
-  | typeof CATALOG_PLACE_BASKET
-  | typeof CATALOG_LIST_ITEMS
   | typeof CATALOG_GET_ITEM
+  | typeof CATALOG_LIST_ITEMS
   | typeof CATALOG_LIST_PARTS
-  | typeof CATALOG_LIST_TAGS;
+  | typeof CATALOG_LIST_TAGS
+  | typeof CATALOG_PLACE_BASKET;
 
 /**
  * All available tools as an array of names
  */
 export const TOOL_NAMES: ToolName[] = [
-  CATALOG_PLACE_BASKET,
-  CATALOG_LIST_ITEMS,
   CATALOG_GET_ITEM,
+  CATALOG_LIST_ITEMS,
   CATALOG_LIST_PARTS,
   CATALOG_LIST_TAGS,
+  CATALOG_PLACE_BASKET,
 ];
 
 /**
  * Complete tool definitions with metadata
  */
 export const toolDefinitions: Record<ToolName, ToolDefinition> = {
-  [CATALOG_PLACE_BASKET]: {
-    name: 'catalog.placeBasket',
-    operationId: 'CatalogPlaceBasketHandler',
+  [CATALOG_GET_ITEM]: {
+    name: 'catalog.getItem',
+    operationId: 'CatalogGetItemHandler',
     title: ``,
     mcp: null,
     capability: '',
@@ -194,24 +194,24 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `Place a basket.`,
+    description: `One item.`,
     namespace: 'catalog',
-    methodName: 'placeBasket',
+    methodName: 'getItem',
     requiresAuth: false,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:b43a0ad1753d0e4cd6809b9dec8923d2c7c5c7d99882966d30d0cf546009d935',
+    inputSchemaDigest: 'sha256:3c03d84160ba062838a2852c74200637f02f9a45c95af4d94f5190da4c574c67',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
+        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
-      required: ['lines']
+      required: ['itemId']
     },
     returns: {
       type: 'object',
-      description: `BasketView object`
+      description: `ItemView object`
     }
   },
   [CATALOG_LIST_ITEMS]: {
@@ -254,38 +254,6 @@ sorts them by name or sku, either way. Pages: pass the result's \`next\` back as
         next: {"description":"The cursor of the next page, to send as cursor; null after the last page.","type":["string","null"]},
       },
       required: ['items', 'next']
-    }
-  },
-  [CATALOG_GET_ITEM]: {
-    name: 'catalog.getItem',
-    operationId: 'CatalogGetItemHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `One item.`,
-    namespace: 'catalog',
-    methodName: 'getItem',
-    requiresAuth: false,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:3c03d84160ba062838a2852c74200637f02f9a45c95af4d94f5190da4c574c67',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['itemId']
-    },
-    returns: {
-      type: 'object',
-      description: `ItemView object`
     }
   },
   [CATALOG_LIST_PARTS]: {
@@ -366,6 +334,38 @@ of which one must hold (#816). Pages: pass the result's \`next\` back as \`curso
       },
       required: ['items', 'next']
     }
+  },
+  [CATALOG_PLACE_BASKET]: {
+    name: 'catalog.placeBasket',
+    operationId: 'CatalogPlaceBasketHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `Place a basket.`,
+    namespace: 'catalog',
+    methodName: 'placeBasket',
+    requiresAuth: false,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:b43a0ad1753d0e4cd6809b9dec8923d2c7c5c7d99882966d30d0cf546009d935',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
+      },
+      required: ['lines']
+    },
+    returns: {
+      type: 'object',
+      description: `BasketView object`
+    }
   }
 };
 
@@ -375,15 +375,15 @@ of which one must hold (#816). Pages: pass the result's \`next\` back as \`curso
  */
 export const openAIFunctions: OpenAIFunction[] = [
   {
-    name: 'catalog.placeBasket',
-    description: `Place a basket.`,
+    name: 'catalog.getItem',
+    description: `One item.`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
+        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
-      required: ['lines']
+      required: ['itemId']
     }
   },
   {
@@ -401,18 +401,6 @@ sorts them by name or sku, either way. Pages: pass the result's \`next\` back as
         limit: {"description":"The most items the page holds: 1 to 5, 2 when absent.","maximum":5,"minimum":1,"type":"integer"},
         sort: {"description":"The order of the page: one or more comma-separated sort terms (`field` ascending or `-field` descending; allowed fields: `name`, `sku`), with no duplicate fields; ties break by id. A cursor holds the sort it was returned under. Terms: `name`, `-name`, `sku` or `-sku`; `name` when left out.","pattern":"^-?(?:name|sku)(?:,-?(?:name|sku))*$","type":"string","x-superschematic-sort":true},
       }
-    }
-  },
-  {
-    name: 'catalog.getItem',
-    description: `One item.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['itemId']
     }
   },
   {
@@ -442,6 +430,18 @@ of which one must hold (#816). Pages: pass the result's \`next\` back as \`curso
         cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
         limit: {"description":"The most items the page holds: 1 to 100, 20 when absent.","maximum":100,"minimum":1,"type":"integer"},
       }
+    }
+  },
+  {
+    name: 'catalog.placeBasket',
+    description: `Place a basket.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
+      },
+      required: ['lines']
     }
   }
 ];
@@ -452,15 +452,15 @@ of which one must hold (#816). Pages: pass the result's \`next\` back as \`curso
  */
 export const anthropicTools: AnthropicTool[] = [
   {
-    name: 'catalog.placeBasket',
-    description: `Place a basket.`,
+    name: 'catalog.getItem',
+    description: `One item.`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
+        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
-      required: ['lines']
+      required: ['itemId']
     }
   },
   {
@@ -478,18 +478,6 @@ sorts them by name or sku, either way. Pages: pass the result's \`next\` back as
         limit: {"description":"The most items the page holds: 1 to 5, 2 when absent.","maximum":5,"minimum":1,"type":"integer"},
         sort: {"description":"The order of the page: one or more comma-separated sort terms (`field` ascending or `-field` descending; allowed fields: `name`, `sku`), with no duplicate fields; ties break by id. A cursor holds the sort it was returned under. Terms: `name`, `-name`, `sku` or `-sku`; `name` when left out.","pattern":"^-?(?:name|sku)(?:,-?(?:name|sku))*$","type":"string","x-superschematic-sort":true},
       }
-    }
-  },
-  {
-    name: 'catalog.getItem',
-    description: `One item.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        itemId: {"description":"itemId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['itemId']
     }
   },
   {
@@ -520,6 +508,18 @@ of which one must hold (#816). Pages: pass the result's \`next\` back as \`curso
         limit: {"description":"The most items the page holds: 1 to 100, 20 when absent.","maximum":100,"minimum":1,"type":"integer"},
       }
     }
+  },
+  {
+    name: 'catalog.placeBasket',
+    description: `Place a basket.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        lines: {"description":"Array of BasketLine values","items":{"additionalProperties":false,"description":"BasketLine object","properties":{"itemId":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},"quantity":{"description":"A numeric value","maximum":9,"minimum":1,"type":"number"}},"required":["itemId","quantity"],"type":"object"},"maxItems":5,"minItems":1,"type":"array"},
+      },
+      required: ['lines']
+    }
   }
 ];
 
@@ -527,11 +527,11 @@ of which one must hold (#816). Pages: pass the result's \`next\` back as \`curso
  * Parameter types for each tool, mapped by tool name
  */
 export type ToolParams = {
-  [CATALOG_PLACE_BASKET]: CatalogPlaceBasketParams;
-  [CATALOG_LIST_ITEMS]: CatalogListItemsParams;
   [CATALOG_GET_ITEM]: CatalogGetItemParams;
+  [CATALOG_LIST_ITEMS]: CatalogListItemsParams;
   [CATALOG_LIST_PARTS]: CatalogListPartsParams;
   [CATALOG_LIST_TAGS]: CatalogListTagsParams;
+  [CATALOG_PLACE_BASKET]: CatalogPlaceBasketParams;
 };
 
 /**
@@ -557,16 +557,16 @@ export async function invokeTool<T extends ToolName>(
   params: ToolParams[T]
 ): Promise<unknown> {
   switch (toolName) {
-    case CATALOG_PLACE_BASKET:
-      return sdk.catalog.placeBasket({ lines: (params as CatalogPlaceBasketParams).lines });
-    case CATALOG_LIST_ITEMS:
-      return sdk.catalog.listItems({ ids: (params as CatalogListItemsParams).ids, inStock: (params as CatalogListItemsParams).inStock, sort: (params as CatalogListItemsParams).sort, cursor: (params as CatalogListItemsParams).cursor, limit: (params as CatalogListItemsParams).limit });
     case CATALOG_GET_ITEM:
       return sdk.catalog.getItem((params as CatalogGetItemParams).itemId);
+    case CATALOG_LIST_ITEMS:
+      return sdk.catalog.listItems({ ids: (params as CatalogListItemsParams).ids, inStock: (params as CatalogListItemsParams).inStock, sort: (params as CatalogListItemsParams).sort, cursor: (params as CatalogListItemsParams).cursor, limit: (params as CatalogListItemsParams).limit });
     case CATALOG_LIST_PARTS:
       return sdk.catalog.listParts({ sort: (params as CatalogListPartsParams).sort, filter: (params as CatalogListPartsParams).filter, cursor: (params as CatalogListPartsParams).cursor, limit: (params as CatalogListPartsParams).limit });
     case CATALOG_LIST_TAGS:
       return sdk.catalog.listTags({ cursor: (params as CatalogListTagsParams).cursor, limit: (params as CatalogListTagsParams).limit });
+    case CATALOG_PLACE_BASKET:
+      return sdk.catalog.placeBasket({ lines: (params as CatalogPlaceBasketParams).lines });
     default:
       throw new Error(`Unknown tool: ${toolName}`);
   }

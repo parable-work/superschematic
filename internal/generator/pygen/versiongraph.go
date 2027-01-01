@@ -156,7 +156,7 @@ func versionGraphKind(schema *ir.Schema, member graphdesc.Member, described grap
 // Python keyword or one of the tree's own attributes.
 func kindMember(kind string) string {
 	member := codegen.ToSnakeCase(kind)
-	if _, keyword := pythonKeywords[member]; keyword || member == "content_hash" || member == "findings" {
+	if IsKeyword(member) || member == "content_hash" || member == "findings" {
 		member += "_"
 	}
 	return member

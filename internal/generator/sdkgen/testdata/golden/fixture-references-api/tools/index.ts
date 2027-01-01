@@ -10,13 +10,19 @@ import type {
  * Tool parameter types for type-safe invocation
  */
 
-export interface NoteBacklinksParams {
+export interface NoteAddReferenceParams {
   id: string;
-  limit?: number;
+  role?: string;
+  to: RowRef;
 }
 
 export interface NoteAttachmentsParams {
   id: string;
+}
+
+export interface NoteBacklinksParams {
+  id: string;
+  limit?: number;
 }
 
 export interface NoteBeginUploadParams {
@@ -28,12 +34,6 @@ export interface NoteBeginUploadParams {
   size: RowAttachmentBeginInput['size'];
 }
 
-export interface NoteDownloadParams {
-  file: string;
-  id: string;
-  variant?: string;
-}
-
 export interface NoteCaptionAttachmentParams {
   caption?: string;
   file: string;
@@ -43,6 +43,12 @@ export interface NoteCaptionAttachmentParams {
 export interface NoteCompleteUploadParams {
   file: string;
   id: string;
+}
+
+export interface NoteDownloadParams {
+  file: string;
+  id: string;
+  variant?: string;
 }
 
 export interface NoteFileAttachmentParams {
@@ -57,25 +63,25 @@ export interface NoteReferencesParams {
   id: string;
 }
 
-export interface NoteAddReferenceParams {
-  id: string;
-  role?: string;
-  to: RowRef;
-}
-
 export interface NoteRemoveReferenceParams {
   id: string;
   role?: string;
   to: RowRef;
 }
 
-export interface TicketBacklinksParams {
+export interface TicketAddReferenceParams {
   id: string;
-  limit?: number;
+  role?: string;
+  to: RowRef;
 }
 
 export interface TicketAttachmentsParams {
   id: string;
+}
+
+export interface TicketBacklinksParams {
+  id: string;
+  limit?: number;
 }
 
 export interface TicketBeginUploadParams {
@@ -85,17 +91,6 @@ export interface TicketBeginUploadParams {
   name: string;
   sha256: string;
   size: RowAttachmentBeginInput['size'];
-}
-
-export interface TicketRemoveAttachmentParams {
-  file: string;
-  id: string;
-}
-
-export interface TicketDownloadParams {
-  file: string;
-  id: string;
-  variant?: string;
 }
 
 export interface TicketCaptionAttachmentParams {
@@ -109,6 +104,12 @@ export interface TicketCompleteUploadParams {
   id: string;
 }
 
+export interface TicketDownloadParams {
+  file: string;
+  id: string;
+  variant?: string;
+}
+
 export interface TicketFileAttachmentParams {
   file: string;
   id: string;
@@ -117,24 +118,23 @@ export interface TicketFileAttachmentParams {
   to: RowRef;
 }
 
+export interface TicketGetTicketParams {
+  id: string;
+}
+
 export interface TicketReferencesParams {
   id: string;
 }
 
-export interface TicketAddReferenceParams {
+export interface TicketRemoveAttachmentParams {
+  file: string;
   id: string;
-  role?: string;
-  to: RowRef;
 }
 
 export interface TicketRemoveReferenceParams {
   id: string;
   role?: string;
   to: RowRef;
-}
-
-export interface TicketGetTicketParams {
-  id: string;
 }
 
 /**
@@ -248,130 +248,127 @@ export interface AnthropicTool {
 /**
  * Tool name constants
  */
-export const NOTE_BACKLINKS = 'note.backlinks' as const;
+export const NOTE_ADD_REFERENCE = 'note.addReference' as const;
 export const NOTE_ATTACHMENTS = 'note.attachments' as const;
+export const NOTE_BACKLINKS = 'note.backlinks' as const;
 export const NOTE_BEGIN_UPLOAD = 'note.beginUpload' as const;
-export const NOTE_DOWNLOAD = 'note.download' as const;
 export const NOTE_CAPTION_ATTACHMENT = 'note.captionAttachment' as const;
 export const NOTE_COMPLETE_UPLOAD = 'note.completeUpload' as const;
+export const NOTE_DOWNLOAD = 'note.download' as const;
 export const NOTE_FILE_ATTACHMENT = 'note.fileAttachment' as const;
 export const NOTE_REFERENCES = 'note.references' as const;
-export const NOTE_ADD_REFERENCE = 'note.addReference' as const;
 export const NOTE_REMOVE_REFERENCE = 'note.removeReference' as const;
-export const TICKET_BACKLINKS = 'ticket.backlinks' as const;
+export const TICKET_ADD_REFERENCE = 'ticket.addReference' as const;
 export const TICKET_ATTACHMENTS = 'ticket.attachments' as const;
+export const TICKET_BACKLINKS = 'ticket.backlinks' as const;
 export const TICKET_BEGIN_UPLOAD = 'ticket.beginUpload' as const;
-export const TICKET_REMOVE_ATTACHMENT = 'ticket.removeAttachment' as const;
-export const TICKET_DOWNLOAD = 'ticket.download' as const;
 export const TICKET_CAPTION_ATTACHMENT = 'ticket.captionAttachment' as const;
 export const TICKET_COMPLETE_UPLOAD = 'ticket.completeUpload' as const;
+export const TICKET_DOWNLOAD = 'ticket.download' as const;
 export const TICKET_FILE_ATTACHMENT = 'ticket.fileAttachment' as const;
-export const TICKET_REFERENCES = 'ticket.references' as const;
-export const TICKET_ADD_REFERENCE = 'ticket.addReference' as const;
-export const TICKET_REMOVE_REFERENCE = 'ticket.removeReference' as const;
 export const TICKET_GET_TICKET = 'ticket.getTicket' as const;
+export const TICKET_REFERENCES = 'ticket.references' as const;
+export const TICKET_REMOVE_ATTACHMENT = 'ticket.removeAttachment' as const;
+export const TICKET_REMOVE_REFERENCE = 'ticket.removeReference' as const;
 
 /**
  * Union type of all tool names
  */
 export type ToolName =
-  | typeof NOTE_BACKLINKS
+  | typeof NOTE_ADD_REFERENCE
   | typeof NOTE_ATTACHMENTS
+  | typeof NOTE_BACKLINKS
   | typeof NOTE_BEGIN_UPLOAD
-  | typeof NOTE_DOWNLOAD
   | typeof NOTE_CAPTION_ATTACHMENT
   | typeof NOTE_COMPLETE_UPLOAD
+  | typeof NOTE_DOWNLOAD
   | typeof NOTE_FILE_ATTACHMENT
   | typeof NOTE_REFERENCES
-  | typeof NOTE_ADD_REFERENCE
   | typeof NOTE_REMOVE_REFERENCE
-  | typeof TICKET_BACKLINKS
+  | typeof TICKET_ADD_REFERENCE
   | typeof TICKET_ATTACHMENTS
+  | typeof TICKET_BACKLINKS
   | typeof TICKET_BEGIN_UPLOAD
-  | typeof TICKET_REMOVE_ATTACHMENT
-  | typeof TICKET_DOWNLOAD
   | typeof TICKET_CAPTION_ATTACHMENT
   | typeof TICKET_COMPLETE_UPLOAD
+  | typeof TICKET_DOWNLOAD
   | typeof TICKET_FILE_ATTACHMENT
+  | typeof TICKET_GET_TICKET
   | typeof TICKET_REFERENCES
-  | typeof TICKET_ADD_REFERENCE
-  | typeof TICKET_REMOVE_REFERENCE
-  | typeof TICKET_GET_TICKET;
+  | typeof TICKET_REMOVE_ATTACHMENT
+  | typeof TICKET_REMOVE_REFERENCE;
 
 /**
  * All available tools as an array of names
  */
 export const TOOL_NAMES: ToolName[] = [
-  NOTE_BACKLINKS,
+  NOTE_ADD_REFERENCE,
   NOTE_ATTACHMENTS,
+  NOTE_BACKLINKS,
   NOTE_BEGIN_UPLOAD,
-  NOTE_DOWNLOAD,
   NOTE_CAPTION_ATTACHMENT,
   NOTE_COMPLETE_UPLOAD,
+  NOTE_DOWNLOAD,
   NOTE_FILE_ATTACHMENT,
   NOTE_REFERENCES,
-  NOTE_ADD_REFERENCE,
   NOTE_REMOVE_REFERENCE,
-  TICKET_BACKLINKS,
+  TICKET_ADD_REFERENCE,
   TICKET_ATTACHMENTS,
+  TICKET_BACKLINKS,
   TICKET_BEGIN_UPLOAD,
-  TICKET_REMOVE_ATTACHMENT,
-  TICKET_DOWNLOAD,
   TICKET_CAPTION_ATTACHMENT,
   TICKET_COMPLETE_UPLOAD,
+  TICKET_DOWNLOAD,
   TICKET_FILE_ATTACHMENT,
-  TICKET_REFERENCES,
-  TICKET_ADD_REFERENCE,
-  TICKET_REMOVE_REFERENCE,
   TICKET_GET_TICKET,
+  TICKET_REFERENCES,
+  TICKET_REMOVE_ATTACHMENT,
+  TICKET_REMOVE_REFERENCE,
 ];
 
 /**
  * Complete tool definitions with metadata
  */
 export const toolDefinitions: Record<ToolName, ToolDefinition> = {
-  [NOTE_BACKLINKS]: {
-    name: 'note.backlinks',
-    operationId: 'NoteBacklinksHandler',
-    title: `Note: backlinks`,
+  [NOTE_ADD_REFERENCE]: {
+    name: 'note.addReference',
+    operationId: 'NoteAddReferenceHandler',
+    title: `Note: add reference`,
     mcp: {
       hidden: false,
-      name: `Note: backlinks`,
-      handle: 'note_backlinks',
-      description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+      name: `Note: add reference`,
+      handle: 'note_add_reference',
+      description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
       invocationPolicy: 'auto',
       _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
     },
-    capability: 'note.backlinks',
+    capability: 'note.add-reference',
     lifecycle: 'active',
     visibility: 'public',
     audience: '',
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
-    replay: {
-      mode: 'read_only',
-      idempotencyKeyPointers: [],
-      expectedRevisionPointers: []
-    },
-    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    replay: null,
+    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
     namespace: 'note',
-    methodName: 'backlinks',
+    methodName: 'addReference',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:87741759f4231a0cd11c52bcbd7e323b0aee119ba840b575e7c7587258efe4d5',
+    inputSchemaDigest: 'sha256:e3c535e09d6bd7914b60b2e161923de0ffbb6fef3cb90b99cb5e0fdac331c5d9',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
+        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
+        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
       },
-      required: ['id']
+      required: ['id', 'to']
     },
     returns: {
       type: 'object',
-      description: `RowBacklinks object`
+      description: `RowReference object`
     }
   },
   [NOTE_ATTACHMENTS]: {
@@ -421,6 +418,50 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       }
     }
   },
+  [NOTE_BACKLINKS]: {
+    name: 'note.backlinks',
+    operationId: 'NoteBacklinksHandler',
+    title: `Note: backlinks`,
+    mcp: {
+      hidden: false,
+      name: `Note: backlinks`,
+      handle: 'note_backlinks',
+      description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+      invocationPolicy: 'auto',
+      _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+    },
+    capability: 'note.backlinks',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    namespace: 'note',
+    methodName: 'backlinks',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:87741759f4231a0cd11c52bcbd7e323b0aee119ba840b575e7c7587258efe4d5',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'object',
+      description: `RowBacklinks object`
+    }
+  },
   [NOTE_BEGIN_UPLOAD]: {
     name: 'note.beginUpload',
     operationId: 'NoteBeginUploadHandler',
@@ -459,47 +500,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     returns: {
       type: 'object',
       description: `RowAttachmentBegun object`
-    }
-  },
-  [NOTE_DOWNLOAD]: {
-    name: 'note.download',
-    operationId: 'NoteDownloadHandler',
-    title: `Note: download`,
-    mcp: {
-      hidden: true,
-      hiddenReason: `A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723).`
-    },
-    capability: 'note.download',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: {
-      mode: 'read_only',
-      idempotencyKeyPointers: [],
-      expectedRevisionPointers: []
-    },
-    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
-    namespace: 'note',
-    methodName: 'download',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:3eb57e307b0f8348fdcda8c7dfb11375ef05aefe63ca866bfda2fb87ac63dd79',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        file: {"description":"The id of the file, one of the row's.","type":"string"},
-        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
-      },
-      required: ['file', 'id']
-    },
-    returns: {
-      type: 'object',
-      description: `RowAttachmentDownload object`
     }
   },
   [NOTE_CAPTION_ATTACHMENT]: {
@@ -573,6 +573,47 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     returns: {
       type: 'object',
       description: `RowAttachment object`
+    }
+  },
+  [NOTE_DOWNLOAD]: {
+    name: 'note.download',
+    operationId: 'NoteDownloadHandler',
+    title: `Note: download`,
+    mcp: {
+      hidden: true,
+      hiddenReason: `A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723).`
+    },
+    capability: 'note.download',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
+    namespace: 'note',
+    methodName: 'download',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:3eb57e307b0f8348fdcda8c7dfb11375ef05aefe63ca866bfda2fb87ac63dd79',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
+      },
+      required: ['file', 'id']
+    },
+    returns: {
+      type: 'object',
+      description: `RowAttachmentDownload object`
     }
   },
   [NOTE_FILE_ATTACHMENT]: {
@@ -661,47 +702,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       }
     }
   },
-  [NOTE_ADD_REFERENCE]: {
-    name: 'note.addReference',
-    operationId: 'NoteAddReferenceHandler',
-    title: `Note: add reference`,
-    mcp: {
-      hidden: false,
-      name: `Note: add reference`,
-      handle: 'note_add_reference',
-      description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
-      invocationPolicy: 'auto',
-      _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
-    },
-    capability: 'note.add-reference',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
-    namespace: 'note',
-    methodName: 'addReference',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:e3c535e09d6bd7914b60b2e161923de0ffbb6fef3cb90b99cb5e0fdac331c5d9',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
-        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
-      },
-      required: ['id', 'to']
-    },
-    returns: {
-      type: 'object',
-      description: `RowReference object`
-    }
-  },
   [NOTE_REMOVE_REFERENCE]: {
     name: 'note.removeReference',
     operationId: 'NoteRemoveReferenceHandler',
@@ -739,48 +739,45 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `RowReferencesRemoved object`
     }
   },
-  [TICKET_BACKLINKS]: {
-    name: 'ticket.backlinks',
-    operationId: 'TicketBacklinksHandler',
-    title: `Ticket: backlinks`,
+  [TICKET_ADD_REFERENCE]: {
+    name: 'ticket.addReference',
+    operationId: 'TicketAddReferenceHandler',
+    title: `Ticket: add reference`,
     mcp: {
       hidden: false,
-      name: `Ticket: backlinks`,
-      handle: 'ticket_backlinks',
-      description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+      name: `Ticket: add reference`,
+      handle: 'ticket_add_reference',
+      description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
       invocationPolicy: 'auto',
       _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
     },
-    capability: 'ticket.backlinks',
+    capability: 'ticket.add-reference',
     lifecycle: 'active',
     visibility: 'public',
     audience: '',
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
-    replay: {
-      mode: 'read_only',
-      idempotencyKeyPointers: [],
-      expectedRevisionPointers: []
-    },
-    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    replay: null,
+    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
     namespace: 'ticket',
-    methodName: 'backlinks',
+    methodName: 'addReference',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:dc6cbd83520dd140ac9043bb15653b9d58a7a150e31106bbec048e5de11234db',
+    inputSchemaDigest: 'sha256:8dfc2fd94bde6fd16f0bef577736d5dd986497b4ecefbb18279502a2909889fd',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
+        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
+        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
       },
-      required: ['id']
+      required: ['id', 'to']
     },
     returns: {
       type: 'object',
-      description: `RowBacklinks object`
+      description: `RowReference object`
     }
   },
   [TICKET_ATTACHMENTS]: {
@@ -830,6 +827,50 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       }
     }
   },
+  [TICKET_BACKLINKS]: {
+    name: 'ticket.backlinks',
+    operationId: 'TicketBacklinksHandler',
+    title: `Ticket: backlinks`,
+    mcp: {
+      hidden: false,
+      name: `Ticket: backlinks`,
+      handle: 'ticket_backlinks',
+      description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+      invocationPolicy: 'auto',
+      _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+    },
+    capability: 'ticket.backlinks',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    namespace: 'ticket',
+    methodName: 'backlinks',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:dc6cbd83520dd140ac9043bb15653b9d58a7a150e31106bbec048e5de11234db',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'object',
+      description: `RowBacklinks object`
+    }
+  },
   [TICKET_BEGIN_UPLOAD]: {
     name: 'ticket.beginUpload',
     operationId: 'TicketBeginUploadHandler',
@@ -868,83 +909,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     returns: {
       type: 'object',
       description: `RowAttachmentBegun object`
-    }
-  },
-  [TICKET_REMOVE_ATTACHMENT]: {
-    name: 'ticket.removeAttachment',
-    operationId: 'TicketRemoveAttachmentHandler',
-    title: `Ticket: remove attachment`,
-    mcp: {
-      hidden: true,
-      hiddenReason: `A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723).`
-    },
-    capability: 'ticket.remove-attachment',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `Removes one of the row's files; its object is released once no file names it.`,
-    namespace: 'ticket',
-    methodName: 'removeAttachment',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:3708971223279ee5debbdbeab7cb480dee32813750e7c06670814dd2b8e78e0f',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        file: {"description":"The id of the file, one of the row's.","type":"string"},
-        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['file', 'id']
-    },
-    returns: {
-      type: 'boolean',
-      description: `A boolean value (true or false)`
-    }
-  },
-  [TICKET_DOWNLOAD]: {
-    name: 'ticket.download',
-    operationId: 'TicketDownloadHandler',
-    title: `Ticket: download`,
-    mcp: {
-      hidden: true,
-      hiddenReason: `A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723).`
-    },
-    capability: 'ticket.download',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: {
-      mode: 'read_only',
-      idempotencyKeyPointers: [],
-      expectedRevisionPointers: []
-    },
-    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
-    namespace: 'ticket',
-    methodName: 'download',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:73e29451006c1b5609c82d2dcac168085890c09b824913bc2c4834936d77d228',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        file: {"description":"The id of the file, one of the row's.","type":"string"},
-        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
-      },
-      required: ['file', 'id']
-    },
-    returns: {
-      type: 'object',
-      description: `RowAttachmentDownload object`
     }
   },
   [TICKET_CAPTION_ATTACHMENT]: {
@@ -1020,6 +984,47 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `RowAttachment object`
     }
   },
+  [TICKET_DOWNLOAD]: {
+    name: 'ticket.download',
+    operationId: 'TicketDownloadHandler',
+    title: `Ticket: download`,
+    mcp: {
+      hidden: true,
+      hiddenReason: `A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723).`
+    },
+    capability: 'ticket.download',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
+    namespace: 'ticket',
+    methodName: 'download',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:73e29451006c1b5609c82d2dcac168085890c09b824913bc2c4834936d77d228',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
+      },
+      required: ['file', 'id']
+    },
+    returns: {
+      type: 'object',
+      description: `RowAttachmentDownload object`
+    }
+  },
   [TICKET_FILE_ATTACHMENT]: {
     name: 'ticket.fileAttachment',
     operationId: 'TicketFileAttachmentHandler',
@@ -1057,6 +1062,38 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     returns: {
       type: 'object',
       description: `RowAttachment object`
+    }
+  },
+  [TICKET_GET_TICKET]: {
+    name: 'ticket.getTicket',
+    operationId: 'TicketGetTicketHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `getTicket endpoint (Requires authentication)`,
+    namespace: 'ticket',
+    methodName: 'getTicket',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'object',
+      description: `Ticket object`
     }
   },
   [TICKET_REFERENCES]: {
@@ -1106,45 +1143,40 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       }
     }
   },
-  [TICKET_ADD_REFERENCE]: {
-    name: 'ticket.addReference',
-    operationId: 'TicketAddReferenceHandler',
-    title: `Ticket: add reference`,
+  [TICKET_REMOVE_ATTACHMENT]: {
+    name: 'ticket.removeAttachment',
+    operationId: 'TicketRemoveAttachmentHandler',
+    title: `Ticket: remove attachment`,
     mcp: {
-      hidden: false,
-      name: `Ticket: add reference`,
-      handle: 'ticket_add_reference',
-      description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
-      invocationPolicy: 'auto',
-      _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      hidden: true,
+      hiddenReason: `A file's upload, download and filing stay routes: its bytes go to and from the bucket through a signed URL, which no tool call carries (#723).`
     },
-    capability: 'ticket.add-reference',
+    capability: 'ticket.remove-attachment',
     lifecycle: 'active',
     visibility: 'public',
     audience: '',
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: null,
-    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
+    description: `Removes one of the row's files; its object is released once no file names it.`,
     namespace: 'ticket',
-    methodName: 'addReference',
+    methodName: 'removeAttachment',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:8dfc2fd94bde6fd16f0bef577736d5dd986497b4ecefbb18279502a2909889fd',
+    inputSchemaDigest: 'sha256:3708971223279ee5debbdbeab7cb480dee32813750e7c06670814dd2b8e78e0f',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
-        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
       },
-      required: ['id', 'to']
+      required: ['file', 'id']
     },
     returns: {
-      type: 'object',
-      description: `RowReference object`
+      type: 'boolean',
+      description: `A boolean value (true or false)`
     }
   },
   [TICKET_REMOVE_REFERENCE]: {
@@ -1183,38 +1215,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       type: 'object',
       description: `RowReferencesRemoved object`
     }
-  },
-  [TICKET_GET_TICKET]: {
-    name: 'ticket.getTicket',
-    operationId: 'TicketGetTicketHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `getTicket endpoint (Requires authentication)`,
-    namespace: 'ticket',
-    methodName: 'getTicket',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
-    },
-    returns: {
-      type: 'object',
-      description: `Ticket object`
-    }
   }
 };
 
@@ -1224,16 +1224,17 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
  */
 export const openAIFunctions: OpenAIFunction[] = [
   {
-    name: 'note.backlinks',
-    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    name: 'note.addReference',
+    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
+        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
+        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
       },
-      required: ['id']
+      required: ['id', 'to']
     }
   },
   {
@@ -1244,6 +1245,19 @@ export const openAIFunctions: OpenAIFunction[] = [
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
+    name: 'note.backlinks',
+    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id']
     }
@@ -1263,20 +1277,6 @@ export const openAIFunctions: OpenAIFunction[] = [
         size: {"description":"The file's size in bytes.","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id', 'mediaType', 'name', 'sha256', 'size']
-    }
-  },
-  {
-    name: 'note.download',
-    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        file: {"description":"The id of the file, one of the row's.","type":"string"},
-        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
-      },
-      required: ['file', 'id']
     }
   },
   {
@@ -1302,6 +1302,20 @@ export const openAIFunctions: OpenAIFunction[] = [
       properties: {
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['file', 'id']
+    }
+  },
+  {
+    name: 'note.download',
+    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
       },
       required: ['file', 'id']
     }
@@ -1335,20 +1349,6 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'note.addReference',
-    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
-        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
-      },
-      required: ['id', 'to']
-    }
-  },
-  {
     name: 'note.removeReference',
     description: `Stops the row pointing at another row with the role, or with any role when none is given; answers how many references it removed.`,
     parameters: {
@@ -1363,16 +1363,17 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'ticket.backlinks',
-    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    name: 'ticket.addReference',
+    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
+        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
+        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
       },
-      required: ['id']
+      required: ['id', 'to']
     }
   },
   {
@@ -1383,6 +1384,19 @@ export const openAIFunctions: OpenAIFunction[] = [
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
+    name: 'ticket.backlinks',
+    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id']
     }
@@ -1402,33 +1416,6 @@ export const openAIFunctions: OpenAIFunction[] = [
         size: {"description":"The file's size in bytes.","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id', 'mediaType', 'name', 'sha256', 'size']
-    }
-  },
-  {
-    name: 'ticket.removeAttachment',
-    description: `Removes one of the row's files; its object is released once no file names it.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        file: {"description":"The id of the file, one of the row's.","type":"string"},
-        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['file', 'id']
-    }
-  },
-  {
-    name: 'ticket.download',
-    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        file: {"description":"The id of the file, one of the row's.","type":"string"},
-        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
-      },
-      required: ['file', 'id']
     }
   },
   {
@@ -1459,6 +1446,20 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
+    name: 'ticket.download',
+    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
+      },
+      required: ['file', 'id']
+    }
+  },
+  {
     name: 'ticket.fileAttachment',
     description: `Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks.`,
     parameters: {
@@ -1475,6 +1476,18 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
+    name: 'ticket.getTicket',
+    description: `getTicket endpoint (Requires authentication)`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
     name: 'ticket.references',
     description: `Lists the references the row holds, oldest first, each to a row the caller can read.`,
     parameters: {
@@ -1487,17 +1500,16 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'ticket.addReference',
-    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
+    name: 'ticket.removeAttachment',
+    description: `Removes one of the row's files; its object is released once no file names it.`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
-        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
       },
-      required: ['id', 'to']
+      required: ['file', 'id']
     }
   },
   {
@@ -1512,18 +1524,6 @@ export const openAIFunctions: OpenAIFunction[] = [
         to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
       },
       required: ['id', 'to']
-    }
-  },
-  {
-    name: 'ticket.getTicket',
-    description: `getTicket endpoint (Requires authentication)`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
     }
   }
 ];
@@ -1534,16 +1534,17 @@ export const openAIFunctions: OpenAIFunction[] = [
  */
 export const anthropicTools: AnthropicTool[] = [
   {
-    name: 'note.backlinks',
-    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    name: 'note.addReference',
+    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
+        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
+        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
       },
-      required: ['id']
+      required: ['id', 'to']
     }
   },
   {
@@ -1554,6 +1555,19 @@ export const anthropicTools: AnthropicTool[] = [
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
+    name: 'note.backlinks',
+    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id']
     }
@@ -1573,20 +1587,6 @@ export const anthropicTools: AnthropicTool[] = [
         size: {"description":"The file's size in bytes.","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id', 'mediaType', 'name', 'sha256', 'size']
-    }
-  },
-  {
-    name: 'note.download',
-    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        file: {"description":"The id of the file, one of the row's.","type":"string"},
-        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
-      },
-      required: ['file', 'id']
     }
   },
   {
@@ -1612,6 +1612,20 @@ export const anthropicTools: AnthropicTool[] = [
       properties: {
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['file', 'id']
+    }
+  },
+  {
+    name: 'note.download',
+    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
       },
       required: ['file', 'id']
     }
@@ -1645,20 +1659,6 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'note.addReference',
-    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
-        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
-      },
-      required: ['id', 'to']
-    }
-  },
-  {
     name: 'note.removeReference',
     description: `Stops the row pointing at another row with the role, or with any role when none is given; answers how many references it removed.`,
     input_schema: {
@@ -1673,16 +1673,17 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'ticket.backlinks',
-    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    name: 'ticket.addReference',
+    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
+        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
+        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
       },
-      required: ['id']
+      required: ['id', 'to']
     }
   },
   {
@@ -1693,6 +1694,19 @@ export const anthropicTools: AnthropicTool[] = [
       additionalProperties: false,
       properties: {
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
+    name: 'ticket.backlinks',
+    description: `Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The maximum number of backlinks to return (1 to 1000; 100 unless given).","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id']
     }
@@ -1712,33 +1726,6 @@ export const anthropicTools: AnthropicTool[] = [
         size: {"description":"The file's size in bytes.","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
       },
       required: ['id', 'mediaType', 'name', 'sha256', 'size']
-    }
-  },
-  {
-    name: 'ticket.removeAttachment',
-    description: `Removes one of the row's files; its object is released once no file names it.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        file: {"description":"The id of the file, one of the row's.","type":"string"},
-        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['file', 'id']
-    }
-  },
-  {
-    name: 'ticket.download',
-    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        file: {"description":"The id of the file, one of the row's.","type":"string"},
-        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
-      },
-      required: ['file', 'id']
     }
   },
   {
@@ -1769,6 +1756,20 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
+    name: 'ticket.download',
+    description: `Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
+        id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
+      },
+      required: ['file', 'id']
+    }
+  },
+  {
     name: 'ticket.fileAttachment',
     description: `Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks.`,
     input_schema: {
@@ -1785,6 +1786,18 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
+    name: 'ticket.getTicket',
+    description: `getTicket endpoint (Requires authentication)`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
     name: 'ticket.references',
     description: `Lists the references the row holds, oldest first, each to a row the caller can read.`,
     input_schema: {
@@ -1797,17 +1810,16 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'ticket.addReference',
-    description: `Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.`,
+    name: 'ticket.removeAttachment',
+    description: `Removes one of the row's files; its object is released once no file names it.`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
+        file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        role: {"description":"The reference's role: none unless given. A remove with none removes the references of every role.","type":["string","null"]},
-        to: {"additionalProperties":false,"description":"The row the reference points at.","properties":{"key":{"description":"The row's key in its wire form.","type":"string"},"table":{"description":"The row's table, by its type's name (Issue).","type":"string"}},"required":["key","table"],"type":"object"},
       },
-      required: ['id', 'to']
+      required: ['file', 'id']
     }
   },
   {
@@ -1823,18 +1835,6 @@ export const anthropicTools: AnthropicTool[] = [
       },
       required: ['id', 'to']
     }
-  },
-  {
-    name: 'ticket.getTicket',
-    description: `getTicket endpoint (Requires authentication)`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
-    }
   }
 ];
 
@@ -1842,28 +1842,28 @@ export const anthropicTools: AnthropicTool[] = [
  * Parameter types for each tool, mapped by tool name
  */
 export type ToolParams = {
-  [NOTE_BACKLINKS]: NoteBacklinksParams;
+  [NOTE_ADD_REFERENCE]: NoteAddReferenceParams;
   [NOTE_ATTACHMENTS]: NoteAttachmentsParams;
+  [NOTE_BACKLINKS]: NoteBacklinksParams;
   [NOTE_BEGIN_UPLOAD]: NoteBeginUploadParams;
-  [NOTE_DOWNLOAD]: NoteDownloadParams;
   [NOTE_CAPTION_ATTACHMENT]: NoteCaptionAttachmentParams;
   [NOTE_COMPLETE_UPLOAD]: NoteCompleteUploadParams;
+  [NOTE_DOWNLOAD]: NoteDownloadParams;
   [NOTE_FILE_ATTACHMENT]: NoteFileAttachmentParams;
   [NOTE_REFERENCES]: NoteReferencesParams;
-  [NOTE_ADD_REFERENCE]: NoteAddReferenceParams;
   [NOTE_REMOVE_REFERENCE]: NoteRemoveReferenceParams;
-  [TICKET_BACKLINKS]: TicketBacklinksParams;
+  [TICKET_ADD_REFERENCE]: TicketAddReferenceParams;
   [TICKET_ATTACHMENTS]: TicketAttachmentsParams;
+  [TICKET_BACKLINKS]: TicketBacklinksParams;
   [TICKET_BEGIN_UPLOAD]: TicketBeginUploadParams;
-  [TICKET_REMOVE_ATTACHMENT]: TicketRemoveAttachmentParams;
-  [TICKET_DOWNLOAD]: TicketDownloadParams;
   [TICKET_CAPTION_ATTACHMENT]: TicketCaptionAttachmentParams;
   [TICKET_COMPLETE_UPLOAD]: TicketCompleteUploadParams;
+  [TICKET_DOWNLOAD]: TicketDownloadParams;
   [TICKET_FILE_ATTACHMENT]: TicketFileAttachmentParams;
-  [TICKET_REFERENCES]: TicketReferencesParams;
-  [TICKET_ADD_REFERENCE]: TicketAddReferenceParams;
-  [TICKET_REMOVE_REFERENCE]: TicketRemoveReferenceParams;
   [TICKET_GET_TICKET]: TicketGetTicketParams;
+  [TICKET_REFERENCES]: TicketReferencesParams;
+  [TICKET_REMOVE_ATTACHMENT]: TicketRemoveAttachmentParams;
+  [TICKET_REMOVE_REFERENCE]: TicketRemoveReferenceParams;
 };
 
 /**
@@ -1889,50 +1889,50 @@ export async function invokeTool<T extends ToolName>(
   params: ToolParams[T]
 ): Promise<unknown> {
   switch (toolName) {
-    case NOTE_BACKLINKS:
-      return sdk.note.backlinks((params as NoteBacklinksParams).id, { limit: (params as NoteBacklinksParams).limit });
+    case NOTE_ADD_REFERENCE:
+      return sdk.note.addReference((params as NoteAddReferenceParams).id, { to: (params as NoteAddReferenceParams).to, role: (params as NoteAddReferenceParams).role });
     case NOTE_ATTACHMENTS:
       return sdk.note.attachments((params as NoteAttachmentsParams).id);
+    case NOTE_BACKLINKS:
+      return sdk.note.backlinks((params as NoteBacklinksParams).id, { limit: (params as NoteBacklinksParams).limit });
     case NOTE_BEGIN_UPLOAD:
       return sdk.note.beginUpload((params as NoteBeginUploadParams).id, { name: (params as NoteBeginUploadParams).name, mediaType: (params as NoteBeginUploadParams).mediaType, size: (params as NoteBeginUploadParams).size, sha256: (params as NoteBeginUploadParams).sha256, caption: (params as NoteBeginUploadParams).caption });
-    case NOTE_DOWNLOAD:
-      return sdk.note.download((params as NoteDownloadParams).id, (params as NoteDownloadParams).file, { variant: (params as NoteDownloadParams).variant });
     case NOTE_CAPTION_ATTACHMENT:
       return sdk.note.captionAttachment((params as NoteCaptionAttachmentParams).id, (params as NoteCaptionAttachmentParams).file, { caption: (params as NoteCaptionAttachmentParams).caption });
     case NOTE_COMPLETE_UPLOAD:
       return sdk.note.completeUpload((params as NoteCompleteUploadParams).id, (params as NoteCompleteUploadParams).file);
+    case NOTE_DOWNLOAD:
+      return sdk.note.download((params as NoteDownloadParams).id, (params as NoteDownloadParams).file, { variant: (params as NoteDownloadParams).variant });
     case NOTE_FILE_ATTACHMENT:
       return sdk.note.fileAttachment((params as NoteFileAttachmentParams).id, (params as NoteFileAttachmentParams).file, { to: (params as NoteFileAttachmentParams).to, move: (params as NoteFileAttachmentParams).move, role: (params as NoteFileAttachmentParams).role });
     case NOTE_REFERENCES:
       return sdk.note.references((params as NoteReferencesParams).id);
-    case NOTE_ADD_REFERENCE:
-      return sdk.note.addReference((params as NoteAddReferenceParams).id, { to: (params as NoteAddReferenceParams).to, role: (params as NoteAddReferenceParams).role });
     case NOTE_REMOVE_REFERENCE:
       return sdk.note.removeReference((params as NoteRemoveReferenceParams).id, { to: (params as NoteRemoveReferenceParams).to, role: (params as NoteRemoveReferenceParams).role });
-    case TICKET_BACKLINKS:
-      return sdk.ticket.backlinks((params as TicketBacklinksParams).id, { limit: (params as TicketBacklinksParams).limit });
+    case TICKET_ADD_REFERENCE:
+      return sdk.ticket.addReference((params as TicketAddReferenceParams).id, { to: (params as TicketAddReferenceParams).to, role: (params as TicketAddReferenceParams).role });
     case TICKET_ATTACHMENTS:
       return sdk.ticket.attachments((params as TicketAttachmentsParams).id);
+    case TICKET_BACKLINKS:
+      return sdk.ticket.backlinks((params as TicketBacklinksParams).id, { limit: (params as TicketBacklinksParams).limit });
     case TICKET_BEGIN_UPLOAD:
       return sdk.ticket.beginUpload((params as TicketBeginUploadParams).id, { name: (params as TicketBeginUploadParams).name, mediaType: (params as TicketBeginUploadParams).mediaType, size: (params as TicketBeginUploadParams).size, sha256: (params as TicketBeginUploadParams).sha256, caption: (params as TicketBeginUploadParams).caption });
-    case TICKET_REMOVE_ATTACHMENT:
-      return sdk.ticket.removeAttachment((params as TicketRemoveAttachmentParams).id, (params as TicketRemoveAttachmentParams).file);
-    case TICKET_DOWNLOAD:
-      return sdk.ticket.download((params as TicketDownloadParams).id, (params as TicketDownloadParams).file, { variant: (params as TicketDownloadParams).variant });
     case TICKET_CAPTION_ATTACHMENT:
       return sdk.ticket.captionAttachment((params as TicketCaptionAttachmentParams).id, (params as TicketCaptionAttachmentParams).file, { caption: (params as TicketCaptionAttachmentParams).caption });
     case TICKET_COMPLETE_UPLOAD:
       return sdk.ticket.completeUpload((params as TicketCompleteUploadParams).id, (params as TicketCompleteUploadParams).file);
+    case TICKET_DOWNLOAD:
+      return sdk.ticket.download((params as TicketDownloadParams).id, (params as TicketDownloadParams).file, { variant: (params as TicketDownloadParams).variant });
     case TICKET_FILE_ATTACHMENT:
       return sdk.ticket.fileAttachment((params as TicketFileAttachmentParams).id, (params as TicketFileAttachmentParams).file, { to: (params as TicketFileAttachmentParams).to, move: (params as TicketFileAttachmentParams).move, role: (params as TicketFileAttachmentParams).role });
-    case TICKET_REFERENCES:
-      return sdk.ticket.references((params as TicketReferencesParams).id);
-    case TICKET_ADD_REFERENCE:
-      return sdk.ticket.addReference((params as TicketAddReferenceParams).id, { to: (params as TicketAddReferenceParams).to, role: (params as TicketAddReferenceParams).role });
-    case TICKET_REMOVE_REFERENCE:
-      return sdk.ticket.removeReference((params as TicketRemoveReferenceParams).id, { to: (params as TicketRemoveReferenceParams).to, role: (params as TicketRemoveReferenceParams).role });
     case TICKET_GET_TICKET:
       return sdk.ticket.getTicket((params as TicketGetTicketParams).id);
+    case TICKET_REFERENCES:
+      return sdk.ticket.references((params as TicketReferencesParams).id);
+    case TICKET_REMOVE_ATTACHMENT:
+      return sdk.ticket.removeAttachment((params as TicketRemoveAttachmentParams).id, (params as TicketRemoveAttachmentParams).file);
+    case TICKET_REMOVE_REFERENCE:
+      return sdk.ticket.removeReference((params as TicketRemoveReferenceParams).id, { to: (params as TicketRemoveReferenceParams).to, role: (params as TicketRemoveReferenceParams).role });
     default:
       throw new Error(`Unknown tool: ${toolName}`);
   }

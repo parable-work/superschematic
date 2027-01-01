@@ -142,41 +142,7 @@ func toRustEnumVariant(name string) string {
 		return r == '_' || r == '-' || r == '.' || unicode.IsSpace(r)
 	})
 
-	if len(parts) == 0 {
-		return "Unknown"
-	}
-
-	var b strings.Builder
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-
-		wroteFirst := false
-		for _, r := range part {
-			if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-				continue
-			}
-			if !wroteFirst {
-				if unicode.IsDigit(r) {
-					b.WriteRune('N')
-				}
-				b.WriteRune(unicode.ToUpper(r))
-				wroteFirst = true
-				continue
-			}
-			b.WriteRune(unicode.ToLower(r))
-		}
-	}
-
-	out := b.String()
-	if out == "" {
-		return "Unknown"
-	}
-	if out[0] >= '0' && out[0] <= '9' {
-		return "N" + out
-	}
+	out := rustutil.PascalIdentifier(parts, "Unknown")
 	if rustutil.IsRustKeyword(out) {
 		return out + "_"
 	}

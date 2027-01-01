@@ -6,47 +6,6 @@
   "sdkClassName": "FixtureNestedArraysApiSDK",
   "tools": [
     {
-      "toolName": "grid.saveGrid",
-      "apiId": "fixture-nested-arrays-api",
-      "namespace": "grid",
-      "methodName": "saveGrid",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "labels",
-          "required": true,
-          "kind": "input",
-          "target": "input.labels"
-        },
-        {
-          "toolParameter": "shades",
-          "required": true,
-          "kind": "input",
-          "target": "input.shades"
-        },
-        {
-          "toolParameter": "polygons",
-          "required": true,
-          "kind": "input",
-          "target": "input.polygons"
-        },
-        {
-          "toolParameter": "weights",
-          "required": false,
-          "kind": "input",
-          "target": "input.weights"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "input",
-          "target": "input",
-          "sources": ["labels", "shades", "polygons", "weights"]
-        }
-      ]
-    },
-    {
       "toolName": "grid.getGrid",
       "apiId": "fixture-nested-arrays-api",
       "namespace": "grid",
@@ -136,6 +95,47 @@
           "kind": "input",
           "target": "input",
           "sources": ["labels"]
+        }
+      ]
+    },
+    {
+      "toolName": "grid.saveGrid",
+      "apiId": "fixture-nested-arrays-api",
+      "namespace": "grid",
+      "methodName": "saveGrid",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "labels",
+          "required": true,
+          "kind": "input",
+          "target": "input.labels"
+        },
+        {
+          "toolParameter": "shades",
+          "required": true,
+          "kind": "input",
+          "target": "input.shades"
+        },
+        {
+          "toolParameter": "polygons",
+          "required": true,
+          "kind": "input",
+          "target": "input.polygons"
+        },
+        {
+          "toolParameter": "weights",
+          "required": false,
+          "kind": "input",
+          "target": "input.weights"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "input",
+          "target": "input",
+          "sources": ["labels", "shades", "polygons", "weights"]
         }
       ]
     }

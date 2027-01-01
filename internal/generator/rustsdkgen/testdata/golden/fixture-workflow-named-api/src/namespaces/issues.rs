@@ -30,9 +30,7 @@ impl IssuesNamespace {
             client,
         }
     }
-    /// A new issue of the team the path names. A body that names a state
-    /// reaches the behaviors' core as it is: the issue starts in a named state
-    /// of the initial state's category, and any other is refused (#817).
+    /// A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).
     ///
     /// Requires authentication.
     ///

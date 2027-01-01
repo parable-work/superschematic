@@ -11,26 +11,20 @@ import type {
  * Tool parameter types for type-safe invocation
  */
 
-export interface OrderListOrdersParams {
-  limit?: number;
-  statuses: OrderStatus[];
+export interface OrderDeleteOrderParams {
+  id: string;
 }
 
 export interface OrderExportOrdersParams {
-}
-
-export interface OrderDeleteOrderParams {
-  id: string;
 }
 
 export interface OrderGetOrderParams {
   id: string;
 }
 
-export interface OrderUpdateOrderParams {
-  id: string;
-  note?: string;
-  revision: number;
+export interface OrderListOrdersParams {
+  limit?: number;
+  statuses: OrderStatus[];
 }
 
 export interface OrderOpenReturnParams {
@@ -39,6 +33,12 @@ export interface OrderOpenReturnParams {
   pickup: Address;
   reason: string;
   requestId: ReturnRequest['requestId'];
+}
+
+export interface OrderUpdateOrderParams {
+  id: string;
+  note?: string;
+  revision: number;
 }
 
 /**
@@ -152,40 +152,151 @@ export interface AnthropicTool {
 /**
  * Tool name constants
  */
-export const ORDER_LIST_ORDERS = 'order.listOrders' as const;
-export const ORDER_EXPORT_ORDERS = 'order.exportOrders' as const;
 export const ORDER_DELETE_ORDER = 'order.deleteOrder' as const;
+export const ORDER_EXPORT_ORDERS = 'order.exportOrders' as const;
 export const ORDER_GET_ORDER = 'order.getOrder' as const;
-export const ORDER_UPDATE_ORDER = 'order.updateOrder' as const;
+export const ORDER_LIST_ORDERS = 'order.listOrders' as const;
 export const ORDER_OPEN_RETURN = 'order.openReturn' as const;
+export const ORDER_UPDATE_ORDER = 'order.updateOrder' as const;
 
 /**
  * Union type of all tool names
  */
 export type ToolName =
-  | typeof ORDER_LIST_ORDERS
-  | typeof ORDER_EXPORT_ORDERS
   | typeof ORDER_DELETE_ORDER
+  | typeof ORDER_EXPORT_ORDERS
   | typeof ORDER_GET_ORDER
-  | typeof ORDER_UPDATE_ORDER
-  | typeof ORDER_OPEN_RETURN;
+  | typeof ORDER_LIST_ORDERS
+  | typeof ORDER_OPEN_RETURN
+  | typeof ORDER_UPDATE_ORDER;
 
 /**
  * All available tools as an array of names
  */
 export const TOOL_NAMES: ToolName[] = [
-  ORDER_LIST_ORDERS,
-  ORDER_EXPORT_ORDERS,
   ORDER_DELETE_ORDER,
+  ORDER_EXPORT_ORDERS,
   ORDER_GET_ORDER,
-  ORDER_UPDATE_ORDER,
+  ORDER_LIST_ORDERS,
   ORDER_OPEN_RETURN,
+  ORDER_UPDATE_ORDER,
 ];
 
 /**
  * Complete tool definitions with metadata
  */
 export const toolDefinitions: Record<ToolName, ToolDefinition> = {
+  [ORDER_DELETE_ORDER]: {
+    name: 'order.deleteOrder',
+    operationId: 'OrderDeleteOrderHandler',
+    title: ``,
+    mcp: {
+      hidden: true,
+      hiddenReason: `Staff console only.`
+    },
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `deleteOrder endpoint`,
+    namespace: 'order',
+    methodName: 'deleteOrder',
+    requiresAuth: false,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'object',
+      description: `Order object`
+    }
+  },
+  [ORDER_EXPORT_ORDERS]: {
+    name: 'order.exportOrders',
+    operationId: 'OrderExportOrdersHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `Not classified: no @mcp, so no tool.`,
+    namespace: 'order',
+    methodName: 'exportOrders',
+    requiresAuth: false,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+      }
+    },
+    returns: {
+      type: 'string',
+      description: `A string value`
+    }
+  },
+  [ORDER_GET_ORDER]: {
+    name: 'order.getOrder',
+    operationId: 'OrderGetOrderHandler',
+    title: `Get an order`,
+    mcp: {
+      hidden: false,
+      name: `Get an order`,
+      handle: 'get_order',
+      description: `Returns one order by its identifier.`,
+      invocationPolicy: 'auto',
+      _meta: {"superschematic/operation-guidance":{"useWhen":"Use when you have an order identifier.","doNotUseWhen":"Do not use to list orders; call list_orders.","success":"Returns the order with its status and total.","errors":[{"code":"order_not_found","description":"No order has that identifier.","commonCorrection":"Take the identifier from a list_orders result."}]},"ui":{"resourceUri":"ui://orders/detail"}},
+      icon: {
+        name: 'receipt'
+      }
+    },
+    capability: 'orders.get',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: 'shoppers',
+    guidance: {"useWhen":"Use when you have an order identifier.","doNotUseWhen":"Do not use to list orders; call list_orders.","success":"Returns the order with its status and total.","errors":[{"code":"order_not_found","description":"No order has that identifier.","commonCorrection":"Take the identifier from a list_orders result."}]},
+    requiredPermissions: [],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Returns one order by its identifier.`,
+    namespace: 'order',
+    methodName: 'getOrder',
+    requiresAuth: false,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'object',
+      description: `Order object`
+    }
+  },
   [ORDER_LIST_ORDERS]: {
     name: 'order.listOrders',
     operationId: 'OrderListOrdersHandler',
@@ -237,111 +348,50 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       }
     }
   },
-  [ORDER_EXPORT_ORDERS]: {
-    name: 'order.exportOrders',
-    operationId: 'OrderExportOrdersHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `Not classified: no @mcp, so no tool.`,
-    namespace: 'order',
-    methodName: 'exportOrders',
-    requiresAuth: false,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-      }
-    },
-    returns: {
-      type: 'string',
-      description: `A string value`
-    }
-  },
-  [ORDER_DELETE_ORDER]: {
-    name: 'order.deleteOrder',
-    operationId: 'OrderDeleteOrderHandler',
-    title: ``,
-    mcp: {
-      hidden: true,
-      hiddenReason: `Staff console only.`
-    },
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `deleteOrder endpoint`,
-    namespace: 'order',
-    methodName: 'deleteOrder',
-    requiresAuth: false,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
-    },
-    returns: {
-      type: 'object',
-      description: `Order object`
-    }
-  },
-  [ORDER_GET_ORDER]: {
-    name: 'order.getOrder',
-    operationId: 'OrderGetOrderHandler',
-    title: `Get an order`,
+  [ORDER_OPEN_RETURN]: {
+    name: 'order.openReturn',
+    operationId: 'OrderOpenReturnHandler',
+    title: `Open a return`,
     mcp: {
       hidden: false,
-      name: `Get an order`,
-      handle: 'get_order',
-      description: `Returns one order by its identifier.`,
+      name: `Open a return`,
+      handle: 'open_return',
+      description: `Opens a return for one delivered order.`,
       invocationPolicy: 'auto',
-      _meta: {"superschematic/operation-guidance":{"useWhen":"Use when you have an order identifier.","doNotUseWhen":"Do not use to list orders; call list_orders.","success":"Returns the order with its status and total.","errors":[{"code":"order_not_found","description":"No order has that identifier.","commonCorrection":"Take the identifier from a list_orders result."}]},"ui":{"resourceUri":"ui://orders/detail"}},
+      _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}},
       icon: {
-        name: 'receipt'
+        name: 'box'
       }
     },
-    capability: 'orders.get',
+    capability: 'orders.returns.open',
     lifecycle: 'active',
     visibility: 'public',
-    audience: 'shoppers',
-    guidance: {"useWhen":"Use when you have an order identifier.","doNotUseWhen":"Do not use to list orders; call list_orders.","success":"Returns the order with its status and total.","errors":[{"code":"order_not_found","description":"No order has that identifier.","commonCorrection":"Take the identifier from a list_orders result."}]},
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: [],
     replay: {
-      mode: 'read_only',
-      idempotencyKeyPointers: [],
+      mode: 'idempotent',
+      idempotencyKeyPointers: [`/requestId`],
       expectedRevisionPointers: []
     },
-    description: `Returns one order by its identifier.`,
+    description: `Opens a return for one delivered order.`,
     namespace: 'order',
-    methodName: 'getOrder',
+    methodName: 'openReturn',
     requiresAuth: false,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0',
+    inputSchemaDigest: 'sha256:ffbec234ba92460ddbffbca2d1008ec205785c072d4b40b889df8a17a6af696f',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        labels: {"additionalProperties":{"description":"A string value","type":"string"},"description":"Map of string values","type":"object"},
+        orderId: {"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        pickup: {"additionalProperties":false,"description":"Address object","properties":{"city":{"description":"A string value","type":"string"},"line1":{"description":"A string value","type":"string"},"postalCode":{"description":"A string value","type":["string","null"]}},"required":["city","line1"],"type":"object"},
+        reason: {"description":"A string value","maxLength":500,"minLength":1,"type":"string"},
+        requestId: {"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
-      required: ['id']
+      required: ['labels', 'orderId', 'pickup', 'reason', 'requestId']
     },
     returns: {
       type: 'object',
@@ -395,56 +445,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       type: 'object',
       description: `Order object`
     }
-  },
-  [ORDER_OPEN_RETURN]: {
-    name: 'order.openReturn',
-    operationId: 'OrderOpenReturnHandler',
-    title: `Open a return`,
-    mcp: {
-      hidden: false,
-      name: `Open a return`,
-      handle: 'open_return',
-      description: `Opens a return for one delivered order.`,
-      invocationPolicy: 'auto',
-      _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}},
-      icon: {
-        name: 'box'
-      }
-    },
-    capability: 'orders.returns.open',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: {
-      mode: 'idempotent',
-      idempotencyKeyPointers: [`/requestId`],
-      expectedRevisionPointers: []
-    },
-    description: `Opens a return for one delivered order.`,
-    namespace: 'order',
-    methodName: 'openReturn',
-    requiresAuth: false,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:ffbec234ba92460ddbffbca2d1008ec205785c072d4b40b889df8a17a6af696f',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        labels: {"additionalProperties":{"description":"A string value","type":"string"},"description":"Map of string values","type":"object"},
-        orderId: {"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        pickup: {"additionalProperties":false,"description":"Address object","properties":{"city":{"description":"A string value","type":"string"},"line1":{"description":"A string value","type":"string"},"postalCode":{"description":"A string value","type":["string","null"]}},"required":["city","line1"],"type":"object"},
-        reason: {"description":"A string value","maxLength":500,"minLength":1,"type":"string"},
-        requestId: {"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['labels', 'orderId', 'pickup', 'reason', 'requestId']
-    },
-    returns: {
-      type: 'object',
-      description: `Order object`
-    }
   }
 };
 
@@ -453,29 +453,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
  * Use with OpenAI's function calling: { functions: openAIFunctions }
  */
 export const openAIFunctions: OpenAIFunction[] = [
-  {
-    name: 'order.listOrders',
-    description: `Lists orders by status.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        limit: {"description":"A numeric value","maximum":100,"minimum":1,"type":"number"},
-        statuses: {"description":"Array of OrderStatus values","items":{"description":"A OrderStatus value","enum":["open","shipped"],"type":"string"},"maxItems":2,"minItems":1,"type":"array"},
-      },
-      required: ['statuses']
-    }
-  },
-  {
-    name: 'order.exportOrders',
-    description: `Not classified: no @mcp, so no tool.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-      }
-    }
-  },
   {
     name: 'order.deleteOrder',
     description: `deleteOrder endpoint`,
@@ -486,6 +463,16 @@ export const openAIFunctions: OpenAIFunction[] = [
         id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
       required: ['id']
+    }
+  },
+  {
+    name: 'order.exportOrders',
+    description: `Not classified: no @mcp, so no tool.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+      }
     }
   },
   {
@@ -501,17 +488,16 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'order.updateOrder',
-    description: `Changes an order's note when its revision still matches.`,
+    name: 'order.listOrders',
+    description: `Lists orders by status.`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        note: {"description":"A string value","type":["string","null"]},
-        revision: {"description":"A numeric value","type":"number"},
+        limit: {"description":"A numeric value","maximum":100,"minimum":1,"type":"number"},
+        statuses: {"description":"Array of OrderStatus values","items":{"description":"A OrderStatus value","enum":["open","shipped"],"type":"string"},"maxItems":2,"minItems":1,"type":"array"},
       },
-      required: ['id', 'revision']
+      required: ['statuses']
     }
   },
   {
@@ -528,6 +514,20 @@ export const openAIFunctions: OpenAIFunction[] = [
         requestId: {"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
       required: ['labels', 'orderId', 'pickup', 'reason', 'requestId']
+    }
+  },
+  {
+    name: 'order.updateOrder',
+    description: `Changes an order's note when its revision still matches.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        note: {"description":"A string value","type":["string","null"]},
+        revision: {"description":"A numeric value","type":"number"},
+      },
+      required: ['id', 'revision']
     }
   }
 ];
@@ -538,16 +538,15 @@ export const openAIFunctions: OpenAIFunction[] = [
  */
 export const anthropicTools: AnthropicTool[] = [
   {
-    name: 'order.listOrders',
-    description: `Lists orders by status.`,
+    name: 'order.deleteOrder',
+    description: `deleteOrder endpoint`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        limit: {"description":"A numeric value","maximum":100,"minimum":1,"type":"number"},
-        statuses: {"description":"Array of OrderStatus values","items":{"description":"A OrderStatus value","enum":["open","shipped"],"type":"string"},"maxItems":2,"minItems":1,"type":"array"},
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
-      required: ['statuses']
+      required: ['id']
     }
   },
   {
@@ -558,18 +557,6 @@ export const anthropicTools: AnthropicTool[] = [
       additionalProperties: false,
       properties: {
       }
-    }
-  },
-  {
-    name: 'order.deleteOrder',
-    description: `deleteOrder endpoint`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['id']
     }
   },
   {
@@ -585,17 +572,16 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'order.updateOrder',
-    description: `Changes an order's note when its revision still matches.`,
+    name: 'order.listOrders',
+    description: `Lists orders by status.`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        note: {"description":"A string value","type":["string","null"]},
-        revision: {"description":"A numeric value","type":"number"},
+        limit: {"description":"A numeric value","maximum":100,"minimum":1,"type":"number"},
+        statuses: {"description":"Array of OrderStatus values","items":{"description":"A OrderStatus value","enum":["open","shipped"],"type":"string"},"maxItems":2,"minItems":1,"type":"array"},
       },
-      required: ['id', 'revision']
+      required: ['statuses']
     }
   },
   {
@@ -613,6 +599,20 @@ export const anthropicTools: AnthropicTool[] = [
       },
       required: ['labels', 'orderId', 'pickup', 'reason', 'requestId']
     }
+  },
+  {
+    name: 'order.updateOrder',
+    description: `Changes an order's note when its revision still matches.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        note: {"description":"A string value","type":["string","null"]},
+        revision: {"description":"A numeric value","type":"number"},
+      },
+      required: ['id', 'revision']
+    }
   }
 ];
 
@@ -620,12 +620,12 @@ export const anthropicTools: AnthropicTool[] = [
  * Parameter types for each tool, mapped by tool name
  */
 export type ToolParams = {
-  [ORDER_LIST_ORDERS]: OrderListOrdersParams;
-  [ORDER_EXPORT_ORDERS]: OrderExportOrdersParams;
   [ORDER_DELETE_ORDER]: OrderDeleteOrderParams;
+  [ORDER_EXPORT_ORDERS]: OrderExportOrdersParams;
   [ORDER_GET_ORDER]: OrderGetOrderParams;
-  [ORDER_UPDATE_ORDER]: OrderUpdateOrderParams;
+  [ORDER_LIST_ORDERS]: OrderListOrdersParams;
   [ORDER_OPEN_RETURN]: OrderOpenReturnParams;
+  [ORDER_UPDATE_ORDER]: OrderUpdateOrderParams;
 };
 
 /**
@@ -651,18 +651,18 @@ export async function invokeTool<T extends ToolName>(
   params: ToolParams[T]
 ): Promise<unknown> {
   switch (toolName) {
-    case ORDER_LIST_ORDERS:
-      return sdk.order.listOrders({ statuses: (params as OrderListOrdersParams).statuses, limit: (params as OrderListOrdersParams).limit });
-    case ORDER_EXPORT_ORDERS:
-      return sdk.order.exportOrders();
     case ORDER_DELETE_ORDER:
       return sdk.order.deleteOrder((params as OrderDeleteOrderParams).id);
+    case ORDER_EXPORT_ORDERS:
+      return sdk.order.exportOrders();
     case ORDER_GET_ORDER:
       return sdk.order.getOrder((params as OrderGetOrderParams).id);
-    case ORDER_UPDATE_ORDER:
-      return sdk.order.updateOrder((params as OrderUpdateOrderParams).id, { revision: (params as OrderUpdateOrderParams).revision, note: (params as OrderUpdateOrderParams).note });
+    case ORDER_LIST_ORDERS:
+      return sdk.order.listOrders({ statuses: (params as OrderListOrdersParams).statuses, limit: (params as OrderListOrdersParams).limit });
     case ORDER_OPEN_RETURN:
       return sdk.order.openReturn({ requestId: (params as OrderOpenReturnParams).requestId, orderId: (params as OrderOpenReturnParams).orderId, reason: (params as OrderOpenReturnParams).reason, pickup: (params as OrderOpenReturnParams).pickup, labels: (params as OrderOpenReturnParams).labels });
+    case ORDER_UPDATE_ORDER:
+      return sdk.order.updateOrder((params as OrderUpdateOrderParams).id, { revision: (params as OrderUpdateOrderParams).revision, note: (params as OrderUpdateOrderParams).note });
     default:
       throw new Error(`Unknown tool: ${toolName}`);
   }

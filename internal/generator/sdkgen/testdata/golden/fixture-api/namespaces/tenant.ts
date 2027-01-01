@@ -28,6 +28,44 @@ export class TenantNamespace {
   }
 
   /**
+   * createTenant endpoint
+   * @requires Authentication
+   * @param input - Request payload
+   * @param options - Optional encrypted request options
+   * @param options.publicEncryptionKey - Optional per-request public encryption key override
+   * @param options.signal - Optional AbortSignal for request cancellation
+   * @param options.forward - Optional end user to forward, such as a server's RequestContext
+   * @returns TenantView
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async createTenant(
+    input: CreateTenantInput,
+    options?: any,
+    ...extraArgs: any[]
+  ): Promise<TenantView> {
+    if (input === null || input === undefined) {
+      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
+    }
+    // Validate input before sending request
+    const validationErrors: ValidationResult = validateCreateTenantInput(input);
+    if (validationErrors !== true) {
+      throw new ValidationError(validationErrors);
+    }
+    const requestPayload = await this.client.encryptRequestPayload(
+      input,
+      options?.publicEncryptionKey
+    );
+    // Make POST request
+    const result = await this.client.post<TenantView>(
+      `/api/tenants`,
+      requestPayload,
+      { ...toRequestOptions(options) }
+    );
+    return parseTenantViewFromJSON(result);
+  }
+
+  /**
    * customHandler endpoint
    * @param options - Optional encrypted request options
    * @param options.publicEncryptionKey - Optional per-request public encryption key override
@@ -50,6 +88,30 @@ export class TenantNamespace {
       `/api/tenant/custom-handler`,
       requestPayload,
       { ...toRequestOptions(options) }
+    );
+    return parseTenantViewFromJSON(result);
+  }
+
+  /**
+   * Fetch one tenant by id.
+   * @requires Authentication
+   * @param id - id parameter
+   * @param params - Optional query parameters
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns TenantView
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async getTenant(
+    id: string,
+    params?: any,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<TenantView> {
+    // Make GET request
+    const result = await this.client.get<TenantView>(
+      `/api/tenants/${encodeURIComponent(id)}`,
+      { ...toRequestOptions(signal), params }
     );
     return parseTenantViewFromJSON(result);
   }
@@ -133,68 +195,6 @@ export class TenantNamespace {
       { ...toRequestOptions(signal), params }
     );
     return Array.isArray(result) ? result.map(parseTenantViewFromJSON) : result;
-  }
-
-  /**
-   * createTenant endpoint
-   * @requires Authentication
-   * @param input - Request payload
-   * @param options - Optional encrypted request options
-   * @param options.publicEncryptionKey - Optional per-request public encryption key override
-   * @param options.signal - Optional AbortSignal for request cancellation
-   * @param options.forward - Optional end user to forward, such as a server's RequestContext
-   * @returns TenantView
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async createTenant(
-    input: CreateTenantInput,
-    options?: any,
-    ...extraArgs: any[]
-  ): Promise<TenantView> {
-    if (input === null || input === undefined) {
-      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
-    }
-    // Validate input before sending request
-    const validationErrors: ValidationResult = validateCreateTenantInput(input);
-    if (validationErrors !== true) {
-      throw new ValidationError(validationErrors);
-    }
-    const requestPayload = await this.client.encryptRequestPayload(
-      input,
-      options?.publicEncryptionKey
-    );
-    // Make POST request
-    const result = await this.client.post<TenantView>(
-      `/api/tenants`,
-      requestPayload,
-      { ...toRequestOptions(options) }
-    );
-    return parseTenantViewFromJSON(result);
-  }
-
-  /**
-   * Fetch one tenant by id.
-   * @requires Authentication
-   * @param id - id parameter
-   * @param params - Optional query parameters
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns TenantView
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async getTenant(
-    id: string,
-    params?: any,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<TenantView> {
-    // Make GET request
-    const result = await this.client.get<TenantView>(
-      `/api/tenants/${encodeURIComponent(id)}`,
-      { ...toRequestOptions(signal), params }
-    );
-    return parseTenantViewFromJSON(result);
   }
 
   /**

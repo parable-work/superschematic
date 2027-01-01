@@ -1,6 +1,9 @@
 package codegen
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestClassifyDefaultEmptyArray(t *testing.T) {
 	value := "[]"
@@ -78,6 +81,31 @@ func TestClassifyDefaultJSON(t *testing.T) {
 	} {
 		if got, ok := JSONDefault(raw); got != want || ok != (want != "") {
 			t.Errorf("JSONDefault(%q) = %q, %v; want %q", raw, got, ok, want)
+		}
+	}
+}
+
+func TestEnumLookupAndPrimitiveDefaults(t *testing.T) {
+	lookup := BuildEnumLookup([]EnumInfo{{Name: "Status"}}, slices.Values([]string{"Region", "Status"}))
+	if !lookup("Status") || !lookup("Region") || lookup("status") || lookup("Other") {
+		t.Fatal("lookup should include the local and imported names exactly")
+	}
+
+	for _, tc := range []struct {
+		kind      DefaultLiteralKind
+		raw, want string
+	}{
+		{DefaultLiteralBool, " True ", "true"},
+		{DefaultLiteralBool, "FALSE", "false"},
+		{DefaultLiteralBool, "1", ""},
+		{DefaultLiteralInt, " -42 ", "-42"},
+		{DefaultLiteralInt, "9223372036854775808", ""},
+		{DefaultLiteralInt, "3.5", ""},
+		{DefaultLiteralFloat, " -1.50e+3 ", "-1.50e+3"},
+		{DefaultLiteralFloat, "bad", ""},
+	} {
+		if got, ok := PrimitiveDefault(tc.raw, tc.kind); got != tc.want || ok != (tc.want != "") {
+			t.Errorf("PrimitiveDefault(%q, %d) = (%q, %t), want %q", tc.raw, tc.kind, got, ok, tc.want)
 		}
 	}
 }

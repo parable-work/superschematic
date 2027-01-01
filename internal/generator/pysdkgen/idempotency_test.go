@@ -44,7 +44,7 @@ func TestIdempotentOperationsSendOneKeyACall(t *testing.T) {
 	for _, want := range []string{
 		"\nimport uuid\n",
 		"def place_order(self, input_data: PlaceOrderInput, idempotency_key: str | None = None, timeout_seconds",
-		"idempotency_key: str | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Order:\n        # One Idempotency-Key for the call (D140)",
+		"idempotency_key: str | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Order:\n        \"Places an order. A retry under the same Idempotency-Key places none, and is answered the first one (D140).\"\n        # One Idempotency-Key for the call (D140)",
 		"def list_orders(self, timeout_seconds: float | None = None,",
 	} {
 		if !strings.Contains(orders, want) {

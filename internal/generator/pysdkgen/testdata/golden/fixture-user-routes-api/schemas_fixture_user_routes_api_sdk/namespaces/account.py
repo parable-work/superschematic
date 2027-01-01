@@ -389,6 +389,7 @@ class AccountNamespace:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def capabilities(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Capabilities:
+        "For each operation of the API an end user may call, keyed by its OpenAPI operation id, whether its route admits the caller."
         path = "/api/auth/capabilities"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -402,6 +403,7 @@ class AccountNamespace:
         )
         return self._coerce_response(response, "Capabilities", False)
     def change_password(self, input_data: ChangePasswordInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> bool:
+        "Changes the caller's password, given their current one, and ends their other sessions. It answers true."
         path = "/api/auth/password"
         if input_data is None:
             raise ValidationError(
@@ -421,6 +423,7 @@ class AccountNamespace:
         )
         return self._coerce_response(response, "", False)
     def create_api_key(self, input_data: CreateApiKeyInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> CreatedApiKey:
+        "Makes an API key of the caller's: a named token a program calls as them with, sent as Authorization: Bearer. It answers the key and its token, this once. The caller is signed in with a session; a key makes no key."
         path = "/api/auth/keys"
         if input_data is None:
             raise ValidationError(
@@ -440,6 +443,7 @@ class AccountNamespace:
         )
         return self._coerce_response(response, "CreatedApiKey", False)
     def list_api_keys(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[ApiKey]:
+        "Lists the caller's API keys that are not revoked, newest first, each without its token."
         path = "/api/auth/keys"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -453,6 +457,7 @@ class AccountNamespace:
         )
         return self._coerce_response(response, "ApiKey", True)
     def list_sessions(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> list[IdentitySession]:
+        "Lists the caller's active sessions, newest first, never a token or hash."
         path = "/api/auth/sessions"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -466,6 +471,7 @@ class AccountNamespace:
         )
         return self._coerce_response(response, "IdentitySession", True)
     def login(self, input_data: LoginInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> LoginResult:
+        "Signs a user in with their login and password and starts a session. A bearer session answers its token; a cookie session sets the session cookie and answers none."
         path = "/api/auth/login"
         if input_data is None:
             raise ValidationError(
@@ -485,6 +491,7 @@ class AccountNamespace:
         )
         return self._coerce_response(response, "LoginResult", False)
     def logout(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> bool:
+        "Ends the caller's session and clears the session cookie. It answers true."
         path = "/api/auth/logout"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -498,6 +505,7 @@ class AccountNamespace:
         )
         return self._coerce_response(response, "", False)
     def me(self, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> CurrentUser:
+        "The caller's user, the roles they hold and the permissions those roles grant."
         path = "/api/auth/me"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -511,6 +519,7 @@ class AccountNamespace:
         )
         return self._coerce_response(response, "CurrentUser", False)
     def register(self, input_data: RegisterInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RegisterResult:
+        "Creates a user with the login, name and password given, who waits for an administrator's approval: it answers 202 with pending true and starts no session. The first administrator, when the set names one, is signed in as login does."
         path = "/api/auth/register"
         if input_data is None:
             raise ValidationError(
@@ -530,6 +539,7 @@ class AccountNamespace:
         )
         return self._coerce_response(response, "RegisterResult", False)
     def revoke_api_key(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> bool:
+        "Revokes an API key of the caller's, which authenticates no request after. It answers true."
         path = f"/api/auth/keys/{path_segment(id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -543,6 +553,7 @@ class AccountNamespace:
         )
         return self._coerce_response(response, "", False)
     def revoke_session(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> bool:
+        "Revokes a session of the caller's, which authenticates no request after. It answers true."
         path = f"/api/auth/sessions/{path_segment(id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -556,6 +567,7 @@ class AccountNamespace:
         )
         return self._coerce_response(response, "", False)
     def rotate_api_key(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> CreatedApiKey:
+        "Replaces a live API key's token in place and answers the new token, this once. The caller is signed in with a session; a key rotates no key."
         path = f"/api/auth/keys/{path_segment(id)}/rotate"
         query_params: dict[str, Any] | None = None
         response = self._client.request(

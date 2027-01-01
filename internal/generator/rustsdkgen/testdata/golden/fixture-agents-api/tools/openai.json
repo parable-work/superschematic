@@ -158,6 +158,19 @@
       }
     },
     {
+      "name": "job.lease.expireHolder",
+      "description": "Expires every lease one principal holds on the schema's instances, active or not, as expire with that holder does on each: for a principal that is gone. With notRenewedAfter, an active lease renewed after that time is spared. Needs overridePermission; refused when the config names none.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "holder": {"description":"The principal whose leases to expire.","minLength":1,"type":"string"},
+          "notRenewedAfter": {"description":"As expire's: an active lease acquired or renewed after this time is spared.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["holder"]
+      }
+    },
+    {
       "name": "job.lease.acknowledge",
       "description": "Marks directives of the lease as handled, so heartbeats stop delivering them. Only the holder, presenting the current token as Lease's precondition.",
       "parameters": {
@@ -214,19 +227,6 @@
           "preconditions": {"additionalProperties":false,"description":"What the caller asserts of the row, by use, which each use's guard holds the call to (D16, D104).","properties":{"Lease":{"additionalProperties":false,"description":"Lease's precondition; absent, the call presents it none.","properties":{"token":{"description":"The lease's current fencing token, as acquire returned it: a write that presents another is refused (token_stale).","maximum":9007199254740991,"minimum":0,"type":"integer","x-superschematic-scalar":"Generic.Int64"}},"required":["token"],"type":["object","null"]}},"type":["object","null"]}
         },
         "required": ["id"]
-      }
-    },
-    {
-      "name": "job.lease.expireHolder",
-      "description": "Expires every lease one principal holds on the schema's instances, active or not, as expire with that holder does on each: for a principal that is gone. With notRenewedAfter, an active lease renewed after that time is spared. Needs overridePermission; refused when the config names none.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "holder": {"description":"The principal whose leases to expire.","minLength":1,"type":"string"},
-          "notRenewedAfter": {"description":"As expire's: an active lease acquired or renewed after this time is spared.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"}
-        },
-        "required": ["holder"]
       }
     },
     {

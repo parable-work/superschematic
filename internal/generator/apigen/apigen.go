@@ -644,6 +644,8 @@ type APIOutput struct {
 	// ToolInvocation is the invocation policy the tool documents write
 	// each visible tool's policy under (Options.ToolInvocation).
 	ToolInvocation ToolInvocationPolicy
+	// SDKModel is one generation run's lazy SDK and tool catalog.
+	SDKModel SDKModel `json:"-"`
 	// toolHooks are the tool hooks the API was generated with
 	// (Options.ToolHooks), whose Entry ToolEntryKeys calls, and toolSchema
 	// the API schema it passes them.

@@ -18,6 +18,11 @@ export interface PaintListPaintParams {
   tones: Tone[];
 }
 
+export interface PaintNameTonesParams {
+  id: string;
+  toneByName: Record<string, Tone>;
+}
+
 export interface PaintPaintParams {
   at: PaintInput['at'];
   count: number;
@@ -54,11 +59,6 @@ export interface PaintSetLabelsParams {
 export interface PaintSetToneParams {
   id: string;
   tone: Tone;
-}
-
-export interface PaintNameTonesParams {
-  id: string;
-  toneByName: Record<string, Tone>;
 }
 
 /**
@@ -173,33 +173,33 @@ export interface AnthropicTool {
  * Tool name constants
  */
 export const PAINT_LIST_PAINT = 'paint.listPaint' as const;
+export const PAINT_NAME_TONES = 'paint.nameTones' as const;
 export const PAINT_PAINT = 'paint.paint' as const;
 export const PAINT_PAINT_BY_TONE = 'paint.paintByTone' as const;
 export const PAINT_SET_LABELS = 'paint.setLabels' as const;
 export const PAINT_SET_TONE = 'paint.setTone' as const;
-export const PAINT_NAME_TONES = 'paint.nameTones' as const;
 
 /**
  * Union type of all tool names
  */
 export type ToolName =
   | typeof PAINT_LIST_PAINT
+  | typeof PAINT_NAME_TONES
   | typeof PAINT_PAINT
   | typeof PAINT_PAINT_BY_TONE
   | typeof PAINT_SET_LABELS
-  | typeof PAINT_SET_TONE
-  | typeof PAINT_NAME_TONES;
+  | typeof PAINT_SET_TONE;
 
 /**
  * All available tools as an array of names
  */
 export const TOOL_NAMES: ToolName[] = [
   PAINT_LIST_PAINT,
+  PAINT_NAME_TONES,
   PAINT_PAINT,
   PAINT_PAINT_BY_TONE,
   PAINT_SET_LABELS,
   PAINT_SET_TONE,
-  PAINT_NAME_TONES,
 ];
 
 /**
@@ -241,6 +241,39 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
         type: 'object',
         description: `PaintView object`
       }
+    }
+  },
+  [PAINT_NAME_TONES]: {
+    name: 'paint.nameTones',
+    operationId: 'PaintNameTonesHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `A body argument that is a map of enums.`,
+    namespace: 'paint',
+    methodName: 'nameTones',
+    requiresAuth: false,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:ddd43d09afa8b9c8ea246ef8a76f77be6d1242967841f4cd231192263f0dec71',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        toneByName: {"additionalProperties":{"description":"A Tone value","enum":["warm","cool"],"type":"string"},"description":"Map of Tone values","type":"object"},
+      },
+      required: ['id', 'toneByName']
+    },
+    returns: {
+      type: 'object',
+      description: `PaintView object`
     }
   },
   [PAINT_PAINT]: {
@@ -396,39 +429,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       type: 'object',
       description: `PaintView object`
     }
-  },
-  [PAINT_NAME_TONES]: {
-    name: 'paint.nameTones',
-    operationId: 'PaintNameTonesHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `A body argument that is a map of enums.`,
-    namespace: 'paint',
-    methodName: 'nameTones',
-    requiresAuth: false,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:ddd43d09afa8b9c8ea246ef8a76f77be6d1242967841f4cd231192263f0dec71',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        toneByName: {"additionalProperties":{"description":"A Tone value","enum":["warm","cool"],"type":"string"},"description":"Map of Tone values","type":"object"},
-      },
-      required: ['id', 'toneByName']
-    },
-    returns: {
-      type: 'object',
-      description: `PaintView object`
-    }
   }
 };
 
@@ -448,6 +448,19 @@ export const openAIFunctions: OpenAIFunction[] = [
         tones: {"description":"Array of Tone values","items":{"description":"A Tone value","enum":["warm","cool"],"type":"string"},"type":"array"},
       },
       required: ['tones']
+    }
+  },
+  {
+    name: 'paint.nameTones',
+    description: `A body argument that is a map of enums.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        toneByName: {"additionalProperties":{"description":"A Tone value","enum":["warm","cool"],"type":"string"},"description":"Map of Tone values","type":"object"},
+      },
+      required: ['id', 'toneByName']
     }
   },
   {
@@ -518,19 +531,6 @@ export const openAIFunctions: OpenAIFunction[] = [
         tone: {"description":"A Tone value","enum":["warm","cool"],"type":"string"},
       },
       required: ['id', 'tone']
-    }
-  },
-  {
-    name: 'paint.nameTones',
-    description: `A body argument that is a map of enums.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        toneByName: {"additionalProperties":{"description":"A Tone value","enum":["warm","cool"],"type":"string"},"description":"Map of Tone values","type":"object"},
-      },
-      required: ['id', 'toneByName']
     }
   }
 ];
@@ -554,6 +554,19 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
+    name: 'paint.nameTones',
+    description: `A body argument that is a map of enums.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        toneByName: {"additionalProperties":{"description":"A Tone value","enum":["warm","cool"],"type":"string"},"description":"Map of Tone values","type":"object"},
+      },
+      required: ['id', 'toneByName']
+    }
+  },
+  {
     name: 'paint.paint',
     description: `An input type.`,
     input_schema: {
@@ -622,19 +635,6 @@ export const anthropicTools: AnthropicTool[] = [
       },
       required: ['id', 'tone']
     }
-  },
-  {
-    name: 'paint.nameTones',
-    description: `A body argument that is a map of enums.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        toneByName: {"additionalProperties":{"description":"A Tone value","enum":["warm","cool"],"type":"string"},"description":"Map of Tone values","type":"object"},
-      },
-      required: ['id', 'toneByName']
-    }
   }
 ];
 
@@ -643,11 +643,11 @@ export const anthropicTools: AnthropicTool[] = [
  */
 export type ToolParams = {
   [PAINT_LIST_PAINT]: PaintListPaintParams;
+  [PAINT_NAME_TONES]: PaintNameTonesParams;
   [PAINT_PAINT]: PaintPaintParams;
   [PAINT_PAINT_BY_TONE]: PaintPaintByToneParams;
   [PAINT_SET_LABELS]: PaintSetLabelsParams;
   [PAINT_SET_TONE]: PaintSetToneParams;
-  [PAINT_NAME_TONES]: PaintNameTonesParams;
 };
 
 /**
@@ -675,6 +675,8 @@ export async function invokeTool<T extends ToolName>(
   switch (toolName) {
     case PAINT_LIST_PAINT:
       return sdk.paint.listPaint({ tone: (params as PaintListPaintParams).tone, tones: (params as PaintListPaintParams).tones });
+    case PAINT_NAME_TONES:
+      return sdk.paint.nameTones((params as PaintNameTonesParams).id, { toneByName: (params as PaintNameTonesParams).toneByName });
     case PAINT_PAINT:
       return sdk.paint.paint({ tone: (params as PaintPaintParams).tone, maybeTone: (params as PaintPaintParams).maybeTone, tones: (params as PaintPaintParams).tones, toneRows: (params as PaintPaintParams).toneRows, maybeTones: (params as PaintPaintParams).maybeTones, swatch: (params as PaintPaintParams).swatch, maybeSwatch: (params as PaintPaintParams).maybeSwatch, swatches: (params as PaintPaintParams).swatches, swatchRows: (params as PaintPaintParams).swatchRows, toneByName: (params as PaintPaintParams).toneByName, tonesByName: (params as PaintPaintParams).tonesByName, swatchByName: (params as PaintPaintParams).swatchByName, labels: (params as PaintPaintParams).labels, ref: (params as PaintPaintParams).ref, at: (params as PaintPaintParams).at, maybeAt: (params as PaintPaintParams).maybeAt, extra: (params as PaintPaintParams).extra, palette: (params as PaintPaintParams).palette, count: (params as PaintPaintParams).count, tags: (params as PaintPaintParams).tags, fill: (params as PaintPaintParams).fill });
     case PAINT_PAINT_BY_TONE:
@@ -683,8 +685,6 @@ export async function invokeTool<T extends ToolName>(
       return sdk.paint.setLabels((params as PaintSetLabelsParams).id, { labelsByLocale: (params as PaintSetLabelsParams).labelsByLocale });
     case PAINT_SET_TONE:
       return sdk.paint.setTone((params as PaintSetToneParams).id, { tone: (params as PaintSetToneParams).tone });
-    case PAINT_NAME_TONES:
-      return sdk.paint.nameTones((params as PaintNameTonesParams).id, { toneByName: (params as PaintNameTonesParams).toneByName });
     default:
       throw new Error(`Unknown tool: ${toolName}`);
   }

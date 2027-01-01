@@ -40,27 +40,36 @@ export class NoteNamespace {
   }
 
   /**
-   * Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.
+   * Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.
    * @requires Authentication
    * @param id - id parameter
-   * @param params - Optional query parameters
+   * @param input - Request payload
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns RowBacklinks
+   * @returns RowReference
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async backlinks(
+  public async addReference(
     id: string,
-    params?: any,
+    input: RowReferenceInput,
     signal?: any,
     ...extraArgs: any[]
-  ): Promise<RowBacklinks> {
-    // Make GET request
-    const result = await this.client.get<RowBacklinks>(
-      `/api/note/${encodeURIComponent(id)}/backlinks`,
-      { ...toRequestOptions(signal), params }
+  ): Promise<RowReference> {
+    if (input === null || input === undefined) {
+      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
+    }
+    // Validate input before sending request
+    const validationErrors: ValidationResult = validateRowReferenceInput(input);
+    if (validationErrors !== true) {
+      throw new ValidationError(validationErrors);
+    }
+    // Make POST request
+    const result = await this.client.post<RowReference>(
+      `/api/note/${encodeURIComponent(id)}/references`,
+      input,
+      { ...toRequestOptions(signal) }
     );
-    return parseRowBacklinksFromJSON(result);
+    return parseRowReferenceFromJSON(result);
   }
 
   /**
@@ -83,6 +92,30 @@ export class NoteNamespace {
       { ...toRequestOptions(signal) }
     );
     return Array.isArray(result) ? result.map(parseRowAttachmentFromJSON) : result;
+  }
+
+  /**
+   * Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.
+   * @requires Authentication
+   * @param id - id parameter
+   * @param params - Optional query parameters
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns RowBacklinks
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async backlinks(
+    id: string,
+    params?: any,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<RowBacklinks> {
+    // Make GET request
+    const result = await this.client.get<RowBacklinks>(
+      `/api/note/${encodeURIComponent(id)}/backlinks`,
+      { ...toRequestOptions(signal), params }
+    );
+    return parseRowBacklinksFromJSON(result);
   }
 
   /**
@@ -116,32 +149,6 @@ export class NoteNamespace {
       { ...toRequestOptions(signal) }
     );
     return parseRowAttachmentBegunFromJSON(result);
-  }
-
-  /**
-   * Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.
-   * @requires Authentication
-   * @param id - id parameter
-   * @param file - file parameter
-   * @param params - Optional query parameters
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns RowAttachmentDownload
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async download(
-    id: string,
-    file: string,
-    params?: any,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<RowAttachmentDownload> {
-    // Make GET request
-    const result = await this.client.get<RowAttachmentDownload>(
-      `/api/note/${encodeURIComponent(id)}/files/${encodeURIComponent(file)}`,
-      { ...toRequestOptions(signal), params }
-    );
-    return parseRowAttachmentDownloadFromJSON(result);
   }
 
   /**
@@ -205,6 +212,32 @@ export class NoteNamespace {
   }
 
   /**
+   * Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.
+   * @requires Authentication
+   * @param id - id parameter
+   * @param file - file parameter
+   * @param params - Optional query parameters
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns RowAttachmentDownload
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async download(
+    id: string,
+    file: string,
+    params?: any,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<RowAttachmentDownload> {
+    // Make GET request
+    const result = await this.client.get<RowAttachmentDownload>(
+      `/api/note/${encodeURIComponent(id)}/files/${encodeURIComponent(file)}`,
+      { ...toRequestOptions(signal), params }
+    );
+    return parseRowAttachmentDownloadFromJSON(result);
+  }
+
+  /**
    * Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks.
    * @requires Authentication
    * @param id - id parameter
@@ -259,39 +292,6 @@ export class NoteNamespace {
       { ...toRequestOptions(signal) }
     );
     return Array.isArray(result) ? result.map(parseRowReferenceFromJSON) : result;
-  }
-
-  /**
-   * Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.
-   * @requires Authentication
-   * @param id - id parameter
-   * @param input - Request payload
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns RowReference
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async addReference(
-    id: string,
-    input: RowReferenceInput,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<RowReference> {
-    if (input === null || input === undefined) {
-      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
-    }
-    // Validate input before sending request
-    const validationErrors: ValidationResult = validateRowReferenceInput(input);
-    if (validationErrors !== true) {
-      throw new ValidationError(validationErrors);
-    }
-    // Make POST request
-    const result = await this.client.post<RowReference>(
-      `/api/note/${encodeURIComponent(id)}/references`,
-      input,
-      { ...toRequestOptions(signal) }
-    );
-    return parseRowReferenceFromJSON(result);
   }
 
   /**

@@ -23,6 +23,7 @@ func customTemplateFuncs() template.FuncMap {
 		"elemType":                 elemType,
 		"lowerFirst":               codegen.LowerFirst,
 		"tsTemplateLiteral":        tsTemplateLiteral,
+		"escapeString":             tsutil.EscapeString,
 		"tsUnion":                  tsUnion,
 		"ormPGPeerRange":           func() string { return ORMPGPeerRange },
 		"ormPGTypesVersion":        func() string { return ORMPGTypesVersion },
@@ -62,6 +63,7 @@ func customTemplateFuncs() template.FuncMap {
 			return len(fieldRules(field)) > 0
 		},
 		"fieldRules":         fieldRules,
+		"ruleCheck":          newRuleCheck,
 		"isAnyJSONField":     isAnyJSONField,
 		"richTextConst":      richTextConst,
 		"listValidations":    listValidations,
@@ -133,6 +135,17 @@ func enumPart(rule codegen.ValidationRule) string {
 		out[i] = tsutil.QuoteDouble(member)
 	}
 	return strings.Join(out, ", ")
+}
+
+// ruleCheck gives a validation rule its TypeScript expressions. Indent
+// aligns the error and the closing brace with the caller's generated code.
+type ruleCheck struct {
+	codegen.ValidationRule
+	Expr, Path, Indent string
+}
+
+func newRuleCheck(rule codegen.ValidationRule, expr, path string, indent int) ruleCheck {
+	return ruleCheck{ValidationRule: rule, Expr: expr, Path: path, Indent: strings.Repeat(" ", indent)}
 }
 
 // listValidations returns a field's list-size rules (listMin, listMax). On a

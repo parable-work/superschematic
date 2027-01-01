@@ -25,36 +25,6 @@ export class GridNamespace {
   }
 
   /**
-   * Store a grid from a request body.
-   * @param input - Request payload
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns GridView
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async saveGrid(
-    input: SaveGridInput,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<GridView> {
-    if (input === null || input === undefined) {
-      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
-    }
-    // Validate input before sending request
-    const validationErrors: ValidationResult = validateSaveGridInput(input);
-    if (validationErrors !== true) {
-      throw new ValidationError(validationErrors);
-    }
-    // Make POST request
-    const result = await this.client.post<GridView>(
-      `/api/grids`,
-      input,
-      { ...toRequestOptions(signal) }
-    );
-    return parseGridViewFromJSON(result);
-  }
-
-  /**
    * getGrid endpoint
    * @param id - id parameter
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
@@ -144,6 +114,36 @@ export class GridNamespace {
       `/api/grids/${encodeURIComponent(id)}/labels`,
       scalarInput,
       { ...toRequestOptions(requestSignal) }
+    );
+    return parseGridViewFromJSON(result);
+  }
+
+  /**
+   * Store a grid from a request body.
+   * @param input - Request payload
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns GridView
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async saveGrid(
+    input: SaveGridInput,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<GridView> {
+    if (input === null || input === undefined) {
+      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
+    }
+    // Validate input before sending request
+    const validationErrors: ValidationResult = validateSaveGridInput(input);
+    if (validationErrors !== true) {
+      throw new ValidationError(validationErrors);
+    }
+    // Make POST request
+    const result = await this.client.post<GridView>(
+      `/api/grids`,
+      input,
+      { ...toRequestOptions(signal) }
     );
     return parseGridViewFromJSON(result);
   }

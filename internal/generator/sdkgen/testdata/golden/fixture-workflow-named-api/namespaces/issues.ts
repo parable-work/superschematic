@@ -23,28 +23,6 @@ export class IssuesNamespace {
   }
 
   /**
-   * One issue.
-   * @requires Authentication
-   * @param id - id parameter
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns IssueView
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async getIssue(
-    id: string,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<IssueView> {
-    // Make GET request
-    const result = await this.client.get<IssueView>(
-      `/api/issues/${encodeURIComponent(id)}`,
-      { ...toRequestOptions(signal) }
-    );
-    return parseIssueViewFromJSON(result);
-  }
-
-  /**
    * A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).
    * @requires Authentication
    * @param teamId - teamId parameter
@@ -72,6 +50,28 @@ export class IssuesNamespace {
     const result = await this.client.post<IssueView>(
       `/api/teams/${encodeURIComponent(teamId)}/issues`,
       input,
+      { ...toRequestOptions(signal) }
+    );
+    return parseIssueViewFromJSON(result);
+  }
+
+  /**
+   * One issue.
+   * @requires Authentication
+   * @param id - id parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns IssueView
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async getIssue(
+    id: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<IssueView> {
+    // Make GET request
+    const result = await this.client.get<IssueView>(
+      `/api/issues/${encodeURIComponent(id)}`,
       { ...toRequestOptions(signal) }
     );
     return parseIssueViewFromJSON(result);

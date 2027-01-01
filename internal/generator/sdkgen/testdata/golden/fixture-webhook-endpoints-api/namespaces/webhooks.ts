@@ -35,68 +35,6 @@ export class WebhooksNamespace {
   }
 
   /**
-   * Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them.
-   * @requires Authentication
-   * @param params - Optional query parameters, with the page: cursor, the next of the page before, absent for the first page, and limit, 1 to 200, 50 when absent
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns One page of WebhookEndpoint: its items and next, null after the last page; listWebhookEndpointsAll yields every item
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async listWebhookEndpoints(
-    params?: any,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<Page<WebhookEndpoint>> {
-    {
-      // The page (D60): limit is a whole number from 1 to 200, and the route
-      // answers 50 items when it is absent.
-      const limit: unknown = params?.limit;
-      if (limit !== undefined && limit !== null) {
-        const limitNumber = Number(limit);
-        if (!Number.isInteger(limitNumber)) {
-          throw new ValidationError({ limit: [{ validator: 'type', message: 'limit must be a whole number.' }] });
-        }
-        if (limitNumber < 1) {
-          throw new ValidationError({ limit: [{ validator: 'min', message: 'limit must be at least 1.' }] });
-        }
-        if (limitNumber > 200) {
-          throw new ValidationError({ limit: [{ validator: 'max', message: 'limit must be at most 200.' }] });
-        }
-      }
-    }
-    // Make GET request
-    const result = await this.client.get<Page<WebhookEndpoint>>(
-      `/api/webhook-endpoints`,
-      { ...toRequestOptions(signal), params }
-    );
-    return {
-      items: Array.isArray(result.items) ? result.items.map(parseWebhookEndpointFromJSON) : result.items,
-      next: result.next,
-    };
-  }
-
-  /**
-   * Every item of listWebhookEndpoints, page after page (D60): it asks for each page with
-   * the next of the page before, from params.cursor (absent for the first
-   * page) with params.limit items a page, and only when the loop has taken
-   * every item of the page before. It stops after the page whose next is
-   * null; an error ends it: the one a page failed with, or one for a page
-   * whose next is the cursor it was asked with.
-   * @param params - Optional query parameters, as listWebhookEndpoints takes them
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward, for every page
-   * @returns An AsyncIterable of WebhookEndpoint
-   */
-  public listWebhookEndpointsAll(
-    params?: any,
-    signal?: any
-  ): AsyncIterable<WebhookEndpoint> {
-    return pageItems('Webhooks.listWebhookEndpoints', params?.cursor, (cursor) =>
-      this.listWebhookEndpoints({ ...params, cursor }, signal)
-    );
-  }
-
-  /**
    * Registers a URL that receives a signed POST each time an event happens. The endpoint is the caller's, and receives what the caller may read, until it is disabled or deleted. The answer holds the signing secret, which nothing can read again.
    * @requires Authentication
    * @param input - Request payload
@@ -151,6 +89,76 @@ export class WebhooksNamespace {
   }
 
   /**
+   * Stops sending to a webhook endpoint, and keeps it, until its owner enables it again.
+   * @requires Authentication
+   * @param endpointId - endpointId parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns WebhookEndpoint
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async disableWebhookEndpoint(
+    endpointId: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<WebhookEndpoint> {
+    // Make POST request
+    const result = await this.client.post<WebhookEndpoint>(
+      `/api/webhook-endpoints/${encodeURIComponent(endpointId)}/disable`,
+      undefined,
+      { ...toRequestOptions(signal) }
+    );
+    return parseWebhookEndpointFromJSON(result);
+  }
+
+  /**
+   * Enables the caller's endpoint again. It receives what happens from now on, and nothing of what happened while it was disabled.
+   * @requires Authentication
+   * @param endpointId - endpointId parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns WebhookEndpoint
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async enableWebhookEndpoint(
+    endpointId: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<WebhookEndpoint> {
+    // Make POST request
+    const result = await this.client.post<WebhookEndpoint>(
+      `/api/webhook-endpoints/${encodeURIComponent(endpointId)}/enable`,
+      undefined,
+      { ...toRequestOptions(signal) }
+    );
+    return parseWebhookEndpointFromJSON(result);
+  }
+
+  /**
+   * Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's.
+   * @requires Authentication
+   * @param endpointId - endpointId parameter
+   * @param deliveryId - deliveryId parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns WebhookDelivery
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async getWebhookDelivery(
+    endpointId: string,
+    deliveryId: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<WebhookDelivery> {
+    // Make GET request
+    const result = await this.client.get<WebhookDelivery>(
+      `/api/webhook-endpoints/${encodeURIComponent(endpointId)}/deliveries/${encodeURIComponent(deliveryId)}`,
+      { ...toRequestOptions(signal) }
+    );
+    return parseWebhookDeliveryFromJSON(result);
+  }
+
+  /**
    * Reads one webhook endpoint, with no secret: the caller's own, or anyone's for a caller who may manage them, who sees the origin of its URL alone.
    * @requires Authentication
    * @param endpointId - endpointId parameter
@@ -167,39 +175,6 @@ export class WebhooksNamespace {
     // Make GET request
     const result = await this.client.get<WebhookEndpoint>(
       `/api/webhook-endpoints/${encodeURIComponent(endpointId)}`,
-      { ...toRequestOptions(signal) }
-    );
-    return parseWebhookEndpointFromJSON(result);
-  }
-
-  /**
-   * Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event.
-   * @requires Authentication
-   * @param endpointId - endpointId parameter
-   * @param input - Request payload
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns WebhookEndpoint
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async updateWebhookEndpoint(
-    endpointId: string,
-    input: UpdateWebhookEndpointInput,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<WebhookEndpoint> {
-    if (input === null || input === undefined) {
-      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
-    }
-    // Validate input before sending request
-    const validationErrors: ValidationResult = validateUpdateWebhookEndpointInput(input);
-    if (validationErrors !== true) {
-      throw new ValidationError(validationErrors);
-    }
-    // Make PATCH request
-    const result = await this.client.patch<WebhookEndpoint>(
-      `/api/webhook-endpoints/${encodeURIComponent(endpointId)}`,
-      input,
       { ...toRequestOptions(signal) }
     );
     return parseWebhookEndpointFromJSON(result);
@@ -272,27 +247,85 @@ export class WebhooksNamespace {
   }
 
   /**
-   * Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's.
+   * Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them.
    * @requires Authentication
-   * @param endpointId - endpointId parameter
-   * @param deliveryId - deliveryId parameter
+   * @param params - Optional query parameters, with the page: cursor, the next of the page before, absent for the first page, and limit, 1 to 200, 50 when absent
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns WebhookDelivery
+   * @returns One page of WebhookEndpoint: its items and next, null after the last page; listWebhookEndpointsAll yields every item
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async getWebhookDelivery(
-    endpointId: string,
-    deliveryId: string,
+  public async listWebhookEndpoints(
+    params?: any,
     signal?: any,
     ...extraArgs: any[]
-  ): Promise<WebhookDelivery> {
+  ): Promise<Page<WebhookEndpoint>> {
+    {
+      // The page (D60): limit is a whole number from 1 to 200, and the route
+      // answers 50 items when it is absent.
+      const limit: unknown = params?.limit;
+      if (limit !== undefined && limit !== null) {
+        const limitNumber = Number(limit);
+        if (!Number.isInteger(limitNumber)) {
+          throw new ValidationError({ limit: [{ validator: 'type', message: 'limit must be a whole number.' }] });
+        }
+        if (limitNumber < 1) {
+          throw new ValidationError({ limit: [{ validator: 'min', message: 'limit must be at least 1.' }] });
+        }
+        if (limitNumber > 200) {
+          throw new ValidationError({ limit: [{ validator: 'max', message: 'limit must be at most 200.' }] });
+        }
+      }
+    }
     // Make GET request
-    const result = await this.client.get<WebhookDelivery>(
-      `/api/webhook-endpoints/${encodeURIComponent(endpointId)}/deliveries/${encodeURIComponent(deliveryId)}`,
+    const result = await this.client.get<Page<WebhookEndpoint>>(
+      `/api/webhook-endpoints`,
+      { ...toRequestOptions(signal), params }
+    );
+    return {
+      items: Array.isArray(result.items) ? result.items.map(parseWebhookEndpointFromJSON) : result.items,
+      next: result.next,
+    };
+  }
+
+  /**
+   * Every item of listWebhookEndpoints, page after page (D60): it asks for each page with
+   * the next of the page before, from params.cursor (absent for the first
+   * page) with params.limit items a page, and only when the loop has taken
+   * every item of the page before. It stops after the page whose next is
+   * null; an error ends it: the one a page failed with, or one for a page
+   * whose next is the cursor it was asked with.
+   * @param params - Optional query parameters, as listWebhookEndpoints takes them
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward, for every page
+   * @returns An AsyncIterable of WebhookEndpoint
+   */
+  public listWebhookEndpointsAll(
+    params?: any,
+    signal?: any
+  ): AsyncIterable<WebhookEndpoint> {
+    return pageItems('Webhooks.listWebhookEndpoints', params?.cursor, (cursor) =>
+      this.listWebhookEndpoints({ ...params, cursor }, signal)
+    );
+  }
+
+  /**
+   * Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends.
+   * @requires Authentication
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns Array of WebhookEvent
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async listWebhookEvents(
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<WebhookEvent[]> {
+    // Make GET request
+    const result = await this.client.get<WebhookEvent[]>(
+      `/api/webhook-events`,
       { ...toRequestOptions(signal) }
     );
-    return parseWebhookDeliveryFromJSON(result);
+    return Array.isArray(result) ? result.map(parseWebhookEventFromJSON) : result;
   }
 
   /**
@@ -318,52 +351,6 @@ export class WebhooksNamespace {
       { ...toRequestOptions(signal) }
     );
     return parseWebhookDeliveryFromJSON(result);
-  }
-
-  /**
-   * Stops sending to a webhook endpoint, and keeps it, until its owner enables it again.
-   * @requires Authentication
-   * @param endpointId - endpointId parameter
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns WebhookEndpoint
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async disableWebhookEndpoint(
-    endpointId: string,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<WebhookEndpoint> {
-    // Make POST request
-    const result = await this.client.post<WebhookEndpoint>(
-      `/api/webhook-endpoints/${encodeURIComponent(endpointId)}/disable`,
-      undefined,
-      { ...toRequestOptions(signal) }
-    );
-    return parseWebhookEndpointFromJSON(result);
-  }
-
-  /**
-   * Enables the caller's endpoint again. It receives what happens from now on, and nothing of what happened while it was disabled.
-   * @requires Authentication
-   * @param endpointId - endpointId parameter
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns WebhookEndpoint
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async enableWebhookEndpoint(
-    endpointId: string,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<WebhookEndpoint> {
-    // Make POST request
-    const result = await this.client.post<WebhookEndpoint>(
-      `/api/webhook-endpoints/${encodeURIComponent(endpointId)}/enable`,
-      undefined,
-      { ...toRequestOptions(signal) }
-    );
-    return parseWebhookEndpointFromJSON(result);
   }
 
   /**
@@ -423,22 +410,35 @@ export class WebhooksNamespace {
   }
 
   /**
-   * Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends.
+   * Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event.
    * @requires Authentication
+   * @param endpointId - endpointId parameter
+   * @param input - Request payload
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Array of WebhookEvent
+   * @returns WebhookEndpoint
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async listWebhookEvents(
+  public async updateWebhookEndpoint(
+    endpointId: string,
+    input: UpdateWebhookEndpointInput,
     signal?: any,
     ...extraArgs: any[]
-  ): Promise<WebhookEvent[]> {
-    // Make GET request
-    const result = await this.client.get<WebhookEvent[]>(
-      `/api/webhook-events`,
+  ): Promise<WebhookEndpoint> {
+    if (input === null || input === undefined) {
+      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
+    }
+    // Validate input before sending request
+    const validationErrors: ValidationResult = validateUpdateWebhookEndpointInput(input);
+    if (validationErrors !== true) {
+      throw new ValidationError(validationErrors);
+    }
+    // Make PATCH request
+    const result = await this.client.patch<WebhookEndpoint>(
+      `/api/webhook-endpoints/${encodeURIComponent(endpointId)}`,
+      input,
       { ...toRequestOptions(signal) }
     );
-    return Array.isArray(result) ? result.map(parseWebhookEventFromJSON) : result;
+    return parseWebhookEndpointFromJSON(result);
   }
 }

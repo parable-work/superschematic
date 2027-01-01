@@ -85,33 +85,24 @@ export class CatalogNamespace {
   }
 
   /**
-   * Place a basket.
-   * @param input - Request payload
+   * One item.
+   * @param itemId - itemId parameter
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns BasketView
+   * @returns ItemView
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async placeBasket(
-    input: BasketInput,
+  public async getItem(
+    itemId: string,
     signal?: any,
     ...extraArgs: any[]
-  ): Promise<BasketView> {
-    if (input === null || input === undefined) {
-      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
-    }
-    // Validate input before sending request
-    const validationErrors: ValidationResult = validateBasketInput(input);
-    if (validationErrors !== true) {
-      throw new ValidationError(validationErrors);
-    }
-    // Make POST request
-    const result = await this.client.post<BasketView>(
-      `/api/baskets`,
-      input,
+  ): Promise<ItemView> {
+    // Make GET request
+    const result = await this.client.get<ItemView>(
+      `/api/items/${encodeURIComponent(itemId)}`,
       { ...toRequestOptions(signal) }
     );
-    return parseBasketViewFromJSON(result);
+    return parseItemViewFromJSON(result);
   }
 
   /**
@@ -220,27 +211,6 @@ export class CatalogNamespace {
     return pageItems('Catalog.listItems', params?.cursor, (cursor) =>
       this.listItems({ ...params, cursor }, signal)
     );
-  }
-
-  /**
-   * One item.
-   * @param itemId - itemId parameter
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns ItemView
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async getItem(
-    itemId: string,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<ItemView> {
-    // Make GET request
-    const result = await this.client.get<ItemView>(
-      `/api/items/${encodeURIComponent(itemId)}`,
-      { ...toRequestOptions(signal) }
-    );
-    return parseItemViewFromJSON(result);
   }
 
   /**
@@ -364,5 +334,35 @@ export class CatalogNamespace {
     return pageItems('Catalog.listTags', params?.cursor, (cursor) =>
       this.listTags({ ...params, cursor }, signal)
     );
+  }
+
+  /**
+   * Place a basket.
+   * @param input - Request payload
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns BasketView
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async placeBasket(
+    input: BasketInput,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<BasketView> {
+    if (input === null || input === undefined) {
+      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
+    }
+    // Validate input before sending request
+    const validationErrors: ValidationResult = validateBasketInput(input);
+    if (validationErrors !== true) {
+      throw new ValidationError(validationErrors);
+    }
+    // Make POST request
+    const result = await this.client.post<BasketView>(
+      `/api/baskets`,
+      input,
+      { ...toRequestOptions(signal) }
+    );
+    return parseBasketViewFromJSON(result);
   }
 }

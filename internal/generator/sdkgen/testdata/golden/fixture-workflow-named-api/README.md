@@ -103,8 +103,10 @@ const result = await sdk.issue.status.transition({
 #### IssuesNamespace
 
 ```typescript
-// Example: getIssue
-const result = await sdk.issues.getIssue();
+// Example: createIssue
+const result = await sdk.issues.createIssue({
+  // Input data
+});
 ```
 
 #### TeamsNamespace

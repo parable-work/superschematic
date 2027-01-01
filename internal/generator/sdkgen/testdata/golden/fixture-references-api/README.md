@@ -92,15 +92,19 @@ sdk.clearToken();
 #### NoteNamespace
 
 ```typescript
-// Example: backlinks
-const result = await sdk.note.backlinks();
+// Example: addReference
+const result = await sdk.note.addReference({
+  // Input data
+});
 ```
 
 #### TicketNamespace
 
 ```typescript
-// Example: backlinks
-const result = await sdk.ticket.backlinks();
+// Example: addReference
+const result = await sdk.ticket.addReference({
+  // Input data
+});
 ```
 
 ### Error Handling

@@ -4,8 +4,8 @@
   "description": "LLM tool calling bindings for fixture-sub-api API",
   "tools": [
     {
-      "name": "orders.orderFeed",
-      "operationId": "OrdersOrderFeedHandler",
+      "name": "orders.getOrder",
+      "operationId": "OrdersGetOrderHandler",
       "title": "",
       "capability": "",
       "lifecycle": "",
@@ -13,30 +13,27 @@
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "description": "orderFeed endpoint (Requires authentication)",
+      "description": "getOrder endpoint (Requires authentication)",
       "namespace": "orders",
-      "methodName": "orderFeed",
+      "methodName": "getOrder",
       "httpMethod": "GET",
-      "httpPath": "/api/order-feed",
+      "httpPath": "/api/orders/{id}",
       "requiresAuth": true,
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:7285a8c98e1a56fb38ed499efe3e245831c559552045d67d08c4666078d9236c",
+      "inputSchemaDigest": "sha256:8ded2d8faa3d6e06bea67f0f23a3d8c5798ee8a66397486ae290c977c2b73b19",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "status": {"description":"A string value","type":"string"}
-        }
+          "id": {"description":"id parameter","type":"string"}
+        },
+        "required": ["id"]
       },
       "returns": {
-        "type": "array",
-        "description": "Array of OrderView",
-        "items": {
-          "type": "object",
-          "description": "OrderView object"
-        }
+        "type": "object",
+        "description": "OrderView object"
       }
     },
     {
@@ -75,8 +72,8 @@
       }
     },
     {
-      "name": "orders.placeOrder",
-      "operationId": "OrdersPlaceOrderHandler",
+      "name": "orders.orderFeed",
+      "operationId": "OrdersOrderFeedHandler",
       "title": "",
       "capability": "",
       "lifecycle": "",
@@ -84,28 +81,30 @@
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "description": "placeOrder endpoint (Requires authentication)",
+      "description": "orderFeed endpoint (Requires authentication)",
       "namespace": "orders",
-      "methodName": "placeOrder",
-      "httpMethod": "POST",
-      "httpPath": "/api/orders",
+      "methodName": "orderFeed",
+      "httpMethod": "GET",
+      "httpPath": "/api/order-feed",
       "requiresAuth": true,
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:0a2fea11eb7a3a1a91a3951b053fd90908fe3487572380987af48eb3d431f981",
+      "inputSchemaDigest": "sha256:7285a8c98e1a56fb38ed499efe3e245831c559552045d67d08c4666078d9236c",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "idempotencyKey": {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
-          "total": {"description":"A numeric value","type":"number"}
-        },
-        "required": ["total"]
+          "status": {"description":"A string value","type":"string"}
+        }
       },
       "returns": {
-        "type": "object",
-        "description": "OrderView object"
+        "type": "array",
+        "description": "Array of OrderView",
+        "items": {
+          "type": "object",
+          "description": "OrderView object"
+        }
       }
     },
     {
@@ -147,8 +146,8 @@
       }
     },
     {
-      "name": "orders.getOrder",
-      "operationId": "OrdersGetOrderHandler",
+      "name": "orders.placeOrder",
+      "operationId": "OrdersPlaceOrderHandler",
       "title": "",
       "capability": "",
       "lifecycle": "",
@@ -156,23 +155,24 @@
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "description": "getOrder endpoint (Requires authentication)",
+      "description": "placeOrder endpoint (Requires authentication)",
       "namespace": "orders",
-      "methodName": "getOrder",
-      "httpMethod": "GET",
-      "httpPath": "/api/orders/{id}",
+      "methodName": "placeOrder",
+      "httpMethod": "POST",
+      "httpPath": "/api/orders",
       "requiresAuth": true,
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:8ded2d8faa3d6e06bea67f0f23a3d8c5798ee8a66397486ae290c977c2b73b19",
+      "inputSchemaDigest": "sha256:0a2fea11eb7a3a1a91a3951b053fd90908fe3487572380987af48eb3d431f981",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "id": {"description":"id parameter","type":"string"}
+          "idempotencyKey": {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
+          "total": {"description":"A numeric value","type":"number"}
         },
-        "required": ["id"]
+        "required": ["total"]
       },
       "returns": {
         "type": "object",

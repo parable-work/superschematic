@@ -45,15 +45,17 @@ func WriteTypes(output *ModuleOutput, outputDir string) error {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 
+	generator := codegen.NewFileGenerator(templatesFS, customTemplateFuncs(output))
+	write := func(templateName, outputPath string) error {
+		return generateFile(generator, templateName, outputPath, data)
+	}
 	rootFiles := []codegen.ConditionalFile{
 		{Condition: true, Template: "setup.tmpl", Filename: "setup.py"},
 		{Condition: true, Template: "pyproject.tmpl", Filename: "pyproject.toml"},
 		{Condition: true, Template: "readme.tmpl", Filename: "README.md"},
 		{Condition: true, Template: "python_version.tmpl", Filename: ".python-version"},
 	}
-	if err := codegen.WriteConditionalFiles(rootFiles, outputDir, func(templateName, outputPath string) error {
-		return generateFile(templateName, outputPath, data, output)
-	}); err != nil {
+	if err := codegen.WriteConditionalFiles(rootFiles, outputDir, write); err != nil {
 		return err
 	}
 
@@ -67,9 +69,7 @@ func WriteTypes(output *ModuleOutput, outputDir string) error {
 		{Condition: len(output.Unions) > 0, Template: "unions.tmpl", Filename: "unions.py"},
 		{Condition: len(output.Behaviors) > 0, Template: "behaviors.tmpl", Filename: "behaviors.py"},
 	}
-	if err := codegen.WriteConditionalFiles(moduleFiles, moduleDir, func(templateName, outputPath string) error {
-		return generateFile(templateName, outputPath, data, output)
-	}); err != nil {
+	if err := codegen.WriteConditionalFiles(moduleFiles, moduleDir, write); err != nil {
 		return err
 	}
 	if err := writeRichText(output, moduleDir); err != nil {
@@ -77,7 +77,7 @@ func WriteTypes(output *ModuleOutput, outputDir string) error {
 	}
 	for _, graph := range output.VersionGraphs {
 		graphData := versionGraphFile{Graph: graph, Naming: output.Naming}
-		if err := generateFile("versiongraph.tmpl", filepath.Join(moduleDir, versionGraphFileName(graph)), graphData, output); err != nil {
+		if err := generateFile(generator, "versiongraph.tmpl", filepath.Join(moduleDir, versionGraphFileName(graph)), graphData); err != nil {
 			return err
 		}
 	}
@@ -114,44 +114,10 @@ func cleanOutputDir(outputDir, moduleDir string) error {
 	return nil
 }
 
-// generateFile generates a file from an embedded template. Python outputs
-// are run through a whitespace normalizer: template control-flow actions
-// leave runs of blank lines behind, and there is no guaranteed external
-// formatter (ruff) at generation time. Blank lines never affect Python
-// block structure, so collapsing them is syntax-safe.
-func generateFile(templateName, outputPath string, data interface{}, output *ModuleOutput) error {
-	cfg := codegen.NewFileConfig(templatesFS, templateName, outputPath, data, customTemplateFuncs(output))
+func generateFile(generator *codegen.FileGenerator, templateName, outputPath string, data any) error {
+	cfg := codegen.NewFileConfig(templatesFS, templateName, outputPath, data, nil)
 	if strings.HasSuffix(outputPath, ".py") {
-		cfg.FormatOutput = normalizePyWhitespace
+		cfg.FormatOutput = codegen.NormalizeWhitespace
 	}
-	return codegen.GenerateFile(cfg)
-}
-
-// normalizePyWhitespace trims trailing whitespace, collapses runs of blank
-// lines to a single blank line, and ensures exactly one trailing newline.
-func normalizePyWhitespace(src []byte) ([]byte, error) {
-	lines := strings.Split(string(src), "\n")
-	var out []string
-	blankRun := 0
-	for _, line := range lines {
-		trimmed := strings.TrimRight(line, " \t")
-		if trimmed == "" {
-			blankRun++
-			if blankRun > 1 {
-				continue
-			}
-		} else {
-			blankRun = 0
-		}
-		out = append(out, trimmed)
-	}
-
-	for len(out) > 0 && out[len(out)-1] == "" {
-		out = out[:len(out)-1]
-	}
-	for len(out) > 0 && out[0] == "" {
-		out = out[1:]
-	}
-
-	return []byte(strings.Join(out, "\n") + "\n"), nil
+	return generator.GenerateFile(cfg)
 }

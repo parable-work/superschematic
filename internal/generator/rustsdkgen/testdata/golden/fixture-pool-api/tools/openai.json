@@ -1,6 +1,49 @@
 {
   "functions": [
     {
+      "name": "account.pool.pick",
+      "description": "Picks a member to run work on, a read of the table as a whole that writes nothing: of the members match keeps, leaving out those exclude names, the first by order of the open members prefer keeps, then of its near ones, then of the other open and near ones. A member counts as out while its table's Capacity has no room for it. With none it answers member null and until, the soonest time a member match keeps may be back, so a caller waits on a deadline of its own. It reads at most 2000 members.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "exclude": {"description":"The keys of the members the caller tried in this attempt, which pick leaves out.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
+          "match": {"additionalProperties":false,"description":"The members to pick among, by the values own fields of the table hold, a null member the members whose field holds no value; every member when absent.","properties":{"kind":{"description":"The value Account's kind holds, or null to match no value.","type":["string","null"]},"name":{"description":"The value Account's name holds, or null to match no value.","type":["string","null"]},"owner":{"description":"The value Account's owner holds, or null to match no value.","type":["string","null"]},"rank":{"description":"The value Account's rank holds, or null to match no value.","maximum":9007199254740991,"minimum":-9007199254740991,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},"vendor":{"description":"The value Account's vendor holds, or null to match no value.","type":["string","null"]}},"type":["object","null"]},
+          "prefer": {"additionalProperties":false,"description":"The members to try first, by the values own fields of the table hold, a null member the members whose field holds no value; every member when absent.","properties":{"kind":{"description":"The value Account's kind holds, or null to match no value.","type":["string","null"]},"name":{"description":"The value Account's name holds, or null to match no value.","type":["string","null"]},"owner":{"description":"The value Account's owner holds, or null to match no value.","type":["string","null"]},"rank":{"description":"The value Account's rank holds, or null to match no value.","maximum":9007199254740991,"minimum":-9007199254740991,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},"vendor":{"description":"The value Account's vendor holds, or null to match no value.","type":["string","null"]}},"type":["object","null"]}
+        }
+      }
+    },
+    {
+      "name": "account.pool.markOut",
+      "description": "Puts the member out until until, or outForMs from now when it names none, for reason: what a caller a provider refused tells the pool. An out member keeps the later of its outUntil and the new one and takes the new reason, and a call that moves neither is answered unchanged. Arms the member's recheck at its outUntil. Needs permission.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Account row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "reason": {"description":"Why it is out: the provider's word, or the caller's.","maxLength":256,"minLength":1,"type":"string"},
+          "until": {"description":"Until when the member is out, in epoch milliseconds, as the provider named it; outForMs from now when absent, and now for a time already past.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "reason"]
+      }
+    },
+    {
+      "name": "account.pool.reportRoom",
+      "description": "Records a check of the member at its provider, made now. With room it opens an out member whose outUntil has come, near when near says so, and keeps an open or near one open or near as near says; a check with room before an out member's outUntil records checkedAt alone. With no room the member is out until the later of its outUntil and resetsAt, or outForMs from now when the check names no time, and its recheck is armed then, or recheckAfterMs from now when that is later. Needs permission.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Account row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "near": {"description":"With room: whether the member is near its limit, which pick tries after the open members. Read only with room.","type":["boolean","null"]},
+          "reason": {"description":"With no room: why, the provider's word; when absent, the member's reason when it was out already, else no room. Read only without room.","maxLength":256,"minLength":1,"type":["string","null"]},
+          "resetsAt": {"description":"With no room: when the provider names the member's room back, in epoch milliseconds. Read only without room.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
+          "room": {"description":"Whether the provider has room for the member now.","type":"boolean"}
+        },
+        "required": ["id", "room"]
+      }
+    },
+    {
       "name": "account.budget.checkReserve",
       "description": "Whether reserve with the same parameters would fit now, here and in every enclosing scope, after the reservations of a lease that is no longer active are settled, as reserve settles them; it changes nothing and does not ask for a lease. Queue copies its answer so that a claim that cannot fit is not tried.",
       "parameters": {
@@ -141,49 +184,6 @@
           "id": {"description":"The key of the Account row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
         },
         "required": ["id"]
-      }
-    },
-    {
-      "name": "account.pool.markOut",
-      "description": "Puts the member out until until, or outForMs from now when it names none, for reason: what a caller a provider refused tells the pool. An out member keeps the later of its outUntil and the new one and takes the new reason, and a call that moves neither is answered unchanged. Arms the member's recheck at its outUntil. Needs permission.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "id": {"description":"The key of the Account row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "reason": {"description":"Why it is out: the provider's word, or the caller's.","maxLength":256,"minLength":1,"type":"string"},
-          "until": {"description":"Until when the member is out, in epoch milliseconds, as the provider named it; outForMs from now when absent, and now for a time already past.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"}
-        },
-        "required": ["id", "reason"]
-      }
-    },
-    {
-      "name": "account.pool.pick",
-      "description": "Picks a member to run work on, a read of the table as a whole that writes nothing: of the members match keeps, leaving out those exclude names, the first by order of the open members prefer keeps, then of its near ones, then of the other open and near ones. A member counts as out while its table's Capacity has no room for it. With none it answers member null and until, the soonest time a member match keeps may be back, so a caller waits on a deadline of its own. It reads at most 2000 members.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "exclude": {"description":"The keys of the members the caller tried in this attempt, which pick leaves out.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
-          "match": {"additionalProperties":false,"description":"The members to pick among, by the values own fields of the table hold, a null member the members whose field holds no value; every member when absent.","properties":{"kind":{"description":"The value Account's kind holds, or null to match no value.","type":["string","null"]},"name":{"description":"The value Account's name holds, or null to match no value.","type":["string","null"]},"owner":{"description":"The value Account's owner holds, or null to match no value.","type":["string","null"]},"rank":{"description":"The value Account's rank holds, or null to match no value.","maximum":9007199254740991,"minimum":-9007199254740991,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},"vendor":{"description":"The value Account's vendor holds, or null to match no value.","type":["string","null"]}},"type":["object","null"]},
-          "prefer": {"additionalProperties":false,"description":"The members to try first, by the values own fields of the table hold, a null member the members whose field holds no value; every member when absent.","properties":{"kind":{"description":"The value Account's kind holds, or null to match no value.","type":["string","null"]},"name":{"description":"The value Account's name holds, or null to match no value.","type":["string","null"]},"owner":{"description":"The value Account's owner holds, or null to match no value.","type":["string","null"]},"rank":{"description":"The value Account's rank holds, or null to match no value.","maximum":9007199254740991,"minimum":-9007199254740991,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},"vendor":{"description":"The value Account's vendor holds, or null to match no value.","type":["string","null"]}},"type":["object","null"]}
-        }
-      }
-    },
-    {
-      "name": "account.pool.reportRoom",
-      "description": "Records a check of the member at its provider, made now. With room it opens an out member whose outUntil has come, near when near says so, and keeps an open or near one open or near as near says; a check with room before an out member's outUntil records checkedAt alone. With no room the member is out until the later of its outUntil and resetsAt, or outForMs from now when the check names no time, and its recheck is armed then, or recheckAfterMs from now when that is later. Needs permission.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "id": {"description":"The key of the Account row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "near": {"description":"With room: whether the member is near its limit, which pick tries after the open members. Read only with room.","type":["boolean","null"]},
-          "reason": {"description":"With no room: why, the provider's word; when absent, the member's reason when it was out already, else no room. Read only without room.","maxLength":256,"minLength":1,"type":["string","null"]},
-          "resetsAt": {"description":"With no room: when the provider names the member's room back, in epoch milliseconds. Read only without room.","maximum":9007199254740991,"minimum":0,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
-          "room": {"description":"Whether the provider has room for the member now.","type":"boolean"}
-        },
-        "required": ["id", "room"]
       }
     }
   ]

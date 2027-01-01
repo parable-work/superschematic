@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -18,7 +19,7 @@ import (
 // lookup spans local and imported enums so default-literal classification
 // and masking treat dependency-owned enums correctly.
 func customTemplateFuncs(output *ModuleOutput) template.FuncMap {
-	enumLookup := buildEnumLookup(output)
+	enumLookup := codegen.BuildEnumLookup(output.Enums, slices.Values(output.ImportedEnumNames))
 	holdsModels := buildModelFieldLookup(output)
 	return template.FuncMap{
 		"snakeCase":             codegen.ToSnakeCase,
@@ -251,21 +252,6 @@ func writePythonJSONValue(decoder *json.Decoder, literal *strings.Builder) error
 		literal.WriteString("None")
 	}
 	return nil
-}
-
-// buildEnumLookup reports whether a type name refers to a local or imported enum.
-func buildEnumLookup(output *ModuleOutput) codegen.EnumLookup {
-	known := make(map[string]struct{}, len(output.Enums)+len(output.ImportedEnumNames))
-	for _, e := range output.Enums {
-		known[e.Name] = struct{}{}
-	}
-	for _, name := range output.ImportedEnumNames {
-		known[name] = struct{}{}
-	}
-	return func(typeName string) bool {
-		_, ok := known[typeName]
-		return ok
-	}
 }
 
 // buildModelFieldLookup reports whether a field's values are generated

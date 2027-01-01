@@ -1364,6 +1364,14 @@ func (m *runMemo) buildAPIOutput() (*apigen.APIOutput, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generator: api for %s: %w", r.Config.Name, err)
 	}
+	if output != nil {
+		sdkgen.ShareTools(output, func() (*sdkgen.SDKOutput, error) {
+			if !r.Outputs.SDKEnabled(LangTypeScript) {
+				return sdkgen.Generate(output, nil, r.Options.Clock)
+			}
+			return r.typeScriptSDKModel(output, deps)
+		}, r.Options.Clock)
+	}
 	m.apiOutput = output
 	m.apiOutputReady = true
 	return output, nil
@@ -1449,6 +1457,9 @@ func (r run) goServerOutput() (*apigen.APIOutput, error) {
 	if output == nil {
 		return nil, nil
 	}
+	// The server adds its own wiring, without changing the endpoints
+	// and tool hooks used to build the run's shared SDK tool catalog.
+	sharedAPI := output
 	apiOutput := *output
 	output = &apiOutput
 
@@ -1511,7 +1522,7 @@ func (r run) goServerOutput() (*apigen.APIOutput, error) {
 	}
 	// Its router serves the visible @mcp tools at POST /api/mcp (D81,
 	// #660).
-	if output.MCP, err = r.goMCP(output); err != nil {
+	if output.MCP, err = r.goMCP(output, sharedAPI); err != nil {
 		return nil, fmt.Errorf("generator: go api for %s: %w", r.Config.Name, err)
 	}
 	return output, nil
@@ -2344,38 +2355,12 @@ func (r run) generateSDKs() error {
 	return nil
 }
 
-// generateTypeScriptSDK emits the TypeScript client SDK with LLM tool-call
-// bindings. The SDK parses responses with the generated TS types package, so
-// the type output is regenerated here for its parseable type set.
-func (r run) generateTypeScriptSDK() error {
-	var apiOutput *apigen.APIOutput
-	if err := r.measure("output.sdk-typescript.prepare", func() error {
-		var err error
-		apiOutput, err = r.APIOutput()
-		return err
-	}); err != nil {
-		return err
-	}
-	if apiOutput == nil {
-		r.Skip("sdk-typescript")
-		return nil
-	}
-
-	var deps map[string]*ir.Schema
-	depPackages := map[string]string{}
-	if err := r.measure("output.sdk-typescript.prepare", func() error {
-		var err error
-		deps, err = r.loadDependencySchemas()
-		if err != nil {
-			return err
-		}
-		depPackages = make(map[string]string, len(deps))
-		for name := range deps {
-			depPackages[name] = r.Options.Naming.NpmTypesPackage(name)
-		}
-		return nil
-	}); err != nil {
-		return err
+// typeScriptSDKModel supplies the parseable type names for the SDK
+// even when the first consumer of its tool definitions is a router.
+func (r run) typeScriptSDKModel(apiOutput *apigen.APIOutput, deps map[string]*ir.Schema) (*sdkgen.SDKOutput, error) {
+	depPackages := make(map[string]string, len(deps))
+	for name := range deps {
+		depPackages[name] = r.Options.Naming.NpmTypesPackage(name)
 	}
 	var tsOutput *tsgen.ModuleOutput
 	if err := r.measure("output.sdk-typescript.generate-types", func() error {
@@ -2390,7 +2375,7 @@ func (r run) generateTypeScriptSDK() error {
 		})
 		return err
 	}); err != nil {
-		return fmt.Errorf("generator: typescript sdk for %s: %w", r.Config.Name, err)
+		return nil, err
 	}
 
 	var sdkOutput *sdkgen.SDKOutput
@@ -2399,6 +2384,28 @@ func (r run) generateTypeScriptSDK() error {
 		sdkOutput, err = sdkgen.Generate(apiOutput, tsgen.ParseableTypeNames(tsOutput), r.Options.Clock)
 		return err
 	}); err != nil {
+		return nil, err
+	}
+	return sdkOutput, nil
+}
+
+// generateTypeScriptSDK emits the TypeScript client and its tool bindings.
+func (r run) generateTypeScriptSDK() error {
+	var apiOutput *apigen.APIOutput
+	if err := r.measure("output.sdk-typescript.prepare", func() error {
+		var err error
+		apiOutput, err = r.APIOutput()
+		return err
+	}); err != nil {
+		return err
+	}
+	if apiOutput == nil {
+		r.Skip("sdk-typescript")
+		return nil
+	}
+
+	sdkOutput, err := sdkgen.SharedSDK(apiOutput, r.Options.Clock)
+	if err != nil {
 		return fmt.Errorf("generator: typescript sdk for %s: %w", r.Config.Name, err)
 	}
 	// An API whose authDb has a User table verifies the session cookie
@@ -2429,6 +2436,10 @@ func (r run) generateTypeScriptSDK() error {
 	r.Done("sdk-typescript", dir)
 	if r.Outputs.SDKUI() {
 		return r.measure("output.ui-typescript", func() error {
+			deps, err := r.loadDependencySchemas()
+			if err != nil {
+				return err
+			}
 			return r.generateTypeScriptUI(deps, apiOutput, sdkOutput)
 		})
 	}

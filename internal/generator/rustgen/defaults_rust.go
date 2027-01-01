@@ -2,7 +2,6 @@ package rustgen
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -44,29 +43,22 @@ func formatRustDefaultLiteral(raw string, kind codegen.DefaultLiteralKind, field
 }
 
 func rustInnerLiteral(raw string, kind codegen.DefaultLiteralKind, field FieldInfo, enums []codegen.EnumInfo) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
 	switch kind {
-	case codegen.DefaultLiteralBool:
-		switch strings.ToLower(trimmed) {
-		case "true":
-			return "true", true
-		case "false":
-			return "false", true
-		}
-		return "", false
-	case codegen.DefaultLiteralInt:
-		if _, err := strconv.ParseInt(trimmed, 10, 64); err != nil {
+	case codegen.DefaultLiteralBool, codegen.DefaultLiteralInt, codegen.DefaultLiteralFloat:
+		literal, ok := codegen.PrimitiveDefault(raw, kind)
+		if !ok {
 			return "", false
 		}
-		return integerLiteralFor(rustValueType(field), trimmed)
-	case codegen.DefaultLiteralFloat:
-		if _, err := strconv.ParseFloat(trimmed, 64); err != nil {
-			return "", false
+		if kind == codegen.DefaultLiteralInt {
+			return integerLiteralFor(rustValueType(field), literal)
 		}
-		if rustValueType(field) != "f64" {
-			return "", false
+		if kind == codegen.DefaultLiteralFloat {
+			if rustValueType(field) != "f64" {
+				return "", false
+			}
+			return literal + "_f64", true
 		}
-		return trimmed + "_f64", true
+		return literal, true
 	case codegen.DefaultLiteralString:
 		if rustValueType(field) != "String" {
 			// A scalar over a Rust type that is not String, such as a Uuid

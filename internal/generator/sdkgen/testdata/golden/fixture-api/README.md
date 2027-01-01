@@ -99,8 +99,10 @@ const result = await sdk.session.currentTenant();
 #### TenantNamespace
 
 ```typescript
-// Example: customHandler
-const result = await sdk.tenant.customHandler();
+// Example: createTenant
+const result = await sdk.tenant.createTenant({
+  // Input data
+});
 ```
 
 ### Error Handling

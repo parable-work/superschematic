@@ -13,24 +13,24 @@ import type {
 export interface SessionCurrentTenantParams {
 }
 
-export interface TenantCustomHandlerParams {
-  publicEncryptionKey?: { algorithm: string; keyId: string; publicKey: string };
-}
-
-export interface TenantListTenantsParams {
-  ids: string[];
-  statuses?: TenantListStatus[];
-}
-
 export interface TenantCreateTenantParams {
   name: CreateTenantInput['name'];
   publicEncryptionKey?: { algorithm: string; keyId: string; publicKey: string };
   slug: CreateTenantInput['slug'];
 }
 
+export interface TenantCustomHandlerParams {
+  publicEncryptionKey?: { algorithm: string; keyId: string; publicKey: string };
+}
+
 export interface TenantGetTenantParams {
   id: string;
   includeArchived: boolean;
+}
+
+export interface TenantListTenantsParams {
+  ids: string[];
+  statuses?: TenantListStatus[];
 }
 
 export interface TenantUpdateSecretParams {
@@ -151,10 +151,10 @@ export interface AnthropicTool {
  * Tool name constants
  */
 export const SESSION_CURRENT_TENANT = 'session.currentTenant' as const;
-export const TENANT_CUSTOM_HANDLER = 'tenant.customHandler' as const;
-export const TENANT_LIST_TENANTS = 'tenant.listTenants' as const;
 export const TENANT_CREATE_TENANT = 'tenant.createTenant' as const;
+export const TENANT_CUSTOM_HANDLER = 'tenant.customHandler' as const;
 export const TENANT_GET_TENANT = 'tenant.getTenant' as const;
+export const TENANT_LIST_TENANTS = 'tenant.listTenants' as const;
 export const TENANT_UPDATE_SECRET = 'tenant.updateSecret' as const;
 
 /**
@@ -162,10 +162,10 @@ export const TENANT_UPDATE_SECRET = 'tenant.updateSecret' as const;
  */
 export type ToolName =
   | typeof SESSION_CURRENT_TENANT
-  | typeof TENANT_CUSTOM_HANDLER
-  | typeof TENANT_LIST_TENANTS
   | typeof TENANT_CREATE_TENANT
+  | typeof TENANT_CUSTOM_HANDLER
   | typeof TENANT_GET_TENANT
+  | typeof TENANT_LIST_TENANTS
   | typeof TENANT_UPDATE_SECRET;
 
 /**
@@ -173,10 +173,10 @@ export type ToolName =
  */
 export const TOOL_NAMES: ToolName[] = [
   SESSION_CURRENT_TENANT,
-  TENANT_CUSTOM_HANDLER,
-  TENANT_LIST_TENANTS,
   TENANT_CREATE_TENANT,
+  TENANT_CUSTOM_HANDLER,
   TENANT_GET_TENANT,
+  TENANT_LIST_TENANTS,
   TENANT_UPDATE_SECRET,
 ];
 
@@ -214,6 +214,40 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `TenantView object`
     }
   },
+  [TENANT_CREATE_TENANT]: {
+    name: 'tenant.createTenant',
+    operationId: 'TenantCreateTenantHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['tenants.write'],
+    replay: null,
+    description: `createTenant endpoint (Requires authentication)`,
+    namespace: 'tenant',
+    methodName: 'createTenant',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:7a6e13320e1976662bf32b4e590112dd2b11a988695597dfa1781502c56e2d64',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        name: {"description":"An objects name","maxLength":80,"minLength":2,"type":"string","x-superschematic-scalar":"Identity.Name"},
+        publicEncryptionKey: {"additionalProperties":false,"description":"Public key details used to encrypt this request payload","properties":{"algorithm":{"description":"Encryption algorithm identifier from the server","type":"string"},"keyId":{"description":"Server key identifier for the public key","type":"string"},"publicKey":{"description":"PEM-encoded RSA public key","type":"string"}},"required":["publicKey","algorithm","keyId"],"type":"object"},
+        slug: {"description":"A URL friendly version of a string","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":"string","x-superschematic-scalar":"Identity.Slug"},
+      },
+      required: ['name', 'slug']
+    },
+    returns: {
+      type: 'object',
+      description: `TenantView object`
+    }
+  },
   [TENANT_CUSTOM_HANDLER]: {
     name: 'tenant.customHandler',
     operationId: 'TenantCustomHandlerHandler',
@@ -239,6 +273,39 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       properties: {
         publicEncryptionKey: {"additionalProperties":false,"description":"Public key details used to encrypt this request payload","properties":{"algorithm":{"description":"Encryption algorithm identifier from the server","type":"string"},"keyId":{"description":"Server key identifier for the public key","type":"string"},"publicKey":{"description":"PEM-encoded RSA public key","type":"string"}},"required":["publicKey","algorithm","keyId"],"type":"object"},
       }
+    },
+    returns: {
+      type: 'object',
+      description: `TenantView object`
+    }
+  },
+  [TENANT_GET_TENANT]: {
+    name: 'tenant.getTenant',
+    operationId: 'TenantGetTenantHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['tenants.read'],
+    replay: null,
+    description: `Fetch one tenant by id. (Requires authentication)`,
+    namespace: 'tenant',
+    methodName: 'getTenant',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:81b292e2a44210f1e2252abc22b3b774b667b7d5018af3b506149a00f9a43b2b',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        includeArchived: {"description":"A boolean value (true or false)","type":"boolean"},
+      },
+      required: ['id', 'includeArchived']
     },
     returns: {
       type: 'object',
@@ -280,73 +347,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
         type: 'object',
         description: `TenantView object`
       }
-    }
-  },
-  [TENANT_CREATE_TENANT]: {
-    name: 'tenant.createTenant',
-    operationId: 'TenantCreateTenantHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['tenants.write'],
-    replay: null,
-    description: `createTenant endpoint (Requires authentication)`,
-    namespace: 'tenant',
-    methodName: 'createTenant',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:7a6e13320e1976662bf32b4e590112dd2b11a988695597dfa1781502c56e2d64',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        name: {"description":"An objects name","maxLength":80,"minLength":2,"type":"string","x-superschematic-scalar":"Identity.Name"},
-        publicEncryptionKey: {"additionalProperties":false,"description":"Public key details used to encrypt this request payload","properties":{"algorithm":{"description":"Encryption algorithm identifier from the server","type":"string"},"keyId":{"description":"Server key identifier for the public key","type":"string"},"publicKey":{"description":"PEM-encoded RSA public key","type":"string"}},"required":["publicKey","algorithm","keyId"],"type":"object"},
-        slug: {"description":"A URL friendly version of a string","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":"string","x-superschematic-scalar":"Identity.Slug"},
-      },
-      required: ['name', 'slug']
-    },
-    returns: {
-      type: 'object',
-      description: `TenantView object`
-    }
-  },
-  [TENANT_GET_TENANT]: {
-    name: 'tenant.getTenant',
-    operationId: 'TenantGetTenantHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['tenants.read'],
-    replay: null,
-    description: `Fetch one tenant by id. (Requires authentication)`,
-    namespace: 'tenant',
-    methodName: 'getTenant',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:81b292e2a44210f1e2252abc22b3b774b667b7d5018af3b506149a00f9a43b2b',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        id: {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        includeArchived: {"description":"A boolean value (true or false)","type":"boolean"},
-      },
-      required: ['id', 'includeArchived']
-    },
-    returns: {
-      type: 'object',
-      description: `TenantView object`
     }
   },
   [TENANT_UPDATE_SECRET]: {
@@ -401,30 +401,6 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'tenant.customHandler',
-    description: `customHandler endpoint`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        publicEncryptionKey: {"additionalProperties":false,"description":"Public key details used to encrypt this request payload","properties":{"algorithm":{"description":"Encryption algorithm identifier from the server","type":"string"},"keyId":{"description":"Server key identifier for the public key","type":"string"},"publicKey":{"description":"PEM-encoded RSA public key","type":"string"}},"required":["publicKey","algorithm","keyId"],"type":"object"},
-      }
-    }
-  },
-  {
-    name: 'tenant.listTenants',
-    description: `Array query parameters: ?ids=a,b&statuses=active,suspended. (Requires authentication)`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        ids: {"description":"Array of Identity.UUID values","items":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},"maxItems":100,"minItems":1,"type":"array"},
-        statuses: {"description":"Array of TenantListStatus values","items":{"description":"A TenantListStatus value","enum":["active","suspended"],"type":"string"},"maxItems":10,"minItems":0,"type":"array"},
-      },
-      required: ['ids']
-    }
-  },
-  {
     name: 'tenant.createTenant',
     description: `createTenant endpoint (Requires authentication)`,
     parameters: {
@@ -439,6 +415,17 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
+    name: 'tenant.customHandler',
+    description: `customHandler endpoint`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        publicEncryptionKey: {"additionalProperties":false,"description":"Public key details used to encrypt this request payload","properties":{"algorithm":{"description":"Encryption algorithm identifier from the server","type":"string"},"keyId":{"description":"Server key identifier for the public key","type":"string"},"publicKey":{"description":"PEM-encoded RSA public key","type":"string"}},"required":["publicKey","algorithm","keyId"],"type":"object"},
+      }
+    }
+  },
+  {
     name: 'tenant.getTenant',
     description: `Fetch one tenant by id. (Requires authentication)`,
     parameters: {
@@ -449,6 +436,19 @@ export const openAIFunctions: OpenAIFunction[] = [
         includeArchived: {"description":"A boolean value (true or false)","type":"boolean"},
       },
       required: ['id', 'includeArchived']
+    }
+  },
+  {
+    name: 'tenant.listTenants',
+    description: `Array query parameters: ?ids=a,b&statuses=active,suspended. (Requires authentication)`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ids: {"description":"Array of Identity.UUID values","items":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},"maxItems":100,"minItems":1,"type":"array"},
+        statuses: {"description":"Array of TenantListStatus values","items":{"description":"A TenantListStatus value","enum":["active","suspended"],"type":"string"},"maxItems":10,"minItems":0,"type":"array"},
+      },
+      required: ['ids']
     }
   },
   {
@@ -483,30 +483,6 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'tenant.customHandler',
-    description: `customHandler endpoint`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        publicEncryptionKey: {"additionalProperties":false,"description":"Public key details used to encrypt this request payload","properties":{"algorithm":{"description":"Encryption algorithm identifier from the server","type":"string"},"keyId":{"description":"Server key identifier for the public key","type":"string"},"publicKey":{"description":"PEM-encoded RSA public key","type":"string"}},"required":["publicKey","algorithm","keyId"],"type":"object"},
-      }
-    }
-  },
-  {
-    name: 'tenant.listTenants',
-    description: `Array query parameters: ?ids=a,b&statuses=active,suspended. (Requires authentication)`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        ids: {"description":"Array of Identity.UUID values","items":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},"maxItems":100,"minItems":1,"type":"array"},
-        statuses: {"description":"Array of TenantListStatus values","items":{"description":"A TenantListStatus value","enum":["active","suspended"],"type":"string"},"maxItems":10,"minItems":0,"type":"array"},
-      },
-      required: ['ids']
-    }
-  },
-  {
     name: 'tenant.createTenant',
     description: `createTenant endpoint (Requires authentication)`,
     input_schema: {
@@ -521,6 +497,17 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
+    name: 'tenant.customHandler',
+    description: `customHandler endpoint`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        publicEncryptionKey: {"additionalProperties":false,"description":"Public key details used to encrypt this request payload","properties":{"algorithm":{"description":"Encryption algorithm identifier from the server","type":"string"},"keyId":{"description":"Server key identifier for the public key","type":"string"},"publicKey":{"description":"PEM-encoded RSA public key","type":"string"}},"required":["publicKey","algorithm","keyId"],"type":"object"},
+      }
+    }
+  },
+  {
     name: 'tenant.getTenant',
     description: `Fetch one tenant by id. (Requires authentication)`,
     input_schema: {
@@ -531,6 +518,19 @@ export const anthropicTools: AnthropicTool[] = [
         includeArchived: {"description":"A boolean value (true or false)","type":"boolean"},
       },
       required: ['id', 'includeArchived']
+    }
+  },
+  {
+    name: 'tenant.listTenants',
+    description: `Array query parameters: ?ids=a,b&statuses=active,suspended. (Requires authentication)`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ids: {"description":"Array of Identity.UUID values","items":{"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},"maxItems":100,"minItems":1,"type":"array"},
+        statuses: {"description":"Array of TenantListStatus values","items":{"description":"A TenantListStatus value","enum":["active","suspended"],"type":"string"},"maxItems":10,"minItems":0,"type":"array"},
+      },
+      required: ['ids']
     }
   },
   {
@@ -554,10 +554,10 @@ export const anthropicTools: AnthropicTool[] = [
  */
 export type ToolParams = {
   [SESSION_CURRENT_TENANT]: SessionCurrentTenantParams;
-  [TENANT_CUSTOM_HANDLER]: TenantCustomHandlerParams;
-  [TENANT_LIST_TENANTS]: TenantListTenantsParams;
   [TENANT_CREATE_TENANT]: TenantCreateTenantParams;
+  [TENANT_CUSTOM_HANDLER]: TenantCustomHandlerParams;
   [TENANT_GET_TENANT]: TenantGetTenantParams;
+  [TENANT_LIST_TENANTS]: TenantListTenantsParams;
   [TENANT_UPDATE_SECRET]: TenantUpdateSecretParams;
 };
 
@@ -586,14 +586,14 @@ export async function invokeTool<T extends ToolName>(
   switch (toolName) {
     case SESSION_CURRENT_TENANT:
       return sdk.session.currentTenant();
-    case TENANT_CUSTOM_HANDLER:
-      return sdk.tenant.customHandler((params as TenantCustomHandlerParams).publicEncryptionKey ? { publicEncryptionKey: (params as TenantCustomHandlerParams).publicEncryptionKey as { publicKey: string; algorithm: string; keyId: string } } : undefined);
-    case TENANT_LIST_TENANTS:
-      return sdk.tenant.listTenants({ ids: (params as TenantListTenantsParams).ids, statuses: (params as TenantListTenantsParams).statuses });
     case TENANT_CREATE_TENANT:
       return sdk.tenant.createTenant({ name: (params as TenantCreateTenantParams).name, slug: (params as TenantCreateTenantParams).slug }, (params as TenantCreateTenantParams).publicEncryptionKey ? { publicEncryptionKey: (params as TenantCreateTenantParams).publicEncryptionKey as { publicKey: string; algorithm: string; keyId: string } } : undefined);
+    case TENANT_CUSTOM_HANDLER:
+      return sdk.tenant.customHandler((params as TenantCustomHandlerParams).publicEncryptionKey ? { publicEncryptionKey: (params as TenantCustomHandlerParams).publicEncryptionKey as { publicKey: string; algorithm: string; keyId: string } } : undefined);
     case TENANT_GET_TENANT:
       return sdk.tenant.getTenant((params as TenantGetTenantParams).id, { includeArchived: (params as TenantGetTenantParams).includeArchived });
+    case TENANT_LIST_TENANTS:
+      return sdk.tenant.listTenants({ ids: (params as TenantListTenantsParams).ids, statuses: (params as TenantListTenantsParams).statuses });
     case TENANT_UPDATE_SECRET:
       return sdk.tenant.updateSecret((params as TenantUpdateSecretParams).id, { secret: (params as TenantUpdateSecretParams).secret }, (params as TenantUpdateSecretParams).publicEncryptionKey ? { publicEncryptionKey: (params as TenantUpdateSecretParams).publicEncryptionKey as { publicKey: string; algorithm: string; keyId: string } } : undefined);
     default:

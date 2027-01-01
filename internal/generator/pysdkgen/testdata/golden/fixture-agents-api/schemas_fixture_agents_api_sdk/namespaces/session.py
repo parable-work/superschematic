@@ -736,6 +736,7 @@ class SessionPresenceOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def beat(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> SessionPresenceBeatResult:
+        "Moves the deadline to ttlMs from now and clears missed, and onBeat moves the status when it is one of its from states. Only the principal whose subject the instance's principalField holds."
         path = f"/api/session/{path_segment(id)}/presence/beat"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -749,6 +750,7 @@ class SessionPresenceOperations:
         )
         return self._coerce_response(response, "SessionPresenceBeatResult", False)
     def miss(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> SessionPresenceMissResult:
+        "Applies the miss of an instance past its deadline and not missed yet: sets missed, moves the status with onMissed when it is one of its from states, and expires the principal's leases on the releaseLeases schemas that were not renewed after its last beat, recording which in released. Any principal who may write the instance may call it; on any other instance it changes nothing. The engine's runner calls it every sweepMs."
         path = f"/api/session/{path_segment(id)}/presence/miss"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -1106,6 +1108,7 @@ class SessionStatusOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def transition(self, id: str, input_data: SessionStatusTransitionInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> SessionStatusTransitionResult:
+        "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it."
         path = f"/api/session/{path_segment(id)}/status/transition"
         if input_data is None:
             raise ValidationError(

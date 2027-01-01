@@ -844,6 +844,9 @@ class {{.ClassName}}:
 
 {{- range .Namespace.Endpoints}}
     def {{.MethodName}}(self{{- range .MethodParams}}, {{if .KeywordsFollow}}*, {{end}}{{.Declaration}}{{- end}}) -> {{.OutputTypeHint}}:
+{{- with .Description}}
+        {{pyString .}}
+{{- end}}
 {{- if .Idempotent}}
         # One Idempotency-Key for the call (D140): idempotency_key, or a UUID
         # made here, which every send of the call carries. A retry that

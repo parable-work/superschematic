@@ -386,6 +386,20 @@ func TestWriteSDKGolden(t *testing.T) {
 	if len(got) == 0 {
 		t.Fatal("expected non-empty Cargo.toml")
 	}
+	// Each execution of the shared namespace template uses its own data.
+	if len(sdkOutput.Namespaces) < 2 {
+		t.Fatal("expected multiple namespaces in fixture-api")
+	}
+	for _, ns := range sdkOutput.Namespaces {
+		path := filepath.Join(outDir, "src", "namespaces", ns.ModuleName+".rs")
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "pub struct " + ns.StructName + " {"; !strings.Contains(string(content), want) {
+			t.Errorf("%s does not contain %q", path, want)
+		}
+	}
 }
 
 // TestSDKTokenMethodsFollowOperationsNotPublic pins when the SDK gets
@@ -439,6 +453,11 @@ func TestSDKTokenMethodsFollowOperationsNotPublic(t *testing.T) {
 // Self and super cannot be raw identifiers, so they take a trailing
 // underscore, as the types' field names do.
 func TestRustIdentifiersEscapeKeywords(t *testing.T) {
+	for in, want := range map[string]string{"getTenant": "GetTenant", "api_2fa": "ApiN2fa", "!!!": "Value"} {
+		if got := toRustTypeName(in); got != want {
+			t.Errorf("toRustTypeName(%q) = %q, want %q", in, got, want)
+		}
+	}
 	for in, want := range map[string]string{
 		"getTenant": "get_tenant",
 		"type":      "r#type",

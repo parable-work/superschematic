@@ -198,9 +198,9 @@ func TestToolHookEntryKeysThatCollideAreRefused(t *testing.T) {
 	}{
 		{"core tool key", []apigen.ToolHook{adding("clash", func(apigen.ToolEntry) apigen.ToolEntryKeys {
 			return apigen.ToolEntryKeys{Tool: key("parameters")}
-		})}, `tool hook clash: tool order.listOrders: tool key "parameters" is written by the core`},
+		})}, `tool hook clash: tool order.deleteOrder: tool key "parameters" is written by the core`},
 		{"core mcp key", []apigen.ToolHook{adding("clash", visibleOnly(apigen.ToolEntryKeys{MCP: key("handle")}))},
-			`tool hook clash: tool order.listOrders: mcp record key "handle" is written by the core`},
+			`tool hook clash: tool order.getOrder: mcp record key "handle" is written by the core`},
 		{"invocation key", []apigen.ToolHook{adding("clash", visibleOnly(apigen.ToolEntryKeys{MCP: key(apigen.DefaultToolInvocationKey)}))},
 			`mcp record key "invocationPolicy" is written by the core`},
 		{"core audit key", []apigen.ToolHook{adding("clash", func(apigen.ToolEntry) apigen.ToolEntryKeys {
@@ -209,10 +209,10 @@ func TestToolHookEntryKeysThatCollideAreRefused(t *testing.T) {
 		{"two hooks", []apigen.ToolHook{
 			adding("first", func(apigen.ToolEntry) apigen.ToolEntryKeys { return apigen.ToolEntryKeys{Tool: key("tokenScope")} }),
 			adding("second", func(apigen.ToolEntry) apigen.ToolEntryKeys { return apigen.ToolEntryKeys{Tool: key("tokenScope")} }),
-		}, `tool hook second: tool order.listOrders: tool key "tokenScope" is added twice`},
+		}, `tool hook second: tool order.deleteOrder: tool key "tokenScope" is added twice`},
 		{"empty key", []apigen.ToolHook{adding("blank", func(apigen.ToolEntry) apigen.ToolEntryKeys {
 			return apigen.ToolEntryKeys{Tool: key("")}
-		})}, `tool hook blank: tool order.listOrders: a tool key is empty`},
+		})}, `tool hook blank: tool order.deleteOrder: a tool key is empty`},
 		{"no record", []apigen.ToolHook{adding("record", func(apigen.ToolEntry) apigen.ToolEntryKeys {
 			return apigen.ToolEntryKeys{MCP: key("profile")}
 		})}, `tool hook record: tool order.exportOrders: it adds mcp record keys to a tool without an @mcp record`},

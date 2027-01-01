@@ -740,6 +740,7 @@ class TicketStatusOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def transition(self, id: str, input_data: TicketStatusTransitionInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketStatusTransitionResult:
+        "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it."
         path = f"/api/ticket/{path_segment(id)}/status/transition"
         if input_data is None:
             raise ValidationError(
@@ -1103,6 +1104,7 @@ class TicketTimersOperations:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def fire_timer(self, id: str, input_data: TicketTimersFireTimerInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketTimersFireTimerResult:
+        "Fires a deadline that is due and has not fired: marks it fired and moves the status by its then, recording the outcome; a veto or a missing permission the move meets leaves the status as it is and the deadline fired. A deadline whose until holds is cancelled instead. On a deadline not due, fired already or not started it changes nothing. Any principal who may write the instance may call it; the engine's runner calls it on every due deadline, every sweepMs."
         path = f"/api/ticket/{path_segment(id)}/timers/fire-timer"
         if input_data is None:
             raise ValidationError(
@@ -1122,6 +1124,7 @@ class TicketTimersOperations:
         )
         return self._coerce_response(response, "TicketTimersFireTimerResult", False)
     def reset_timer(self, id: str, input_data: TicketTimersResetTimerInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketTimersResetTimerResult:
+        "Starts a deadline again from what it starts from now, the create, the status's entry into its state, its field's value or the last write, so it is due afterMs after it and not fired: a snooze or a fire is undone. Needs the config's permission; refused for a deadline with nothing to start from now, or whose until holds."
         path = f"/api/ticket/{path_segment(id)}/timers/reset-timer"
         if input_data is None:
             raise ValidationError(
@@ -1141,6 +1144,7 @@ class TicketTimersOperations:
         )
         return self._coerce_response(response, "TicketTimersResetTimerResult", False)
     def snooze_timer(self, id: str, input_data: TicketTimersSnoozeTimerInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketTimersSnoozeTimerResult:
+        "Moves a started deadline's due time to dueAt, and a fired one fires again then. A later write keeps it, until what the deadline starts from changes. Needs the config's permission; refused for a deadline not started, cancelled, or whose until holds."
         path = f"/api/ticket/{path_segment(id)}/timers/snooze-timer"
         if input_data is None:
             raise ValidationError(

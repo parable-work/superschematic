@@ -21,144 +21,6 @@ use superschematic_http_runtime::Authenticator;
 /// tool naming its operation as `operations::ALL` does.
 pub const TOOLS: &str = r#"[
   {
-    "name": "note_backlinks",
-    "title": "Note: backlinks",
-    "description": "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "type": "object",
-      "properties": {
-        "id": {
-          "x-superschematic-scalar": "Identity.UUID",
-          "type": "string",
-          "description": "The key of the Note row the operation runs on.",
-          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
-        },
-        "limit": {
-          "x-superschematic-scalar": "Generic.Int64",
-          "type": "integer",
-          "description": "The maximum number of backlinks to return (1 to 1000; 100 unless given).",
-          "minimum": -9007199254740991,
-          "maximum": 9007199254740991
-        }
-      },
-      "required": [
-        "id"
-      ]
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "idempotentHint": false
-    },
-    "_meta": {
-      "invocationPolicy": "auto",
-      "superschematic/operation-guidance": {
-        "useWhen": "",
-        "doNotUseWhen": "",
-        "success": "",
-        "errors": []
-      }
-    },
-    "operation": "note.backlinks",
-    "arguments": [
-      {
-        "key": "id",
-        "in": "path",
-        "name": "id"
-      },
-      {
-        "key": "limit",
-        "in": "query",
-        "name": "limit"
-      }
-    ]
-  },
-  {
-    "name": "note_attachments",
-    "title": "Note: attachments",
-    "description": "Lists the row's ready files, oldest first.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "type": "object",
-      "properties": {
-        "id": {
-          "x-superschematic-scalar": "Identity.UUID",
-          "type": "string",
-          "description": "The key of the Note row the operation runs on.",
-          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
-        }
-      },
-      "required": [
-        "id"
-      ]
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "idempotentHint": false
-    },
-    "_meta": {
-      "invocationPolicy": "auto",
-      "superschematic/operation-guidance": {
-        "useWhen": "",
-        "doNotUseWhen": "",
-        "success": "",
-        "errors": []
-      }
-    },
-    "operation": "note.attachments",
-    "arguments": [
-      {
-        "key": "id",
-        "in": "path",
-        "name": "id"
-      }
-    ]
-  },
-  {
-    "name": "note_references",
-    "title": "Note: references",
-    "description": "Lists the references the row holds, oldest first, each to a row the caller can read.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "type": "object",
-      "properties": {
-        "id": {
-          "x-superschematic-scalar": "Identity.UUID",
-          "type": "string",
-          "description": "The key of the Note row the operation runs on.",
-          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
-        }
-      },
-      "required": [
-        "id"
-      ]
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "idempotentHint": false
-    },
-    "_meta": {
-      "invocationPolicy": "auto",
-      "superschematic/operation-guidance": {
-        "useWhen": "",
-        "doNotUseWhen": "",
-        "success": "",
-        "errors": []
-      }
-    },
-    "operation": "note.references",
-    "arguments": [
-      {
-        "key": "id",
-        "in": "path",
-        "name": "id"
-      }
-    ]
-  },
-  {
     "name": "note_add_reference",
     "title": "Note: add reference",
     "description": "Makes the row point at another row, of any table it may point at, with a role (none unless given), once per target and role; answers the reference, the one there when it was there.",
@@ -238,8 +100,50 @@ pub const TOOLS: &str = r#"[
     ]
   },
   {
-    "name": "ticket_backlinks",
-    "title": "Ticket: backlinks",
+    "name": "note_attachments",
+    "title": "Note: attachments",
+    "description": "Lists the row's ready files, oldest first.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object",
+      "properties": {
+        "id": {
+          "x-superschematic-scalar": "Identity.UUID",
+          "type": "string",
+          "description": "The key of the Note row the operation runs on.",
+          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false
+    },
+    "_meta": {
+      "invocationPolicy": "auto",
+      "superschematic/operation-guidance": {
+        "useWhen": "",
+        "doNotUseWhen": "",
+        "success": "",
+        "errors": []
+      }
+    },
+    "operation": "note.attachments",
+    "arguments": [
+      {
+        "key": "id",
+        "in": "path",
+        "name": "id"
+      }
+    ]
+  },
+  {
+    "name": "note_backlinks",
+    "title": "Note: backlinks",
     "description": "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
     "inputSchema": {
       "additionalProperties": false,
@@ -248,7 +152,7 @@ pub const TOOLS: &str = r#"[
         "id": {
           "x-superschematic-scalar": "Identity.UUID",
           "type": "string",
-          "description": "The key of the Ticket row the operation runs on.",
+          "description": "The key of the Note row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
         },
         "limit": {
@@ -277,7 +181,7 @@ pub const TOOLS: &str = r#"[
         "errors": []
       }
     },
-    "operation": "ticket.backlinks",
+    "operation": "note.backlinks",
     "arguments": [
       {
         "key": "id",
@@ -292,50 +196,8 @@ pub const TOOLS: &str = r#"[
     ]
   },
   {
-    "name": "ticket_attachments",
-    "title": "Ticket: attachments",
-    "description": "Lists the row's ready files, oldest first.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "type": "object",
-      "properties": {
-        "id": {
-          "x-superschematic-scalar": "Identity.UUID",
-          "type": "string",
-          "description": "The key of the Ticket row the operation runs on.",
-          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
-        }
-      },
-      "required": [
-        "id"
-      ]
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "idempotentHint": false
-    },
-    "_meta": {
-      "invocationPolicy": "auto",
-      "superschematic/operation-guidance": {
-        "useWhen": "",
-        "doNotUseWhen": "",
-        "success": "",
-        "errors": []
-      }
-    },
-    "operation": "ticket.attachments",
-    "arguments": [
-      {
-        "key": "id",
-        "in": "path",
-        "name": "id"
-      }
-    ]
-  },
-  {
-    "name": "ticket_references",
-    "title": "Ticket: references",
+    "name": "note_references",
+    "title": "Note: references",
     "description": "Lists the references the row holds, oldest first, each to a row the caller can read.",
     "inputSchema": {
       "additionalProperties": false,
@@ -344,7 +206,7 @@ pub const TOOLS: &str = r#"[
         "id": {
           "x-superschematic-scalar": "Identity.UUID",
           "type": "string",
-          "description": "The key of the Ticket row the operation runs on.",
+          "description": "The key of the Note row the operation runs on.",
           "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
         }
       },
@@ -366,7 +228,7 @@ pub const TOOLS: &str = r#"[
         "errors": []
       }
     },
-    "operation": "ticket.references",
+    "operation": "note.references",
     "arguments": [
       {
         "key": "id",
@@ -451,6 +313,144 @@ pub const TOOLS: &str = r#"[
         "key": "role",
         "in": "body",
         "name": "role"
+      }
+    ]
+  },
+  {
+    "name": "ticket_attachments",
+    "title": "Ticket: attachments",
+    "description": "Lists the row's ready files, oldest first.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object",
+      "properties": {
+        "id": {
+          "x-superschematic-scalar": "Identity.UUID",
+          "type": "string",
+          "description": "The key of the Ticket row the operation runs on.",
+          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false
+    },
+    "_meta": {
+      "invocationPolicy": "auto",
+      "superschematic/operation-guidance": {
+        "useWhen": "",
+        "doNotUseWhen": "",
+        "success": "",
+        "errors": []
+      }
+    },
+    "operation": "ticket.attachments",
+    "arguments": [
+      {
+        "key": "id",
+        "in": "path",
+        "name": "id"
+      }
+    ]
+  },
+  {
+    "name": "ticket_backlinks",
+    "title": "Ticket: backlinks",
+    "description": "Lists the rows that point at the row, across every table, through a reference or a ref block of a message, each one the caller can read, most recent first. Only the owner of a row whose audience is not everyone hears how many rows it cannot see point at it.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object",
+      "properties": {
+        "id": {
+          "x-superschematic-scalar": "Identity.UUID",
+          "type": "string",
+          "description": "The key of the Ticket row the operation runs on.",
+          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        },
+        "limit": {
+          "x-superschematic-scalar": "Generic.Int64",
+          "type": "integer",
+          "description": "The maximum number of backlinks to return (1 to 1000; 100 unless given).",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false
+    },
+    "_meta": {
+      "invocationPolicy": "auto",
+      "superschematic/operation-guidance": {
+        "useWhen": "",
+        "doNotUseWhen": "",
+        "success": "",
+        "errors": []
+      }
+    },
+    "operation": "ticket.backlinks",
+    "arguments": [
+      {
+        "key": "id",
+        "in": "path",
+        "name": "id"
+      },
+      {
+        "key": "limit",
+        "in": "query",
+        "name": "limit"
+      }
+    ]
+  },
+  {
+    "name": "ticket_references",
+    "title": "Ticket: references",
+    "description": "Lists the references the row holds, oldest first, each to a row the caller can read.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object",
+      "properties": {
+        "id": {
+          "x-superschematic-scalar": "Identity.UUID",
+          "type": "string",
+          "description": "The key of the Ticket row the operation runs on.",
+          "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false
+    },
+    "_meta": {
+      "invocationPolicy": "auto",
+      "superschematic/operation-guidance": {
+        "useWhen": "",
+        "doNotUseWhen": "",
+        "success": "",
+        "errors": []
+      }
+    },
+    "operation": "ticket.references",
+    "arguments": [
+      {
+        "key": "id",
+        "in": "path",
+        "name": "id"
       }
     ]
   }

@@ -10,13 +10,6 @@ import type {
  * Tool parameter types for type-safe invocation
  */
 
-export interface GridSaveGridParams {
-  labels: string[][];
-  polygons: Point[][];
-  shades: Shade[][];
-  weights?: number[][];
-}
-
 export interface GridGetGridParams {
   id: string;
 }
@@ -29,6 +22,13 @@ export interface GridGridLabelsParams {
 export interface GridReplaceLabelsParams {
   id: string;
   labels: string[][];
+}
+
+export interface GridSaveGridParams {
+  labels: string[][];
+  polygons: Point[][];
+  shades: Shade[][];
+  weights?: number[][];
 }
 
 /**
@@ -142,69 +142,34 @@ export interface AnthropicTool {
 /**
  * Tool name constants
  */
-export const GRID_SAVE_GRID = 'grid.saveGrid' as const;
 export const GRID_GET_GRID = 'grid.getGrid' as const;
 export const GRID_GRID_LABELS = 'grid.gridLabels' as const;
 export const GRID_REPLACE_LABELS = 'grid.replaceLabels' as const;
+export const GRID_SAVE_GRID = 'grid.saveGrid' as const;
 
 /**
  * Union type of all tool names
  */
 export type ToolName =
-  | typeof GRID_SAVE_GRID
   | typeof GRID_GET_GRID
   | typeof GRID_GRID_LABELS
-  | typeof GRID_REPLACE_LABELS;
+  | typeof GRID_REPLACE_LABELS
+  | typeof GRID_SAVE_GRID;
 
 /**
  * All available tools as an array of names
  */
 export const TOOL_NAMES: ToolName[] = [
-  GRID_SAVE_GRID,
   GRID_GET_GRID,
   GRID_GRID_LABELS,
   GRID_REPLACE_LABELS,
+  GRID_SAVE_GRID,
 ];
 
 /**
  * Complete tool definitions with metadata
  */
 export const toolDefinitions: Record<ToolName, ToolDefinition> = {
-  [GRID_SAVE_GRID]: {
-    name: 'grid.saveGrid',
-    operationId: 'GridSaveGridHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `Store a grid from a request body.`,
-    namespace: 'grid',
-    methodName: 'saveGrid',
-    requiresAuth: false,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:f3fbfcc0b76f6de57bd68a9cb4bad19e9abf321e5732459809eb78e18cc51b69',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        labels: {"description":"Cell labels, one inner list per row.","items":{"description":"Array of string values","items":{"description":"A string value","type":"string"},"type":"array"},"type":"array"},
-        polygons: {"description":"Polygons, each a list of its points.","items":{"description":"Array of Point values","items":{"additionalProperties":false,"description":"Point object","properties":{"x":{"description":"A numeric value","type":"number"},"y":{"description":"A numeric value","type":"number"}},"required":["x","y"],"type":"object"},"type":"array"},"type":"array"},
-        shades: {"description":"Cell shades, one inner list per row.","items":{"description":"Array of Shade values","items":{"description":"A Shade value","enum":["light","dark"],"type":"string"},"type":"array"},"type":"array"},
-        weights: {"description":"Weight vectors in batches; absent when the grid is unweighted.","items":{"description":"Array of number values","items":{"description":"A numeric value","type":"number"},"type":"array"},"type":["array","null"]},
-      },
-      required: ['labels', 'polygons', 'shades']
-    },
-    returns: {
-      type: 'object',
-      description: `GridView object`
-    }
-  },
   [GRID_GET_GRID]: {
     name: 'grid.getGrid',
     operationId: 'GridGetGridHandler',
@@ -310,17 +275,26 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       type: 'object',
       description: `GridView object`
     }
-  }
-};
-
-/**
- * OpenAI-formatted function definitions
- * Use with OpenAI's function calling: { functions: openAIFunctions }
- */
-export const openAIFunctions: OpenAIFunction[] = [
-  {
+  },
+  [GRID_SAVE_GRID]: {
     name: 'grid.saveGrid',
+    operationId: 'GridSaveGridHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
     description: `Store a grid from a request body.`,
+    namespace: 'grid',
+    methodName: 'saveGrid',
+    requiresAuth: false,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:f3fbfcc0b76f6de57bd68a9cb4bad19e9abf321e5732459809eb78e18cc51b69',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -331,8 +305,19 @@ export const openAIFunctions: OpenAIFunction[] = [
         weights: {"description":"Weight vectors in batches; absent when the grid is unweighted.","items":{"description":"Array of number values","items":{"description":"A numeric value","type":"number"},"type":"array"},"type":["array","null"]},
       },
       required: ['labels', 'polygons', 'shades']
+    },
+    returns: {
+      type: 'object',
+      description: `GridView object`
     }
-  },
+  }
+};
+
+/**
+ * OpenAI-formatted function definitions
+ * Use with OpenAI's function calling: { functions: openAIFunctions }
+ */
+export const openAIFunctions: OpenAIFunction[] = [
   {
     name: 'grid.getGrid',
     description: `getGrid endpoint`,
@@ -369,6 +354,21 @@ export const openAIFunctions: OpenAIFunction[] = [
         labels: {"description":"Array of arrays of string values","items":{"description":"Array of string values","items":{"description":"A string value","type":"string"},"type":"array"},"type":"array"},
       },
       required: ['id', 'labels']
+    }
+  },
+  {
+    name: 'grid.saveGrid',
+    description: `Store a grid from a request body.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        labels: {"description":"Cell labels, one inner list per row.","items":{"description":"Array of string values","items":{"description":"A string value","type":"string"},"type":"array"},"type":"array"},
+        polygons: {"description":"Polygons, each a list of its points.","items":{"description":"Array of Point values","items":{"additionalProperties":false,"description":"Point object","properties":{"x":{"description":"A numeric value","type":"number"},"y":{"description":"A numeric value","type":"number"}},"required":["x","y"],"type":"object"},"type":"array"},"type":"array"},
+        shades: {"description":"Cell shades, one inner list per row.","items":{"description":"Array of Shade values","items":{"description":"A Shade value","enum":["light","dark"],"type":"string"},"type":"array"},"type":"array"},
+        weights: {"description":"Weight vectors in batches; absent when the grid is unweighted.","items":{"description":"Array of number values","items":{"description":"A numeric value","type":"number"},"type":"array"},"type":["array","null"]},
+      },
+      required: ['labels', 'polygons', 'shades']
     }
   }
 ];
@@ -379,21 +379,6 @@ export const openAIFunctions: OpenAIFunction[] = [
  */
 export const anthropicTools: AnthropicTool[] = [
   {
-    name: 'grid.saveGrid',
-    description: `Store a grid from a request body.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        labels: {"description":"Cell labels, one inner list per row.","items":{"description":"Array of string values","items":{"description":"A string value","type":"string"},"type":"array"},"type":"array"},
-        polygons: {"description":"Polygons, each a list of its points.","items":{"description":"Array of Point values","items":{"additionalProperties":false,"description":"Point object","properties":{"x":{"description":"A numeric value","type":"number"},"y":{"description":"A numeric value","type":"number"}},"required":["x","y"],"type":"object"},"type":"array"},"type":"array"},
-        shades: {"description":"Cell shades, one inner list per row.","items":{"description":"Array of Shade values","items":{"description":"A Shade value","enum":["light","dark"],"type":"string"},"type":"array"},"type":"array"},
-        weights: {"description":"Weight vectors in batches; absent when the grid is unweighted.","items":{"description":"Array of number values","items":{"description":"A numeric value","type":"number"},"type":"array"},"type":["array","null"]},
-      },
-      required: ['labels', 'polygons', 'shades']
-    }
-  },
-  {
     name: 'grid.getGrid',
     description: `getGrid endpoint`,
     input_schema: {
@@ -430,6 +415,21 @@ export const anthropicTools: AnthropicTool[] = [
       },
       required: ['id', 'labels']
     }
+  },
+  {
+    name: 'grid.saveGrid',
+    description: `Store a grid from a request body.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        labels: {"description":"Cell labels, one inner list per row.","items":{"description":"Array of string values","items":{"description":"A string value","type":"string"},"type":"array"},"type":"array"},
+        polygons: {"description":"Polygons, each a list of its points.","items":{"description":"Array of Point values","items":{"additionalProperties":false,"description":"Point object","properties":{"x":{"description":"A numeric value","type":"number"},"y":{"description":"A numeric value","type":"number"}},"required":["x","y"],"type":"object"},"type":"array"},"type":"array"},
+        shades: {"description":"Cell shades, one inner list per row.","items":{"description":"Array of Shade values","items":{"description":"A Shade value","enum":["light","dark"],"type":"string"},"type":"array"},"type":"array"},
+        weights: {"description":"Weight vectors in batches; absent when the grid is unweighted.","items":{"description":"Array of number values","items":{"description":"A numeric value","type":"number"},"type":"array"},"type":["array","null"]},
+      },
+      required: ['labels', 'polygons', 'shades']
+    }
   }
 ];
 
@@ -437,10 +437,10 @@ export const anthropicTools: AnthropicTool[] = [
  * Parameter types for each tool, mapped by tool name
  */
 export type ToolParams = {
-  [GRID_SAVE_GRID]: GridSaveGridParams;
   [GRID_GET_GRID]: GridGetGridParams;
   [GRID_GRID_LABELS]: GridGridLabelsParams;
   [GRID_REPLACE_LABELS]: GridReplaceLabelsParams;
+  [GRID_SAVE_GRID]: GridSaveGridParams;
 };
 
 /**
@@ -466,14 +466,14 @@ export async function invokeTool<T extends ToolName>(
   params: ToolParams[T]
 ): Promise<unknown> {
   switch (toolName) {
-    case GRID_SAVE_GRID:
-      return sdk.grid.saveGrid({ labels: (params as GridSaveGridParams).labels, shades: (params as GridSaveGridParams).shades, polygons: (params as GridSaveGridParams).polygons, weights: (params as GridSaveGridParams).weights });
     case GRID_GET_GRID:
       return sdk.grid.getGrid((params as GridGetGridParams).id);
     case GRID_GRID_LABELS:
       return sdk.grid.gridLabels((params as GridGridLabelsParams).id, { limit: (params as GridGridLabelsParams).limit });
     case GRID_REPLACE_LABELS:
       return sdk.grid.replaceLabels((params as GridReplaceLabelsParams).id, { labels: (params as GridReplaceLabelsParams).labels });
+    case GRID_SAVE_GRID:
+      return sdk.grid.saveGrid({ labels: (params as GridSaveGridParams).labels, shades: (params as GridSaveGridParams).shades, polygons: (params as GridSaveGridParams).polygons, weights: (params as GridSaveGridParams).weights });
     default:
       throw new Error(`Unknown tool: ${toolName}`);
   }

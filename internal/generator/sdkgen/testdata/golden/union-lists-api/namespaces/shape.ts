@@ -112,297 +112,6 @@ export class ShapeNamespace {
   }
 
   /**
-   * One drawing, by its id.
-   * @param id - id parameter
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Drawing
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async getDrawing(
-    id: string,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<Drawing> {
-    // Make GET request
-    const result = await this.client.get<Drawing>(
-      `/api/drawings/${encodeURIComponent(id)}`,
-      { ...toRequestOptions(signal) }
-    );
-    return parseDrawingFromJSON(result);
-  }
-
-  /**
-   * One marker, by its id.
-   * @param id - id parameter
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Marker
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async getMarker(
-    id: string,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<Marker> {
-    // Make GET request
-    const result = await this.client.get<Marker>(
-      `/api/markers/${encodeURIComponent(id)}`,
-      { ...toRequestOptions(signal) }
-    );
-    return parseMarkerFromJSON(result);
-  }
-
-  /**
-   * Takes a payment, the whole body argument, and answers its kind.
-   * @param payment - payment argument
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns string
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async pay(
-    payment: any,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<string> {
-    let requestSignal = signal;
-    let scalarInput = {
-      payment,
-    };
-    if (typeof payment === 'object' && payment !== null && !Array.isArray(payment)) {
-      scalarInput = payment;
-    }
-    // Validate scalar arguments before sending request
-    const errors = newValidationErrors();
-    {
-      // payment holds a union: each value is validated as the member the
-      // union picks (validatePayment), its errors under the value's path, as the
-      // route reports them. A value no member reads is sent, for the
-      // route to refuse it.
-      const unionValue: unknown = scalarInput.payment;
-      if (unionValue === undefined || unionValue === null) {
-        setFieldErrors(errors, "payment", [{ validator: "required", message: "payment is required" }]);
-      } else {
-        validateUnionArgument(errors, "payment", unionValue, 0, false, (member: unknown) =>
-          validatePayment(member as Payment)
-        );
-      }
-    }
-    if (Object.keys(errors).length > 0) {
-      throw new ValidationError(errors);
-    }
-    // Make POST request
-    const result = await this.client.post<string>(
-      `/api/payments`,
-      scalarInput,
-      { ...toRequestOptions(requestSignal) }
-    );
-    return result;
-  }
-
-  /**
-   * Reads one probe, whose input holds the probe unions, and answers ok.
-   * @param input - Request payload
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns string
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async probe(
-    input: Probe,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<string> {
-    if (input === null || input === undefined) {
-      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
-    }
-    // Validate input before sending request, as the server reads it: with
-    // the schema's default in each field it leaves out
-    const validationErrors: ValidationResult = validateProbe(applyProbeDefaults(input) as Probe);
-    if (validationErrors !== true) {
-      throw new ValidationError(validationErrors);
-    }
-    // Make POST request
-    const result = await this.client.post<string>(
-      `/api/probe`,
-      input,
-      { ...toRequestOptions(signal) }
-    );
-    return result;
-  }
-
-  /**
-   * The shapes in named groups, a map of lists
-   * (Record<string, Shape[]>).
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Map of arrays of Shape
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async shapeGroups(
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<Record<string, Shape[]>> {
-    // Make GET request
-    const result = await this.client.get<Record<string, Shape[]>>(
-      `/api/shape-groups`,
-      { ...toRequestOptions(signal) }
-    );
-    return result !== null && typeof result === 'object'
-      ? Object.fromEntries(
-          Object.entries(result).map(([key, value]) => [key, Array.isArray(value) ? value.map(parseShapeFromJSON) : value])
-        )
-      : result;
-  }
-
-  /**
-   * Every shape by its name, a map (Record<string, Shape>).
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Map of Shape
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async shapesByName(
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<Record<string, Shape>> {
-    // Make GET request
-    const result = await this.client.get<Record<string, Shape>>(
-      `/api/shape-index`,
-      { ...toRequestOptions(signal) }
-    );
-    return result !== null && typeof result === 'object'
-      ? Object.fromEntries(
-          Object.entries(result).map(([key, value]) => [key, parseShapeFromJSON(value)])
-        )
-      : result;
-  }
-
-  /**
-   * Every shape, a page at a time.
-   * @param params - Optional query parameters, with the page: cursor, the next of the page before, absent for the first page, and limit, 1 to 5, 2 when absent
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns One page of Shape: its items and next, null after the last page; pageShapesAll yields every item
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async pageShapes(
-    params?: any,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<Page<Shape>> {
-    {
-      // The page (D60): limit is a whole number from 1 to 5, and the route
-      // answers 2 items when it is absent.
-      const limit: unknown = params?.limit;
-      if (limit !== undefined && limit !== null) {
-        const limitNumber = Number(limit);
-        if (!Number.isInteger(limitNumber)) {
-          throw new ValidationError({ limit: [{ validator: 'type', message: 'limit must be a whole number.' }] });
-        }
-        if (limitNumber < 1) {
-          throw new ValidationError({ limit: [{ validator: 'min', message: 'limit must be at least 1.' }] });
-        }
-        if (limitNumber > 5) {
-          throw new ValidationError({ limit: [{ validator: 'max', message: 'limit must be at most 5.' }] });
-        }
-      }
-    }
-    // Make GET request
-    const result = await this.client.get<Page<Shape>>(
-      `/api/shape-pages`,
-      { ...toRequestOptions(signal), params }
-    );
-    return {
-      items: Array.isArray(result.items) ? result.items.map(parseShapeFromJSON) : result.items,
-      next: result.next,
-    };
-  }
-
-  /**
-   * Every item of pageShapes, page after page (D60): it asks for each page with
-   * the next of the page before, from params.cursor (absent for the first
-   * page) with params.limit items a page, and only when the loop has taken
-   * every item of the page before. It stops after the page whose next is
-   * null; an error ends it: the one a page failed with, or one for a page
-   * whose next is the cursor it was asked with.
-   * @param params - Optional query parameters, as pageShapes takes them
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward, for every page
-   * @returns An AsyncIterable of Shape
-   */
-  public pageShapesAll(
-    params?: any,
-    signal?: any
-  ): AsyncIterable<Shape> {
-    return pageItems('ShapeQueries.pageShapes', params?.cursor, (cursor) =>
-      this.pageShapes({ ...params, cursor }, signal)
-    );
-  }
-
-  /**
-   * The shapes found, or null when the search found none
-   * (Nullable<Shape[]>).
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Array of Shape, or null
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async findShapes(
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<Shape[] | null> {
-    // Make GET request
-    const result = await this.client.get<Shape[] | null>(
-      `/api/shape-search`,
-      { ...toRequestOptions(signal) }
-    );
-    return Array.isArray(result) ? result.map(parseShapeFromJSON) : result;
-  }
-
-  /**
-   * The shape with a name, or null when no shape has it
-   * (Nullable<Shape>).
-   * @param name - name parameter
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Shape, or null
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async findShape(
-    name: string,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<Shape | null> {
-    // Make GET request
-    const result = await this.client.get<Shape | null>(
-      `/api/shape-search/${encodeURIComponent(name)}`,
-      { ...toRequestOptions(signal) }
-    );
-    return result === null ? null : parseShapeFromJSON(result);
-  }
-
-  /**
-   * Every shape, circles and squares mixed, in one list that does not
-   * page.
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Array of Shape
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async listShapes(
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<Shape[]> {
-    // Make GET request
-    const result = await this.client.get<Shape[]>(
-      `/api/shapes`,
-      { ...toRequestOptions(signal) }
-    );
-    return Array.isArray(result) ? result.map(parseShapeFromJSON) : result;
-  }
-
-  /**
    * Draws one shape, the whole body argument, and answers it.
    * @param shape - shape argument
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
@@ -499,6 +208,271 @@ export class ShapeNamespace {
   }
 
   /**
+   * The shape with a name, or null when no shape has it
+   * (Nullable<Shape>).
+   * @param name - name parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns Shape, or null
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async findShape(
+    name: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<Shape | null> {
+    // Make GET request
+    const result = await this.client.get<Shape | null>(
+      `/api/shape-search/${encodeURIComponent(name)}`,
+      { ...toRequestOptions(signal) }
+    );
+    return result === null ? null : parseShapeFromJSON(result);
+  }
+
+  /**
+   * The shapes found, or null when the search found none
+   * (Nullable<Shape[]>).
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns Array of Shape, or null
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async findShapes(
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<Shape[] | null> {
+    // Make GET request
+    const result = await this.client.get<Shape[] | null>(
+      `/api/shape-search`,
+      { ...toRequestOptions(signal) }
+    );
+    return Array.isArray(result) ? result.map(parseShapeFromJSON) : result;
+  }
+
+  /**
+   * One drawing, by its id.
+   * @param id - id parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns Drawing
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async getDrawing(
+    id: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<Drawing> {
+    // Make GET request
+    const result = await this.client.get<Drawing>(
+      `/api/drawings/${encodeURIComponent(id)}`,
+      { ...toRequestOptions(signal) }
+    );
+    return parseDrawingFromJSON(result);
+  }
+
+  /**
+   * One marker, by its id.
+   * @param id - id parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns Marker
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async getMarker(
+    id: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<Marker> {
+    // Make GET request
+    const result = await this.client.get<Marker>(
+      `/api/markers/${encodeURIComponent(id)}`,
+      { ...toRequestOptions(signal) }
+    );
+    return parseMarkerFromJSON(result);
+  }
+
+  /**
+   * One shape, by its id.
+   * @param id - id parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns Shape
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async getShape(
+    id: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<Shape> {
+    // Make GET request
+    const result = await this.client.get<Shape>(
+      `/api/shapes/${encodeURIComponent(id)}`,
+      { ...toRequestOptions(signal) }
+    );
+    return parseShapeFromJSON(result);
+  }
+
+  /**
+   * Every shape, circles and squares mixed, in one list that does not
+   * page.
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns Array of Shape
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async listShapes(
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<Shape[]> {
+    // Make GET request
+    const result = await this.client.get<Shape[]>(
+      `/api/shapes`,
+      { ...toRequestOptions(signal) }
+    );
+    return Array.isArray(result) ? result.map(parseShapeFromJSON) : result;
+  }
+
+  /**
+   * Every shape, a page at a time.
+   * @param params - Optional query parameters, with the page: cursor, the next of the page before, absent for the first page, and limit, 1 to 5, 2 when absent
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns One page of Shape: its items and next, null after the last page; pageShapesAll yields every item
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async pageShapes(
+    params?: any,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<Page<Shape>> {
+    {
+      // The page (D60): limit is a whole number from 1 to 5, and the route
+      // answers 2 items when it is absent.
+      const limit: unknown = params?.limit;
+      if (limit !== undefined && limit !== null) {
+        const limitNumber = Number(limit);
+        if (!Number.isInteger(limitNumber)) {
+          throw new ValidationError({ limit: [{ validator: 'type', message: 'limit must be a whole number.' }] });
+        }
+        if (limitNumber < 1) {
+          throw new ValidationError({ limit: [{ validator: 'min', message: 'limit must be at least 1.' }] });
+        }
+        if (limitNumber > 5) {
+          throw new ValidationError({ limit: [{ validator: 'max', message: 'limit must be at most 5.' }] });
+        }
+      }
+    }
+    // Make GET request
+    const result = await this.client.get<Page<Shape>>(
+      `/api/shape-pages`,
+      { ...toRequestOptions(signal), params }
+    );
+    return {
+      items: Array.isArray(result.items) ? result.items.map(parseShapeFromJSON) : result.items,
+      next: result.next,
+    };
+  }
+
+  /**
+   * Every item of pageShapes, page after page (D60): it asks for each page with
+   * the next of the page before, from params.cursor (absent for the first
+   * page) with params.limit items a page, and only when the loop has taken
+   * every item of the page before. It stops after the page whose next is
+   * null; an error ends it: the one a page failed with, or one for a page
+   * whose next is the cursor it was asked with.
+   * @param params - Optional query parameters, as pageShapes takes them
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward, for every page
+   * @returns An AsyncIterable of Shape
+   */
+  public pageShapesAll(
+    params?: any,
+    signal?: any
+  ): AsyncIterable<Shape> {
+    return pageItems('ShapeQueries.pageShapes', params?.cursor, (cursor) =>
+      this.pageShapes({ ...params, cursor }, signal)
+    );
+  }
+
+  /**
+   * Takes a payment, the whole body argument, and answers its kind.
+   * @param payment - payment argument
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns string
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async pay(
+    payment: any,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<string> {
+    let requestSignal = signal;
+    let scalarInput = {
+      payment,
+    };
+    if (typeof payment === 'object' && payment !== null && !Array.isArray(payment)) {
+      scalarInput = payment;
+    }
+    // Validate scalar arguments before sending request
+    const errors = newValidationErrors();
+    {
+      // payment holds a union: each value is validated as the member the
+      // union picks (validatePayment), its errors under the value's path, as the
+      // route reports them. A value no member reads is sent, for the
+      // route to refuse it.
+      const unionValue: unknown = scalarInput.payment;
+      if (unionValue === undefined || unionValue === null) {
+        setFieldErrors(errors, "payment", [{ validator: "required", message: "payment is required" }]);
+      } else {
+        validateUnionArgument(errors, "payment", unionValue, 0, false, (member: unknown) =>
+          validatePayment(member as Payment)
+        );
+      }
+    }
+    if (Object.keys(errors).length > 0) {
+      throw new ValidationError(errors);
+    }
+    // Make POST request
+    const result = await this.client.post<string>(
+      `/api/payments`,
+      scalarInput,
+      { ...toRequestOptions(requestSignal) }
+    );
+    return result;
+  }
+
+  /**
+   * Reads one probe, whose input holds the probe unions, and answers ok.
+   * @param input - Request payload
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns string
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async probe(
+    input: Probe,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<string> {
+    if (input === null || input === undefined) {
+      throw new ValidationError({ '': [{ validator: 'required', message: 'input is required' }] });
+    }
+    // Validate input before sending request, as the server reads it: with
+    // the schema's default in each field it leaves out
+    const validationErrors: ValidationResult = validateProbe(applyProbeDefaults(input) as Probe);
+    if (validationErrors !== true) {
+      throw new ValidationError(validationErrors);
+    }
+    // Make POST request
+    const result = await this.client.post<string>(
+      `/api/probe`,
+      input,
+      { ...toRequestOptions(signal) }
+    );
+    return result;
+  }
+
+  /**
    * Draws rows of shapes, a list of lists body argument, and answers
    * how many.
    * @param rows - rows argument
@@ -545,6 +519,51 @@ export class ShapeNamespace {
       { ...toRequestOptions(requestSignal) }
     );
     return result;
+  }
+
+  /**
+   * The shapes in named groups, a map of lists
+   * (Record<string, Shape[]>).
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns Map of arrays of Shape
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async shapeGroups(
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<Record<string, Shape[]>> {
+    // Make GET request
+    const result = await this.client.get<Record<string, Shape[]>>(
+      `/api/shape-groups`,
+      { ...toRequestOptions(signal) }
+    );
+    return result !== null && typeof result === 'object'
+      ? Object.fromEntries(
+          Object.entries(result).map(([key, value]) => [key, Array.isArray(value) ? value.map(parseShapeFromJSON) : value])
+        )
+      : result;
+  }
+
+  /**
+   * The shapes in rows, a list of lists.
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns Array of arrays of Shape
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async shapeRows(
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<Shape[][]> {
+    // Make GET request
+    const result = await this.client.get<Shape[][]>(
+      `/api/shapes/rows`,
+      { ...toRequestOptions(signal) }
+    );
+    return Array.isArray(result)
+      ? result.map((row) => (Array.isArray(row) ? row.map(parseShapeFromJSON) : row))
+      : result;
   }
 
   /**
@@ -596,44 +615,25 @@ export class ShapeNamespace {
   }
 
   /**
-   * The shapes in rows, a list of lists.
+   * Every shape by its name, a map (Record<string, Shape>).
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Array of arrays of Shape
+   * @returns Map of Shape
    * @throws {ValidationError} if input validation fails
    * @throws {ApiError} if the API request fails
    */
-  public async shapeRows(
+  public async shapesByName(
     signal?: any,
     ...extraArgs: any[]
-  ): Promise<Shape[][]> {
+  ): Promise<Record<string, Shape>> {
     // Make GET request
-    const result = await this.client.get<Shape[][]>(
-      `/api/shapes/rows`,
+    const result = await this.client.get<Record<string, Shape>>(
+      `/api/shape-index`,
       { ...toRequestOptions(signal) }
     );
-    return Array.isArray(result)
-      ? result.map((row) => (Array.isArray(row) ? row.map(parseShapeFromJSON) : row))
+    return result !== null && typeof result === 'object'
+      ? Object.fromEntries(
+          Object.entries(result).map(([key, value]) => [key, parseShapeFromJSON(value)])
+        )
       : result;
-  }
-
-  /**
-   * One shape, by its id.
-   * @param id - id parameter
-   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
-   * @returns Shape
-   * @throws {ValidationError} if input validation fails
-   * @throws {ApiError} if the API request fails
-   */
-  public async getShape(
-    id: string,
-    signal?: any,
-    ...extraArgs: any[]
-  ): Promise<Shape> {
-    // Make GET request
-    const result = await this.client.get<Shape>(
-      `/api/shapes/${encodeURIComponent(id)}`,
-      { ...toRequestOptions(signal) }
-    );
-    return parseShapeFromJSON(result);
   }
 }

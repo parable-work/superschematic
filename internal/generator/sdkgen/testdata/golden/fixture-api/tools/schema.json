@@ -35,6 +35,41 @@
       }
     },
     {
+      "name": "tenant.createTenant",
+      "operationId": "TenantCreateTenantHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "createTenant endpoint (Requires authentication)",
+      "namespace": "tenant",
+      "methodName": "createTenant",
+      "httpMethod": "POST",
+      "httpPath": "/api/tenants",
+      "requiresAuth": true,
+      "requiredPermissions": ["tenants.write"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:7a6e13320e1976662bf32b4e590112dd2b11a988695597dfa1781502c56e2d64",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {"description":"An objects name","maxLength":80,"minLength":2,"type":"string","x-superschematic-scalar":"Identity.Name"},
+          "publicEncryptionKey": {"additionalProperties":false,"description":"Public key details used to encrypt this request payload","properties":{"algorithm":{"description":"Encryption algorithm identifier from the server","type":"string"},"keyId":{"description":"Server key identifier for the public key","type":"string"},"publicKey":{"description":"PEM-encoded RSA public key","type":"string"}},"required":["publicKey","algorithm","keyId"],"type":"object"},
+          "slug": {"description":"A URL friendly version of a string","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":"string","x-superschematic-scalar":"Identity.Slug"}
+        },
+        "required": ["name", "slug"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "TenantView object"
+      }
+    },
+    {
       "name": "tenant.customHandler",
       "operationId": "TenantCustomHandlerHandler",
       "title": "",
@@ -60,6 +95,40 @@
         "properties": {
           "publicEncryptionKey": {"additionalProperties":false,"description":"Public key details used to encrypt this request payload","properties":{"algorithm":{"description":"Encryption algorithm identifier from the server","type":"string"},"keyId":{"description":"Server key identifier for the public key","type":"string"},"publicKey":{"description":"PEM-encoded RSA public key","type":"string"}},"required":["publicKey","algorithm","keyId"],"type":"object"}
         }
+      },
+      "returns": {
+        "type": "object",
+        "description": "TenantView object"
+      }
+    },
+    {
+      "name": "tenant.getTenant",
+      "operationId": "TenantGetTenantHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Fetch one tenant by id. (Requires authentication)",
+      "namespace": "tenant",
+      "methodName": "getTenant",
+      "httpMethod": "GET",
+      "httpPath": "/api/tenants/{id}",
+      "requiresAuth": true,
+      "requiredPermissions": ["tenants.read"],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:81b292e2a44210f1e2252abc22b3b774b667b7d5018af3b506149a00f9a43b2b",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "includeArchived": {"description":"A boolean value (true or false)","type":"boolean"}
+        },
+        "required": ["id", "includeArchived"]
       },
       "returns": {
         "type": "object",
@@ -102,75 +171,6 @@
           "type": "object",
           "description": "TenantView object"
         }
-      }
-    },
-    {
-      "name": "tenant.createTenant",
-      "operationId": "TenantCreateTenantHandler",
-      "title": "",
-      "capability": "",
-      "lifecycle": "",
-      "visibility": "",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": null,
-      "description": "createTenant endpoint (Requires authentication)",
-      "namespace": "tenant",
-      "methodName": "createTenant",
-      "httpMethod": "POST",
-      "httpPath": "/api/tenants",
-      "requiresAuth": true,
-      "requiredPermissions": ["tenants.write"],
-      "isScoped": false,
-      "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:7a6e13320e1976662bf32b4e590112dd2b11a988695597dfa1781502c56e2d64",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "name": {"description":"An objects name","maxLength":80,"minLength":2,"type":"string","x-superschematic-scalar":"Identity.Name"},
-          "publicEncryptionKey": {"additionalProperties":false,"description":"Public key details used to encrypt this request payload","properties":{"algorithm":{"description":"Encryption algorithm identifier from the server","type":"string"},"keyId":{"description":"Server key identifier for the public key","type":"string"},"publicKey":{"description":"PEM-encoded RSA public key","type":"string"}},"required":["publicKey","algorithm","keyId"],"type":"object"},
-          "slug": {"description":"A URL friendly version of a string","maxLength":255,"minLength":1,"pattern":"^[a-z0-9]+(?:[-_][a-z0-9]+)*$","type":"string","x-superschematic-scalar":"Identity.Slug"}
-        },
-        "required": ["name", "slug"]
-      },
-      "returns": {
-        "type": "object",
-        "description": "TenantView object"
-      }
-    },
-    {
-      "name": "tenant.getTenant",
-      "operationId": "TenantGetTenantHandler",
-      "title": "",
-      "capability": "",
-      "lifecycle": "",
-      "visibility": "",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": null,
-      "description": "Fetch one tenant by id. (Requires authentication)",
-      "namespace": "tenant",
-      "methodName": "getTenant",
-      "httpMethod": "GET",
-      "httpPath": "/api/tenants/{id}",
-      "requiresAuth": true,
-      "requiredPermissions": ["tenants.read"],
-      "isScoped": false,
-      "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:81b292e2a44210f1e2252abc22b3b774b667b7d5018af3b506149a00f9a43b2b",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "includeArchived": {"description":"A boolean value (true or false)","type":"boolean"}
-        },
-        "required": ["id", "includeArchived"]
-      },
-      "returns": {
-        "type": "object",
-        "description": "TenantView object"
       }
     },
     {

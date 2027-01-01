@@ -29,10 +29,8 @@ const sdk = new FixtureNestedArraysApiSDK({
 #### GridNamespace
 
 ```typescript
-// Example: saveGrid
-const result = await sdk.grid.saveGrid({
-  // Input data
-});
+// Example: getGrid
+const result = await sdk.grid.getGrid();
 ```
 
 ### Error Handling

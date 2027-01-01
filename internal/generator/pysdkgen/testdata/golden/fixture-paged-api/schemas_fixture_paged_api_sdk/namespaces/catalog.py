@@ -595,6 +595,7 @@ class CatalogNamespace:
         if validation_errors:
             raise ValidationError(validation_errors)
     def get_item(self, item_id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> ItemView:
+        "One item."
         path = f"/api/items/{path_segment(item_id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(
@@ -608,6 +609,7 @@ class CatalogNamespace:
         )
         return self._coerce_response(response, "ItemView", False)
     def list_items(self, ids: list[str] | None = None, in_stock: bool | None = None, *, sort: ListItemsSort | None = None, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Page[ItemView]:
+        "The items, two to a page unless the caller asks for up to five, by\ntheir ids or their stock, in order of their names unless the caller\nsorts them by name or sku, either way."
         path = "/api/items"
         query_params: dict[str, Any] | None = {}
         if ids is not None:
@@ -666,6 +668,7 @@ class CatalogNamespace:
                 raise SDKError("list_items returned the cursor it was sent")
             cursor = page.next
     def list_parts(self, *, sort: ListPartsSort | None = None, filter: ListPartsFilter | None = None, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Page[PartView]:
+        "The parts, in order of their names unless the caller sorts them by\nquantity, kept to the ones the caller's filters find (D106): a filter\non a field of each kind, beside a page and a sort, which takes groups\nof which one must hold (#816)."
         path = "/api/parts"
         query_params: dict[str, Any] | None = {}
         if sort is not None:
@@ -725,6 +728,7 @@ class CatalogNamespace:
                 raise SDKError("list_parts returned the cursor it was sent")
             cursor = page.next
     def list_tags(self, *, cursor: str | None = None, limit: int | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> Page[str]:
+        "The tags items carry: a page of a primitive, with the default limits."
         path = "/api/tags"
         query_params: dict[str, Any] | None = {}
         if cursor:
@@ -769,6 +773,7 @@ class CatalogNamespace:
                 raise SDKError("list_tags returned the cursor it was sent")
             cursor = page.next
     def place_basket(self, input_data: BasketInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> BasketView:
+        "Place a basket."
         path = "/api/baskets"
         if input_data is None:
             raise ValidationError(

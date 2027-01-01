@@ -10,12 +10,6 @@ import type {
  * Tool parameter types for type-safe invocation
  */
 
-export interface NoteCreateNoteParams {
-  createdBy: string;
-  dueAt?: NoteInput['due_at'];
-  title: string;
-}
-
 export interface NoteAttachParams {
   caption: string;
   file: AttachmentUpload['file'];
@@ -24,6 +18,12 @@ export interface NoteAttachParams {
 export interface NoteConfigureNotesParams {
   reason: string;
   settings: unknown;
+}
+
+export interface NoteCreateNoteParams {
+  createdBy: string;
+  dueAt?: NoteInput['due_at'];
+  title: string;
 }
 
 export interface NoteMoveNoteParams {
@@ -157,9 +157,9 @@ export interface AnthropicTool {
 /**
  * Tool name constants
  */
-export const NOTE_CREATE_NOTE = 'note.createNote' as const;
 export const NOTE_ATTACH = 'note.attach' as const;
 export const NOTE_CONFIGURE_NOTES = 'note.configureNotes' as const;
+export const NOTE_CREATE_NOTE = 'note.createNote' as const;
 export const NOTE_MOVE_NOTE = 'note.moveNote' as const;
 export const NOTE_SEAL_NOTE = 'note.sealNote' as const;
 export const NOTE_TAG_NOTE = 'note.tagNote' as const;
@@ -168,9 +168,9 @@ export const NOTE_TAG_NOTE = 'note.tagNote' as const;
  * Union type of all tool names
  */
 export type ToolName =
-  | typeof NOTE_CREATE_NOTE
   | typeof NOTE_ATTACH
   | typeof NOTE_CONFIGURE_NOTES
+  | typeof NOTE_CREATE_NOTE
   | typeof NOTE_MOVE_NOTE
   | typeof NOTE_SEAL_NOTE
   | typeof NOTE_TAG_NOTE;
@@ -179,9 +179,9 @@ export type ToolName =
  * All available tools as an array of names
  */
 export const TOOL_NAMES: ToolName[] = [
-  NOTE_CREATE_NOTE,
   NOTE_ATTACH,
   NOTE_CONFIGURE_NOTES,
+  NOTE_CREATE_NOTE,
   NOTE_MOVE_NOTE,
   NOTE_SEAL_NOTE,
   NOTE_TAG_NOTE,
@@ -191,40 +191,6 @@ export const TOOL_NAMES: ToolName[] = [
  * Complete tool definitions with metadata
  */
 export const toolDefinitions: Record<ToolName, ToolDefinition> = {
-  [NOTE_CREATE_NOTE]: {
-    name: 'note.createNote',
-    operationId: 'NoteCreateNoteHandler',
-    title: ``,
-    mcp: null,
-    capability: '',
-    lifecycle: '',
-    visibility: '',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: [],
-    replay: null,
-    description: `An input type with snake_case fields.`,
-    namespace: 'note',
-    methodName: 'createNote',
-    requiresAuth: false,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:32f14921c3f4e7c0ac4cb8a11fc3a3fe2badb34b268f3270d94c5556525b7027',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        createdBy: {"description":"A string value","type":"string"},
-        dueAt: {"description":"ISO8601 datetime string. Epoch wire values keep this scalar and declare x-temporal-format (unix, unix_millis, unix_micros, unix_nanos) on the property; the unit is never guessed from digit count.","format":"date-time","type":["string","null"],"x-superschematic-scalar":"Temporal.DateTime"},
-        title: {"description":"A string value","type":"string"},
-      },
-      required: ['createdBy', 'title']
-    },
-    returns: {
-      type: 'object',
-      description: `NoteView object`
-    }
-  },
   [NOTE_ATTACH]: {
     name: 'note.attach',
     operationId: 'NoteAttachHandler',
@@ -285,6 +251,40 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
         settings: {"description":"Any valid JSON value: object, array, primitive, or null","type":["object","array","string","number","boolean"],"x-superschematic-scalar":"Generic.JSON"},
       },
       required: ['reason', 'settings']
+    },
+    returns: {
+      type: 'object',
+      description: `NoteView object`
+    }
+  },
+  [NOTE_CREATE_NOTE]: {
+    name: 'note.createNote',
+    operationId: 'NoteCreateNoteHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `An input type with snake_case fields.`,
+    namespace: 'note',
+    methodName: 'createNote',
+    requiresAuth: false,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:32f14921c3f4e7c0ac4cb8a11fc3a3fe2badb34b268f3270d94c5556525b7027',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        createdBy: {"description":"A string value","type":"string"},
+        dueAt: {"description":"ISO8601 datetime string. Epoch wire values keep this scalar and declare x-temporal-format (unix, unix_millis, unix_micros, unix_nanos) on the property; the unit is never guessed from digit count.","format":"date-time","type":["string","null"],"x-superschematic-scalar":"Temporal.DateTime"},
+        title: {"description":"A string value","type":"string"},
+      },
+      required: ['createdBy', 'title']
     },
     returns: {
       type: 'object',
@@ -403,20 +403,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
  */
 export const openAIFunctions: OpenAIFunction[] = [
   {
-    name: 'note.createNote',
-    description: `An input type with snake_case fields.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        createdBy: {"description":"A string value","type":"string"},
-        dueAt: {"description":"ISO8601 datetime string. Epoch wire values keep this scalar and declare x-temporal-format (unix, unix_millis, unix_micros, unix_nanos) on the property; the unit is never guessed from digit count.","format":"date-time","type":["string","null"],"x-superschematic-scalar":"Temporal.DateTime"},
-        title: {"description":"A string value","type":"string"},
-      },
-      required: ['createdBy', 'title']
-    }
-  },
-  {
     name: 'note.attach',
     description: `A file upload.`,
     parameters: {
@@ -440,6 +426,20 @@ export const openAIFunctions: OpenAIFunction[] = [
         settings: {"description":"Any valid JSON value: object, array, primitive, or null","type":["object","array","string","number","boolean"],"x-superschematic-scalar":"Generic.JSON"},
       },
       required: ['reason', 'settings']
+    }
+  },
+  {
+    name: 'note.createNote',
+    description: `An input type with snake_case fields.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        createdBy: {"description":"A string value","type":"string"},
+        dueAt: {"description":"ISO8601 datetime string. Epoch wire values keep this scalar and declare x-temporal-format (unix, unix_millis, unix_micros, unix_nanos) on the property; the unit is never guessed from digit count.","format":"date-time","type":["string","null"],"x-superschematic-scalar":"Temporal.DateTime"},
+        title: {"description":"A string value","type":"string"},
+      },
+      required: ['createdBy', 'title']
     }
   },
   {
@@ -494,20 +494,6 @@ export const openAIFunctions: OpenAIFunction[] = [
  */
 export const anthropicTools: AnthropicTool[] = [
   {
-    name: 'note.createNote',
-    description: `An input type with snake_case fields.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        createdBy: {"description":"A string value","type":"string"},
-        dueAt: {"description":"ISO8601 datetime string. Epoch wire values keep this scalar and declare x-temporal-format (unix, unix_millis, unix_micros, unix_nanos) on the property; the unit is never guessed from digit count.","format":"date-time","type":["string","null"],"x-superschematic-scalar":"Temporal.DateTime"},
-        title: {"description":"A string value","type":"string"},
-      },
-      required: ['createdBy', 'title']
-    }
-  },
-  {
     name: 'note.attach',
     description: `A file upload.`,
     input_schema: {
@@ -531,6 +517,20 @@ export const anthropicTools: AnthropicTool[] = [
         settings: {"description":"Any valid JSON value: object, array, primitive, or null","type":["object","array","string","number","boolean"],"x-superschematic-scalar":"Generic.JSON"},
       },
       required: ['reason', 'settings']
+    }
+  },
+  {
+    name: 'note.createNote',
+    description: `An input type with snake_case fields.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        createdBy: {"description":"A string value","type":"string"},
+        dueAt: {"description":"ISO8601 datetime string. Epoch wire values keep this scalar and declare x-temporal-format (unix, unix_millis, unix_micros, unix_nanos) on the property; the unit is never guessed from digit count.","format":"date-time","type":["string","null"],"x-superschematic-scalar":"Temporal.DateTime"},
+        title: {"description":"A string value","type":"string"},
+      },
+      required: ['createdBy', 'title']
     }
   },
   {
@@ -583,9 +583,9 @@ export const anthropicTools: AnthropicTool[] = [
  * Parameter types for each tool, mapped by tool name
  */
 export type ToolParams = {
-  [NOTE_CREATE_NOTE]: NoteCreateNoteParams;
   [NOTE_ATTACH]: NoteAttachParams;
   [NOTE_CONFIGURE_NOTES]: NoteConfigureNotesParams;
+  [NOTE_CREATE_NOTE]: NoteCreateNoteParams;
   [NOTE_MOVE_NOTE]: NoteMoveNoteParams;
   [NOTE_SEAL_NOTE]: NoteSealNoteParams;
   [NOTE_TAG_NOTE]: NoteTagNoteParams;
@@ -614,12 +614,12 @@ export async function invokeTool<T extends ToolName>(
   params: ToolParams[T]
 ): Promise<unknown> {
   switch (toolName) {
-    case NOTE_CREATE_NOTE:
-      return sdk.note.createNote({ title: (params as NoteCreateNoteParams).title, created_by: (params as NoteCreateNoteParams).createdBy, due_at: (params as NoteCreateNoteParams).dueAt });
     case NOTE_ATTACH:
       throw new Error("note.attach uploads a file, which tool parameters cannot carry (bindingStatus unsupported_multipart); call sdk.note.attach with the files");
     case NOTE_CONFIGURE_NOTES:
       return sdk.note.configureNotes({ settings: (params as NoteConfigureNotesParams).settings, reason: (params as NoteConfigureNotesParams).reason }, undefined);
+    case NOTE_CREATE_NOTE:
+      return sdk.note.createNote({ title: (params as NoteCreateNoteParams).title, created_by: (params as NoteCreateNoteParams).createdBy, due_at: (params as NoteCreateNoteParams).dueAt });
     case NOTE_MOVE_NOTE:
       return sdk.note.moveNote({ title: (params as NoteMoveNoteParams).title, folder: (params as NoteMoveNoteParams).folder }, { dryRun: (params as NoteMoveNoteParams).dryRun });
     case NOTE_SEAL_NOTE:

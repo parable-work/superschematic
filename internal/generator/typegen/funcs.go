@@ -81,6 +81,21 @@ func validationStringExpr(field FieldInfo, valueVar string) string {
 	return "string(" + valueVar + ")"
 }
 
+// ruleCheck gives a validation rule its Go expressions. A scalar check
+// collects errors without a path. A list item binds its path to fieldKey.
+type ruleCheck struct {
+	codegen.ValidationRule
+	Expr, Text, Path, PathVar string
+}
+
+func newRuleCheck(rule codegen.ValidationRule, expr, text, path string, pathVar ...string) ruleCheck {
+	check := ruleCheck{ValidationRule: rule, Expr: expr, Text: text, Path: path}
+	if len(pathVar) > 0 {
+		check.PathVar = pathVar[0]
+	}
+	return check
+}
+
 // isValidatableScalarField reports whether field's Go type is a scalar with
 // its own Validate and ValidateRequired methods.
 func isValidatableScalarField(field FieldInfo) bool {
@@ -467,6 +482,7 @@ func templateFuncs() template.FuncMap {
 		"outsidePart":                 outsidePart,
 		"isZeroListMinimum":           isZeroListMinimum,
 		"validationStringExpr":        validationStringExpr,
+		"ruleCheck":                   newRuleCheck,
 		"isEnumType":                  isEnumType,
 		"isValidatableScalarField":    isValidatableScalarField,
 		"requiredAnyJSONField":        requiredAnyJSONField,
@@ -505,9 +521,7 @@ func templateFuncs() template.FuncMap {
 		"formatComment": func(name, doc string) string {
 			return codegen.FormatComment("// ", name, goutil.CommentSource(doc))
 		},
-		// escapeString writes text inside a Go "..." literal: the shared
-		// codegen.EscapeString escapes \ " \n \r \t alone, and Go source
-		// cannot hold every other character raw (#1223).
+		// Text inside a Go double-quoted string literal (#1223).
 		"escapeString": goutil.EscapeString,
 		"commentText":  goutil.CommentText,
 		// patternVar names the variable that compiles a pattern rule's

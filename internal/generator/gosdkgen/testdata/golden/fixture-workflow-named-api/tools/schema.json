@@ -49,6 +49,50 @@
       }
     },
     {
+      "name": "issues.createIssue",
+      "operationId": "IssuesCreateIssueHandler",
+      "title": "Create issue",
+      "mcp": {
+        "hidden": false,
+        "name": "Create issue",
+        "handle": "create_issue",
+        "description": "A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "issues.create-issue",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).",
+      "namespace": "issues",
+      "methodName": "createIssue",
+      "httpMethod": "POST",
+      "httpPath": "/api/teams/{teamId}/issues",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:102f89f7256e1b914146fd987a7822ef6f9585c8fd9c1b72a61d7e5cb01fe364",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "stateId": {"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":["string","null"],"x-superschematic-scalar":"Identity.UUID"},
+          "teamId": {"description":"teamId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "title": {"description":"A string value","type":"string"}
+        },
+        "required": ["teamId", "title"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "IssueView object"
+      }
+    },
+    {
       "name": "issues.getIssue",
       "operationId": "IssuesGetIssueHandler",
       "title": "Get issue",
@@ -88,50 +132,6 @@
           "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
         },
         "required": ["id"]
-      },
-      "returns": {
-        "type": "object",
-        "description": "IssueView object"
-      }
-    },
-    {
-      "name": "issues.createIssue",
-      "operationId": "IssuesCreateIssueHandler",
-      "title": "Create issue",
-      "mcp": {
-        "hidden": false,
-        "name": "Create issue",
-        "handle": "create_issue",
-        "description": "A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).",
-        "invocationPolicy": "auto",
-        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
-        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
-      },
-      "capability": "issues.create-issue",
-      "lifecycle": "active",
-      "visibility": "public",
-      "audience": "",
-      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-      "replay": null,
-      "description": "A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).",
-      "namespace": "issues",
-      "methodName": "createIssue",
-      "httpMethod": "POST",
-      "httpPath": "/api/teams/{teamId}/issues",
-      "requiresAuth": true,
-      "requiredPermissions": [],
-      "isScoped": false,
-      "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:102f89f7256e1b914146fd987a7822ef6f9585c8fd9c1b72a61d7e5cb01fe364",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "stateId": {"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":["string","null"],"x-superschematic-scalar":"Identity.UUID"},
-          "teamId": {"description":"teamId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-          "title": {"description":"A string value","type":"string"}
-        },
-        "required": ["teamId", "title"]
       },
       "returns": {
         "type": "object",

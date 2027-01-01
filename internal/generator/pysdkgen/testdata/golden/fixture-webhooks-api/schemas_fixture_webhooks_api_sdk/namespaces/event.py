@@ -379,6 +379,7 @@ class EventNamespace:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def get_event(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> EventReceipt:
+        "A received event. Not a webhook, so no verifier runs."
         path = f"/api/events/{path_segment(id)}"
         query_params: dict[str, Any] | None = None
         response = self._client.request(

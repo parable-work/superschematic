@@ -6,46 +6,6 @@
   "sdkClassName": "FixtureMcpSDK",
   "tools": [
     {
-      "toolName": "order.listOrders",
-      "apiId": "fixture-mcp",
-      "namespace": "order",
-      "methodName": "listOrders",
-      "isScoped": false,
-      "arguments": [
-        {
-          "toolParameter": "statuses",
-          "required": true,
-          "kind": "query",
-          "target": "query.statuses"
-        },
-        {
-          "toolParameter": "limit",
-          "required": false,
-          "kind": "query",
-          "target": "query.limit"
-        }
-      ],
-      "methodArgs": [
-        {
-          "position": 0,
-          "kind": "query",
-          "target": "query",
-          "sources": ["statuses", "limit"]
-        }
-      ]
-    },
-    {
-      "toolName": "order.exportOrders",
-      "apiId": "fixture-mcp",
-      "namespace": "order",
-      "methodName": "exportOrders",
-      "isScoped": false,
-      "arguments": [
-      ],
-      "methodArgs": [
-      ]
-    },
-    {
       "toolName": "order.deleteOrder",
       "apiId": "fixture-mcp",
       "namespace": "order",
@@ -66,6 +26,17 @@
           "target": "path",
           "sources": ["id"]
         }
+      ]
+    },
+    {
+      "toolName": "order.exportOrders",
+      "apiId": "fixture-mcp",
+      "namespace": "order",
+      "methodName": "exportOrders",
+      "isScoped": false,
+      "arguments": [
+      ],
+      "methodArgs": [
       ]
     },
     {
@@ -92,43 +63,31 @@
       ]
     },
     {
-      "toolName": "order.updateOrder",
+      "toolName": "order.listOrders",
       "apiId": "fixture-mcp",
       "namespace": "order",
-      "methodName": "updateOrder",
+      "methodName": "listOrders",
       "isScoped": false,
       "arguments": [
         {
-          "toolParameter": "id",
+          "toolParameter": "statuses",
           "required": true,
-          "kind": "path",
-          "target": "path.id"
+          "kind": "query",
+          "target": "query.statuses"
         },
         {
-          "toolParameter": "revision",
-          "required": true,
-          "kind": "input",
-          "target": "input.revision"
-        },
-        {
-          "toolParameter": "note",
+          "toolParameter": "limit",
           "required": false,
-          "kind": "input",
-          "target": "input.note"
+          "kind": "query",
+          "target": "query.limit"
         }
       ],
       "methodArgs": [
         {
           "position": 0,
-          "kind": "path",
-          "target": "path",
-          "sources": ["id"]
-        },
-        {
-          "position": 1,
-          "kind": "input",
-          "target": "input",
-          "sources": ["revision", "note"]
+          "kind": "query",
+          "target": "query",
+          "sources": ["statuses", "limit"]
         }
       ]
     },
@@ -176,6 +135,47 @@
           "kind": "input",
           "target": "input",
           "sources": ["requestId", "orderId", "reason", "pickup", "labels"]
+        }
+      ]
+    },
+    {
+      "toolName": "order.updateOrder",
+      "apiId": "fixture-mcp",
+      "namespace": "order",
+      "methodName": "updateOrder",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "revision",
+          "required": true,
+          "kind": "input",
+          "target": "input.revision"
+        },
+        {
+          "toolParameter": "note",
+          "required": false,
+          "kind": "input",
+          "target": "input.note"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["revision", "note"]
         }
       ]
     }

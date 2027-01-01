@@ -31,7 +31,7 @@ type goToolIdempotency struct {
 
 // goMCP is the MCP endpoint of output, the Go server's output of the API:
 // nil with outputs.api.mcp off.
-func (r run) goMCP(output *apigen.APIOutput) (*apigen.GoMCP, error) {
+func (r run) goMCP(output, sharedAPI *apigen.APIOutput) (*apigen.GoMCP, error) {
 	if !r.Outputs.APIEnabled() || !r.Outputs.API.MCP {
 		return nil, nil
 	}
@@ -52,7 +52,7 @@ func (r run) goMCP(output *apigen.APIOutput) (*apigen.GoMCP, error) {
 		route, ok := byOperation[operationID]
 		return route, ok
 	}
-	built, err := mcptools.Build("apigen", r.Config.Name, output, routeOf, requiresAuth, r.Options.Clock)
+	built, err := mcptools.Build("apigen", r.Config.Name, sharedAPI, routeOf, requiresAuth, r.Options.Clock)
 	if err != nil {
 		return nil, err
 	}

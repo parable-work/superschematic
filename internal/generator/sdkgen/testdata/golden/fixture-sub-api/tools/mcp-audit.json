@@ -5,12 +5,12 @@
     {
       "apiId": "fixture-sub-api",
       "namespace": "orders",
-      "operationId": "OrdersOrderFeedHandler",
+      "operationId": "OrdersGetOrderHandler",
       "method": "GET",
-      "path": "/api/order-feed",
+      "path": "/api/orders/{id}",
       "handle": "",
       "title": "",
-      "description": "orderFeed endpoint (Requires authentication)",
+      "description": "getOrder endpoint (Requires authentication)",
       "icon": null,
       "hidden": true,
       "hiddenReason": "",
@@ -22,7 +22,7 @@
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "inputSchemaDigest": "sha256:7285a8c98e1a56fb38ed499efe3e245831c559552045d67d08c4666078d9236c",
+      "inputSchemaDigest": "sha256:8ded2d8faa3d6e06bea67f0f23a3d8c5798ee8a66397486ae290c977c2b73b19",
       "bindingStatus": "ready"
     },
     {
@@ -51,12 +51,12 @@
     {
       "apiId": "fixture-sub-api",
       "namespace": "orders",
-      "operationId": "OrdersPlaceOrderHandler",
-      "method": "POST",
-      "path": "/api/orders",
+      "operationId": "OrdersOrderFeedHandler",
+      "method": "GET",
+      "path": "/api/order-feed",
       "handle": "",
       "title": "",
-      "description": "placeOrder endpoint (Requires authentication)",
+      "description": "orderFeed endpoint (Requires authentication)",
       "icon": null,
       "hidden": true,
       "hiddenReason": "",
@@ -68,7 +68,7 @@
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "inputSchemaDigest": "sha256:0a2fea11eb7a3a1a91a3951b053fd90908fe3487572380987af48eb3d431f981",
+      "inputSchemaDigest": "sha256:7285a8c98e1a56fb38ed499efe3e245831c559552045d67d08c4666078d9236c",
       "bindingStatus": "ready"
     },
     {
@@ -97,12 +97,12 @@
     {
       "apiId": "fixture-sub-api",
       "namespace": "orders",
-      "operationId": "OrdersGetOrderHandler",
-      "method": "GET",
-      "path": "/api/orders/{id}",
+      "operationId": "OrdersPlaceOrderHandler",
+      "method": "POST",
+      "path": "/api/orders",
       "handle": "",
       "title": "",
-      "description": "getOrder endpoint (Requires authentication)",
+      "description": "placeOrder endpoint (Requires authentication)",
       "icon": null,
       "hidden": true,
       "hiddenReason": "",
@@ -114,7 +114,7 @@
       "audience": "",
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
-      "inputSchemaDigest": "sha256:8ded2d8faa3d6e06bea67f0f23a3d8c5798ee8a66397486ae290c977c2b73b19",
+      "inputSchemaDigest": "sha256:0a2fea11eb7a3a1a91a3951b053fd90908fe3487572380987af48eb3d431f981",
       "bindingStatus": "ready"
     },
     {

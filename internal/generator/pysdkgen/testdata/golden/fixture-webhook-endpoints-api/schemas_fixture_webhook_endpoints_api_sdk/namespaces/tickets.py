@@ -381,6 +381,7 @@ class TicketsNamespace:
         if field_errors:
             raise ValidationError({field_name: field_errors})
     def create_ticket(self, input_data: CreateTicketInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketView:
+        "Opens a ticket."
         path = "/api/tickets"
         if input_data is None:
             raise ValidationError(
@@ -400,6 +401,7 @@ class TicketsNamespace:
         )
         return self._coerce_response(response, "TicketView", False)
     def update_ticket(self, id: str, input_data: UpdateTicketInput, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> TicketView:
+        "Changes a ticket."
         path = f"/api/tickets/{path_segment(id)}"
         if input_data is None:
             raise ValidationError(

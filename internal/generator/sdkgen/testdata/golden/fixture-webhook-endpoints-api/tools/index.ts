@@ -23,12 +23,6 @@ export interface TicketsUpdateTicketParams {
   title?: string;
 }
 
-export interface WebhooksListWebhookEndpointsParams {
-  all?: boolean;
-  cursor?: string;
-  limit?: number;
-}
-
 export interface WebhooksCreateWebhookEndpointParams {
   description?: string;
   event: string;
@@ -41,15 +35,21 @@ export interface WebhooksDeleteWebhookEndpointParams {
   endpointId: string;
 }
 
-export interface WebhooksGetWebhookEndpointParams {
+export interface WebhooksDisableWebhookEndpointParams {
   endpointId: string;
 }
 
-export interface WebhooksUpdateWebhookEndpointParams {
-  description?: string;
+export interface WebhooksEnableWebhookEndpointParams {
   endpointId: string;
-  filter?: UpdateWebhookEndpointInput['filter'];
-  url?: string;
+}
+
+export interface WebhooksGetWebhookDeliveryParams {
+  deliveryId: string;
+  endpointId: string;
+}
+
+export interface WebhooksGetWebhookEndpointParams {
+  endpointId: string;
 }
 
 export interface WebhooksListWebhookDeliveriesParams {
@@ -59,21 +59,17 @@ export interface WebhooksListWebhookDeliveriesParams {
   state?: WebhookDeliveryState;
 }
 
-export interface WebhooksGetWebhookDeliveryParams {
-  deliveryId: string;
-  endpointId: string;
+export interface WebhooksListWebhookEndpointsParams {
+  all?: boolean;
+  cursor?: string;
+  limit?: number;
+}
+
+export interface WebhooksListWebhookEventsParams {
 }
 
 export interface WebhooksRedeliverWebhookDeliveryParams {
   deliveryId: string;
-  endpointId: string;
-}
-
-export interface WebhooksDisableWebhookEndpointParams {
-  endpointId: string;
-}
-
-export interface WebhooksEnableWebhookEndpointParams {
   endpointId: string;
 }
 
@@ -87,7 +83,11 @@ export interface WebhooksTestWebhookEndpointParams {
   endpointId: string;
 }
 
-export interface WebhooksListWebhookEventsParams {
+export interface WebhooksUpdateWebhookEndpointParams {
+  description?: string;
+  endpointId: string;
+  filter?: UpdateWebhookEndpointInput['filter'];
+  url?: string;
 }
 
 /**
@@ -205,19 +205,19 @@ export interface AnthropicTool {
  */
 export const TICKETS_CREATE_TICKET = 'tickets.createTicket' as const;
 export const TICKETS_UPDATE_TICKET = 'tickets.updateTicket' as const;
-export const WEBHOOKS_LIST_WEBHOOK_ENDPOINTS = 'webhooks.listWebhookEndpoints' as const;
 export const WEBHOOKS_CREATE_WEBHOOK_ENDPOINT = 'webhooks.createWebhookEndpoint' as const;
 export const WEBHOOKS_DELETE_WEBHOOK_ENDPOINT = 'webhooks.deleteWebhookEndpoint' as const;
-export const WEBHOOKS_GET_WEBHOOK_ENDPOINT = 'webhooks.getWebhookEndpoint' as const;
-export const WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT = 'webhooks.updateWebhookEndpoint' as const;
-export const WEBHOOKS_LIST_WEBHOOK_DELIVERIES = 'webhooks.listWebhookDeliveries' as const;
-export const WEBHOOKS_GET_WEBHOOK_DELIVERY = 'webhooks.getWebhookDelivery' as const;
-export const WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY = 'webhooks.redeliverWebhookDelivery' as const;
 export const WEBHOOKS_DISABLE_WEBHOOK_ENDPOINT = 'webhooks.disableWebhookEndpoint' as const;
 export const WEBHOOKS_ENABLE_WEBHOOK_ENDPOINT = 'webhooks.enableWebhookEndpoint' as const;
+export const WEBHOOKS_GET_WEBHOOK_DELIVERY = 'webhooks.getWebhookDelivery' as const;
+export const WEBHOOKS_GET_WEBHOOK_ENDPOINT = 'webhooks.getWebhookEndpoint' as const;
+export const WEBHOOKS_LIST_WEBHOOK_DELIVERIES = 'webhooks.listWebhookDeliveries' as const;
+export const WEBHOOKS_LIST_WEBHOOK_ENDPOINTS = 'webhooks.listWebhookEndpoints' as const;
+export const WEBHOOKS_LIST_WEBHOOK_EVENTS = 'webhooks.listWebhookEvents' as const;
+export const WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY = 'webhooks.redeliverWebhookDelivery' as const;
 export const WEBHOOKS_ROTATE_WEBHOOK_ENDPOINT_SECRET = 'webhooks.rotateWebhookEndpointSecret' as const;
 export const WEBHOOKS_TEST_WEBHOOK_ENDPOINT = 'webhooks.testWebhookEndpoint' as const;
-export const WEBHOOKS_LIST_WEBHOOK_EVENTS = 'webhooks.listWebhookEvents' as const;
+export const WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT = 'webhooks.updateWebhookEndpoint' as const;
 
 /**
  * Union type of all tool names
@@ -225,19 +225,19 @@ export const WEBHOOKS_LIST_WEBHOOK_EVENTS = 'webhooks.listWebhookEvents' as cons
 export type ToolName =
   | typeof TICKETS_CREATE_TICKET
   | typeof TICKETS_UPDATE_TICKET
-  | typeof WEBHOOKS_LIST_WEBHOOK_ENDPOINTS
   | typeof WEBHOOKS_CREATE_WEBHOOK_ENDPOINT
   | typeof WEBHOOKS_DELETE_WEBHOOK_ENDPOINT
-  | typeof WEBHOOKS_GET_WEBHOOK_ENDPOINT
-  | typeof WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT
-  | typeof WEBHOOKS_LIST_WEBHOOK_DELIVERIES
-  | typeof WEBHOOKS_GET_WEBHOOK_DELIVERY
-  | typeof WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY
   | typeof WEBHOOKS_DISABLE_WEBHOOK_ENDPOINT
   | typeof WEBHOOKS_ENABLE_WEBHOOK_ENDPOINT
+  | typeof WEBHOOKS_GET_WEBHOOK_DELIVERY
+  | typeof WEBHOOKS_GET_WEBHOOK_ENDPOINT
+  | typeof WEBHOOKS_LIST_WEBHOOK_DELIVERIES
+  | typeof WEBHOOKS_LIST_WEBHOOK_ENDPOINTS
+  | typeof WEBHOOKS_LIST_WEBHOOK_EVENTS
+  | typeof WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY
   | typeof WEBHOOKS_ROTATE_WEBHOOK_ENDPOINT_SECRET
   | typeof WEBHOOKS_TEST_WEBHOOK_ENDPOINT
-  | typeof WEBHOOKS_LIST_WEBHOOK_EVENTS;
+  | typeof WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT;
 
 /**
  * All available tools as an array of names
@@ -245,19 +245,19 @@ export type ToolName =
 export const TOOL_NAMES: ToolName[] = [
   TICKETS_CREATE_TICKET,
   TICKETS_UPDATE_TICKET,
-  WEBHOOKS_LIST_WEBHOOK_ENDPOINTS,
   WEBHOOKS_CREATE_WEBHOOK_ENDPOINT,
   WEBHOOKS_DELETE_WEBHOOK_ENDPOINT,
-  WEBHOOKS_GET_WEBHOOK_ENDPOINT,
-  WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT,
-  WEBHOOKS_LIST_WEBHOOK_DELIVERIES,
-  WEBHOOKS_GET_WEBHOOK_DELIVERY,
-  WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY,
   WEBHOOKS_DISABLE_WEBHOOK_ENDPOINT,
   WEBHOOKS_ENABLE_WEBHOOK_ENDPOINT,
+  WEBHOOKS_GET_WEBHOOK_DELIVERY,
+  WEBHOOKS_GET_WEBHOOK_ENDPOINT,
+  WEBHOOKS_LIST_WEBHOOK_DELIVERIES,
+  WEBHOOKS_LIST_WEBHOOK_ENDPOINTS,
+  WEBHOOKS_LIST_WEBHOOK_EVENTS,
+  WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY,
   WEBHOOKS_ROTATE_WEBHOOK_ENDPOINT_SECRET,
   WEBHOOKS_TEST_WEBHOOK_ENDPOINT,
-  WEBHOOKS_LIST_WEBHOOK_EVENTS,
+  WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT,
 ];
 
 /**
@@ -345,51 +345,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `TicketView object`
     }
   },
-  [WEBHOOKS_LIST_WEBHOOK_ENDPOINTS]: {
-    name: 'webhooks.listWebhookEndpoints',
-    operationId: 'WebhooksListWebhookEndpointsHandler',
-    title: `Webhook endpoints`,
-    mcp: {
-      hidden: true,
-      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
-    },
-    capability: 'webhook.endpoints.list',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['webhooks.use'],
-    replay: {
-      mode: 'read_only',
-      idempotencyKeyPointers: [],
-      expectedRevisionPointers: []
-    },
-    description: `Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
-    namespace: 'webhooks',
-    methodName: 'listWebhookEndpoints',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:7b609c0b02e14d2fd34f6484470c8e55d86360e804413abf64d2041933be3aec',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        all: {"description":"Lists every endpoint of the tenant, not the caller's alone. Only a caller who may manage them may ask.","type":"boolean"},
-        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
-        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
-      }
-    },
-    returns: {
-      type: 'object',
-      description: `A page of WebhookEndpoint`,
-      properties: {
-        items: {"description":"Array of WebhookEndpoint","items":{"description":"WebhookEndpoint object","type":"object"},"type":"array"},
-        next: {"description":"The cursor of the next page, to send as cursor; null after the last page.","type":["string","null"]},
-      },
-      required: ['items', 'next']
-    }
-  },
   [WEBHOOKS_CREATE_WEBHOOK_ENDPOINT]: {
     name: 'webhooks.createWebhookEndpoint',
     operationId: 'WebhooksCreateWebhookEndpointHandler',
@@ -464,206 +419,6 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `A boolean value (true or false)`
     }
   },
-  [WEBHOOKS_GET_WEBHOOK_ENDPOINT]: {
-    name: 'webhooks.getWebhookEndpoint',
-    operationId: 'WebhooksGetWebhookEndpointHandler',
-    title: `Webhook endpoint`,
-    mcp: {
-      hidden: true,
-      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
-    },
-    capability: 'webhook.endpoints.read',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['webhooks.use'],
-    replay: {
-      mode: 'read_only',
-      idempotencyKeyPointers: [],
-      expectedRevisionPointers: []
-    },
-    description: `Reads one webhook endpoint, with no secret: the caller's own, or anyone's for a caller who may manage them, who sees the origin of its URL alone.`,
-    namespace: 'webhooks',
-    methodName: 'getWebhookEndpoint',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:41b2cc11fd762ccc744596f4203ac6345050136c03b9f40a5a19a073e8be11ff',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['endpointId']
-    },
-    returns: {
-      type: 'object',
-      description: `WebhookEndpoint object`
-    }
-  },
-  [WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT]: {
-    name: 'webhooks.updateWebhookEndpoint',
-    operationId: 'WebhooksUpdateWebhookEndpointHandler',
-    title: `Update webhook endpoint`,
-    mcp: {
-      hidden: true,
-      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
-    },
-    capability: 'webhook.endpoints.update',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['webhooks.use'],
-    replay: null,
-    description: `Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event.`,
-    namespace: 'webhooks',
-    methodName: 'updateWebhookEndpoint',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:ad8608859521857c271a1681b47322b4940a2907fce70c369292d0875580231f',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        description: {"description":"What the endpoint is for; null for none.","type":["string","null"]},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        filter: {"description":"The filter; null for every event the owner may see.","type":["object","array","string","number","boolean","null"],"x-superschematic-scalar":"Generic.JSON"},
-        url: {"description":"Where its deliveries are sent.","type":["string","null"]},
-      },
-      required: ['endpointId']
-    },
-    returns: {
-      type: 'object',
-      description: `WebhookEndpoint object`
-    }
-  },
-  [WEBHOOKS_LIST_WEBHOOK_DELIVERIES]: {
-    name: 'webhooks.listWebhookDeliveries',
-    operationId: 'WebhooksListWebhookDeliveriesHandler',
-    title: `Webhook deliveries`,
-    mcp: {
-      hidden: true,
-      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
-    },
-    capability: 'webhook.deliveries.list',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['webhooks.use'],
-    replay: {
-      mode: 'read_only',
-      idempotencyKeyPointers: [],
-      expectedRevisionPointers: []
-    },
-    description: `Lists what was sent to a webhook endpoint, and what is still to be, newest first, a page at a time. state keeps those in one state. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
-    namespace: 'webhooks',
-    methodName: 'listWebhookDeliveries',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:3a4e5cea2c4d50f3227c6b1ae30b801ba71c860c4c7d80b6d0f065734d8126d2',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
-        state: {"description":"Keeps the deliveries in this state.","enum":["waiting","sending","delivered","dead"],"type":"string"},
-      },
-      required: ['endpointId']
-    },
-    returns: {
-      type: 'object',
-      description: `A page of WebhookDelivery`,
-      properties: {
-        items: {"description":"Array of WebhookDelivery","items":{"description":"WebhookDelivery object","type":"object"},"type":"array"},
-        next: {"description":"The cursor of the next page, to send as cursor; null after the last page.","type":["string","null"]},
-      },
-      required: ['items', 'next']
-    }
-  },
-  [WEBHOOKS_GET_WEBHOOK_DELIVERY]: {
-    name: 'webhooks.getWebhookDelivery',
-    operationId: 'WebhooksGetWebhookDeliveryHandler',
-    title: `Webhook delivery`,
-    mcp: {
-      hidden: true,
-      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
-    },
-    capability: 'webhook.deliveries.read',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['webhooks.use'],
-    replay: {
-      mode: 'read_only',
-      idempotencyKeyPointers: [],
-      expectedRevisionPointers: []
-    },
-    description: `Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's.`,
-    namespace: 'webhooks',
-    methodName: 'getWebhookDelivery',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:cc93d6a1cfb46a6eefbaf5af56cebbe5d2f940a9e326ce04a89d596c8d6028bf',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['deliveryId', 'endpointId']
-    },
-    returns: {
-      type: 'object',
-      description: `WebhookDelivery object`
-    }
-  },
-  [WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY]: {
-    name: 'webhooks.redeliverWebhookDelivery',
-    operationId: 'WebhooksRedeliverWebhookDeliveryHandler',
-    title: `Redeliver`,
-    mcp: {
-      hidden: true,
-      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
-    },
-    capability: 'webhook.deliveries.redeliver',
-    lifecycle: 'active',
-    visibility: 'public',
-    audience: '',
-    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
-    requiredPermissions: ['webhooks.use'],
-    replay: null,
-    description: `Sends a delivery of the caller's endpoint again, with the body and the webhook-id it had: a dead one is tried again at once, and a delivered one is sent once more as a new delivery.`,
-    namespace: 'webhooks',
-    methodName: 'redeliverWebhookDelivery',
-    requiresAuth: true,
-    isScoped: false,
-    bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:cc93d6a1cfb46a6eefbaf5af56cebbe5d2f940a9e326ce04a89d596c8d6028bf',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['deliveryId', 'endpointId']
-    },
-    returns: {
-      type: 'object',
-      description: `WebhookDelivery object`
-    }
-  },
   [WEBHOOKS_DISABLE_WEBHOOK_ENDPOINT]: {
     name: 'webhooks.disableWebhookEndpoint',
     operationId: 'WebhooksDisableWebhookEndpointHandler',
@@ -732,6 +487,254 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     returns: {
       type: 'object',
       description: `WebhookEndpoint object`
+    }
+  },
+  [WEBHOOKS_GET_WEBHOOK_DELIVERY]: {
+    name: 'webhooks.getWebhookDelivery',
+    operationId: 'WebhooksGetWebhookDeliveryHandler',
+    title: `Webhook delivery`,
+    mcp: {
+      hidden: true,
+      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
+    },
+    capability: 'webhook.deliveries.read',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['webhooks.use'],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's.`,
+    namespace: 'webhooks',
+    methodName: 'getWebhookDelivery',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:cc93d6a1cfb46a6eefbaf5af56cebbe5d2f940a9e326ce04a89d596c8d6028bf',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['deliveryId', 'endpointId']
+    },
+    returns: {
+      type: 'object',
+      description: `WebhookDelivery object`
+    }
+  },
+  [WEBHOOKS_GET_WEBHOOK_ENDPOINT]: {
+    name: 'webhooks.getWebhookEndpoint',
+    operationId: 'WebhooksGetWebhookEndpointHandler',
+    title: `Webhook endpoint`,
+    mcp: {
+      hidden: true,
+      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
+    },
+    capability: 'webhook.endpoints.read',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['webhooks.use'],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Reads one webhook endpoint, with no secret: the caller's own, or anyone's for a caller who may manage them, who sees the origin of its URL alone.`,
+    namespace: 'webhooks',
+    methodName: 'getWebhookEndpoint',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:41b2cc11fd762ccc744596f4203ac6345050136c03b9f40a5a19a073e8be11ff',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['endpointId']
+    },
+    returns: {
+      type: 'object',
+      description: `WebhookEndpoint object`
+    }
+  },
+  [WEBHOOKS_LIST_WEBHOOK_DELIVERIES]: {
+    name: 'webhooks.listWebhookDeliveries',
+    operationId: 'WebhooksListWebhookDeliveriesHandler',
+    title: `Webhook deliveries`,
+    mcp: {
+      hidden: true,
+      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
+    },
+    capability: 'webhook.deliveries.list',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['webhooks.use'],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Lists what was sent to a webhook endpoint, and what is still to be, newest first, a page at a time. state keeps those in one state. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
+    namespace: 'webhooks',
+    methodName: 'listWebhookDeliveries',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:3a4e5cea2c4d50f3227c6b1ae30b801ba71c860c4c7d80b6d0f065734d8126d2',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
+        state: {"description":"Keeps the deliveries in this state.","enum":["waiting","sending","delivered","dead"],"type":"string"},
+      },
+      required: ['endpointId']
+    },
+    returns: {
+      type: 'object',
+      description: `A page of WebhookDelivery`,
+      properties: {
+        items: {"description":"Array of WebhookDelivery","items":{"description":"WebhookDelivery object","type":"object"},"type":"array"},
+        next: {"description":"The cursor of the next page, to send as cursor; null after the last page.","type":["string","null"]},
+      },
+      required: ['items', 'next']
+    }
+  },
+  [WEBHOOKS_LIST_WEBHOOK_ENDPOINTS]: {
+    name: 'webhooks.listWebhookEndpoints',
+    operationId: 'WebhooksListWebhookEndpointsHandler',
+    title: `Webhook endpoints`,
+    mcp: {
+      hidden: true,
+      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
+    },
+    capability: 'webhook.endpoints.list',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['webhooks.use'],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
+    namespace: 'webhooks',
+    methodName: 'listWebhookEndpoints',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:7b609c0b02e14d2fd34f6484470c8e55d86360e804413abf64d2041933be3aec',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        all: {"description":"Lists every endpoint of the tenant, not the caller's alone. Only a caller who may manage them may ask.","type":"boolean"},
+        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
+      }
+    },
+    returns: {
+      type: 'object',
+      description: `A page of WebhookEndpoint`,
+      properties: {
+        items: {"description":"Array of WebhookEndpoint","items":{"description":"WebhookEndpoint object","type":"object"},"type":"array"},
+        next: {"description":"The cursor of the next page, to send as cursor; null after the last page.","type":["string","null"]},
+      },
+      required: ['items', 'next']
+    }
+  },
+  [WEBHOOKS_LIST_WEBHOOK_EVENTS]: {
+    name: 'webhooks.listWebhookEvents',
+    operationId: 'WebhooksListWebhookEventsHandler',
+    title: `Webhook events`,
+    mcp: {
+      hidden: true,
+      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
+    },
+    capability: 'webhook.events.list',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['webhooks.use'],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends.`,
+    namespace: 'webhooks',
+    methodName: 'listWebhookEvents',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+      }
+    },
+    returns: {
+      type: 'array',
+      description: `Array of WebhookEvent`,
+      items: {
+        type: 'object',
+        description: `WebhookEvent object`
+      }
+    }
+  },
+  [WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY]: {
+    name: 'webhooks.redeliverWebhookDelivery',
+    operationId: 'WebhooksRedeliverWebhookDeliveryHandler',
+    title: `Redeliver`,
+    mcp: {
+      hidden: true,
+      hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
+    },
+    capability: 'webhook.deliveries.redeliver',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: ['webhooks.use'],
+    replay: null,
+    description: `Sends a delivery of the caller's endpoint again, with the body and the webhook-id it had: a dead one is tried again at once, and a delivered one is sent once more as a new delivery.`,
+    namespace: 'webhooks',
+    methodName: 'redeliverWebhookDelivery',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:cc93d6a1cfb46a6eefbaf5af56cebbe5d2f940a9e326ce04a89d596c8d6028bf',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['deliveryId', 'endpointId']
+    },
+    returns: {
+      type: 'object',
+      description: `WebhookDelivery object`
     }
   },
   [WEBHOOKS_ROTATE_WEBHOOK_ENDPOINT_SECRET]: {
@@ -806,45 +809,42 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `WebhookDelivery object`
     }
   },
-  [WEBHOOKS_LIST_WEBHOOK_EVENTS]: {
-    name: 'webhooks.listWebhookEvents',
-    operationId: 'WebhooksListWebhookEventsHandler',
-    title: `Webhook events`,
+  [WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT]: {
+    name: 'webhooks.updateWebhookEndpoint',
+    operationId: 'WebhooksUpdateWebhookEndpointHandler',
+    title: `Update webhook endpoint`,
     mcp: {
       hidden: true,
       hiddenReason: `An MCP client subscribes with events/subscribe; this operation's answer or effect is a webhook of another system (#821).`
     },
-    capability: 'webhook.events.list',
+    capability: 'webhook.endpoints.update',
     lifecycle: 'active',
     visibility: 'public',
     audience: '',
     guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
     requiredPermissions: ['webhooks.use'],
-    replay: {
-      mode: 'read_only',
-      idempotencyKeyPointers: [],
-      expectedRevisionPointers: []
-    },
-    description: `Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends.`,
+    replay: null,
+    description: `Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event.`,
     namespace: 'webhooks',
-    methodName: 'listWebhookEvents',
+    methodName: 'updateWebhookEndpoint',
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7',
+    inputSchemaDigest: 'sha256:ad8608859521857c271a1681b47322b4940a2907fce70c369292d0875580231f',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        description: {"description":"What the endpoint is for; null for none.","type":["string","null"]},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        filter: {"description":"The filter; null for every event the owner may see.","type":["object","array","string","number","boolean","null"],"x-superschematic-scalar":"Generic.JSON"},
+        url: {"description":"Where its deliveries are sent.","type":["string","null"]},
+      },
+      required: ['endpointId']
     },
     returns: {
-      type: 'array',
-      description: `Array of WebhookEvent`,
-      items: {
-        type: 'object',
-        description: `WebhookEvent object`
-      }
+      type: 'object',
+      description: `WebhookEndpoint object`
     }
   }
 };
@@ -882,19 +882,6 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'webhooks.listWebhookEndpoints',
-    description: `Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        all: {"description":"Lists every endpoint of the tenant, not the caller's alone. Only a caller who may manage them may ask.","type":"boolean"},
-        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
-        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
-      }
-    }
-  },
-  {
     name: 'webhooks.createWebhookEndpoint',
     description: `Registers a URL that receives a signed POST each time an event happens. The endpoint is the caller's, and receives what the caller may read, until it is disabled or deleted. The answer holds the signing secret, which nothing can read again.`,
     parameters: {
@@ -923,74 +910,6 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'webhooks.getWebhookEndpoint',
-    description: `Reads one webhook endpoint, with no secret: the caller's own, or anyone's for a caller who may manage them, who sees the origin of its URL alone.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['endpointId']
-    }
-  },
-  {
-    name: 'webhooks.updateWebhookEndpoint',
-    description: `Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        description: {"description":"What the endpoint is for; null for none.","type":["string","null"]},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        filter: {"description":"The filter; null for every event the owner may see.","type":["object","array","string","number","boolean","null"],"x-superschematic-scalar":"Generic.JSON"},
-        url: {"description":"Where its deliveries are sent.","type":["string","null"]},
-      },
-      required: ['endpointId']
-    }
-  },
-  {
-    name: 'webhooks.listWebhookDeliveries',
-    description: `Lists what was sent to a webhook endpoint, and what is still to be, newest first, a page at a time. state keeps those in one state. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
-        state: {"description":"Keeps the deliveries in this state.","enum":["waiting","sending","delivered","dead"],"type":"string"},
-      },
-      required: ['endpointId']
-    }
-  },
-  {
-    name: 'webhooks.getWebhookDelivery',
-    description: `Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['deliveryId', 'endpointId']
-    }
-  },
-  {
-    name: 'webhooks.redeliverWebhookDelivery',
-    description: `Sends a delivery of the caller's endpoint again, with the body and the webhook-id it had: a dead one is tried again at once, and a delivered one is sent once more as a new delivery.`,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['deliveryId', 'endpointId']
-    }
-  },
-  {
     name: 'webhooks.disableWebhookEndpoint',
     description: `Stops sending to a webhook endpoint, and keeps it, until its owner enables it again.`,
     parameters: {
@@ -1012,6 +931,82 @@ export const openAIFunctions: OpenAIFunction[] = [
         endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
       required: ['endpointId']
+    }
+  },
+  {
+    name: 'webhooks.getWebhookDelivery',
+    description: `Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['deliveryId', 'endpointId']
+    }
+  },
+  {
+    name: 'webhooks.getWebhookEndpoint',
+    description: `Reads one webhook endpoint, with no secret: the caller's own, or anyone's for a caller who may manage them, who sees the origin of its URL alone.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['endpointId']
+    }
+  },
+  {
+    name: 'webhooks.listWebhookDeliveries',
+    description: `Lists what was sent to a webhook endpoint, and what is still to be, newest first, a page at a time. state keeps those in one state. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
+        state: {"description":"Keeps the deliveries in this state.","enum":["waiting","sending","delivered","dead"],"type":"string"},
+      },
+      required: ['endpointId']
+    }
+  },
+  {
+    name: 'webhooks.listWebhookEndpoints',
+    description: `Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        all: {"description":"Lists every endpoint of the tenant, not the caller's alone. Only a caller who may manage them may ask.","type":"boolean"},
+        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
+      }
+    }
+  },
+  {
+    name: 'webhooks.listWebhookEvents',
+    description: `Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+      }
+    }
+  },
+  {
+    name: 'webhooks.redeliverWebhookDelivery',
+    description: `Sends a delivery of the caller's endpoint again, with the body and the webhook-id it had: a dead one is tried again at once, and a delivered one is sent once more as a new delivery.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['deliveryId', 'endpointId']
     }
   },
   {
@@ -1041,13 +1036,18 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
-    name: 'webhooks.listWebhookEvents',
-    description: `Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends.`,
+    name: 'webhooks.updateWebhookEndpoint',
+    description: `Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event.`,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        description: {"description":"What the endpoint is for; null for none.","type":["string","null"]},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        filter: {"description":"The filter; null for every event the owner may see.","type":["object","array","string","number","boolean","null"],"x-superschematic-scalar":"Generic.JSON"},
+        url: {"description":"Where its deliveries are sent.","type":["string","null"]},
+      },
+      required: ['endpointId']
     }
   }
 ];
@@ -1085,19 +1085,6 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'webhooks.listWebhookEndpoints',
-    description: `Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        all: {"description":"Lists every endpoint of the tenant, not the caller's alone. Only a caller who may manage them may ask.","type":"boolean"},
-        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
-        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
-      }
-    }
-  },
-  {
     name: 'webhooks.createWebhookEndpoint',
     description: `Registers a URL that receives a signed POST each time an event happens. The endpoint is the caller's, and receives what the caller may read, until it is disabled or deleted. The answer holds the signing secret, which nothing can read again.`,
     input_schema: {
@@ -1126,74 +1113,6 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'webhooks.getWebhookEndpoint',
-    description: `Reads one webhook endpoint, with no secret: the caller's own, or anyone's for a caller who may manage them, who sees the origin of its URL alone.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['endpointId']
-    }
-  },
-  {
-    name: 'webhooks.updateWebhookEndpoint',
-    description: `Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        description: {"description":"What the endpoint is for; null for none.","type":["string","null"]},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        filter: {"description":"The filter; null for every event the owner may see.","type":["object","array","string","number","boolean","null"],"x-superschematic-scalar":"Generic.JSON"},
-        url: {"description":"Where its deliveries are sent.","type":["string","null"]},
-      },
-      required: ['endpointId']
-    }
-  },
-  {
-    name: 'webhooks.listWebhookDeliveries',
-    description: `Lists what was sent to a webhook endpoint, and what is still to be, newest first, a page at a time. state keeps those in one state. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
-        state: {"description":"Keeps the deliveries in this state.","enum":["waiting","sending","delivered","dead"],"type":"string"},
-      },
-      required: ['endpointId']
-    }
-  },
-  {
-    name: 'webhooks.getWebhookDelivery',
-    description: `Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['deliveryId', 'endpointId']
-    }
-  },
-  {
-    name: 'webhooks.redeliverWebhookDelivery',
-    description: `Sends a delivery of the caller's endpoint again, with the body and the webhook-id it had: a dead one is tried again at once, and a delivered one is sent once more as a new delivery.`,
-    input_schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
-      },
-      required: ['deliveryId', 'endpointId']
-    }
-  },
-  {
     name: 'webhooks.disableWebhookEndpoint',
     description: `Stops sending to a webhook endpoint, and keeps it, until its owner enables it again.`,
     input_schema: {
@@ -1215,6 +1134,82 @@ export const anthropicTools: AnthropicTool[] = [
         endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
       required: ['endpointId']
+    }
+  },
+  {
+    name: 'webhooks.getWebhookDelivery',
+    description: `Reads one delivery of a webhook endpoint, with the body it sends when the endpoint is the caller's.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['deliveryId', 'endpointId']
+    }
+  },
+  {
+    name: 'webhooks.getWebhookEndpoint',
+    description: `Reads one webhook endpoint, with no secret: the caller's own, or anyone's for a caller who may manage them, who sees the origin of its URL alone.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['endpointId']
+    }
+  },
+  {
+    name: 'webhooks.listWebhookDeliveries',
+    description: `Lists what was sent to a webhook endpoint, and what is still to be, newest first, a page at a time. state keeps those in one state. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
+        state: {"description":"Keeps the deliveries in this state.","enum":["waiting","sending","delivered","dead"],"type":"string"},
+      },
+      required: ['endpointId']
+    }
+  },
+  {
+    name: 'webhooks.listWebhookEndpoints',
+    description: `Lists the caller's webhook endpoints, newest first, a page at a time. all lists everyone's, for a caller who may manage them. Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        all: {"description":"Lists every endpoint of the tenant, not the caller's alone. Only a caller who may manage them may ask.","type":"boolean"},
+        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+        limit: {"description":"The most items the page holds: 1 to 200, 50 when absent.","maximum":200,"minimum":1,"type":"integer"},
+      }
+    }
+  },
+  {
+    name: 'webhooks.listWebhookEvents',
+    description: `Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+      }
+    }
+  },
+  {
+    name: 'webhooks.redeliverWebhookDelivery',
+    description: `Sends a delivery of the caller's endpoint again, with the body and the webhook-id it had: a dead one is tried again at once, and a delivered one is sent once more as a new delivery.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        deliveryId: {"description":"The id of the delivery, one of the endpoint's.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['deliveryId', 'endpointId']
     }
   },
   {
@@ -1244,13 +1239,18 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
-    name: 'webhooks.listWebhookEvents',
-    description: `Lists the events a webhook endpoint may receive, of those the caller may see: each one's name, the filter it takes and the shape of what it sends.`,
+    name: 'webhooks.updateWebhookEndpoint',
+    description: `Changes the URL, the filter or the description of the caller's endpoint. A null filter or description clears it, and one left out stays. The event does not change: register another endpoint for another event.`,
     input_schema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-      }
+        description: {"description":"What the endpoint is for; null for none.","type":["string","null"]},
+        endpointId: {"description":"The id of the webhook endpoint.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        filter: {"description":"The filter; null for every event the owner may see.","type":["object","array","string","number","boolean","null"],"x-superschematic-scalar":"Generic.JSON"},
+        url: {"description":"Where its deliveries are sent.","type":["string","null"]},
+      },
+      required: ['endpointId']
     }
   }
 ];
@@ -1261,19 +1261,19 @@ export const anthropicTools: AnthropicTool[] = [
 export type ToolParams = {
   [TICKETS_CREATE_TICKET]: TicketsCreateTicketParams;
   [TICKETS_UPDATE_TICKET]: TicketsUpdateTicketParams;
-  [WEBHOOKS_LIST_WEBHOOK_ENDPOINTS]: WebhooksListWebhookEndpointsParams;
   [WEBHOOKS_CREATE_WEBHOOK_ENDPOINT]: WebhooksCreateWebhookEndpointParams;
   [WEBHOOKS_DELETE_WEBHOOK_ENDPOINT]: WebhooksDeleteWebhookEndpointParams;
-  [WEBHOOKS_GET_WEBHOOK_ENDPOINT]: WebhooksGetWebhookEndpointParams;
-  [WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT]: WebhooksUpdateWebhookEndpointParams;
-  [WEBHOOKS_LIST_WEBHOOK_DELIVERIES]: WebhooksListWebhookDeliveriesParams;
-  [WEBHOOKS_GET_WEBHOOK_DELIVERY]: WebhooksGetWebhookDeliveryParams;
-  [WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY]: WebhooksRedeliverWebhookDeliveryParams;
   [WEBHOOKS_DISABLE_WEBHOOK_ENDPOINT]: WebhooksDisableWebhookEndpointParams;
   [WEBHOOKS_ENABLE_WEBHOOK_ENDPOINT]: WebhooksEnableWebhookEndpointParams;
+  [WEBHOOKS_GET_WEBHOOK_DELIVERY]: WebhooksGetWebhookDeliveryParams;
+  [WEBHOOKS_GET_WEBHOOK_ENDPOINT]: WebhooksGetWebhookEndpointParams;
+  [WEBHOOKS_LIST_WEBHOOK_DELIVERIES]: WebhooksListWebhookDeliveriesParams;
+  [WEBHOOKS_LIST_WEBHOOK_ENDPOINTS]: WebhooksListWebhookEndpointsParams;
+  [WEBHOOKS_LIST_WEBHOOK_EVENTS]: WebhooksListWebhookEventsParams;
+  [WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY]: WebhooksRedeliverWebhookDeliveryParams;
   [WEBHOOKS_ROTATE_WEBHOOK_ENDPOINT_SECRET]: WebhooksRotateWebhookEndpointSecretParams;
   [WEBHOOKS_TEST_WEBHOOK_ENDPOINT]: WebhooksTestWebhookEndpointParams;
-  [WEBHOOKS_LIST_WEBHOOK_EVENTS]: WebhooksListWebhookEventsParams;
+  [WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT]: WebhooksUpdateWebhookEndpointParams;
 };
 
 /**
@@ -1303,32 +1303,32 @@ export async function invokeTool<T extends ToolName>(
       return sdk.tickets.createTicket({ title: (params as TicketsCreateTicketParams).title, status: (params as TicketsCreateTicketParams).status });
     case TICKETS_UPDATE_TICKET:
       return sdk.tickets.updateTicket((params as TicketsUpdateTicketParams).id, { title: (params as TicketsUpdateTicketParams).title, status: (params as TicketsUpdateTicketParams).status });
-    case WEBHOOKS_LIST_WEBHOOK_ENDPOINTS:
-      return sdk.webhooks.listWebhookEndpoints({ all: (params as WebhooksListWebhookEndpointsParams).all, cursor: (params as WebhooksListWebhookEndpointsParams).cursor, limit: (params as WebhooksListWebhookEndpointsParams).limit });
     case WEBHOOKS_CREATE_WEBHOOK_ENDPOINT:
       return sdk.webhooks.createWebhookEndpoint({ event: (params as WebhooksCreateWebhookEndpointParams).event, url: (params as WebhooksCreateWebhookEndpointParams).url, filter: (params as WebhooksCreateWebhookEndpointParams).filter, description: (params as WebhooksCreateWebhookEndpointParams).description, secret: (params as WebhooksCreateWebhookEndpointParams).secret });
     case WEBHOOKS_DELETE_WEBHOOK_ENDPOINT:
       return sdk.webhooks.deleteWebhookEndpoint((params as WebhooksDeleteWebhookEndpointParams).endpointId);
-    case WEBHOOKS_GET_WEBHOOK_ENDPOINT:
-      return sdk.webhooks.getWebhookEndpoint((params as WebhooksGetWebhookEndpointParams).endpointId);
-    case WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT:
-      return sdk.webhooks.updateWebhookEndpoint((params as WebhooksUpdateWebhookEndpointParams).endpointId, { url: (params as WebhooksUpdateWebhookEndpointParams).url, filter: (params as WebhooksUpdateWebhookEndpointParams).filter, description: (params as WebhooksUpdateWebhookEndpointParams).description });
-    case WEBHOOKS_LIST_WEBHOOK_DELIVERIES:
-      return sdk.webhooks.listWebhookDeliveries((params as WebhooksListWebhookDeliveriesParams).endpointId, { state: (params as WebhooksListWebhookDeliveriesParams).state, cursor: (params as WebhooksListWebhookDeliveriesParams).cursor, limit: (params as WebhooksListWebhookDeliveriesParams).limit });
-    case WEBHOOKS_GET_WEBHOOK_DELIVERY:
-      return sdk.webhooks.getWebhookDelivery((params as WebhooksGetWebhookDeliveryParams).endpointId, (params as WebhooksGetWebhookDeliveryParams).deliveryId);
-    case WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY:
-      return sdk.webhooks.redeliverWebhookDelivery((params as WebhooksRedeliverWebhookDeliveryParams).endpointId, (params as WebhooksRedeliverWebhookDeliveryParams).deliveryId);
     case WEBHOOKS_DISABLE_WEBHOOK_ENDPOINT:
       return sdk.webhooks.disableWebhookEndpoint((params as WebhooksDisableWebhookEndpointParams).endpointId);
     case WEBHOOKS_ENABLE_WEBHOOK_ENDPOINT:
       return sdk.webhooks.enableWebhookEndpoint((params as WebhooksEnableWebhookEndpointParams).endpointId);
+    case WEBHOOKS_GET_WEBHOOK_DELIVERY:
+      return sdk.webhooks.getWebhookDelivery((params as WebhooksGetWebhookDeliveryParams).endpointId, (params as WebhooksGetWebhookDeliveryParams).deliveryId);
+    case WEBHOOKS_GET_WEBHOOK_ENDPOINT:
+      return sdk.webhooks.getWebhookEndpoint((params as WebhooksGetWebhookEndpointParams).endpointId);
+    case WEBHOOKS_LIST_WEBHOOK_DELIVERIES:
+      return sdk.webhooks.listWebhookDeliveries((params as WebhooksListWebhookDeliveriesParams).endpointId, { state: (params as WebhooksListWebhookDeliveriesParams).state, cursor: (params as WebhooksListWebhookDeliveriesParams).cursor, limit: (params as WebhooksListWebhookDeliveriesParams).limit });
+    case WEBHOOKS_LIST_WEBHOOK_ENDPOINTS:
+      return sdk.webhooks.listWebhookEndpoints({ all: (params as WebhooksListWebhookEndpointsParams).all, cursor: (params as WebhooksListWebhookEndpointsParams).cursor, limit: (params as WebhooksListWebhookEndpointsParams).limit });
+    case WEBHOOKS_LIST_WEBHOOK_EVENTS:
+      return sdk.webhooks.listWebhookEvents();
+    case WEBHOOKS_REDELIVER_WEBHOOK_DELIVERY:
+      return sdk.webhooks.redeliverWebhookDelivery((params as WebhooksRedeliverWebhookDeliveryParams).endpointId, (params as WebhooksRedeliverWebhookDeliveryParams).deliveryId);
     case WEBHOOKS_ROTATE_WEBHOOK_ENDPOINT_SECRET:
       return sdk.webhooks.rotateWebhookEndpointSecret((params as WebhooksRotateWebhookEndpointSecretParams).endpointId, { secret: (params as WebhooksRotateWebhookEndpointSecretParams).secret, overlapSeconds: (params as WebhooksRotateWebhookEndpointSecretParams).overlapSeconds });
     case WEBHOOKS_TEST_WEBHOOK_ENDPOINT:
       return sdk.webhooks.testWebhookEndpoint((params as WebhooksTestWebhookEndpointParams).endpointId);
-    case WEBHOOKS_LIST_WEBHOOK_EVENTS:
-      return sdk.webhooks.listWebhookEvents();
+    case WEBHOOKS_UPDATE_WEBHOOK_ENDPOINT:
+      return sdk.webhooks.updateWebhookEndpoint((params as WebhooksUpdateWebhookEndpointParams).endpointId, { url: (params as WebhooksUpdateWebhookEndpointParams).url, filter: (params as WebhooksUpdateWebhookEndpointParams).filter, description: (params as WebhooksUpdateWebhookEndpointParams).description });
     default:
       throw new Error(`Unknown tool: ${toolName}`);
   }

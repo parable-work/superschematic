@@ -244,16 +244,13 @@ func JSONLiteral(value any, indent bool) (string, error) {
 // argument named ConfirmationArgument.
 func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operationID string) (Route, bool), requiresAuth bool, clock codegen.Clock) (*Endpoint, error) {
 	info := &Endpoint{RequiresAuth: requiresAuth}
-	for _, ep := range api.Endpoints {
+	for i := range api.Endpoints {
+		ep := &api.Endpoints[i]
 		if ep.Path == Path {
 			return nil, fmt.Errorf("%s: operation %s.%s is routed at %s %s, where outputs.api.mcp serves the MCP endpoint (D81); give it another @rest path, or turn mcp off", generator, ep.Namespace, ep.Name, strings.ToUpper(ep.Method), Path)
 		}
 	}
-	sdkOutput, err := sdkgen.Generate(api, nil, clock)
-	if err != nil {
-		return nil, fmt.Errorf("%s: the MCP tools of %s: %w", generator, schema, err)
-	}
-	tools, err := sdkgen.GenerateTools(sdkOutput, api, clock)
+	tools, err := sdkgen.ToolsFor(api, nil, clock)
 	if err != nil {
 		return nil, fmt.Errorf("%s: the MCP tools of %s: %w", generator, schema, err)
 	}
@@ -269,6 +266,7 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 	if tools == nil {
 		return info, nil
 	}
+	byHandler := api.EndpointsByHandler()
 	for _, tool := range tools.VisibleTools {
 		switch {
 		case tool.BindingStatus != "ready":
@@ -278,17 +276,25 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 			info.Left = append(info.Left, tool.MCP.Handle+": its payload is encrypted, which only the SDK seals")
 			continue
 		}
+		ep := byHandler[tool.OperationID]
 		route, ok := routeOf(tool.OperationID)
-		if !ok {
+		if !ok || ep == nil {
 			return nil, fmt.Errorf("%s: MCP tool %s names operation %s, which the router of %s does not mount", generator, tool.MCP.Handle, tool.OperationID, schema)
 		}
 		routed, parameters, err := routeTool(tool, route)
 		if err != nil {
 			return nil, fmt.Errorf("%s: MCP tool %s of %s: %w", generator, tool.MCP.Handle, schema, err)
 		}
-		routed.EmptyBody = emptyBodyOf(api, tool.OperationID, routed.Arguments, parameters.Required)
-		routed.Autonomy = autonomyOf(api, tool.OperationID)
-		routed.Task = taskOf(api, tool.OperationID)
+		routed.EmptyBody = emptyBodyOf(ep.InputRequired, routed.Arguments, parameters.Required)
+		var idempotent *ir.IdempotentConfig
+		if op := ep.Operation; op != nil {
+			routed.Autonomy = copyConfig(op.Autonomy)
+			idempotent = copyConfig(op.Idempotent)
+			if op.MCP != nil && op.MCP.Task != nil {
+				routed.Task = copyConfig(op.MCP.Task)
+				routed.Task.Mode = routed.Task.EffectiveMode()
+			}
+		}
 		// A tool whose policy the build's policy confirms runs once the
 		// person confirms the call, whose token comes back in an argument
 		// of its own (D93).
@@ -299,13 +305,13 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 			routed.Confirm = true
 			info.Confirming = append(info.Confirming, routed.Name)
 		}
-		limits := limitsOf(api, tool.OperationID, routed.Task)
+		limits := limitsOf(ep, routed.Task)
 		if limits != nil {
 			if _, exists := routed.Meta[MetaLimitsKey]; !exists {
 				routed.Meta[MetaLimitsKey] = limits
 			}
 		}
-		boundaries := boundariesOf(api, tool.OperationID, routed.Confirm)
+		boundaries := boundariesOf(ep, routed.Confirm)
 		if boundaries != nil {
 			if _, exists := routed.Meta[MetaBoundariesKey]; !exists {
 				routed.Meta[MetaBoundariesKey] = boundaries
@@ -315,7 +321,7 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 			definition: tool,
 			route:      route,
 			parameters: parameters,
-			idempotent: idempotentOf(api, tool.OperationID),
+			idempotent: idempotent,
 			limits:     limits,
 			boundaries: boundaries,
 			budget:     tools.Keys.ModelInputSchemaBudget,
@@ -325,9 +331,17 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 	return info, nil
 }
 
-// emptyBodyOf is Tool.EmptyBody of the operation whose OpenAPI operation id
-// is operationID, given its tool's arguments and which are required.
-func emptyBodyOf(api *apigen.APIOutput, operationID string, arguments []ToolArgument, required []string) bool {
+// copyConfig keeps per-router normalization out of the shared schema.
+func copyConfig[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	result := *value
+	return &result
+}
+
+// emptyBodyOf reports whether a required body has only optional arguments.
+func emptyBodyOf(inputRequired bool, arguments []ToolArgument, required []string) bool {
 	inBody := false
 	for _, argument := range arguments {
 		if argument.In == "body" {
@@ -337,72 +351,27 @@ func emptyBodyOf(api *apigen.APIOutput, operationID string, arguments []ToolArgu
 			inBody = true
 		}
 	}
-	return inBody && slices.ContainsFunc(api.Endpoints, func(ep apigen.EndpointInfo) bool {
-		return ep.HandlerName == operationID && ep.InputRequired
-	})
+	return inBody && inputRequired
 }
 
-// autonomyOf is the @autonomy of the operation whose OpenAPI operation id
-// is operationID (D158), a copy, or nil.
-func autonomyOf(api *apigen.APIOutput, operationID string) *ir.OperationAutonomy {
-	for _, ep := range api.Endpoints {
-		if ep.HandlerName == operationID && ep.Operation != nil && ep.Operation.Autonomy != nil {
-			copied := *ep.Operation.Autonomy
-			return &copied
-		}
-	}
-	return nil
-}
-
-// idempotentOf is the @idempotent of the operation whose OpenAPI operation
-// id is operationID (D140), a copy, or nil.
-func idempotentOf(api *apigen.APIOutput, operationID string) *ir.IdempotentConfig {
-	for _, ep := range api.Endpoints {
-		if ep.HandlerName == operationID && ep.Operation != nil && ep.Operation.Idempotent != nil {
-			copied := *ep.Operation.Idempotent
-			return &copied
-		}
-	}
-	return nil
-}
-
-// taskOf is the @mcp({ task }) configuration of the operation whose OpenAPI
-// operation id is operationID (SEP-2663), normalized with EffectiveMode, or nil.
-func taskOf(api *apigen.APIOutput, operationID string) *ir.MCPTaskConfig {
-	for _, ep := range api.Endpoints {
-		if ep.HandlerName == operationID && ep.Operation != nil && ep.Operation.MCP != nil && ep.Operation.MCP.Task != nil {
-			copied := *ep.Operation.MCP.Task
-			copied.Mode = copied.EffectiveMode()
-			return &copied
-		}
-	}
-	return nil
-}
-
-// limitsOf extracts declared execution limits for operationID, or nil when none are declared.
-func limitsOf(api *apigen.APIOutput, operationID string, task *ir.MCPTaskConfig) *ToolLimits {
+// limitsOf extracts the endpoint and task execution limits, if any.
+func limitsOf(ep *apigen.EndpointInfo, task *ir.MCPTaskConfig) *ToolLimits {
 	var out ToolLimits
 	hasAny := false
-	for _, ep := range api.Endpoints {
-		if ep.HandlerName != operationID {
-			continue
+	if ep.RateLimit != nil && *ep.RateLimit > 0 {
+		out.RateLimitPerMinute = *ep.RateLimit
+		if ep.RateLimitKey != "" {
+			out.RateLimitKey = ep.RateLimitKey
 		}
-		if ep.RateLimit != nil && *ep.RateLimit > 0 {
-			out.RateLimitPerMinute = *ep.RateLimit
-			if ep.RateLimitKey != "" {
-				out.RateLimitKey = ep.RateLimitKey
-			}
-			hasAny = true
-		}
-		if ep.Timeout != nil && *ep.Timeout > 0 {
-			out.TimeoutSeconds = *ep.Timeout
-			hasAny = true
-		}
-		if ep.BodyLimit != nil && *ep.BodyLimit > 0 {
-			out.MaxBodyBytes = *ep.BodyLimit
-			hasAny = true
-		}
-		break
+		hasAny = true
+	}
+	if ep.Timeout != nil && *ep.Timeout > 0 {
+		out.TimeoutSeconds = *ep.Timeout
+		hasAny = true
+	}
+	if ep.BodyLimit != nil && *ep.BodyLimit > 0 {
+		out.MaxBodyBytes = *ep.BodyLimit
+		hasAny = true
 	}
 	if task != nil {
 		if task.TTLSeconds != nil && *task.TTLSeconds > 0 {
@@ -420,33 +389,26 @@ func limitsOf(api *apigen.APIOutput, operationID string, task *ir.MCPTaskConfig)
 	return &out
 }
 
-// boundariesOf extracts declared security/confirmation/autonomy boundaries for operationID,
-// or nil when none are declared.
-func boundariesOf(api *apigen.APIOutput, operationID string, confirm bool) *ToolBoundaries {
+// boundariesOf extracts the endpoint's declared security boundaries, if any.
+func boundariesOf(ep *apigen.EndpointInfo, confirm bool) *ToolBoundaries {
 	var out ToolBoundaries
 	hasAny := false
 	if confirm {
 		out.ConfirmationRequired = true
 		hasAny = true
 	}
-	for _, ep := range api.Endpoints {
-		if ep.HandlerName != operationID {
-			continue
-		}
-		if ep.Operation != nil && ep.Operation.Autonomy != nil {
-			out.AutonomyClass = ep.Operation.Autonomy.Class
-			out.AutonomyMode = ep.Operation.Autonomy.Mode
-			hasAny = true
-		}
-		if ep.RequireOwnership {
-			out.RequireOwnership = true
-			hasAny = true
-		}
-		if len(ep.RequiredPerms) > 0 {
-			out.RequiredPermissions = append([]string{}, ep.RequiredPerms...)
-			hasAny = true
-		}
-		break
+	if ep.Operation != nil && ep.Operation.Autonomy != nil {
+		out.AutonomyClass = ep.Operation.Autonomy.Class
+		out.AutonomyMode = ep.Operation.Autonomy.Mode
+		hasAny = true
+	}
+	if ep.RequireOwnership {
+		out.RequireOwnership = true
+		hasAny = true
+	}
+	if len(ep.RequiredPerms) > 0 {
+		out.RequiredPermissions = append([]string{}, ep.RequiredPerms...)
+		hasAny = true
 	}
 	if !hasAny {
 		return nil
