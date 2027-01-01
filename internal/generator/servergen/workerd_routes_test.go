@@ -51,8 +51,9 @@ func TestWorkerdMounts(t *testing.T) {
 // the same answers: each exposed server takes the requests of its routes,
 // under its routePrefix when it has one, and no request reaches the other
 // server but on the site's origin. An API's discovery documents are at the
-// root, with its path after the document's name, and the bundle is ready when
-// each of its servers is.
+// root, with its path after the document's name, a redirect within a server's
+// routes has the server's prefix, and the bundle is ready when each of its
+// servers is.
 func TestWorkerdRoutesRequests(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short: it runs Bun and workerd")
@@ -112,6 +113,29 @@ func TestWorkerdRoutesRequests(t *testing.T) {
 		{name: "a discovery path that is a file of the site", request: "GET /.well-known/oauth-client", site: "200 client()", alone: undocumented},
 		{name: "a path that only starts as a discovery path does", request: "POST /.well-known/openid-configurations/shelf", site: nothing},
 
+		{name: "a redirect of a server at the root", request: "GET /api/notes?to=/login", site: "302 /login a=1 b=2 notes-api"},
+		{name: "a redirect of a server under a prefix", request: "GET /shelf/api/memos?to=/login%3Fnext=/a%2520b%23top", site: "302 /shelf/login?next=/a%20b#top a=1 b=2 memos-api"},
+		{name: "a redirect to the server's own root", request: "GET /shelf/api/memos?to=/", site: "302 /shelf/ a=1 b=2 memos-api"},
+		{name: "a redirect, its head alone", request: "HEAD /shelf/api/memos?to=/login", site: "302 /shelf/login a=1 b=2 "},
+		{name: "a redirect under the longer prefix", request: "GET /shelf/old/api/archive?to=/login", site: "302 /shelf/old/login a=1 b=2 archive-api"},
+		{name: "a redirect that has the prefix", request: "GET /shelf/api/memos?to=/shelf/login", site: "302 /shelf/login a=1 b=2 memos-api"},
+		{name: "a redirect to the prefix itself", request: "GET /shelf/api/memos?to=/shelf%3Fpage=2", site: "302 /shelf?page=2 a=1 b=2 memos-api"},
+		{name: "a redirect to a path that only starts as the prefix does", request: "GET /shelf/api/memos?to=/shelfish", site: "302 /shelf/shelfish a=1 b=2 memos-api"},
+		{name: "a redirect to a URL on the bundle's own host", request: "GET /shelf/api/memos?to=https://HOST/login", site: "302 https://HOST/login a=1 b=2 memos-api"},
+		{name: "a redirect to a URL on another host", request: "GET /shelf/api/memos?to=https://issuer.example/authorize", site: "302 https://issuer.example/authorize a=1 b=2 memos-api"},
+		{name: "a redirect to another host without a scheme", request: "GET /shelf/api/memos?to=//issuer.example/authorize", site: "302 //issuer.example/authorize a=1 b=2 memos-api"},
+		{name: "a redirect to a path beside the request's", request: "GET /shelf/api/memos?to=login", site: "302 login a=1 b=2 memos-api"},
+		{name: "the location of a row made under a prefix", request: "POST /shelf/api/memos?to=/api/memos/7", site: "201 /shelf/api/memos/7 a=1 b=2 memos-api"},
+		{name: "a location on a socket under a prefix", request: "SOCKET /shelf/api/memos?to=/login", site: "101 /login"},
+		{name: "a redirect of an API on the site's origin", request: "GET /api/ledger-api/api/ledger?to=/login", site: "302 /api/ledger-api/login a=1 b=2 ledger-api", alone: nothing},
+		{name: "a redirect of an API on the site's origin that has its path", request: "GET /api/ledger-api/api/ledger?to=/api/ledger-api/login", site: "302 /api/ledger-api/login a=1 b=2 ledger-api", alone: nothing},
+		{name: "a redirect of an API on the site's origin to a page of the site", request: "GET /api/ledger-api/api/ledger?to=https://HOST/about", site: "302 https://HOST/about a=1 b=2 ledger-api", alone: nothing},
+		{name: "a redirect of discovery at the root", request: "GET /.well-known/oauth-protected-resource?to=/login", site: "302 /login a=1 b=2 notes-api"},
+		{name: "a redirect of discovery under a prefix", request: "GET /.well-known/oauth-authorization-server/shelf?to=/login", site: "302 /shelf/login a=1 b=2 memos-api"},
+		{name: "a redirect of discovery under a prefix that has it", request: "GET /.well-known/oauth-authorization-server/shelf?to=/shelf/login", site: "302 /shelf/login a=1 b=2 memos-api"},
+		{name: "a redirect of discovery on the site's origin", request: "GET /.well-known/oauth-authorization-server/api/ledger-api?to=/login", site: "302 /api/ledger-api/login a=1 b=2 ledger-api", alone: nothing},
+		{name: "a redirect of discovery without a path", request: "GET /.well-known/openid-configuration?to=/login", site: "302 /shelf/login a=1 b=2 memos-api"},
+
 		{name: "the process", request: "GET /healthz", site: `200 {"status":"ok"}`},
 		{name: "every server ready", request: "GET /readyz", site: `200 {"status":"ready"}`},
 		{name: "the second server, no longer ready", request: "POST /api/notes/unready", site: "200 unready"},
@@ -170,7 +194,9 @@ var workerdRoutesDiscovery = map[string]string{
 // notFoundHandler writes. It answers a discovery document of $documents at the
 // paths the runtime's OAuth routes do (discoveryPaths in oauth-protocol.ts),
 // and those routes' own 404 at any other, and it is ready until a request to
-// /api/$row/unready or /api/$row/broken.
+// /api/$row/unready or /api/$row/broken. A route of it asked with ?to=
+// answers that location, HOST in it the request's own, as the runtime's
+// sign-in routes do: with two cookies.
 const workerdRoutesServer = `declare const WebSocketPair: new () => { 0: WebSocket; 1: WebSocket & { accept(): void } };
 const problem = (detail: string) =>
   new Response(JSON.stringify({ type: 'about:blank', title: 'Not Found', status: 404, detail, code: 'not_found' }), {
@@ -183,7 +209,11 @@ let state = 'ready';
 
 export default {
   async fetch(request: Request): Promise<Response> {
-    const { pathname, search } = new URL(request.url);
+    const { host, pathname, search, searchParams } = new URL(request.url);
+    const to = searchParams.get('to');
+    const located: [string, string][] = to === null ? [] : [['location', to.replace('HOST', host)], ['set-cookie', 'a=1'], ['set-cookie', 'b=2']];
+    const answer = (said: string) =>
+      to === null ? new Response(said) : new Response('$name', { status: request.method === 'POST' ? 201 : 302, headers: located });
     const prefix = request.headers.get('x-forwarded-prefix');
     if (pathname === '/healthz') return Response.json({ status: 'ok' });
     if (pathname === '/readyz') {
@@ -198,18 +228,18 @@ export default {
     if (documents.includes(document) || (document === 'oauth-client' && documents.length > 0)) {
       const own = (prefix ?? '') + (document === 'oauth-protected-resource' ? '/api/mcp' : '');
       if (!documents.includes(document) || (path !== '' && path !== own)) return Response.json({ error: 'not_found' }, { status: 404 });
-      return new Response(['$name', document, request.headers.get('x-forwarded-proto'), prefix ?? ''].join(' '));
+      return answer(['$name', document, request.headers.get('x-forwarded-proto'), prefix ?? ''].join(' '));
     }
     if (pathname === '/api/$row/missing') return problem('$name has no such row');
     if (pathname !== '/api/$row') return problem('Not Found');
     if (request.headers.get('upgrade') === 'websocket') {
       const pair = new WebSocketPair();
       pair[1].accept();
-      return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
+      return new Response(null, { status: 101, webSocket: pair[0], headers: located } as ResponseInit);
     }
     const sent = await request.text();
     const mounted = prefix === null ? '' : ' ' + request.headers.get('x-forwarded-proto') + ' ' + prefix;
-    return new Response('$name ' + request.method + ' ' + pathname + search + ' ' + sent.length + mounted);
+    return answer('$name ' + request.method + ' ' + pathname + search + ' ' + sent.length + mounted);
   },
 };
 `
@@ -320,8 +350,9 @@ func serveWorkerdRoutes(t *testing.T, in WorkerdInput, files map[string]string) 
 }
 
 // workerdAnswer sends "<method> <path>", SOCKET for a WebSocket's opening,
-// as a proxy that ended the client's TLS does, and returns the status and
-// the body, or what a 404 problem says.
+// as a proxy that ended the client's TLS does, and returns the status, the
+// location with the cookies beside it when there is one, and the body, or
+// what a 404 problem says.
 func workerdAnswer(t *testing.T, address, line, body string) string {
 	t.Helper()
 	method, path, _ := strings.Cut(line, " ")
@@ -339,13 +370,15 @@ func workerdAnswer(t *testing.T, address, line, body string) string {
 			request.Header.Set(name, value)
 		}
 	}
-	response, err := http.DefaultClient.Do(request)
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(request)
 	if err != nil {
 		return err.Error()
 	}
 	defer func() { _ = response.Body.Close() }()
+	location := strings.ReplaceAll(response.Header.Get("Location"), address, "HOST")
 	if response.StatusCode == http.StatusSwitchingProtocols {
-		return "101 "
+		return "101 " + location
 	}
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
@@ -357,6 +390,9 @@ func workerdAnswer(t *testing.T, address, line, body string) string {
 		if text = problem.Detail; text == "Not Found" {
 			text = "no route"
 		}
+	}
+	if location != "" {
+		text = strings.Join(append([]string{location}, append(response.Header.Values("Set-Cookie"), text)...), " ")
 	}
 	return fmt.Sprintf("%d %s", response.StatusCode, text)
 }

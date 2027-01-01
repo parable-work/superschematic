@@ -3335,6 +3335,8 @@ The bundle serves every server on one port. A request from outside reaches the s
 
 Servers without a prefix are asked in turn until one has a route for the request, so give a server a `routePrefix` when two of them have the same route. A site calls a server with a prefix at its address with the prefix, which the build puts in the site's config. When the environment has a site, its files come before the servers without a prefix, and its fallback page after them.
 
+A server does not need to know its prefix to redirect. When it answers `Location: /login`, the client gets `/shelf/login`, and an API on the site's origin gets its `/api/<service>` back the same way. A location that already has the prefix stays as it is, and so does a full URL: answer one, `https://app.example.com/reports`, to send the browser to a page of the site or to another server.
+
 An API with [OAuth](/superschematic/guides/users-and-sessions/#oauth-connecting-claude-and-other-clients) has its discovery documents at the root, with its path after the document's name, and the bundle passes them to it. For an API at `/shelf`, `/.well-known/oauth-protected-resource/shelf/api/mcp` reaches it, and for one on the site's origin, `/.well-known/oauth-protected-resource/api/<service>/api/mcp` does.
 
 `/readyz` answers 200 once every server of the bundle is ready, the ones you do not expose among them, and otherwise 503 with the names of those that are not.

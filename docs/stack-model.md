@@ -7999,6 +7999,15 @@ answered, the first of these that applies takes the request:
 Two exposed servers with the same route need a `routePrefix`: without one,
 the first of them answers.
 
+A server under a prefix (1 and 2) writes its redirects as paths of its own,
+so the bundle puts the prefix back on an answer's `Location`, as `stack
+dev`'s proxy and a site's Worker on Cloudflare do: `/login` from the server at
+`/shelf` leaves as `/shelf/login`. A path that has the prefix stays as it is,
+and so does a URL. Those proxies also translate a URL on the address they ask
+the server at. The bundle asks at the browser's own host, so a URL on it is
+the client's already, and it is how a server names a path outside its prefix,
+such as a page of the site. A WebSocket's 101 passes as it came.
+
 An OAuth or OpenID Connect discovery path (`/.well-known/oauth-*` and
 `/.well-known/openid-configuration`, #695) is at the root, with the API's
 path after the document's name, so the bundle routes it by that path:
@@ -8012,7 +8021,9 @@ since an issuer at the root has its document at no other path, then the APIs
 on the site's origin and the servers with a prefix, until one answers
 anything but a 404. A discovery path that no server answers is a file of the
 site's or a 404, never the site's fallback. A server the stack does not
-expose is asked only as an API on the site's origin.
+expose is asked only as an API on the site's origin. A redirect from a
+discovery path gets the prefix back like any other, since the server's other
+routes are under it.
 
 A composed bundle that reaches Postgres has a `workerd.capnp` in place of
 its `wrangler.jsonc` (`workerd_composed_capnp.go`), with the same bindings
