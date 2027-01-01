@@ -105,6 +105,51 @@ describe('image-media reference FileProcessor (#933)', () => {
     assert.ok(decoded.data[idx]! > 180 && decoded.data[idx + 2]! < 80, `expected red top-right, got rgb(${decoded.data[idx]},${decoded.data[idx + 1]},${decoded.data[idx + 2]})`);
   });
 
+  it('declines formats it cannot strip and oriented JPEGs it cannot decode', async () => {
+    const processor = await getProcessor();
+    const progressive = encodeBaselineJpeg(makeAsymmetricRgba(16, 8));
+    const frame = progressive.findIndex((b, i) => b === 0xff && progressive[i + 1] === 0xc0);
+    assert.ok(frame > 0);
+    progressive[frame + 1] = 0xc2; // Mark the frame as progressive, outside the baseline decoder.
+    for (const file of [
+      { mediaType: 'image/webp', bytes: new TextEncoder().encode('RIFF\x10\0\0\0WEBPEXIF\x04\0\0\0GPS!') },
+      { mediaType: 'image/gif', bytes: Buffer.from('GIF89a\x01\0\x01\0\0\0\0!\xfe\x03GPS\0;', 'latin1') },
+      { mediaType: 'image/jpeg', bytes: injectExifGpsAndOrientation(progressive, 6) },
+    ]) {
+      assert.equal(await processor.sanitize!(file, { stripExif: true }), null, file.mediaType);
+    }
+  });
+
+  it('removes metadata after a JPEG scan and declines incomplete streams', async () => {
+    const processor = await getProcessor();
+    const rgba = makeAsymmetricRgba(8, 8);
+    const jpeg = encodeBaselineJpeg(rgba);
+    const lateExif = injectExifGpsAndOrientation(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), 1);
+    const bytes = new Uint8Array([...jpeg.subarray(0, -2), ...lateExif.subarray(2)]);
+    const result = await processor.sanitize!({ mediaType: 'image/jpeg', bytes }, { stripExif: true });
+    assert.equal(result?.strippedMetadata, true);
+    assert.deepEqual(result?.bytes, jpeg);
+    for (const file of [
+      { mediaType: 'image/jpeg', bytes: bytes.subarray(0, -2) },
+      { mediaType: 'image/png', bytes: encodePng(rgba).subarray(0, -1) },
+    ]) {
+      assert.equal(await processor.sanitize!(file, { stripExif: true }), null);
+    }
+  });
+
+  it('confirms metadata removal for already clean PNG and JPEG images', async () => {
+    const processor = await getProcessor();
+    const rgba = makeAsymmetricRgba(8, 8);
+    for (const file of [
+      { mediaType: 'image/png', bytes: encodePng(rgba) },
+      { mediaType: 'image/jpeg', bytes: encodeBaselineJpeg(rgba) },
+    ]) {
+      const result = await processor.sanitize!(file, { stripExif: true });
+      assert.equal(result?.strippedMetadata, true, file.mediaType);
+      assert.deepEqual(result?.bytes, file.bytes);
+    }
+  });
+
   it('computes BlurHash and generates bounded thumbnails for PNG and JPEG', async () => {
     const processor = await getProcessor();
     const png = encodePng(makeAsymmetricRgba(64, 32));

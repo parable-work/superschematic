@@ -10,8 +10,8 @@ use async_trait::async_trait;
 use aws_lc_rs::digest;
 use serde_json::{json, Value};
 use superschematic_http_runtime::bucket::{
-    Body, Bucket, BucketError, Bytes, ListOptions, Object, Page, PutOptions, PutResult, Reader,
-    SignedUrlMethod, SignedUrlOptions, Stream,
+    content_name, Body, Bucket, BucketError, Bytes, ContentBucket, ListOptions, Object, Page,
+    PutOptions, PutResult, Reader, SignedUrlMethod, SignedUrlOptions, Stream,
 };
 use superschematic_http_runtime::orm::file_processing::{
     process_attachment, ProcessAttachmentMessage,
@@ -20,8 +20,8 @@ use superschematic_http_runtime::orm::rowfeatures::routes::{
     RowFeatureOp, RowFeatureOperation, RowFeatureRequest,
 };
 use superschematic_http_runtime::orm::rowfeatures::{
-    derivative_object_of, preview_object_of, AttachmentBucket, BeginFile, FileOnto, FileRef,
-    FileState, RowRef,
+    derivative_object_of, preview_object_of, Attachment, AttachmentBucket, AttachmentBucketRef,
+    BeginFile, FileOnto, FileRef, FileState, RowRef,
 };
 use superschematic_http_runtime::orm::sqlite::{rusqlite, Database, Repositories, Tables};
 use superschematic_http_runtime::orm::{Definition, Error};
@@ -217,6 +217,7 @@ fn clean_jpeg(width: u16, height: u16) -> Vec<u8> {
 #[derive(Default)]
 struct TestImageProcessor {
     decoded: Mutex<usize>,
+    unstripped: bool,
 }
 
 impl TestImageProcessor {
@@ -257,11 +258,13 @@ impl FileProcessor for TestImageProcessor {
 
     async fn sanitize(
         &self,
-        _file: &FileInput,
+        file: &FileInput,
         options: &SanitizeOptions,
     ) -> Result<Option<SanitizeResult>, BoxError> {
         *self.decoded.lock().unwrap() += 1;
-        let bytes = if options.strip_exif {
+        let bytes = if self.unstripped {
+            file.bytes.clone()
+        } else if options.strip_exif {
             clean_jpeg(8, 16)
         } else {
             clean_jpeg(16, 8)
@@ -278,7 +281,7 @@ impl FileProcessor for TestImageProcessor {
                 duration_ms: None,
                 sniffed_media_type: "image/jpeg".to_string(),
             },
-            stripped_metadata: options.strip_exif,
+            stripped_metadata: options.strip_exif && !self.unstripped,
         }))
     }
 
@@ -666,6 +669,163 @@ async fn refuses_spoofed_content_type_scripted_svg_and_bomb_headers() {
     assert!(!clean_str.contains("GPSLatitude"));
 }
 
+fn upload_content(
+    db: &Database,
+    def: &'static Definition,
+    bucket: &ContentBucket,
+    to: RowRef,
+    bytes: &[u8],
+    processor: Option<&dyn FileProcessor>,
+) -> Result<Attachment, Error> {
+    let input = BeginFile {
+        to,
+        name: "photo.jpg".into(),
+        media_type: "image/jpeg".into(),
+        size: bytes.len() as u64,
+        sha256: sha256_hex(bytes),
+        caption: None,
+    };
+    db.write(|conn| {
+        let repos = Repositories::new(conn, def)?;
+        let att = repos.attachments()?;
+        superschematic_http_runtime::block_on(async {
+            let (file, _) = att.begin(&input, bucket, None).await?;
+            bucket
+                .raw()
+                .put(
+                    &file.object_key,
+                    Body::full(bytes.to_vec()),
+                    PutOptions::default(),
+                )
+                .await
+                .expect("put");
+            // Commit the cleanup of a refused upload.
+            Ok::<_, Error>(
+                att.complete_with_processor(
+                    &FileRef::new(&file.table, &file.id),
+                    bucket,
+                    processor,
+                )
+                .await,
+            )
+        })
+    })?
+}
+
+fn process_upload<'b>(
+    db: &Database,
+    def: &'static Definition,
+    bucket: impl Into<AttachmentBucketRef<'b>>,
+    file: &Attachment,
+    processors: &[Arc<dyn FileProcessor>],
+) -> Result<Attachment, Error> {
+    let message = ProcessAttachmentMessage {
+        table_name: file.table.clone(),
+        attachment_id: file.id.clone(),
+        object_key: file.object_key.clone(),
+        media_type: file.media_type.clone(),
+    };
+    db.write(|conn| {
+        let repos = Repositories::new(conn, def)?;
+        let att = repos.attachments()?;
+        superschematic_http_runtime::block_on(process_attachment(
+            &att, &message, bucket, processors, None,
+        ))
+    })
+}
+
+#[tokio::test]
+async fn queued_sanitization_preserves_shared_uploads_and_uses_content_names() {
+    let (_dir, db, def, _) = open_db(true);
+    let mem = Arc::new(MemBucket::default());
+    let bucket = ContentBucket::new(mem.clone(), 0);
+    let bytes = jpeg_with_gps_exif(16, 8);
+    let photo =
+        upload_content(&db, def, &bucket, RowRef::new("Photo", "p1"), &bytes, None).unwrap();
+    let album =
+        upload_content(&db, def, &bucket, RowRef::new("Album", "a1"), &bytes, None).unwrap();
+    assert_eq!(photo.state, FileState::Processing);
+    assert_eq!(photo.object_key, album.object_key);
+    let readers: Vec<Arc<dyn FileProcessor>> = vec![
+        Arc::new(TestImageProcessor {
+            unstripped: true,
+            ..Default::default()
+        }),
+        Arc::new(TestImageProcessor::default()),
+    ];
+    let clean = clean_jpeg(8, 16);
+    let key = content_name(&sha256_hex(&clean)).unwrap();
+    let first = process_upload(&db, def, &bucket, &photo, &readers).unwrap();
+    assert_eq!(first.state, FileState::Ready);
+    assert_eq!(first.sanitized, Some(true));
+    assert_eq!(first.object_key, key);
+    assert_eq!(first.content_hash, sha256_hex(&clean));
+    assert_eq!(mem.get_bytes(&key).unwrap(), clean);
+    assert_eq!(mem.get_bytes(&photo.object_key).unwrap(), bytes);
+    assert!(mem.has_object(&derivative_object_of(&key, "thumb", "webp")));
+
+    // A stale message cannot finish the row. The valid message still
+    // needs the upload even though the sanitizer already wrote its output.
+    let mut stale = album.clone();
+    stale.id = uuid::Uuid::new_v4().to_string();
+    assert!(matches!(
+        process_upload(&db, def, &bucket, &stale, &readers),
+        Err(Error::NotFound(_))
+    ));
+    assert!(mem.has_object(&album.object_key));
+
+    // Existing workers pass only the plain bucket beneath the content bucket.
+    let second = process_upload(&db, def, mem.as_ref(), &album, &readers).unwrap();
+    assert_eq!(second.state, FileState::Ready);
+    assert_eq!(second.object_key, key);
+    assert!(!mem.has_object(&photo.object_key));
+
+    // Already clean bytes retain their key and are safe to serve.
+    let same = upload_content(&db, def, &bucket, RowRef::new("Photo", "p1"), &clean, None).unwrap();
+    let done = process_upload(&db, def, &bucket, &same, &readers).unwrap();
+    assert_eq!(done.sanitized, Some(true));
+    assert_eq!(done.object_key, same.object_key);
+    assert_eq!(mem.get_bytes(&key).unwrap(), clean);
+}
+
+#[tokio::test]
+async fn strip_exif_requires_a_safe_result_and_discards_only_unused_bytes() {
+    let mem = Arc::new(MemBucket::default());
+    let bucket = ContentBucket::new(mem.clone(), 0);
+    let bytes = jpeg_with_gps_exif(16, 8);
+    let raw = content_name(&sha256_hex(&bytes)).unwrap();
+    let unsafe_reader: Arc<dyn FileProcessor> = Arc::new(TestImageProcessor {
+        unstripped: true,
+        ..Default::default()
+    });
+    let photo = RowRef::new("Photo", "p1");
+    let (_dir, db, def, _) = open_db(false);
+    let err = upload_content(
+        &db,
+        def,
+        &bucket,
+        photo.clone(),
+        &bytes,
+        Some(unsafe_reader.as_ref()),
+    )
+    .expect_err("an inline upload must not publish unstripped bytes");
+    assert!(matches!(err, Error::Refused(ref r) if r.code == "sanitize_failed" && r.status == 422));
+    assert!(!mem.has_object(&raw));
+
+    let (_dir, db, def, _) = open_db(true);
+    let first = upload_content(&db, def, &bucket, photo.clone(), &bytes, None).unwrap();
+    let second = upload_content(&db, def, &bucket, photo, &bytes, None).unwrap();
+    let readers = [unsafe_reader];
+    let failed = process_upload(&db, def, &bucket, &first, &readers).unwrap();
+    assert_eq!(failed.state, FileState::Failed);
+    assert_ne!(failed.sanitized, Some(true));
+    assert!(failed.derivatives.is_none());
+    assert_eq!(mem.get_bytes(&raw).unwrap(), bytes);
+    let failed = process_upload(&db, def, &bucket, &second, &readers).unwrap();
+    assert_eq!(failed.state, FileState::Failed);
+    assert!(!mem.has_object(&raw));
+}
+
 #[tokio::test]
 async fn async_derivatives_409_variant_file_preservation_and_last_release_gc() {
     let (_dir, db, def, tables) = open_db(true);
@@ -730,24 +890,7 @@ async fn async_derivatives_409_variant_file_preservation_and_last_release_gc() {
     assert!(mem.signed_gets().is_empty());
 
     // Worker processes the queued message.
-    let ready = db
-        .write(|conn| {
-            let repos = Repositories::new(conn, def)?;
-            let att = repos.attachments()?;
-            let msg = ProcessAttachmentMessage {
-                table_name: "Photo".to_string(),
-                attachment_id: began.id.clone(),
-                object_key: began.object_key.clone(),
-                media_type: "image/jpeg".to_string(),
-            };
-            superschematic_http_runtime::block_on(process_attachment(
-                &att,
-                &msg,
-                mem.as_ref(),
-                std::slice::from_ref(&proc),
-                None,
-            ))
-        })
+    let ready = process_upload(&db, def, mem.as_ref(), &began, std::slice::from_ref(&proc))
         .expect("process_attachment");
     assert_eq!(ready.state, FileState::Ready);
     assert_eq!(ready.sanitized, Some(true));

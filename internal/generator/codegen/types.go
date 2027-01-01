@@ -42,7 +42,7 @@ type ScalarInfo struct {
 	// CaseInsensitive indicates whether string comparisons should be case-insensitive.
 	CaseInsensitive bool
 
-	// ReservedWords are disallowed exact-match string values for this scalar.
+	// ReservedWords are disallowed words for this scalar.
 	ReservedWords []string
 
 	// ReservedWordsCaseInsensitive controls case-insensitive reserved word matching.

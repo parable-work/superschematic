@@ -63,6 +63,7 @@ export interface SanitizeResult {
   readonly mediaType: string;
   readonly sha256: string;
   readonly metadata: MediaMetadata;
+  /** True when the output is free of the requested metadata, even if the input was already clean. */
   readonly strippedMetadata: boolean;
 }
 
@@ -83,6 +84,19 @@ export interface FileProcessor {
   sanitize?(file: FileInput, options?: SanitizeOptions): Promise<SanitizeResult | null>;
   /** Optional: extract dimensions, duration, and BlurHash without mutating bytes (#933). */
   inspect?(file: FileInput, options?: InspectOptions): Promise<MediaMetadata | null>;
+}
+
+/** Both inline and queued uploads require a processor to confirm the strip. */
+export async function stripMetadata(
+  readers: readonly FileProcessor[],
+  file: FileInput,
+  options: SanitizeOptions,
+): Promise<SanitizeResult | null> {
+  for (const reader of readers) {
+    const result = await reader.sanitize?.(file, { ...options, stripExif: true });
+    if (result?.strippedMetadata === true) return result;
+  }
+  return null;
 }
 
 /** Whether a processor that reads mediaTypes reads a file of mediaType. */

@@ -729,6 +729,16 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
         self.runner().find_one(filter, options).await
     }
 
+    /// Read with the usual visibility checks and hold the row until commit.
+    pub(super) async fn find_one_for_update(
+        &self,
+        filter: &Values,
+    ) -> Result<Option<Values>, Error> {
+        let mut read = self.plan.find_one(Some(filter), &FindOptions::default())?;
+        read.sql.push_str(" FOR UPDATE");
+        self.runner().read_one(&read).await
+    }
+
     /// The rows `filter` finds, in the options' order, a limit of them at
     /// a time, and how many it finds in all, unless the options skip the
     /// count.

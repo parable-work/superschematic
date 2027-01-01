@@ -1398,6 +1398,22 @@ macro_rules! on_table {
     };
 }
 
+impl StoreRepository<'_, PoolTransaction<'_>> {
+    /// The first matching row, locked for a read-modify-write in this
+    /// transaction. SQLite already holds its writer before the first read.
+    pub(crate) async fn find_one_for_update(
+        &self,
+        filter: &Values,
+    ) -> Result<Option<Values>, Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(repo) => repo.find_one_for_update(filter).await,
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(..) => self.find_one(Some(filter), &FindOptions::default()).await,
+        }
+    }
+}
+
 impl<C: PgClient> StoreRepository<'_, C> {
     /// The live row whose key is `key`; [`Error::NotFound`] when none.
     pub async fn get_one(&self, key: &Value) -> Result<Values, Error> {

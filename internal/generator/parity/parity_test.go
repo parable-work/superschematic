@@ -62,6 +62,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/typegen"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
 
@@ -248,6 +249,22 @@ const parityMatrixSchemaJSON = `{
     },
     "Design.Color": {
       "name": "Design.Color",
+      "languagePrimitive": "string"
+    },
+    "Generic.Text": {
+      "name": "Generic.Text",
+      "languagePrimitive": "string"
+    },
+    "Network.DnsLabel": {
+      "name": "Network.DnsLabel",
+      "languagePrimitive": "string"
+    },
+    "Text.Sql": {
+      "name": "Text.Sql",
+      "languagePrimitive": "string"
+    },
+    "Text.Markdown": {
+      "name": "Text.Markdown",
       "languagePrimitive": "string"
     }
   },
@@ -699,6 +716,22 @@ const parityMatrixSchemaJSON = `{
           "name": "rankGrid",
           "typeRef": { "name": "Ordering.Rank", "isArray": true, "isArrayOfArrays": true },
           "validateMax": 10
+        },
+        {
+          "name": "exactName",
+          "typeRef": { "name": "Generic.Text" }
+        },
+        {
+          "name": "partialName",
+          "typeRef": { "name": "Network.DnsLabel" }
+        },
+        {
+          "name": "foldedName",
+          "typeRef": { "name": "Text.Sql" }
+        },
+        {
+          "name": "foldedParts",
+          "typeRef": { "name": "Text.Markdown", "isArray": true }
         }
       ]
     },
@@ -2058,6 +2091,26 @@ var vectors = []parityVector{
 		decodeRejects: []string{"go", "python"},
 	},
 	{
+		// A scalar's caseInsensitive flag alone does not fold reserved words.
+		name:     "reserved_words_nonmatches",
+		typeName: "ScalarRuleMatrix",
+		payload:  scalarRuleMatrix(`"exactName": "ADMIN", "partialName": "superAdmin", "foldedName": "superadmin", "foldedParts": ["guest"]`),
+		want:     map[string][]string{},
+	},
+	{
+		name:     "reserved_words_exact",
+		typeName: "ScalarRuleMatrix",
+		payload:  scalarRuleMatrix(`"exactName": "Admin", "foldedName": "ADMIN"`),
+		want:     map[string][]string{"exactName": {"reservedWord"}, "foldedName": {"reservedWord"}},
+	},
+	{
+		// Even when two words match, report only one error for that value.
+		name:     "reserved_words_partial",
+		typeName: "ScalarRuleMatrix",
+		payload:  scalarRuleMatrix(`"partialName": "superadmin-root", "foldedParts": ["guest", "superADMIN"]`),
+		want:     map[string][]string{"partialName": {"reservedWord"}, "foldedParts[1]": {"reservedWord"}},
+	},
+	{
 		// A pattern matches code points (D14, amended): an astral character
 		// (U+1F600) is one "." and one "\W", and two of them are two
 		// "[^a-z]". Without the "u" flag TypeScript saw two UTF-16 units in
@@ -2390,7 +2443,7 @@ var vectors = []parityVector{
 // suites take no pins: every runtime returns the expected column.
 var knownDivergences = map[string]map[string]map[string][]string{}
 
-func stageParityService(t *testing.T) string {
+func loadParitySchema(t *testing.T) *ir.Schema {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "schema.config.json"), []byte(schemaConfigJSON), 0o644); err != nil {
@@ -2402,7 +2455,23 @@ func stageParityService(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, "src", "parity-matrix.schema.json"), []byte(parityMatrixSchemaJSON), 0o644); err != nil {
 		t.Fatalf("write parity-matrix.schema.json: %v", err)
 	}
-	return dir
+	schema, err := loader.LoadService(dir)
+	if err != nil {
+		t.Fatalf("load parity fixture: %v", err)
+	}
+
+	// Generated packages import the scalar library's types and parsers.
+	// Give four of its strings reserved words in this fixture's IR only.
+	schema.Scalars["Generic.Text"].CaseInsensitive = true
+	schema.Scalars["Generic.Text"].ReservedWords = []string{"Admin"}
+	schema.Scalars["Network.DnsLabel"].ReservedWords = []string{"admin", "root"}
+	schema.Scalars["Network.DnsLabel"].ReservedWordsMatchPartial = true
+	schema.Scalars["Text.Sql"].ReservedWords = []string{"Admin"}
+	schema.Scalars["Text.Sql"].ReservedWordsCaseInsensitive = true
+	schema.Scalars["Text.Markdown"].ReservedWords = []string{"Admin"}
+	schema.Scalars["Text.Markdown"].ReservedWordsCaseInsensitive = true
+	schema.Scalars["Text.Markdown"].ReservedWordsMatchPartial = true
+	return schema
 }
 
 // driverVector is one vector as the language drivers read it.
@@ -2852,11 +2921,7 @@ func TestGeneratedValidatorParity(t *testing.T) {
 		t.Skip("skipping generated-runtime parity check in -short mode")
 	}
 
-	serviceDir := stageParityService(t)
-	schema, err := loader.LoadService(serviceDir)
-	if err != nil {
-		t.Fatalf("load parity fixture: %v", err)
-	}
+	schema := loadParitySchema(t)
 
 	sharedDir := t.TempDir()
 	vectorsPath := writeVectorsFile(t, sharedDir)

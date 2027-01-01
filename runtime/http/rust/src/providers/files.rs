@@ -76,6 +76,8 @@ pub struct SanitizeResult {
     pub media_type: String,
     pub sha256: String,
     pub metadata: MediaMetadata,
+    /// True when the output is free of the requested metadata, including
+    /// when none was present. Required for a strip_exif request (#1503).
     pub stripped_metadata: bool,
 }
 

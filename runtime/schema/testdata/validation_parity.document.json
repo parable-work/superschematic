@@ -499,12 +499,18 @@
     "Generic_Text": {
       "description": "Text with no further shape",
       "type": "string",
-      "x-example": "Platform Engineering",
+      "x-caseInsensitive": true,
+      "x-reservedWords": [
+        "Admin"
+      ],
       "x-scalar": "Generic_Text",
       "x-typeMapping": {
         "go": "GenericText",
         "json_schema": "string",
-        "sql": "TEXT"
+        "python": "str",
+        "rust": "String",
+        "sql": "TEXT",
+        "typescript": "string"
       }
     },
     "Geo_CountryCode": {
@@ -800,12 +806,19 @@
       "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
       "type": "string",
       "x-caseInsensitive": true,
-      "x-example": "mycompany",
+      "x-reservedWords": [
+        "admin",
+        "root"
+      ],
+      "x-reservedWordsMatchPartial": true,
       "x-scalar": "Network_DnsLabel",
       "x-typeMapping": {
         "go": "NetworkDnsLabel",
         "json_schema": "string",
-        "sql": "CITEXT"
+        "python": "str",
+        "rust": "String",
+        "sql": "CITEXT",
+        "typescript": "string"
       }
     },
     "Network_DomainName": {
@@ -1153,6 +1166,18 @@
     },
     "ScalarRuleMatrix": {
       "properties": {
+        "exactName": {
+          "$ref": "#/definitions/scalars/Generic_Text"
+        },
+        "foldedName": {
+          "$ref": "#/definitions/scalars/Text_Sql"
+        },
+        "foldedParts": {
+          "items": {
+            "$ref": "#/definitions/scalars/Text_Markdown"
+          },
+          "type": "array"
+        },
         "names": {
           "items": {
             "$ref": "#/definitions/scalars/Identity_Name"
@@ -1173,6 +1198,9 @@
         "optShare": {
           "$ref": "#/definitions/scalars/Generic_Probability",
           "x-validateMax": 0.5
+        },
+        "partialName": {
+          "$ref": "#/definitions/scalars/Network_DnsLabel"
         },
         "rankGrid": {
           "items": {
@@ -1496,12 +1524,19 @@
       "description": "Markdown text",
       "pattern": "^[\\s\\S]*$",
       "type": "string",
-      "x-example": "## Hello, World!",
+      "x-reservedWords": [
+        "Admin"
+      ],
+      "x-reservedWordsCaseInsensitive": true,
+      "x-reservedWordsMatchPartial": true,
       "x-scalar": "Text_Markdown",
       "x-typeMapping": {
         "go": "TextMarkdown",
         "json_schema": "string",
-        "sql": "TEXT"
+        "python": "str",
+        "rust": "String",
+        "sql": "TEXT",
+        "typescript": "string"
       }
     },
     "Text_Sql": {
@@ -1509,12 +1544,18 @@
       "minLength": 1,
       "pattern": "^[\\s\\S]*$",
       "type": "string",
-      "x-example": "SELECT 1",
+      "x-reservedWords": [
+        "Admin"
+      ],
+      "x-reservedWordsCaseInsensitive": true,
       "x-scalar": "Text_Sql",
       "x-typeMapping": {
         "go": "TextSql",
         "json_schema": "string",
-        "sql": "TEXT"
+        "python": "str",
+        "rust": "String",
+        "sql": "TEXT",
+        "typescript": "string"
       }
     },
     "VariantKind": {

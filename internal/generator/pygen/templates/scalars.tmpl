@@ -148,6 +148,27 @@ def _custom_validate_{{pythonScalarModule .}}(v: Any) -> Any:
 
 {{range .Scalars}}
 # {{.Name}}{{if scalarDoc .}} - {{pythonComment (scalarDoc .)}}{{end}}
+{{if .ReservedWords -}}
+{{- $scalar := .}}
+_{{pythonScalarSymbol .}}_reserved_words = (
+    {{- range .ReservedWords}}
+    "{{if $scalar.ReservedWordsCaseInsensitive}}{{pythonEscape (lower .)}}{{else}}{{pythonEscape .}}{{end}}",
+    {{- end}}
+)
+
+
+def _is_reserved_{{pythonScalarModule .}}(v: Any) -> bool:
+    if not isinstance(v, str):
+        return False
+    candidate = {{if .ReservedWordsCaseInsensitive}}v.lower(){{else}}v{{end}}
+    return {{if .ReservedWordsMatchPartial}}any(word in candidate for word in _{{pythonScalarSymbol .}}_reserved_words){{else}}candidate in _{{pythonScalarSymbol .}}_reserved_words{{end}}
+
+
+def _validate_{{pythonScalarModule .}}_reserved(v: Any) -> Any:
+    if _is_reserved_{{pythonScalarModule .}}(v):
+        raise ValueError("contains reserved word")
+    return v
+{{end -}}
 {{if and .Pattern (not .HasCustomValidate) -}}
 _{{pythonScalarSymbol .}}_pattern = re.compile({{pythonRegex (pythonPattern .Pattern)}})
 
@@ -408,6 +429,9 @@ def _validate_location(v: Any) -> Dict[str, float]:
     {{- end}}
     {{- if and (not .HasCustomValidate) (or .Minimum .Maximum)}}
     AfterValidator(_validate_{{pythonScalarModule .}}_range),
+    {{- end}}
+    {{- if .ReservedWords}}
+    AfterValidator(_validate_{{pythonScalarModule .}}_reserved),
     {{- end}}
     {{- if .HasCustomValidate}}
     AfterValidator(_custom_validate_{{pythonScalarModule .}}),

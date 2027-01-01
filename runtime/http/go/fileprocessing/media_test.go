@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -56,7 +57,7 @@ func (b *memMediaBucket) SignedURL(_ context.Context, name string, _ bucket.Sign
 	return "https://mem.example/" + name, nil
 }
 
-type fakeMediaProcessor struct{}
+type fakeMediaProcessor struct{ stripped bool }
 
 func (fakeMediaProcessor) MediaTypes() []string { return []string{"image/*"} }
 func (fakeMediaProcessor) ExtractText(context.Context, providers.FileInput) (*providers.ExtractedText, error) {
@@ -69,20 +70,24 @@ func (fakeMediaProcessor) Preview(_ context.Context, _ providers.FileInput, opts
 	}
 	return &providers.Preview{MediaType: mt, Bytes: []byte("THUMB-" + opts.Format), Width: 8, Height: 16}, nil
 }
-func (fakeMediaProcessor) Sanitize(_ context.Context, _ providers.FileInput, _ providers.SanitizeOptions) (*providers.SanitizeResult, error) {
+func (p fakeMediaProcessor) Sanitize(_ context.Context, _ providers.FileInput, _ providers.SanitizeOptions) (*providers.SanitizeResult, error) {
 	clean := []byte{0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x08, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9}
 	sum := sha256.Sum256(clean)
 	return &providers.SanitizeResult{
-		Bytes:     clean,
-		MediaType: "image/jpeg",
-		SHA256:    hex.EncodeToString(sum[:]),
-		Metadata:  providers.MediaMetadata{Width: 8, Height: 16, Blurhash: "LEHV6nWB2yk8pyo0adR*.7kCMdnj"},
+		StrippedMetadata: p.stripped,
+		Bytes:            clean,
+		MediaType:        "image/jpeg",
+		SHA256:           hex.EncodeToString(sum[:]),
+		Metadata:         providers.MediaMetadata{Width: 8, Height: 16, Blurhash: "LEHV6nWB2yk8pyo0adR*.7kCMdnj"},
 	}, nil
 }
 
 type fakeMediaAttachments struct {
-	holder   rowrefs.AttachmentsHolder
-	finished rowrefs.FinishProcessingInput
+	holder    rowrefs.AttachmentsHolder
+	finished  rowrefs.FinishProcessingInput
+	keys      map[string]string
+	finishErr error
+	refsErr   error
 }
 
 func (f *fakeMediaAttachments) Holder(table string) (rowrefs.AttachmentsHolder, bool) {
@@ -93,6 +98,9 @@ func (f *fakeMediaAttachments) Holder(table string) (rowrefs.AttachmentsHolder, 
 }
 
 func (f *fakeMediaAttachments) FinishProcessing(_ context.Context, in rowrefs.FinishProcessingInput) (rowrefs.Attachment, error) {
+	if f.finishErr != nil {
+		return rowrefs.Attachment{}, f.finishErr
+	}
 	f.finished = in
 	att := rowrefs.Attachment{
 		ID:          in.ID,
@@ -108,7 +116,109 @@ func (f *fakeMediaAttachments) FinishProcessing(_ context.Context, in rowrefs.Fi
 	if in.ObjectKey != nil {
 		att.ObjectKey = *in.ObjectKey
 	}
+	if f.keys != nil {
+		f.keys[in.ID] = att.ObjectKey
+	}
 	return att, nil
+}
+
+func (f *fakeMediaAttachments) ObjectRefs(_ context.Context, key string) (int64, error) {
+	var held int64
+	for _, name := range f.keys {
+		if name == key {
+			held++
+		}
+	}
+	return held, f.refsErr
+}
+
+func TestProcessAttachmentSharedContent(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stripped bool
+		state    string
+	}{
+		{"replacement", true, rowrefs.StateReady},
+		{"refusal", false, rowrefs.StateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			bkt := &memMediaBucket{objects: map[string][]byte{}}
+			content := bucket.NewContent(bkt, 0)
+			upload, err := content.Put(ctx, strings.NewReader("sensitive"), bucket.ContentPutOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawKey := bucket.ContentPrefix + upload.Hash
+			att := &fakeMediaAttachments{
+				holder: rowrefs.AttachmentsHolder{Sanitize: &rowrefs.AttachmentsSanitize{StripExif: true}},
+				keys:   map[string]string{"first": rawKey, "last": rawKey},
+			}
+			for _, id := range []string{"first", "last"} {
+				got, err := ProcessAttachment(ctx, ProcessAttachmentMessage{
+					TableName: "Photo", AttachmentID: id, ObjectKey: rawKey, MediaType: "image/jpeg",
+				}, ProcessAttachmentOptions{
+					Attachments: att, Bucket: content.Raw(), Processors: []providers.FileProcessor{fakeMediaProcessor{stripped: tc.stripped}},
+				})
+				if err != nil || got.State != tc.state {
+					t.Fatalf("%s: got %+v, %v", id, got, err)
+				}
+				if _, kept := bkt.objects[rawKey]; kept != (id == "first") {
+					t.Fatalf("after %s: raw object kept = %t", id, kept)
+				}
+				if tc.stripped {
+					clean := bkt.objects[got.ObjectKey]
+					sum := sha256.Sum256(clean)
+					if len(clean) == 0 || got.ObjectKey != bucket.ContentPrefix+hex.EncodeToString(sum[:]) {
+						t.Fatalf("sanitized object %q was not named by content", got.ObjectKey)
+					}
+				}
+			}
+			if att.keys["first"] != att.keys["last"] || (!tc.stripped && len(bkt.objects) != 0) {
+				t.Fatalf("unexpected final attachment keys %v, %d objects", att.keys, len(bkt.objects))
+			}
+		})
+	}
+}
+
+func TestProcessAttachmentRetainsSourceOnDatabaseError(t *testing.T) {
+	dbErr := errors.New("database unavailable")
+	for _, stripped := range []bool{true, false} {
+		for _, finishErr := range []error{nil, dbErr} {
+			bkt := &memMediaBucket{objects: map[string][]byte{"raw": []byte("sensitive")}}
+			att := &fakeMediaAttachments{
+				holder:    rowrefs.AttachmentsHolder{Sanitize: &rowrefs.AttachmentsSanitize{StripExif: true}},
+				finishErr: finishErr,
+			}
+			if finishErr == nil {
+				att.refsErr = dbErr
+			}
+			_, err := ProcessAttachment(context.Background(), ProcessAttachmentMessage{
+				TableName: "Photo", AttachmentID: "att-1", ObjectKey: "raw", MediaType: "image/jpeg",
+			}, ProcessAttachmentOptions{
+				Attachments: att, Bucket: bkt, Processors: []providers.FileProcessor{fakeMediaProcessor{stripped: stripped}},
+			})
+			if err != finishErr || bkt.objects["raw"] == nil {
+				t.Fatalf("stripped %t, finish error %v: got %v, raw object %q", stripped, finishErr, err, bkt.objects["raw"])
+			}
+		}
+	}
+}
+
+func TestProcessAttachmentRequiresMetadataRemoval(t *testing.T) {
+	bkt := &memMediaBucket{objects: map[string][]byte{"raw": []byte("sensitive")}}
+	att := &fakeMediaAttachments{holder: rowrefs.AttachmentsHolder{
+		MediaColumns: true,
+		Sanitize:     &rowrefs.AttachmentsSanitize{StripExif: true},
+	}}
+	got, err := ProcessAttachment(context.Background(), ProcessAttachmentMessage{
+		TableName: "Photo", AttachmentID: "att-1", ObjectKey: "raw", MediaType: "image/webp",
+	}, ProcessAttachmentOptions{
+		Attachments: att, Bucket: bkt, Processors: []providers.FileProcessor{fakeMediaProcessor{}},
+	})
+	if err != nil || got.State != rowrefs.StateFailed || len(bkt.objects) != 0 {
+		t.Fatalf("unconfirmed metadata strip: got %+v, %v, remaining objects %d", got, err, len(bkt.objects))
+	}
 }
 
 func TestProcessAttachmentSanitizesAndBuildsDerivatives(t *testing.T) {
@@ -142,7 +252,7 @@ func TestProcessAttachmentSanitizesAndBuildsDerivatives(t *testing.T) {
 	}, ProcessAttachmentOptions{
 		Attachments: att,
 		Bucket:      bkt,
-		Processors:  []providers.FileProcessor{fakeMediaProcessor{}},
+		Processors:  []providers.FileProcessor{fakeMediaProcessor{}, fakeMediaProcessor{stripped: true}},
 	})
 	if err != nil {
 		t.Fatal(err)

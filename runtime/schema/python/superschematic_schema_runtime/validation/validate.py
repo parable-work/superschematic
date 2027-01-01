@@ -158,19 +158,18 @@ def _validate_string_constraints(
                 )
             )
     if scalar.reserved_words:
-        if scalar.case_insensitive:
-            is_reserved = any(
-                rw.lower() == value.lower() for rw in scalar.reserved_words
-            )
-        else:
-            is_reserved = value in scalar.reserved_words
-        if is_reserved:
-            errors.append(
-                ValidationError(
-                    validator="reservedWord",
-                    message=f"{scalar.name} contains a reserved word.",
+        fold = scalar.reserved_words_case_insensitive
+        candidate = value.lower() if fold else value
+        for reserved_word in scalar.reserved_words:
+            word = reserved_word.lower() if fold else reserved_word
+            if candidate == word or (scalar.reserved_words_match_partial and word in candidate):
+                errors.append(
+                    ValidationError(
+                        validator="reservedWord",
+                        message=f"{scalar.name} contains a reserved word.",
+                    )
                 )
-            )
+                break
 
     # The scalar core checks the same pattern and lengths again, so it runs
     # only when the constraints above pass: one failing value, one error.

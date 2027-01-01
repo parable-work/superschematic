@@ -315,6 +315,10 @@ impl<'r, 'a, C: CoreClient> Attachments<'r, 'a, C> {
         self.0.finish_processing(input).await
     }
 
+    pub(in crate::orm) async fn object_refs(&self, object_key: &str) -> Result<u64, Error> {
+        self.0.object_refs(object_key).await
+    }
+
     /// The ready files of `row`, oldest first.
     pub async fn list(&self, row: &RowRef) -> Result<Vec<Attachment>, Error> {
         self.0.list(row).await

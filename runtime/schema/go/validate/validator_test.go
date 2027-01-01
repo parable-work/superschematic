@@ -851,10 +851,10 @@ func TestValidateType_ReservedWordRejected(t *testing.T) {
 func TestValidateType_ReservedWordRejectedCaseInsensitive(t *testing.T) {
 	s := ir.NewSchema("test", ir.SchemaKindGeneral)
 	s.Scalars["Username"] = &ir.ScalarDef{
-		Name:            "Username",
-		Primitive:       "String",
-		CaseInsensitive: true,
-		ReservedWords:   []string{"admin", "root"},
+		Name:                         "Username",
+		Primitive:                    "String",
+		ReservedWordsCaseInsensitive: true,
+		ReservedWords:                []string{"admin", "root"},
 	}
 	s.Types["User"] = &ir.TypeDef{
 		Name: "User",

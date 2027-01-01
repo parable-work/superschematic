@@ -60,11 +60,13 @@ type SanitizeOptions struct {
 
 // SanitizeResult is the output of MediaSanitizer.Sanitize (#933).
 type SanitizeResult struct {
-	Bytes            []byte        `json:"bytes"`
-	MediaType        string        `json:"mediaType"`
-	SHA256           string        `json:"sha256"`
-	Metadata         MediaMetadata `json:"metadata"`
-	StrippedMetadata bool          `json:"strippedMetadata"`
+	Bytes     []byte        `json:"bytes"`
+	MediaType string        `json:"mediaType"`
+	SHA256    string        `json:"sha256"`
+	Metadata  MediaMetadata `json:"metadata"`
+	// StrippedMetadata confirms that the output is free of the requested
+	// metadata, even if the input was already clean.
+	StrippedMetadata bool `json:"strippedMetadata"`
 }
 
 // InspectOptions configures MediaInspector.Inspect (#933).

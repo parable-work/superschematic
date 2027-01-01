@@ -243,26 +243,20 @@ func (v *Validator) validateStringConstraints(scalar *ir.ScalarDef, value any) [
 	}
 
 	if len(scalar.ReservedWords) > 0 {
-		if scalar.CaseInsensitive {
-			sLower := strings.ToLower(s)
-			for _, reserved := range scalar.ReservedWords {
-				if sLower == strings.ToLower(reserved) {
-					errs = append(errs, ValidationError{
-						Validator: "reservedWord",
-						Message:   "contains reserved word",
-					})
-					break
-				}
+		candidate := s
+		if scalar.ReservedWordsCaseInsensitive {
+			candidate = strings.ToLower(candidate)
+		}
+		for _, word := range scalar.ReservedWords {
+			if scalar.ReservedWordsCaseInsensitive {
+				word = strings.ToLower(word)
 			}
-		} else {
-			for _, reserved := range scalar.ReservedWords {
-				if s == reserved {
-					errs = append(errs, ValidationError{
-						Validator: "reservedWord",
-						Message:   "contains reserved word",
-					})
-					break
-				}
+			if candidate == word || scalar.ReservedWordsMatchPartial && strings.Contains(candidate, word) {
+				errs = append(errs, ValidationError{
+					Validator: "reservedWord",
+					Message:   "contains reserved word",
+				})
+				break
 			}
 		}
 	}
