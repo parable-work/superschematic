@@ -210,6 +210,9 @@ type ORMTable struct {
 	Table  string
 	Doc    string
 
+	// SQLite is true on definitions emitted in orm-sqlite.ts.
+	SQLite bool
+
 	// Key is the key's member, KeyType its TypeScript type.
 	Key     string
 	KeyType string

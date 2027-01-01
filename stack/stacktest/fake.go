@@ -100,12 +100,11 @@ const (
 	BucketConnector    = "fake.run-storage"
 	JobBucketConnector = "fake.job-storage"
 
-	// MemoryStorePlatform keeps a memory store, as gcp keeps one in
-	// Memorystore for Valkey; MemoryStoreConnector, JobMemoryStoreConnector
-	// and WorkerMemoryStoreConnector grant a server's, a job's or a
-	// worker's account a connection to it (D75).
+	// MemoryStorePlatform keeps a memory store. Its connectors grant
+	// a server, app, job or worker account a connection to it (D75).
 	MemoryStorePlatform        = "fake.memorystore"
 	MemoryStoreConnector       = "fake.run-memorystore"
+	AppMemoryStoreConnector    = "fake.app-memorystore"
 	JobMemoryStoreConnector    = "fake.job-memorystore"
 	WorkerMemoryStoreConnector = "fake.worker-memorystore"
 
@@ -474,6 +473,7 @@ func (e *Extension) Register(r *registry.Registry) error {
 		{Name: WorkerHTTPConnector, Extension: Name, Edge: ir.EdgeHTTP, From: WorkerPlatform, To: RunPlatform, Connect: connectHTTP},
 		{Name: WorkerBucketConnector, Extension: Name, Edge: ir.EdgeBucket, From: WorkerPlatform, To: BucketPlatform, Connect: connectBucket},
 		{Name: MemoryStoreConnector, Extension: Name, Edge: ir.EdgeMemoryStore, From: RunPlatform, To: MemoryStorePlatform, Connect: connectMemoryStore},
+		{Name: AppMemoryStoreConnector, Extension: Name, Edge: ir.EdgeMemoryStore, From: AppPlatform, To: MemoryStorePlatform, Connect: connectMemoryStore},
 		{Name: JobMemoryStoreConnector, Extension: Name, Edge: ir.EdgeMemoryStore, From: JobPlatform, To: MemoryStorePlatform, Connect: connectMemoryStore},
 		{Name: WorkerMemoryStoreConnector, Extension: Name, Edge: ir.EdgeMemoryStore, From: WorkerPlatform, To: MemoryStorePlatform, Connect: connectMemoryStore},
 		{Name: BundleD1Connector, Extension: Name, Edge: ir.EdgeSQL, From: BundlePlatform, To: LitePlatform, Connect: connectD1},
@@ -1243,7 +1243,7 @@ func lowerMemoryStore(ctx registry.PlatformContext) (registry.Lowered, error) {
 	return registry.Lowered{Resources: []*ir.Resource{{ID: d.Name + ".instance", Type: TypeMemoryStore, Properties: props}}}, nil
 }
 
-// connectMemoryStore grants the server's, the job's or the worker's
+// connectMemoryStore grants the server's, app's, job's or worker's
 // account a connection to the store and derives how to reach it: its
 // rediss URL, its CA, IAM authentication, and in a member of a
 // parameterized environment the member's name, each parameter's value

@@ -1,0 +1,973 @@
+{{ define "behavior-operation-docs" -}}
+{{- if .HasBehaviorPreconditions }} An operation whose input
+//! carries the caller's preconditions (D16, D104), a body member by use id,
+//! calls `run_operation_with_preconditions`, which hands them to the core
+//! with the command.
+{{- end }}
+{{- if .HasTableBehaviorOperations }}
+//! An operation of a table as a whole (D104), routed with no key, calls
+//! `run_table_operation`, which the core runs as a command without a row.
+{{- end }}
+{{- if .HasViewBehaviorOperations }}
+//! A use's view (#713, #1008), routed with the row's key alone, calls
+//! `run_view`, which reads what the use computes at a read through the
+//! core's read, as the caller.
+{{- end }}
+{{- if .BehaviorsHeld }}
+//! The rows of {{ .BehaviorDatabase }} keep to a caller (D156, D181): an
+//! operation runs on a row only for a caller who may write it, or for one
+//! that writes nothing a caller who sees it, as its repositories hold an
+//! update and a read, and any other row is the core's not_found of a row no
+//! live row holds (`reach`).
+{{- if .HasTableBehaviorOperations }} The row an operation of the table as a
+//! whole answers is null for a caller who does not see it (`keep_answer`).
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{ define "behavior-uses" -}}
+{{ if .HasBehaviorOperations }}
+use http::StatusCode;
+{{- end }}
+{{- if or .HasBehaviorOperations .HasUserEvents }}
+use serde::de::DeserializeOwned;
+{{- end }}
+use serde::Serialize;
+{{- if or .HasBehaviorPreconditions .HasUserEvents }}
+use serde_json::{Map, Value};
+{{- else }}
+use serde_json::Value;
+{{- end }}
+{{- if .Deps.SQLite }}
+{{- range .SQLiteBehaviorUses }}
+{{ . }}
+{{- end }}
+{{- else }}
+{{- range .BehaviorUses }}
+{{ . }}
+{{- end }}
+{{- end }}
+
+/// The layout document of {{ .BehaviorDatabase }}'s tables that compose
+/// behaviors (internal/generator/behaviorlayout), as the Go ORM's RulesLayout
+/// and the TypeScript repositories hold it: the table, key, version and
+/// columns of each, its uses' sub-tables and its deadline queue, where the
+/// core's names live.
+pub const RULES_LAYOUT: &str = {{ .RulesLayout }};
+{{- end }}
+
+{{ define "behavior-runner" -}}
+{{- if .HasBehaviorOperations }}
+{{- if .Deps.SQLite }}
+
+/// What the behavior operations of {{ .SchemaName }} run on: {{ .BehaviorDatabase }}'s
+/// SQLite file, its database (D116), which `Implementations::new` takes.
+{{- else }}
+
+/// What the behavior operations of {{ .SchemaName }} run on: a pool of
+/// {{ .BehaviorDatabase }}, its database, which `Implementations::new` takes.
+{{- end }}
+#[derive(Clone)]
+pub struct Behaviors {
+{{- if .Deps.SQLite }}
+    db: Arc<Database>,
+{{- else }}
+    pool: Pool,
+{{- end }}
+{{- if .BehaviorMatcher }}
+    /// The router's authenticator, when its permission rule is the
+    /// project's own (`matched_by`).
+    matcher: Option<Arc<dyn Authenticator>>,
+{{- end }}
+{{- if .BehaviorSignals }}
+    /// The hub of the API's streams, which the signals an operation sent
+    /// are published to once its {{ if .Deps.SQLite }}write{{ else }}transaction{{ end }} commits (`publishing_to`).
+    subscriptions: Option<SubscriptionHub>,
+{{- end }}
+}
+
+impl Behaviors {
+{{- if .Deps.SQLite }}
+    /// The behavior operations' runner on `db`, {{ .BehaviorDatabase }}'s file.
+    pub fn new(db: Arc<Database>) -> Self {
+{{- if .BehaviorSignals }}
+        Self {
+            db,
+{{- if .BehaviorMatcher }}
+            matcher: None,
+{{- end }}
+            subscriptions: None,
+        }
+{{- else }}
+        Self { db{{ if .BehaviorMatcher }}, matcher: None{{ end }} }
+{{- end }}
+{{- else }}
+    /// The behavior operations' runner on `pool`, a pool of {{ .BehaviorDatabase }}.
+    pub fn new(pool: Pool) -> Self {
+{{- if or .BehaviorMatcher .BehaviorSignals }}
+        Self {
+            pool,
+{{- if .BehaviorMatcher }}
+            matcher: None,
+{{- end }}
+{{- if .BehaviorSignals }}
+            subscriptions: None,
+{{- end }}
+        }
+{{- else }}
+        Self { pool }
+{{- end }}
+{{- end }}
+    }
+{{- if .BehaviorSignals }}
+
+    /// The runner that publishes the signals each operation's unit sent
+{{- if .Deps.SQLite }}
+    /// (D77's primitive 2) to `hub` once the operation's write commits,
+    /// and drops them when it rolls back (#1169), as a TypeScript server's
+    /// repositories hand theirs to behaviorSignalHook: each reaches the
+    /// streams open on its row. The router hands it its hub.
+{{- else }}
+    /// (D77's primitive 2) to `hub` once the operation's transaction
+    /// commits, and drops them when it rolls back (#1169), as a TypeScript
+    /// server's repositories hand theirs to behaviorSignalHook: each reaches
+    /// the streams open on its row. The router hands it its hub.
+{{- end }}
+    #[must_use]
+    pub fn publishing_to(mut self, hub: SubscriptionHub) -> Self {
+        self.subscriptions = Some(hub);
+        self
+    }
+{{- end }}
+{{- if .BehaviorMatcher }}
+
+    /// The runner whose callers hold, for the core, each of
+    /// BEHAVIOR_PERMISSIONS that `authenticator.permits` grants them, by
+    /// name, when that rule is the project's own
+    /// (`Authenticator::has_own_matcher`), so the core admits what the
+    /// routes would and no more (D103); with the default rule the core
+    /// checks a caller's own permissions by its dotted rule. The router
+    /// hands it its authenticator.
+    #[must_use]
+    pub fn matched_by(mut self, authenticator: Arc<dyn Authenticator>) -> Self {
+        self.matcher = authenticator.has_own_matcher().then_some(authenticator);
+        self
+    }
+{{- end }}
+}
+{{- if .BehaviorMatcher }}
+
+/// The permissions the API's catalog and its behavior operations name: the
+/// ones a caller's permissions are matched against under an authenticator
+/// with a rule of its own (`Behaviors::matched_by`).
+{{ .BehaviorPermissionsConst }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{ define "behavior-core" -}}
+/// The core with the behaviors {{ .RulesCoreCrate }} registers{{ if .LayoutDeclares }}
+/// and the declarative ones RULES_LAYOUT declares (D103's step 5){{ end }},
+/// built once per process: a `Core` is `Send` and `Sync`, so one serves
+/// every request{{ if .Deps.SQLite }} and every drain{{ end }}.
+fn core() -> &'static Core {
+    static CORE: OnceLock<Core> = OnceLock::new();
+    CORE.get_or_init({{ .RulesCore }})
+}
+
+/// RULES_LAYOUT, read once per process.
+///
+/// # Panics
+///
+/// When the document does not read: the build wrote it, so that is a
+/// defect of the build.
+fn layout() -> &'static Layout {
+    static LAYOUT: OnceLock<Layout> = OnceLock::new();
+    LAYOUT.get_or_init(|| match Layout::from_json(RULES_LAYOUT) {
+        Ok(layout) => layout,
+        Err(err) => panic!("the behaviors' layout, RULES_LAYOUT, does not read: {err}"),
+    })
+}
+{{- end }}
+
+{{ define "behavior-signals" -}}
+{{- if .BehaviorSignals }}
+
+/// The signals a stream is sent without a run of its read: presence, typing
+/// and viewing, as the TypeScript repositories mark them ephemeral.
+const EPHEMERAL_SIGNALS: &[&str] = &["presence", "typing", "viewing"];
+
+/// The signals an operation's units sent (D77's primitive 2), each about
+/// the row the layout names as a change notice does (#1078), which the
+/// operation publishes once its {{ if .Deps.SQLite }}write{{ else }}transaction{{ end }} commits (#1169).
+#[derive(Clone, Default)]
+struct Sent(Arc<Mutex<Vec<BehaviorSignal>>>);
+
+impl Sent {
+    /// `host`, which hands the signals its units send to this.
+    fn held_by(&self, host: Host<'static>) -> Host<'static> {
+        let sent = Arc::clone(&self.0);
+        host.with_signals(move |signals| {
+            let Ok(mut held) = sent.lock() else {
+                return;
+            };
+            for signal in signals {
+                let row = layout().signal_row(signal);
+                held.push(BehaviorSignal {
+                    table: row
+                        .as_ref()
+                        .map_or_else(|| signal.row.type_name.clone(), |(table, _)| table.clone()),
+                    key: row.map(|(_, key)| key),
+                    use_id: signal.use_id.clone(),
+                    name: signal.name.clone(),
+                    data: signal.data.clone(),
+                    ephemeral: EPHEMERAL_SIGNALS.contains(&signal.name.as_str()),
+                });
+            }
+        })
+    }
+{{- if .HasBehaviorBatches }}
+
+    /// How many signals it holds.
+    fn held(&self) -> usize {
+        self.0.lock().map_or(0, |held| held.len())
+    }
+
+    /// Lets go of the signals it took once it held `count`: those of a row
+    /// a batch rolled back (#819).
+    fn back_to(&self, count: usize) {
+        if let Ok(mut held) = self.0.lock() {
+            held.truncate(count);
+        }
+    }
+{{- end }}
+
+    /// Publishes the signals sent to the hub of `behaviors`: call it once
+    /// the {{ if .Deps.SQLite }}write{{ else }}transaction{{ end }} that sent them has committed.
+    fn publish(self, behaviors: &Behaviors) {
+        let (Some(hub), Ok(mut held)) = (&behaviors.subscriptions, self.0.lock()) else {
+            return;
+        };
+        publish_behavior_signals(hub, std::mem::take(&mut *held));
+    }
+}
+{{- end }}
+{{- end }}
+
+{{ define "behavior-reaching" -}}
+{{- if .BehaviorsHeld }}
+
+/// `host` for a caller: a behavior's read of rows keeps to those `access`
+/// reaches by `@audience` and its grants, and a read of the rows it may write
+/// (a Tree's move, delete and restore) to those it may write, as the
+/// repositories' own hosts do (#1360).
+fn reaching(host: Host<'static>, access: orm::AccessCaller) -> Result<Host<'static>, ApiError> {
+    let definition = crate::database_types::orm::{{ if .Deps.SQLite }}sqlite{{ else }}postgres{{ end }}_definition().map_err(internal)?;
+    let reads = std::sync::Arc::new(orm::Session {
+        access: Some(access),
+        ..orm::Session::default()
+    });
+    let writes = std::sync::Arc::clone(&reads);
+    Ok(host
+        .with_read_filter(move |type_name, offset| {
+            orm::access_read_filter(definition, &reads, type_name, offset)
+                .map_err(|err| err.to_string())
+        })
+        .with_write_filter(move |type_name, offset| {
+            orm::access_write_filter(definition, &writes, type_name, offset)
+                .map_err(|err| err.to_string())
+        }))
+}
+{{- end }}
+{{- end }}
+
+{{ define "behavior-caller" -}}
+/// The caller the core runs an operation as (D103): the route's principal
+/// with the permissions it holds, each once, its kind and whom it acts for,
+/// each left out for a user, its run's Agent and its assurance (D200);
+/// else a calling service standing in for an end user, which holds none
+/// (D37); else no one.
+{{- if .BehaviorMatcher }}
+///
+/// Under an authenticator whose rule is the project's own
+/// (`Behaviors::matched_by`), the principal holds each of
+/// BEHAVIOR_PERMISSIONS that rule grants it, by name alone (D103).
+fn caller(behaviors: &Behaviors, ctx: &RequestContext) -> Caller {
+{{- else }}
+fn caller(ctx: &RequestContext) -> Caller {
+{{- end }}
+    if let Some(principal) = &ctx.principal {
+{{- if .BehaviorMatcher }}
+        let mut caller = match &behaviors.matcher {
+            Some(authenticator) => Caller::new(
+                principal.subject.clone(),
+                matched_permissions(
+                    authenticator.as_ref(),
+                    &principal.permissions,
+                    BEHAVIOR_PERMISSIONS,
+                ),
+            )
+            .with_exact_permissions(),
+            None => {
+                let mut permissions: Vec<&str> = Vec::new();
+                for permission in &principal.permissions {
+                    if !permissions.contains(&permission.as_str()) {
+                        permissions.push(permission);
+                    }
+                }
+                Caller::new(principal.subject.clone(), permissions)
+            }
+        };
+{{- else }}
+        let mut permissions: Vec<&str> = Vec::new();
+        for permission in &principal.permissions {
+            if !permissions.contains(&permission.as_str()) {
+                permissions.push(permission);
+            }
+        }
+        let mut caller = Caller::new(principal.subject.clone(), permissions);
+{{- end }}
+        let named = |kind: &str| (kind != "user").then(|| kind.to_owned());
+        caller.kind = named(principal.kind.as_str());
+        caller.acting_for = principal.acting_for.as_ref().map(|a| a.subject.clone());
+        caller.acting_for_kind = principal
+            .acting_for
+            .as_ref()
+            .and_then(|a| a.kind)
+            .and_then(|kind| named(kind.as_str()));
+        caller.agent = principal.agent().map(str::to_owned);
+        caller.assurance = principal.assurance.as_ref().map(|a| Assurance {
+            signed_in_at: a.signed_in_at,
+            user_verified: a.user_verified,
+        });
+        return caller;
+    }
+    if let Some(service) = &ctx.service_caller {
+        return Caller::standing_in(service.deployable.clone());
+    }
+    Caller::new("", Vec::<String>::new())
+}
+{{- end }}
+
+{{ define "behavior-run-operation" -}}
+pub async fn run_operation<K, P, R>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    key: &K,
+    use_id: &str,
+    operation: &str,
+    params: &P,
+) -> Result<R, ApiError>
+where
+    K: Serialize + ?Sized,
+    P: Serialize + ?Sized,
+    R: DeserializeOwned,
+{
+    {{- if .HasBehaviorPreconditions }}
+    let (key, params) = operation_args(key, params)?;
+    let options = ExecuteOptions::default();
+    run_operation_inner(
+        behaviors, ctx, type_name, key, use_id, operation, params, options,
+    )
+    .await
+}
+
+/// Runs `operation` as `run_operation` does, with the caller's preconditions
+/// its input presents (D16, D104): the input's `preconditions` member, each
+/// use's entry by its use id (`{"Lease": {"token": 3}}`), taken out of the
+/// parameters and handed to the core with the command, which checks each
+/// against its use's behavior before it reads the row and hands it to that
+/// use's guard, a malformed one refused as `invalid_argument`. Public, as
+/// `run_operation` is, so a Topcoat crate's behavior panels run it (#587).
+pub async fn run_operation_with_preconditions<K, P, R>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    key: &K,
+    use_id: &str,
+    operation: &str,
+    input: &P,
+) -> Result<R, ApiError>
+where
+    K: Serialize + ?Sized,
+    P: Serialize + ?Sized,
+    R: DeserializeOwned,
+{
+    let (key, mut params) = operation_args(key, input)?;
+    let options = ExecuteOptions {
+        preconditions: presented(&mut params),
+        ..ExecuteOptions::default()
+    };
+    run_operation_inner(
+        behaviors, ctx, type_name, key, use_id, operation, params, options,
+    )
+    .await
+}
+
+fn operation_args<K: Serialize + ?Sized, P: Serialize + ?Sized>(
+    key: &K,
+    params: &P,
+) -> Result<(String, Value), ApiError> {
+    {{- end }}
+    let key = match serde_json::to_value(key).map_err(internal)? {
+        Value::String(key) => key,
+        other => other.to_string(),
+    };
+    let params = serde_json::to_value(params).map_err(internal)?;
+    {{- if .HasBehaviorPreconditions }}
+    Ok((key, params))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_operation_inner<R: DeserializeOwned>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    key: String,
+    use_id: &str,
+    operation: &str,
+    params: Value,
+    options: ExecuteOptions,
+) -> Result<R, ApiError> {
+    {{- end }}
+{{- end }}
+
+{{ define "behavior-operation-options" -}}
+    {{- if .BehaviorStamps }}
+    let options = stamped(ctx, type_name, {{ if .HasBehaviorPreconditions }}options{{ else }}ExecuteOptions::default(){{ end }});
+    {{- end }}
+    {{- if and .BehaviorsHeld .BehaviorCreates }}
+    let created = orm::CreatedKeys::default();
+    let options = ExecuteOptions { created: Some(created.clone()), ..{{ if or .HasBehaviorPreconditions .BehaviorStamps }}options{{ else }}ExecuteOptions::default(){{ end }} };
+    {{- end }}
+{{- end }}
+
+{{ define "behavior-run-view" -}}
+pub async fn run_view<K, R>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    key: &K,
+    use_id: &str,
+) -> Result<R, ApiError>
+where
+    K: Serialize + ?Sized,
+    R: DeserializeOwned,
+{
+    let key = match serde_json::to_value(key).map_err(internal)? {
+        Value::String(key) => key,
+        other => other.to_string(),
+    };
+{{- end }}
+
+{{ define "behavior-run-table-operation" -}}
+pub(crate) async fn run_table_operation<P, R>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    use_id: &str,
+    operation: &str,
+    params: &P,
+) -> Result<R, ApiError>
+where
+    P: Serialize + ?Sized,
+    R: DeserializeOwned,
+{
+    let params = serde_json::to_value(params).map_err(internal)?;
+{{- end }}
+
+{{ define "behavior-presented" -}}
+{{- if .HasBehaviorPreconditions }}
+
+/// The caller's preconditions an input presents, taken out of it (D16,
+/// D104): its `preconditions` member's entries by use id, a null one left
+/// out, as the Go and TypeScript servers read them; none for an input
+/// without the member.
+fn presented(input: &mut Value) -> Map<String, Value> {
+    match input
+        .as_object_mut()
+        .and_then(|input| input.remove("preconditions"))
+    {
+        Some(Value::Object(entries)) => entries
+            .into_iter()
+            .filter(|(_, entry)| !entry.is_null())
+            .collect(),
+        _ => Map::new(),
+    }
+}
+{{- end }}
+{{- end }}
+
+{{ define "behavior-batch-options" -}}
+{{- if .HasBehaviorPreconditions }}
+#[allow(clippy::too_many_arguments)]
+{{- end }}
+pub(crate) async fn run_batch<P, R>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    use_id: &str,
+    operation: &str,
+    params: &P,
+    {{- if .HasBehaviorPreconditions }}
+    carries: bool,
+    {{- end }}
+    batch: Batch,
+) -> Result<BatchResult, ApiError>
+where
+    P: Serialize + ?Sized,
+    R: Serialize + DeserializeOwned,
+{
+    let {{ if .HasBehaviorPreconditions }}mut {{ end }}params = serde_json::to_value(params).map_err(internal)?;
+    let options = {{ if .HasBehaviorPreconditions }}ExecuteOptions {
+        preconditions: if carries {
+            presented(&mut params)
+        } else {
+            Map::new()
+        },
+        ..ExecuteOptions::default()
+    }{{ else }}ExecuteOptions::default(){{ end }};
+    {{- if .BehaviorStamps }}
+    let options = stamped(ctx, type_name, options);
+    {{- end }}
+{{- end }}
+
+{{ define "behavior-stamps" -}}
+{{- with .BehaviorStamps }}
+
+/// `options` with the stamps an operation's write of a row of `type_name`
+/// sets, as the repositories' operation and the Go and TypeScript servers
+/// set them (D103): its updatedAt from the database's clock, and its
+/// updatedBy, the request's principal when that is a user, whose subject
+/// is a UUID. A table that keeps neither gets none.
+fn stamped(ctx: &RequestContext, type_name: &str, options: ExecuteOptions) -> ExecuteOptions {
+    let (updated_at, updated_by): (Option<&str>, Option<&str>) = match type_name {
+        {{- range . }}
+        "{{ .Type }}" => ({{ if .UpdatedAt }}Some("{{ .UpdatedAt }}"){{ else }}None{{ end }}, {{ if .UpdatedBy }}Some("{{ .UpdatedBy }}"){{ else }}None{{ end }}),
+        {{- end }}
+        _ => return options,
+    };
+    {{- if $.BehaviorCreates }}
+    // The rows an operation makes are its caller's (#1360).
+    let created_by: Option<&str> = match type_name {
+        {{- range . }}
+        {{- if .CreatedBy }}
+        "{{ .Type }}" => Some("{{ .CreatedBy }}"),
+        {{- end }}
+        {{- end }}
+        _ => None,
+    };
+    {{- end }}
+    let user = ctx
+        .principal
+        .as_ref()
+        .and_then(|principal| orm::audit_user(&principal.subject));
+    {{- if $.BehaviorCreates }}
+    let stamp = |column: Option<&str>| {
+        column
+            .zip(user.clone())
+            .map(|(column, user)| (column.to_owned(), Value::String(user)))
+    };
+    ExecuteOptions {
+        own_columns: Some(stamp(updated_by).into_iter().collect()),
+        created_columns: stamp(updated_by).into_iter().chain(stamp(created_by)).collect(),
+    {{- else }}
+    let own_columns = updated_by
+        .zip(user)
+        .map(|(column, user)| (column.to_owned(), Value::String(user)))
+        .into_iter()
+        .collect();
+    ExecuteOptions {
+        own_columns: Some(own_columns),
+    {{- end }}
+        now_columns: updated_at.map(str::to_owned).into_iter().collect(),
+        ..options
+    }
+}
+{{- end }}
+{{- if .HasWorkerStamps }}
+
+/// The options of a behavior worker's run of a deadline or a change of a
+/// row of a table that keeps updatedAt in `column`: the row's write
+/// stamped from the database's clock, as an operation's is and as the Go
+/// and TypeScript workers stamp it (D103).
+fn now_stamped(column: &str) -> ExecuteOptions {
+    ExecuteOptions {
+        now_columns: vec![column.to_owned()],
+        ..ExecuteOptions::default()
+    }
+}
+{{- end }}
+{{- end }}
+
+{{ define "behavior-proposals" -}}
+/// The caller a proposal's change of whom a row{{ if .BehaviorMatcher }} of `type_name`{{ end }} is shared with is
+/// held to (#1324): the route's principal with the permissions it holds.
+{{- if .BehaviorMatcher }}
+/// Under an authenticator whose rule is the project's own, it holds the
+/// one the table's `@audience` names when that rule grants it.
+fn sharer(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+) -> Result<orm::Caller, ApiError> {
+    let mut caller = orm::Caller::of(ctx.principal.as_ref());
+    if let Some(authenticator) = &behaviors.matcher {
+        let definition = crate::database_types::orm::{{ if .Deps.SQLite }}sqlite{{ else }}postgres{{ end }}_definition().map_err(internal)?;
+        let permission = definition
+            .tables
+            .iter()
+            .find(|table| table.name == type_name)
+            .and_then(|table| table.audience.as_ref())
+            .and_then(|audience| audience.sharing.as_ref())
+            .and_then(|sharing| sharing.permission.as_deref());
+        caller.permissions = matched_permissions(
+            authenticator.as_ref(),
+            &caller.permissions,
+            permission.as_slice(),
+        );
+    }
+    Ok(caller)
+}
+{{- else }}
+fn sharer(ctx: &RequestContext) -> orm::Caller {
+    orm::Caller::of(ctx.principal.as_ref())
+}
+{{- end }}
+
+/// The change `operation` of the use `use_id` proposes to the row, when it
+/// is Revisions' proposal: its approval writes the change, whoever settles
+/// it, so its caller is held as an update that makes it is (#1324).
+fn proposed<'p>(
+    type_name: &str,
+    use_id: &str,
+    operation: &str,
+    params: &'p Value,
+) -> Option<&'p orm::Values> {
+    let proposes = operation == "propose"
+        && layout().table(type_name).is_some_and(|table| {
+            table
+                .uses
+                .iter()
+                .any(|used| used.id == use_id && used.behavior == "Revisions")
+        });
+    params
+        .get("patch")
+        .filter(|_| proposes)
+        .and_then(Value::as_object)
+}
+{{- end }}
+
+{{ define "behavior-problems" -}}
+/// Whether a refusal of `status` is answered as its problem: an error
+/// status, 400 to 599, other than 500, which is the server's own.
+fn is_problem(status: u16) -> bool {
+    (400..=599).contains(&status) && status != 500
+}
+
+/// The problem of a refusal: its status, code, message and details.
+fn problem(refusal: Refusal) -> ApiError {
+    let Refusal {
+        code,
+        status,
+        message,
+        details,
+        ..
+    } = refusal;
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let error = ApiError::new(status, code.as_str(), message);
+    match details {
+        Some(details) => error.with_details(Value::Object(*details)),
+        None => error,
+    }
+}
+
+/// Logs `err` and answers the server's internal error, with none of its
+/// text.
+fn internal(err: impl std::fmt::Display) -> ApiError {
+    tracing::error!(error = %err, "behavior operation failed");
+    ApiError::internal("An unexpected error occurred")
+}
+{{- end }}
+
+{{ define "behavior-event-run" -}}
+{{- if .HasUserEvents }}
+{{- if .Deps.SQLite }}
+
+/// What an event handler of the API's Workers runs in (D104, D116): the
+/// transaction of {{ .BehaviorDatabase }}'s SQLite file its event's message is spent
+/// in, which commits with what the handler writes once it returns `Ok`, and
+/// the caller of the behavior worker that claimed it, as which `operation`
+/// runs a behavior operation in that transaction. The transaction holds the
+/// file's one writer, so a handler writes through `with` alone: a write
+/// through the API's `Deps.db` waits for it, and for nothing.
+{{- else }}
+
+/// What an event handler of the API's Workers runs in (D104): the
+/// transaction of {{ .BehaviorDatabase }} its event's message is spent in, which
+/// commits with what the handler writes once it returns `Ok`, and the caller
+/// of the behavior worker that claimed it, as which `operation` runs a
+/// behavior operation in that transaction.
+{{- end }}
+pub struct EventRun<'a> {
+{{- if .Deps.SQLite }}
+    unit: Unit<'a>,
+    caller: Caller,
+    now: SystemTime,
+{{- else }}
+    tx: &'a tokio_postgres::Transaction<'a>,
+    caller: Caller,
+{{- end }}
+    {{- if .HasTenancy }}
+    tenant_id: Option<String>,
+    {{- end }}
+}
+
+impl EventRun<'_> {
+{{- if .Deps.SQLite }}
+    /// Runs `work` on the transaction's connection, for the handler's own
+    /// statements, which commit with the event's completion.
+    pub fn with<T>(&self, work: impl FnOnce(&Connection) -> T) -> T {
+        self.unit.with(work)
+    }
+{{- else }}
+    /// The transaction, for the handler's own statements, which commit with
+    /// the event's completion.
+    pub fn client(&self) -> &tokio_postgres::Transaction<'_> {
+        self.tx
+    }
+{{- end }}
+
+    /// The caller the worker's commands run as.
+    pub fn caller(&self) -> &Caller {
+        &self.caller
+    }
+
+    /// Runs `operation` of the use `use_id` on the row of `type_name` whose
+    /// key is `key`, with `params`, in the transaction, as the worker, and
+    /// returns its result: the adapter's `run_operation` with the module's
+{{- if .Deps.SQLite }}
+    /// core and layout, at the time the drain was given. The key goes to the
+    /// core in its wire form, its JSON string. A refusal leaves the
+    /// transaction going on, nothing of the operation written.
+    pub fn operation<K, P, R>(
+{{- else }}
+    /// core and layout. The key goes to the core in its wire form, its JSON
+    /// string. A refusal leaves the transaction going on, nothing of the
+    /// operation written.
+    pub async fn operation<K, P, R>(
+{{- end }}
+        &self,
+        type_name: &str,
+        key: &K,
+        use_id: &str,
+        operation: &str,
+        params: &P,
+    ) -> Result<R, Error>
+    where
+        K: Serialize + ?Sized,
+        P: Serialize + ?Sized,
+        R: DeserializeOwned,
+    {
+        let key = match serde_json::to_value(key).map_err(unconverted)? {
+            Value::String(key) => key,
+            other => other.to_string(),
+        };
+        let params = serde_json::to_value(params).map_err(unconverted)?;
+        {{- if .HasTenancy }}
+        let mut host = {{ if .Deps.SQLite }}host_at(self.now){{ else }}host(){{ end }};
+        if let Some(tenant_id) = &self.tenant_id {
+            host = host.with_tenant(tenant_id.clone());
+        }
+        {{- else }}
+        let host = {{ if .Deps.SQLite }}host_at(self.now){{ else }}host(){{ end }};
+        {{- end }}
+{{- if .Deps.SQLite }}
+        let result = self.unit.with(|connection| {
+            sqlite::run_operation(
+                &host,
+                connection,
+                type_name,
+                &key,
+                use_id,
+                operation,
+                params,
+                self.caller.clone(),
+            )
+        })?;
+{{- else }}
+        let result = postgres::run_operation(
+            &host,
+            self.tx,
+            type_name,
+            &key,
+            use_id,
+            operation,
+            params,
+            self.caller.clone(),
+        )
+        .await?;
+{{- end }}
+        serde_json::from_value(result).map_err(unconverted)
+    }
+}
+
+/// A key, params or a result of an event handler's operation that does not
+/// convert to or from JSON, refused as the adapter refuses a defect.
+fn unconverted(err: serde_json::Error) -> Error {
+    Error::from(Refusal::internal(format!(
+        "rules: a behavior operation's value does not convert: {err}"
+    )))
+}
+{{- end }}
+{{- end }}
+
+{{ define "behavior-worker-caller" -}}
+{{- if .NeedsCaller }}
+
+/// The caller {{ .Name }}'s commands run as (D103): the worker, not a user,
+/// holding the permissions its @behaviorWorker grants.
+fn {{ .CallerFunc }}() -> Caller {
+{{ .BehaviorWorkerCaller }}
+}
+{{- end }}
+{{- end }}
+
+{{ define "behavior-messages" -}}
+{{- if .HasDeadlineQueues }}
+
+/// The deadline a message of a deadline queue holds (D103): its row's key
+/// in its wire form, the use, the deadline's name, the time it was armed to
+/// fall due at and its payload, null when it has none.
+fn deadline_of<M: Serialize>(message: &M) -> Result<Deadline, BoxError> {
+    let Value::Object(mut fields) = serde_json::to_value(message)? else {
+        return Err("a deadline's message is no object".into());
+    };
+    let mut text = |name: &str| -> Result<String, BoxError> {
+        match fields.remove(name) {
+            Some(Value::String(text)) => Ok(text),
+            Some(other) if !other.is_null() => Ok(other.to_string()),
+            _ => Err(format!("a deadline's message has no {name}").into()),
+        }
+    };
+    let (key, use_id, name) = (text("rowKey")?, text("useId")?, text("name")?);
+    let at = fields
+        .get("at")
+        .and_then(Value::as_i64)
+        .ok_or("a deadline's message has no at")?;
+    Ok(Deadline {
+        key,
+        use_id,
+        name,
+        at,
+        payload: fields.remove("payload").unwrap_or(Value::Null),
+    })
+}
+{{- end }}
+{{- if .EmitsEvents }}
+
+/// An event a message of an event queue holds (D104): the use that emitted
+/// it, its kind, its row's key in its wire form, and the event a Workers
+/// method takes, `{ key, at, payload }`: the row's key, the time of the
+/// command that emitted it in epoch milliseconds, and what it says.
+struct EventMessage {
+    use_id: String,
+    kind: String,
+    key: String,
+{{- if .HasUserEvents }}
+    event: Value,
+{{- end }}
+{{- if .HasNotifierEvents }}
+    payload: Option<Value>,
+{{- end }}
+}
+
+fn event_of<M: Serialize>(message: &M) -> Result<EventMessage, BoxError> {
+    let Value::Object(mut fields) = serde_json::to_value(message)? else {
+        return Err("an event's message is no object".into());
+    };
+    let mut text = |name: &str| -> Result<String, BoxError> {
+        match fields.remove(name) {
+            Some(Value::String(text)) => Ok(text),
+            Some(other) if !other.is_null() => Ok(other.to_string()),
+            _ => Err(format!("an event's message has no {name}").into()),
+        }
+    };
+    let (use_id, kind) = (text("useId")?, text("kind")?);
+    let row_key = fields
+        .remove("rowKey")
+        .filter(|key| !key.is_null())
+        .ok_or("an event's message has no rowKey")?;
+{{- if .HasUserEvents }}
+    let at = fields
+        .remove("at")
+        .filter(Value::is_number)
+        .ok_or("an event's message has no at")?;
+{{- end }}
+    let key = match &row_key {
+        Value::String(key) => key.clone(),
+        other => other.to_string(),
+    };
+{{- if and .HasUserEvents .HasNotifierEvents }}
+    let payload = fields.remove("payload").filter(|p| !p.is_null());
+    let mut event = Map::new();
+    event.insert("key".to_owned(), row_key);
+    event.insert("at".to_owned(), at);
+    event.insert("payload".to_owned(), payload.clone().unwrap_or(Value::Null));
+{{- else if .HasUserEvents }}
+    let mut event = Map::new();
+    event.insert("key".to_owned(), row_key);
+    event.insert("at".to_owned(), at);
+    event.insert(
+        "payload".to_owned(),
+        fields.remove("payload").unwrap_or(Value::Null),
+    );
+{{- else }}
+    let payload = fields.remove("payload").filter(|p| !p.is_null());
+{{- end }}
+    Ok(EventMessage {
+        use_id,
+        kind,
+        key,
+{{- if .HasUserEvents }}
+        event: Value::Object(event),
+{{- end }}
+{{- if .HasNotifierEvents }}
+        payload,
+{{- end }}
+    })
+}
+{{- end }}
+{{- if .HasChangeQueues }}
+
+/// The change a message of a change queue holds (D103), as the table's
+/// trigger wrote it: its row's key in its wire form, the write, its time in
+/// epoch milliseconds, and the row's columns before and after it, each
+/// null when absent.
+fn change_of<M: Serialize>(message: &M) -> Result<TableChange, BoxError> {
+    let Value::Object(mut fields) = serde_json::to_value(message)? else {
+        return Err("a change's message is no object".into());
+    };
+    let mut text = |name: &str| -> Result<String, BoxError> {
+        match fields.remove(name) {
+            Some(Value::String(text)) => Ok(text),
+            Some(other) if !other.is_null() => Ok(other.to_string()),
+            _ => Err(format!("a change's message has no {name}").into()),
+        }
+    };
+    let (key, write) = (text("rowKey")?, text("write")?);
+    let at = fields
+        .get("at")
+        .and_then(Value::as_i64)
+        .ok_or("a change's message has no at")?;
+    Ok(TableChange {
+        key,
+        write,
+        at,
+        before: fields.remove("before").unwrap_or(Value::Null),
+        after: fields.remove("after").unwrap_or(Value::Null),
+    })
+}
+{{- end }}
+{{- end }}

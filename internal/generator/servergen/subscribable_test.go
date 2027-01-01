@@ -69,6 +69,9 @@ func TestTypeScriptServerWiresSQLiteSubscriptions(t *testing.T) {
 // address, and ends the session when the socket closes (#927, #696).
 func TestTypeScriptServerMountsTheMultiplexedSocket(t *testing.T) {
 	srv, mainTS := planSubscribableTypeScriptServer(t, "", &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions"})
+	if strings.Contains(mainTS, ".agents.attachMcp(") {
+		t.Fatal("a router for a multiplexed socket alone must not attach an MCP bridge")
+	}
 	if !srv.HasMultiplexWebSocket() {
 		t.Fatal("expected HasMultiplexWebSocket() == true")
 	}
@@ -198,6 +201,24 @@ func planSubscribableTypeScriptServerWith(t *testing.T, dialect string, subs *ap
 // with tweak run on the API's output and config before the plan, when not nil.
 func planSubscribableTypeScriptServerTweaked(t *testing.T, dialect string, subs *apigen.SubscriptionsConfig, tenancy *ir.TenancyConfig, tweak func(*tsrestgen.APIOutput, *envgen.ConfigOutput)) (*servergen.TypeScriptServer, string) {
 	t.Helper()
+	input := subscribableInput(t, dialect, subs, tenancy, tweak)
+	dir := input.Dir
+	srv, err := servergen.PlanTypeScript(input)
+	if err != nil {
+		t.Fatalf("PlanTypeScript: %v", err)
+	}
+	if err := servergen.WriteTypeScript(srv, dir); err != nil {
+		t.Fatalf("WriteTypeScript: %v", err)
+	}
+	mainBytes, err := os.ReadFile(filepath.Join(dir, servergen.TypeScriptMainFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv, string(mainBytes)
+}
+
+func subscribableInput(t *testing.T, dialect string, subs *apigen.SubscriptionsConfig, tenancy *ir.TenancyConfig, tweak func(*tsrestgen.APIOutput, *envgen.ConfigOutput)) servergen.TypeScriptInput {
+	t.Helper()
 	schema := ir.NewSchema("shop-api", ir.SchemaKindAPI)
 	schema.Tenancy = tenancy
 	schema.Dependencies = []ir.ServiceRef{{Name: "shop-db", Kind: ir.SchemaKindDB}}
@@ -254,7 +275,7 @@ func planSubscribableTypeScriptServerTweaked(t *testing.T, dialect string, subs 
 	}
 
 	dir := t.TempDir()
-	srv, err := servergen.PlanTypeScript(servergen.TypeScriptInput{
+	return servergen.TypeScriptInput{
 		Stack:      "shop-stack",
 		Server:     "ShopServer",
 		Dir:        dir,
@@ -271,16 +292,16 @@ func planSubscribableTypeScriptServerTweaked(t *testing.T, dialect string, subs 
 				},
 			},
 		},
-	})
-	if err != nil {
-		t.Fatalf("PlanTypeScript: %v", err)
 	}
-	if err := servergen.WriteTypeScript(srv, dir); err != nil {
-		t.Fatalf("WriteTypeScript: %v", err)
+}
+
+func TestWorkersRefuseMultiplexedSubscriptions(t *testing.T) {
+	input := subscribableInput(t, "", &apigen.SubscriptionsConfig{
+		SSE: true, MultiplexWebSocket: "/api/subscriptions",
+	}, nil, nil)
+	input.Workers = true
+	_, err := servergen.PlanTypeScript(input)
+	if err == nil || !strings.Contains(err.Error(), "multiplexWebSocket") || !strings.Contains(err.Error(), "Cloudflare Workers") {
+		t.Fatalf("expected a Workers multiplex configuration error, got %v", err)
 	}
-	mainBytes, err := os.ReadFile(filepath.Join(dir, servergen.TypeScriptMainFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return srv, string(mainBytes)
 }

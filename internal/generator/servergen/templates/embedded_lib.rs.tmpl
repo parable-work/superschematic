@@ -585,52 +585,7 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
 {{- range .Wired }}
 
     // {{ .Service }}: its implementation, built from its Deps.
-{{ .ServerDepsLet }}
-{{- if .CallerProviders }}
-{{ .CallerProvidersLet }}
-{{- end }}
-{{ rustLet .Handlers (printf "%s::create(%s)" .ImplAlias .Deps) ".await" (printf "map_err(|err| format!(\"implementation of %s: {err}\"))?" .Service) }}
-{{- if and .CallerProviders (not .Identity) }}
-    // A provider that calls the app with its key, its slot's CALLER_KEY,
-    // runs as the provider with its role alone, before any other
-    // authenticator (#744).
-{{ .CallerHandlersLet }}
-{{- end }}
-{{- if .Identity }}
-    // The identity runtime authenticates its callers and serves its user
-    // model's routes, with the config its identity config field holds.
-    let {{ .Identity }} = {{ .Alias }}::identity::service(
-        Arc::clone(&{{ .Database.Store }}),
-        {{ .Config }}.{{ .IdentityField }}.clone(),
-    )
-    .map_err(|err| format!("identity of {{ rustFormatText .Service }}: {err}"))?
-{{- if .IdentityVerifier }}
-    // Its email confirmation routes send and check their code through the
-    // notifier (#815).
-    .with_verifier(Arc::new({{ .Deps }}.notifier.clone()))
-{{- end }}
-{{- if .IdentityPushDevices }}
-    // Session revocation and user disable revoke bound push devices (#932).
-    .with_push_device_revoker(Arc::new({{ .Deps }}.notifier.clone()))
-{{- end }};
-{{- if .WrapsIdentity }}
-{{ .IdentityAuthenticatorLets }}
-{{- end }}
-{{- end }}
-{{- if .ServiceAuthenticator }}
-    // It verifies a calling service's credential against its callers
-    // field, and each calling server's own against its loopback key.
-{{- range .ServiceAuthenticatorLets }}
-{{ . }}
-{{- end }}
-{{- end }}
-{{ .ImplementationsLet }}
-{{- if .Webhooks }}
-    // Api::new panics without a verifier for each webhook provider.
-    {{ .Implementations }}
-        .validate_implementations()
-        .map_err(|err| format!("implementation of {{ rustFormatText .Service }}: {err}"))?;
-{{- end }}
+{{- template "rs-api-implementations" .APIWiring }}
 {{- if .RouterOptions }}
     // The API's router options: rate limits, MCP confirmation settings, or
     // minimum client versions (D75, D93, D116, D143).
@@ -649,7 +604,7 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
 
     // {{ .Service }}'s workers, built from Deps of their own, as a worker's
     // entrypoint builds them.
-{{ .WorkerDepsLet }}
+{{- template "rs-api-deps" .WorkerWiring }}
 {{ rustLet .Workers (printf "%s::create_workers(%s)" .ImplAlias .WorkerDeps) ".await" (printf "map_err(|err| format!(\"workers of %s: {err}\"))?" .Service) }}
 {{- end }}
 {{- end }}
@@ -996,3 +951,4 @@ fn site_config(request: &Request<Bytes>, head: bool) -> Response<Bytes> {
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
+{{- template "rs-sqlite-tenant-lookup" . }}

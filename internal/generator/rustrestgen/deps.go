@@ -1195,6 +1195,7 @@ func WriteImplementationScaffold(output *APIOutput, dir, apiDir string, paths na
 	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
 		return false, fmt.Errorf("create implementation crate %s: %w", dir, err)
 	}
+	generateFile := newFileWriter()
 	for _, file := range []struct{ template, name string }{
 		{"implementation-cargo.tmpl", ImplementationManifest},
 		{"implementation-lib.tmpl", ImplementationLib},

@@ -110,15 +110,15 @@ async fn run() -> Result<(), Failure> {
     let desk_app_api_handlers = desk_app_api_impl::create(desk_app_api_deps.clone())
         .await
         .map_err(|err| format!("implementation of desk-app-api: {err}"))?;
-    // The identity runtime authenticates its callers, with the config its
-    // identity config field holds.
+    // The identity runtime authenticates its callers and serves its user
+    // model's routes, with the config its identity config field holds.
     let desk_app_api_identity = desk_app_api_api::identity::service(
         Arc::clone(&desk_db_identity_store),
         desk_app_api_config.desk_app_api_identity.clone(),
     )
     .map_err(|err| format!("identity of desk-app-api: {err}"))?;
-    // It verifies a calling service's credential against its callers field
-    // (section 9.2).
+    // It verifies a calling service's credential against its callers
+    // field (section 9.2).
     let desk_app_api_service_authenticator =
         JwtServiceAuthenticator::new(desk_app_api_config.desk_app_api_callers.clone())
             .map_err(|err| format!("service authenticator of desk-app-api: {err}"))?;

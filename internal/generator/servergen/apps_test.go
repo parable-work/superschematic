@@ -195,6 +195,12 @@ func TestAppEntrypointCompiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := loadAppFixture(t)
+	// Compile the app's shutdown path against MemoryStore::close as well
+	// as the ordinary server's.
+	cache := &schemaconfig.SchemaConfig{Name: "desk-cache", Kind: ir.SchemaKindMemoryStore}
+	f.schemas[cache.Name], f.configs[cache.Name] = cache.NewSchema(), cache
+	f.configs[appAPI].MemoryStores = []schemaconfig.ServiceDependency{{Name: cache.Name, Kind: cache.Kind}}
+	f.schemas[appAPI].MemoryStores = f.configs[appAPI].NewSchema().MemoryStores
 	f.build(t, repoRoot, paths, appOrder...)
 	out := filepath.Join(repoRoot, "schemas", "dist")
 	target := rustTargetDir(t)

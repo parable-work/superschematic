@@ -337,7 +337,7 @@ func mcpInfo(output *APIOutput, api *apigen.APIOutput, clock codegen.Clock) (*MC
 // writeMCP writes src/router/mcp.rs with outputs.api.mcp on; one an
 // earlier build wrote goes when it is off, since the router declares no
 // such module then.
-func writeMCP(output *APIOutput, outputDir string) error {
+func writeMCP(generateFile fileWriter, output *APIOutput, outputDir string) error {
 	path := filepath.Join(outputDir, "src", filepath.FromSlash(MCPFile))
 	if output.MCP == nil {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {

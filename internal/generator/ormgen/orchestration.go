@@ -3,11 +3,8 @@ package ormgen
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 
-	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -184,21 +181,4 @@ func orchestrationOf(schema *ir.Schema, tables []sqlutil.TableModel, repositorie
 	}
 	model.Definitions = string(data)
 	return model, nil
-}
-
-// writeOrchestration writes orchestration.go for a database with parties
-// or agents; a database without has none, so a file an earlier build wrote
-// goes.
-func writeOrchestration(generator *codegen.FileGenerator, outputDir string, output *ORMOutput) error {
-	file := filepath.Join(outputDir, "orchestration.go")
-	if output.Orchestration != nil {
-		if err := generateFile(generator, "orchestration.tmpl", file, output); err != nil {
-			return fmt.Errorf("failed to write orchestration.go: %w", err)
-		}
-		return nil
-	}
-	if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove orchestration.go: %w", err)
-	}
-	return nil
 }

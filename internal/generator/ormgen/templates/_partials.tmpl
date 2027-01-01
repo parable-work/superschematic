@@ -1,0 +1,606 @@
+{{- /* Filters on a table and its projections bind values the same way. */}}
+
+{{- define "filterCondition" }}
+{{- if eq .Op "in" }}
+{{- if .ValueIsElement }}
+		conditions = appendFilterIn(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
+{{- else if .ValueIsText }}
+		conditions = appendFilterInText(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
+{{- else }}
+		if len({{ .Field }}.{{ .Member }}) > 0 {
+			placeholders := make([]string, len({{ .Field }}.{{ .Member }}))
+			for i, {{ .Loop }} := range {{ .Field }}.{{ .Member }} {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, {{ .Value }})
+			}
+			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, strings.Join(placeholders, ", ")))
+		}
+{{- end }}
+{{- else if eq .Op "uuidArray" }}
+		if len({{ .Field }}.{{ .Member }}) > 0 {
+			conditions = appendFilterArg(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Value }})
+		}
+{{- else if eq .Op "between" }}
+		if {{ .Field }}.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ goRawString .SQL2 }}, {{ .Field }}.Between.{{ .Min }}, {{ .Field }}.Between.{{ .Max }})
+		}
+{{- else if eq .Op "isNull" }}
+		conditions = appendFilterNull(conditions, {{ .Field }}.IsNull, {{ goRawString .SQL }}, {{ goRawString .SQL2 }})
+{{- else if .ValueIsDeref }}
+		conditions = appendFilterValue(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
+{{- else }}
+		if {{ .Field }}.{{ .Member }} != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Value }})
+		}
+{{- end }}
+{{- end }}
+
+{{- /* Page limits, sort validation and the key tiebreak are common to tables and views. */}}
+
+{{- define "pageSort" }}
+	if opts.Limit < 0 {
+		return nil, fmt.Errorf("orm: a page of {{ .TypeName }} rows holds 1 or more, not %d", opts.Limit)
+	}
+	limit := opts.Limit
+	if limit == 0 {
+		limit = {{ .DefaultLimit }}
+	}
+	var rawSorts []{{ .TypeName }}Sort
+	if len(opts.Sorts) > 0 {
+		for _, s := range opts.Sorts {
+			rawSorts = append(rawSorts, {{ .TypeName }}Sort{Field: s.Field, Desc: s.Desc})
+			rawSorts = append(rawSorts, s.Then...)
+		}
+	} else {
+		rawSorts = append(rawSorts, {{ .TypeName }}Sort{Field: opts.Sort.Field, Desc: opts.Sort.Desc})
+		rawSorts = append(rawSorts, opts.Sort.Then...)
+	}
+	terms := make([]pageSortTerm, 0, len(rawSorts))
+	seen := make(map[{{ .TypeName }}SortField]bool, len(rawSorts))
+	keyIndex := -1
+	{{- with .Table }}
+	{{- if .KeepsDeleted }}
+	// A page of the deleted rows that names no sort reads the last deleted
+	// first (#1360).
+	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
+	if byDeletedAt {
+		terms = append(terms, pageSortTerm{sql: {{ goRawString .DeletedAtSQL }}, key: {{ goRawString .DeletedAtPageKey }}, desc: true})
+		rawSorts = nil
+	}
+	{{- if .SQLiteDialect }}
+	includeDeleted := opts.IncludeDeleted || opts.DeletedOnly
+	{{- end }}
+	{{- end }}
+	{{- if $.HasTableOrder }}
+	if len(rawSorts) == 1 && rawSorts[0].Field == "" {
+		{{- if .SQLiteDialect }}
+		// A page that names no sort reads the rows in the order a person
+		// set (#1316), then by the key, as the repository on Postgres does.
+		for _, term := range {{ lowerFirst .TypeName }}SQLiteTableOrder {
+		{{- else }}
+		// A page that names no sort reads the rows in the order a person
+		// set (#1316), where a table with no order of its own reads them
+		// by the key: the table's order, then the key, which the keyset
+		// below appends.
+		for _, term := range {{ lowerFirst .TypeName }}TableOrder {
+		{{- end }}
+			term.desc = rawSorts[0].Desc
+			terms = append(terms, term)
+		}
+		rawSorts = nil
+	}
+	{{- end }}
+	{{- end }}
+	for i, s := range rawSorts {
+		field := s.Field
+		if field == "" && len(rawSorts) == 1 {
+			field = {{ .TypeName }}SortBy{{ toGoName .Key.Name }}
+		}
+		column, ok := {{ lowerFirst .TypeName }}SortColumns[field]
+		if !ok {
+			return nil, fmt.Errorf("orm: {{ .TypeName }} sorts by {{ .SortFieldList }}, not %q", string(field))
+		}
+		if seen[field] {
+			return nil, fmt.Errorf("orm: {{ .TypeName }} sort repeats field %q", string(field))
+		}
+		seen[field] = true
+		if field == {{ .TypeName }}SortBy{{ toGoName .Key.Name }} {
+			keyIndex = i
+		}
+		terms = append(terms, pageSortTerm{sql: column.sql, key: column.key, nulls: column.nulls, desc: s.Desc})
+	}
+	hasKey := keyIndex >= 0
+	firstIsKey := keyIndex == 0
+	var keysetTerms []pageSortTerm
+	if len(terms) > 1 && !firstIsKey {
+		if hasKey {
+			keysetTerms = terms[:keyIndex+1]
+		} else {
+			keyCol := {{ lowerFirst .TypeName }}SortColumns[{{ .TypeName }}SortBy{{ toGoName .Key.Name }}]
+			keysetTerms = append(append([]pageSortTerm(nil), terms...), pageSortTerm{sql: keyCol.sql, key: keyCol.key, desc: terms[len(terms)-1].desc})
+		}
+	}
+{{- end }}
+
+{{- define "pageCursor" }}
+	comparison, direction := ">", "ASC"
+	if terms[0].desc {
+		comparison, direction = "<", "DESC"
+	}
+	var key any
+	useNullsUnion := false
+	afterPlaceholder := ""
+	afterKeyClause := ""
+	if opts.After != nil {
+		var err error
+		if key, err = opts.After.arg(); err != nil {
+			return nil, err
+		}
+		args = append(args, key)
+		placeholder := fmt.Sprintf("$%d", len(args))
+		afterKey := fmt.Sprintf({{ goRawString .SQL.PageAfterKey }}, comparison, placeholder)
+		if firstIsKey {
+			conditions = append(conditions, afterKey)
+		} else if len(terms) == 1 {
+			if terms[0].nulls {
+				{{- if .Table }}
+				// Index-served UNION ALL keyset over a nullable column (D112):
+				// nulls come last in either direction, in key order among
+				// themselves, without a per-row CASE scan.
+				{{- end }}
+				useNullsUnion = true
+				afterPlaceholder = placeholder
+				afterKeyClause = afterKey
+			} else {
+				{{- if .Table }}
+				// The key's row gives the sort field's value: no deleted_at
+				// condition and no filter, so a row soft-deleted or changed
+				// since the page before still places this one.
+				{{- end }}
+				after := fmt.Sprintf({{ goRawString .SQL.PageAfter }},
+					terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
+				conditions = append(conditions, after)
+			}
+		} else {
+			conditions = append(conditions, pageMultiAfter({{ goRawString .QuotedRelation }}, {{ goRawString .Key.SQL.PageKey }}, placeholder, keysetTerms))
+		}
+	}
+	var orderByClause string
+	if len(terms) == 1 {
+		orderByClause = fmt.Sprintf({{ printf "%q" .SQL.PageOrder }}, terms[0].sql, direction)
+		if terms[0].nulls {
+			orderByClause = fmt.Sprintf({{ printf "%q" .SQL.PageOrderNulls }}, terms[0].sql, direction)
+		}
+		if !firstIsKey {
+			orderByClause += fmt.Sprintf({{ goRawString .SQL.PageTiebreak }}, direction)
+		}
+	} else {
+		orderByClause = pageMultiOrder(terms, hasKey, {{ goRawString .Key.SQL.Qualified }})
+	}
+{{- end }}
+
+{{- /* A merge plan has the same shape for either dialect. */}}
+
+{{- define "mergeParts" }}
+{{- range . }}
+	{
+		parted: {{ goRawString .Parted }},
+		why:    {{ printf "%q" .Why }},
+	},
+{{- end }}
+{{- end }}
+
+{{- define "mergeSteps" }}
+{{- range .Steps }}
+	{
+		source: {{ printf "%q" .Source }},
+		field:  {{ printf "%q" .Field }},
+		{{- if .SelfReference }}
+		selfReference: {{ goRawString .SelfReference }},
+		{{- end }}
+		{{- if .Before }}
+		before: []mergeStatement{
+			{{- range .Before }}
+			{sql: {{ goRawString .SQL }}{{ if .Actor }}, actor: true{{ end }}},
+			{{- end }}
+		},
+		{{- end }}
+		{{- with .Documents }}
+		{{- $holder := $.Source.MergeDocumentsHolder . }}
+		documents: &mergeDocuments{
+			rows:      {{ goRawString .Rows }},
+			typeName:  {{ printf "%q" .Type }},
+			uuidKey:   {{ $holder.PrimaryKeyIsUUID }},
+			useID:     {{ printf "%q" .Use }},
+			operation: {{ printf "%q" .Operation }},
+			table:     {{ printf "%q" .Table }},
+		{{- if $.SQLiteDialect }}
+			options: (&{{ $holder.TypeName }}SQLiteRepository{}).operationOptions,
+		{{- else }}
+			options: func(ctx context.Context) (*rules.ExecuteOptions, error) { return (&{{ $holder.Name }}{}).operationOptions(ctx), nil },
+		{{- end }}
+		},
+		{{- end }}
+		{{- if .Collisions }}
+		collisions: []mergeStatement{
+			{{- range .Collisions }}
+			{sql: {{ goRawString .SQL }}{{ if .Actor }}, actor: true{{ end }}},
+			{{- end }}
+		},
+		{{- end }}
+		{{- if .Repoint.SQL }}
+		repoint: mergeStatement{sql: {{ goRawString .Repoint.SQL }}{{ if .Repoint.Actor }}, actor: true{{ end }}},
+		{{- end }}
+		{{- if and $.HeldByAccess .Reach }}
+		reachType: {{ printf "%q" .Reach.Type }},
+		reachRows: {{ goRawString .Reach.Rows }},
+		{{- if .Reach.Into }}
+		reachInto: true,
+		{{- end }}
+		{{- end }}
+		{{- if $sq := $.Source.SearchQueueOf .Source }}
+		searchQueue: {{ printf "%q" $sq }},
+		{{- end }}
+	},
+{{- end }}
+{{- end }}
+
+{{- /* Only the key binding, placeholders and SQL differ between the access predicates. */}}
+
+{{- define "accessCaller" }}
+	caller, ok := PrincipalOf(ctx)
+	if !ok {
+		return nil
+	}
+	def := accessTables[table]
+	if caller.Kind == access.KindLink && (def.effective == "" || !def.audience().Links) {
+		// A share link alone has no row of a table no link opens (#1360).
+		return []string{"FALSE"}
+	}
+{{- if .HasSeats }}
+	if table == "seatOccupant" {
+		return nil
+	}
+{{- end }}
+	var out []string
+{{- end }}
+
+{{- define "audienceResult" }}
+	if caller.Kind == access.KindAgent {
+		if {{ if .Access.Levels }}need != accessRead{{ else }}write{{ end }} {
+			parts = append(parts, def.agents+" = 'followRole'")
+		} else {
+			parts = append(parts, def.agents+" <> 'none'")
+		}
+	}
+	text := strings.Join(parts, " AND ")
+	if def.probe != "" {
+		// A projection's rows are its source's rows the caller sees.
+		return fmt.Sprintf(def.probe, " WHERE "+text)
+	}
+	return text
+{{- end }}
+
+{{- define "reachPath" }}
+	var chain []accessStep
+	at := table
+	for _, name := range strings.Split(path, ".") {
+		step, ok := accessTables[at].steps[name]
+		if !ok {
+			return "", false
+		}
+		chain = append(chain, step)
+		at = step.target
+	}
+	if at != targetType {
+		return "", false
+	}
+	target := accessTables[at]
+{{- end }}
+
+{{- define "reachResult" }}
+	for i := len(chain) - 1; i >= 0; i-- {
+		where := " WHERE " + condition
+		if chain[i].live != "" {
+			where += " AND " + chain[i].live
+		}
+		condition = fmt.Sprintf(chain[i].probe, where)
+	}
+	return condition, true
+{{- end }}
+
+{{- /*
+requireLevel and rowHolds hold one row of an @audience table to a level
+(#1324) or to conditions, as requireReach does to the caller's reach.
+*/}}
+
+{{- define "requireLevel" -}}
+{{- if .SQLiteDialect -}}
+// requireReach returns ErrNotFound unless the row whose key binds as key
+// is one the operation's caller sees, or with write may write (D156),
+// which needs the last level the table's @audience lists (#1324): a row
+// the caller sees and may not write is the *AccessRefusedError of the
+// level.
+{{- else -}}
+// requireReach returns ErrNotFound unless the row whose key is key, as a
+// statement binds it, is one the operation's caller sees, or with write
+// may write (D156), which needs the last level the table's @audience lists
+// (#1324): a row the caller sees and may not write is the
+// *AccessRefusedError of the level, and one it does not see the 404 of one
+// that is not there. Outside an operation, and for the system actor, every
+// row is.
+{{- end }}
+func (r *{{ .ReceiverName }}) requireReach(ctx context.Context, key any, write bool) error {
+	return r.requireLevel(ctx, key, accessNeed(write), false)
+}
+
+// requireLevel is requireReach for need, a level of the table's @audience.
+// A row a soft delete left is not there for a caller who lacks the level,
+// unless includeDeleted. A share link alone holds no level that writes the
+// row, whatever its lists say (#1360).
+func (r *{{ .ReceiverName }}) requireLevel(ctx context.Context, key any, need string, includeDeleted bool) error {
+	if need == accessEdit {
+		if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
+			return err
+		}
+	}
+	if !accessHeld(ctx, {{ printf "%q" .TypeName }}) {
+		return nil
+	}
+	reaches := func(need string, includeDeleted bool) (bool, error) {
+		return r.rowHolds(ctx, key, includeDeleted, func(args *[]any) []string {
+			{{- if .SQLiteDialect }}
+			return sqliteAccessConditionsAt(ctx, {{ printf "%q" .TypeName }}, args, need)
+			{{- else }}
+			paramNum := len(*args)
+			return accessConditionsAt(ctx, {{ printf "%q" .TypeName }}, args, &paramNum, need)
+			{{- end }}
+		})
+	}
+	if reached, err := reaches(need, true); err != nil || reached {
+		return err
+	}
+	if level, ok := accessTables[{{ printf "%q" .TypeName }}].needed(need); ok && level.name != accessRead {
+		if seen, err := reaches(accessRead, includeDeleted); err != nil {
+			return err
+		} else if seen {
+			return lacksLevel({{ printf "%q" .TypeName }}, key, level.name)
+		}
+	}
+	return ErrNotFound
+}
+
+// AccessOf is what the operation's caller may do with the live row whose key
+{{- if .SQLiteDialect }}
+// is id (#1400), as the Postgres repository's says it.
+{{- else }}
+// is id (#1400): the last level of the table they hold on it, and whether
+// they may change whom it is shared with. It returns ErrNotFound for a row
+// they do not see. Outside an operation, and for the system actor, that is
+// everything.
+{{- end }}
+func (r *{{ .ReceiverName }}) AccessOf(ctx context.Context, id {{ .PrimaryKeyType }}) (RowAccess, error) {
+	{{- if .SQLiteDialect }}
+	key, err := {{ lowerFirst .TypeName }}SQLite.keyArg(id)
+	if err != nil {
+		return RowAccess{}, err
+	}
+	{{- else }}
+	key := {{ if .PrimaryKeyIsUUID }}id.ToUUID(){{ else }}id{{ end }}
+	{{- end }}
+	return rowAccess(ctx, {{ printf "%q" .TypeName }}, func(need string) (bool, error) {
+		return r.reachesRow(ctx, key, need)
+	}, func() error {
+		{{- if .AudienceWrites.Shared }}
+		return r.requireShare(ctx, key, []accessValue{ {changes: true} }{{ if .HasSoftDelete }}, false{{ end }})
+		{{- else }}
+		return nil
+		{{- end }}
+	})
+}
+{{- end }}
+
+{{- define "requireParents" -}}
+// requireParents holds a create of rows to a caller who may write each
+// {{ .AudienceWrites.Parent.Type }} it puts one under (requireParents).
+func (r *{{ .ReceiverName }}) requireParents(ctx context.Context, rows ...*types.{{ .TypeName }}) error {
+	keys := make([]any, len(rows))
+	for i, row := range rows {
+		keys[i] = {{ lowerFirst .TypeName }}ParentKey(row)
+	}
+	return r.requireParentKeys(ctx, keys...)
+}
+{{- end }}
+
+{{- define "audienceChanges" }}
+{{- $type := lowerFirst .TypeName }}
+{{- $v := printf "%sSQLite" $type }}
+{{- $writes := .AudienceWrites -}}
+{{ if .SQLiteDialect -}}
+// requireChange holds update, of the row whose key binds as key, to what
+// the row's audience asks beside writing the row, as the Postgres
+// repository's does.
+{{- else -}}
+{{ docComment "" (printf "requireChange holds update, of the row whose key is key as a statement binds it, to what the row's audience asks beside writing the row.%s%s A member given the value it holds changes nothing. Outside an operation, and for the system actor, every change is the caller's to make." (or (and $writes.Parent (printf " A move under another %s needs a caller who may write that one (requireParents)." $writes.Parent.Type)) "") (or (and $writes.Shared (printf " A change of whom the row is shared with needs its owner%s (#1324)." (or (and $writes.Permission ", or a caller who holds the @audience's sharePermission") ""))) "")) }}
+{{- end }}
+func (r *{{ .ReceiverName }}) requireChange(ctx context.Context, key any, update *{{ .TypeName }}Update{{ if .HasSoftDelete }}, deleted bool{{ end }}) error {
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, update); err != nil {
+		return err
+	}
+	{{- end }}
+	if _, ok := PrincipalOf(ctx); !ok || update == nil {
+		return nil
+	}
+	{{- with $writes.Parent }}
+	if update.{{ .GoField }} != nil{{ if .Nullable }} && !update.{{ .GoField }}SetNull{{ end }} {
+		if err := r.requireMove(ctx, key, update.{{ .GoField }}.ToUUID(){{ if $.HasSoftDelete }}, deleted{{ end }}); err != nil {
+			return err
+		}
+	}
+	{{- end }}
+	{{- if $writes.Shared }}
+	shared, err := {{ $type }}Shared(update)
+	if err != nil {
+		return fmt.Errorf("update {{ .TypeName }}: %w", err)
+	}
+	return r.requireShare(ctx, key, shared{{ if .HasSoftDelete }}, deleted{{ end }})
+	{{- else }}
+	return nil
+	{{- end }}
+}
+{{- with $writes.Parent }}
+
+{{ if $.SQLiteDialect -}}
+// requireMove holds the row whose key binds as key, which a write puts
+// under the {{ .Type }} whose key is parent as Postgres binds it, to a caller
+// who may write that one, unless the row is under it already.
+{{- else -}}
+// requireMove holds the row whose key is key, which a write puts under the
+// {{ .Type }} whose key is parent, to a caller who may write that one, unless
+// the row is under it already.
+{{- end }}
+func (r *{{ $.ReceiverName }}) requireMove(ctx context.Context, key, parent any{{ if $.HasSoftDelete }}, deleted bool{{ end }}) error {
+	{{- if $.SQLiteDialect }}
+	held, err := {{ $v }}.heldValue({{ $type }}Parent.column, parent)
+	if err != nil {
+		return err
+	}
+	{{- end }}
+	same, err := r.rowHolds(ctx, key, {{ if $.HasSoftDelete }}deleted{{ else }}false{{ end }}, func(args *[]any) []string {
+		{{- if $.SQLiteDialect }}
+		return []string{heldValues([]accessValue{ {name: {{ printf "%q" .Column }}, column: {{ goRawString .Qualified }}, value: held} }, "%s IS ?%d", args)}
+		{{- else }}
+		return []string{heldValues([]accessValue{ {name: {{ printf "%q" .Column }}, column: {{ goRawString .Qualified }}, value: parent} }, "%s IS NOT DISTINCT FROM $%d", args)}
+		{{- end }}
+	})
+	if err != nil || same {
+		return err
+	}
+	{{- if $.HasSoftDelete }}
+	if err := r.requireThere(ctx, key, deleted); err != nil {
+		return err
+	}
+	{{- end }}
+	return r.requireParentKeys(ctx, parent)
+}
+{{- end }}
+{{- if $writes.Shared }}
+
+{{ if .SQLiteDialect -}}
+// requireShare holds a write of shared, the columns of whom the row whose
+// key binds as key is shared with, each as Postgres binds it, to its owner{{ if $writes.Permission }}
+// or a caller who holds the permission to share it{{ end }}, unless the row holds
+// each value already.
+{{- else -}}
+// requireShare holds a write of shared, the columns of whom the row whose
+// key is key is shared with, to its owner{{ if $writes.Permission }} or a caller who holds the
+// permission to share it{{ end }}, unless the row holds each value already.
+{{- end }}
+func (r *{{ .ReceiverName }}) requireShare(ctx context.Context, key any, shared []accessValue{{ if .HasSoftDelete }}, deleted bool{{ end }}) error {
+	if len(shared) == 0 || accessShares(ctx, {{ printf "%q" .TypeName }}) {
+		return nil
+	}
+	{{- if .SQLiteDialect }}
+	values := make([]accessValue, len(shared))
+	for i, each := range shared {
+		held, err := {{ $v }}.heldValue(each.name, each.value)
+		if err != nil {
+			return err
+		}
+		each.value = held
+		values[i] = each
+	}
+	{{- end }}
+	may, err := r.rowHolds(ctx, key, {{ if .HasSoftDelete }}deleted{{ else }}false{{ end }}, func(args *[]any) []string {
+		{{- if .SQLiteDialect }}
+		held := heldValues(values, "%s IS ?%d", args)
+		return []string{ownedOr(ctx, {{ printf "%q" .TypeName }}, held, "?%d", args)}
+		{{- else }}
+		held := heldValues(shared, "%s IS NOT DISTINCT FROM $%d", args)
+		return []string{ownedOr(ctx, {{ printf "%q" .TypeName }}, held, "$%d", args)}
+		{{- end }}
+	})
+	if err != nil || may {
+		return err
+	}
+	{{- if .HasSoftDelete }}
+	if err := r.requireThere(ctx, key, deleted); err != nil {
+		return err
+	}
+	{{- end }}
+	return refusesShare({{ printf "%q" (printf "%s " .TypeName) }}+accessKeyText({{ printf "%q" .TypeName }}, key), {{ $type }}SharedBy)
+}
+{{- end }}
+{{- if .HasSoftDelete }}
+
+// requireThere returns ErrNotFound unless a live row holds key, or with
+// deleted a deleted one, which a restore writes (#1360).
+func (r *{{ .ReceiverName }}) requireThere(ctx context.Context, key any, deleted bool) error {
+	there, err := r.rowHolds(ctx, key, deleted, func(*[]any) []string {
+		if deleted {
+			return []string{ {{- goRawString .IsDeleted -}} }
+		}
+		return nil
+	})
+	if err == nil && !there {
+		return ErrNotFound
+	}
+	return err
+}
+{{- end }}
+
+{{ if .SQLiteDialect -}}
+// requireChanges is requireChange of an update of many rows, which reads
+// none of them first, as the Postgres repository's.
+{{- else -}}
+{{ docComment "" (printf "requireChanges is requireChange of an update of many rows, which reads none of them first%s." (or (and $writes.Shared (printf ": a change of whom they are shared with needs %s" (or (and $writes.Permission "the @audience's sharePermission") "an update of each row by its key"))) "")) }}
+{{- end }}
+func (r *{{ .ReceiverName }}) requireChanges(ctx context.Context, update *{{ .TypeName }}Update) error {
+	{{- if .NamesMembers }}
+	if err := refuseMembers({{ printf "%q" .TypeName }}, {{ .MembersFields }}, update); err != nil {
+		return err
+	}
+	{{- end }}
+	if _, ok := PrincipalOf(ctx); !ok || update == nil {
+		return nil
+	}
+	{{- with $writes.Parent }}
+	if update.{{ .GoField }} != nil{{ if .Nullable }} && !update.{{ .GoField }}SetNull{{ end }} {
+		if err := r.requireParentKeys(ctx, update.{{ .GoField }}.ToUUID()); err != nil {
+			return err
+		}
+	}
+	{{- end }}
+	{{- if $writes.Shared }}
+	return {{ $type }}SharesMany(ctx, update)
+	{{- else }}
+	return nil
+	{{- end }}
+}
+{{- end }}
+
+{{- define "requireProposal" }}
+{{- $type := lowerFirst .TypeName }}
+{{- $writes := .AudienceWrites }}
+	if _, ok := PrincipalOf(ctx); !ok {
+		return nil
+	}
+	{{ if $writes.Parent }}parent, {{ end }}{{ if $writes.Shared }}shared, {{ end }}err := {{ $type }}Proposal(params)
+	if err != nil {
+		return err
+	}
+	{{- if $writes.Parent }}
+	if parent != nil {
+		if err := r.requireMove(ctx, key, parent{{ if .HasSoftDelete }}, false{{ end }}); err != nil {
+			return err
+		}
+	}
+	{{- end }}
+	{{- if $writes.Shared }}
+	return r.requireShare(ctx, key, shared{{ if .HasSoftDelete }}, false{{ end }})
+	{{- else }}
+	return nil
+	{{- end }}
+{{- end }}

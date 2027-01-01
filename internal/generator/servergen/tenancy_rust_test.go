@@ -819,6 +819,47 @@ func TestTenancyRustWorkerGeneration(t *testing.T) {
 	})
 }
 
+// writeEmbeddedTenancy exercises the same API over its SQLite file in a
+// single binary. It needs a resolver before constructing Implementations.
+func writeEmbeddedTenancy(t *testing.T, root string, api servergen.RustAPIInput) string {
+	t.Helper()
+	dir := servergen.EmbeddedDir(root, "saas-stack", "Desktop")
+	input := servergen.EmbeddedInput{
+		Stack: "saas-stack", Environment: "Desktop", Port: 8080, Dir: dir,
+		OutputRoot: root, Paths: testpaths.Local(t), Naming: naming.Default(),
+		Servers:   []servergen.EmbeddedServerInput{{Name: "saas-server", APIs: []servergen.RustAPIInput{api}}},
+		Databases: []servergen.EmbeddedDatabaseInput{{Service: "saas-db", File: "saas.sqlite"}},
+		Bound:     []servergen.EmbeddedVariable{{Server: "saas-server", Name: "SAAS_DB_URL", Value: "sqlite:saas.sqlite"}},
+	}
+	crate, err := servergen.PlanEmbedded(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := servergen.WriteEmbedded(crate, dir); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := os.ReadFile(filepath.Join(dir, servergen.EmbeddedLibFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := string(lib)
+	resolve := strings.Index(code, "let saas_api_tenancy = saas_api_api::tenancy_config()")
+	build := strings.Index(code, "saas_api_api::Implementations::new(")
+	if resolve < 0 || build <= resolve || !strings.Contains(code[build:], "saas_api_tenancy") {
+		t.Fatal("embedded server must construct the tenant resolver before passing it to the implementation")
+	}
+	return dir
+}
+
+func TestEmbeddedRustTenancy(t *testing.T) {
+	root := t.TempDir()
+	_, _, routes, api, cfg, dir := generateTenancyRustFixtures(t, root, ir.TenancyResolveHost, true, false, false, false)
+	writeEmbeddedTenancy(t, root, servergen.RustAPIInput{
+		Output: api, Routes: routes, Config: cfg, Dir: dir,
+		Implementation: servergen.RustImplementation{Crate: "saas-api-impl", Lib: "saas_api_impl"},
+	})
+}
+
 func TestTenancyRustServerAndWorkerCargoCheck(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping live Rust cargo check in -short mode")
@@ -893,7 +934,16 @@ func TestTenancyRustServerAndWorkerCargoCheck(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wsManifest := "[workspace]\nresolver = \"2\"\nmembers = [" + codegen.QuoteTOML(filepath.ToSlash(relMember)) + "]\n"
+			members := codegen.QuoteTOML(filepath.ToSlash(relMember))
+			if sqlite && !buildWorker {
+				binary := writeEmbeddedTenancy(t, root, in.APIs[0])
+				rel, err := filepath.Rel(root, binary)
+				if err != nil {
+					t.Fatal(err)
+				}
+				members += ", " + codegen.QuoteTOML(filepath.ToSlash(rel))
+			}
+			wsManifest := "[workspace]\nresolver = \"2\"\nmembers = [" + members + "]\n"
 			if err := os.WriteFile(filepath.Join(root, "Cargo.toml"), []byte(wsManifest), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -901,7 +951,7 @@ func TestTenancyRustServerAndWorkerCargoCheck(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			cmd := exec.Command(cargo, "check", "--quiet", "--manifest-path", filepath.Join(in.Dir, "Cargo.toml"))
+			cmd := exec.Command(cargo, "check", "--quiet", "--workspace")
 			cmd.Dir = root
 			cmd.Env = append(os.Environ(), "CARGO_TARGET_DIR="+sharedTarget)
 			if out, err := cmd.CombinedOutput(); err != nil {

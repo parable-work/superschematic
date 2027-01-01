@@ -131,7 +131,7 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 	{{- if .FilterKind }}
 	if f.{{ toGoName .Name }} != nil {
 	{{- range .FilterConditions }}
-	{{- template "projectionCondition" . }}
+	{{- template "filterCondition" . }}
 	{{- end }}
 	}
 	{{- end }}
@@ -570,101 +570,11 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	if opts == nil {
 		opts = &{{ .TypeName }}PageOptions{}
 	}
-	if opts.Limit < 0 {
-		return nil, fmt.Errorf("orm: a page of {{ .TypeName }} rows holds 1 or more, not %d", opts.Limit)
-	}
-	limit := opts.Limit
-	if limit == 0 {
-		limit = 100
-	}
-	var rawSorts []{{ .TypeName }}Sort
-	if len(opts.Sorts) > 0 {
-		for _, s := range opts.Sorts {
-			rawSorts = append(rawSorts, {{ .TypeName }}Sort{Field: s.Field, Desc: s.Desc})
-			rawSorts = append(rawSorts, s.Then...)
-		}
-	} else {
-		rawSorts = append(rawSorts, {{ .TypeName }}Sort{Field: opts.Sort.Field, Desc: opts.Sort.Desc})
-		rawSorts = append(rawSorts, opts.Sort.Then...)
-	}
-	terms := make([]pageSortTerm, 0, len(rawSorts))
-	seen := make(map[{{ .TypeName }}SortField]bool, len(rawSorts))
-	keyIndex := -1
-	for i, s := range rawSorts {
-		field := s.Field
-		if field == "" && len(rawSorts) == 1 {
-			field = {{ .TypeName }}SortBy{{ toGoName $pk.Name }}
-		}
-		column, ok := {{ lowerFirst .TypeName }}SortColumns[field]
-		if !ok {
-			return nil, fmt.Errorf("orm: {{ .TypeName }} sorts by {{ .SortFieldList }}, not %q", string(field))
-		}
-		if seen[field] {
-			return nil, fmt.Errorf("orm: {{ .TypeName }} sort repeats field %q", string(field))
-		}
-		seen[field] = true
-		if field == {{ .TypeName }}SortBy{{ toGoName $pk.Name }} {
-			keyIndex = i
-		}
-		terms = append(terms, pageSortTerm{sql: column.sql, key: column.key, nulls: column.nulls, desc: s.Desc})
-	}
-	hasKey := keyIndex >= 0
-	firstIsKey := keyIndex == 0
-	var keysetTerms []pageSortTerm
-	if len(terms) > 1 && !firstIsKey {
-		if hasKey {
-			keysetTerms = terms[:keyIndex+1]
-		} else {
-			keyCol := {{ lowerFirst .TypeName }}SortColumns[{{ .TypeName }}SortBy{{ toGoName $pk.Name }}]
-			keysetTerms = append(append([]pageSortTerm(nil), terms...), pageSortTerm{sql: keyCol.sql, key: keyCol.key, desc: terms[len(terms)-1].desc})
-		}
-	}
+	{{- $page := .PageTemplate }}
+	{{- template "pageSort" $page }}
 	var args []interface{}
 	conditions := {{ if $.HeldByAccess }}withAccess(ctx, {{ printf "%q" .TypeName }}, filter.conditions(&args, 0), &args){{ else }}filter.conditions(&args, 0){{ end }}
-	comparison, direction := ">", "ASC"
-	if terms[0].desc {
-		comparison, direction = "<", "DESC"
-	}
-	var key any
-	useNullsUnion := false
-	afterPlaceholder := ""
-	afterKeyClause := ""
-	if opts.After != nil {
-		var err error
-		if key, err = opts.After.arg(); err != nil {
-			return nil, err
-		}
-		args = append(args, key)
-		placeholder := fmt.Sprintf("$%d", len(args))
-		afterKey := fmt.Sprintf({{ goRawString .SQL.PageAfterKey }}, comparison, placeholder)
-		if firstIsKey {
-			conditions = append(conditions, afterKey)
-		} else if len(terms) == 1 {
-			if terms[0].nulls {
-				useNullsUnion = true
-				afterPlaceholder = placeholder
-				afterKeyClause = afterKey
-			} else {
-				after := fmt.Sprintf({{ goRawString .SQL.PageAfter }},
-					terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
-				conditions = append(conditions, after)
-			}
-		} else {
-			conditions = append(conditions, pageMultiAfter({{ goRawString .QuotedRelation }}, {{ goRawString $pk.SQL.PageKey }}, placeholder, keysetTerms))
-		}
-	}
-	var orderByClause string
-	if len(terms) == 1 {
-		orderByClause = fmt.Sprintf({{ printf "%q" .SQL.PageOrder }}, terms[0].sql, direction)
-		if terms[0].nulls {
-			orderByClause = fmt.Sprintf({{ printf "%q" .SQL.PageOrderNulls }}, terms[0].sql, direction)
-		}
-		if !firstIsKey {
-			orderByClause += fmt.Sprintf({{ goRawString .SQL.PageTiebreak }}, direction)
-		}
-	} else {
-		orderByClause = pageMultiOrder(terms, hasKey, {{ goRawString $pk.SQL.Qualified }})
-	}
+	{{- template "pageCursor" $page }}
 	var (
 		fieldStrings []string
 		selectCols   = {{ goRawString .SQL.QualifiedColumns }}
@@ -854,42 +764,6 @@ func (r *{{ .Name }}) readFields(ctx context.Context, query string, args []inter
 	}
 	return results, nil
 }
-{{- end }}
-
-{{- define "projectionCondition" }}
-{{- if eq .Op "in" }}
-{{- if .ValueIsElement }}
-		conditions = appendFilterIn(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
-{{- else if .ValueIsText }}
-		conditions = appendFilterInText(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
-{{- else }}
-		if len({{ .Field }}.{{ .Member }}) > 0 {
-			placeholders := make([]string, len({{ .Field }}.{{ .Member }}))
-			for i, {{ .Loop }} := range {{ .Field }}.{{ .Member }} {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, {{ .Value }})
-			}
-			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, strings.Join(placeholders, ", ")))
-		}
-{{- end }}
-{{- else if eq .Op "uuidArray" }}
-		if len({{ .Field }}.{{ .Member }}) > 0 {
-			conditions = appendFilterArg(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Value }})
-		}
-{{- else if eq .Op "between" }}
-		if {{ .Field }}.Between != nil {
-			conditions = appendFilterBetween(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ goRawString .SQL2 }}, {{ .Field }}.Between.{{ .Min }}, {{ .Field }}.Between.{{ .Max }})
-		}
-{{- else if eq .Op "isNull" }}
-		conditions = appendFilterNull(conditions, {{ .Field }}.IsNull, {{ goRawString .SQL }}, {{ goRawString .SQL2 }})
-{{- else if .ValueIsDeref }}
-		conditions = appendFilterValue(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
-{{- else }}
-		if {{ .Field }}.{{ .Member }} != nil {
-			conditions = appendFilterArg(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Value }})
-		}
-{{- end }}
 {{- end }}
 
 {{- define "projectionTempVars" }}

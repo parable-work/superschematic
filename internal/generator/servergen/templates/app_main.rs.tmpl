@@ -148,87 +148,7 @@ async fn run() -> Result<(), Failure> {
 {{- end }}
 
     // {{ $api.Service }}: its implementation, built from its Deps.
-{{- if $api.Wiring }}
-{{ $api.WiringLets }}
-{{- end }}
-    let {{ $api.Deps }} = {{ $api.Alias }}::Deps {
-{{- if $api.Providers }}
-        providers: {{ $api.ProvidersInit }},
-{{- end }}
-{{- if $api.Config }}
-        config: {{ $api.Config }}.clone(),
-{{- end }}
-{{- if $api.Database }}
-        db: {{ $api.Database.Var }}.clone(),
-{{- end }}
-{{- range $api.Calls }}
-        {{ .Field }}: {{ .Client.Var }}.clone(),
-{{- end }}
-{{- range $api.Buckets }}
-{{ .Init "        " true }}
-{{- end }}
-{{- range $api.MemoryStores }}
-        {{ .Field }}: Arc::clone(&{{ .Store.Var }}),
-{{- end }}
-{{- range $api.WiredFields }}
-{{ . }}
-{{- end }}
-        span: logging::api_span({{ rustString $api.Service }}),
-    };
-{{- if $api.CallerProviders }}
-{{ $api.CallerProvidersLet }}
-{{- end }}
-{{ rustLet $api.Handlers (printf "%s::create(%s.clone())" $api.ImplAlias $api.Deps) ".await" (printf "map_err(|err| format!(\"implementation of %s: {err}\"))?" $api.Service) }}
-{{- if and $api.Wiring $api.Wiring.Handlers (not $api.Identity) }}
-    // Its routes establish their callers in the grants' authenticator
-    // around its own, and its access log records each call (#610).
-{{ $api.WiredHandlersLet }}
-{{- end }}
-{{- if and $api.CallerProviders (not $api.Identity) }}
-    // A provider that calls the app with its key, its slot's CALLER_KEY,
-    // runs as the provider with its role alone, before any other
-    // authenticator (#744).
-{{ $api.CallerHandlersLet }}
-{{- end }}
-{{- if $api.Identity }}
-    // The identity runtime authenticates its callers, with the config its
-    // identity config field holds.
-    let {{ $api.Identity }} = {{ $api.Alias }}::identity::service(
-        Arc::clone(&{{ $api.Database.Store }}),
-        {{ $api.Config }}.{{ $api.IdentityField }}.clone(),
-    )
-    .map_err(|err| format!("identity of {{ rustFormatText $api.Service }}: {err}"))?
-{{- if $api.IdentityVerifier }}
-    // Its email confirmation routes send and check their code through the
-    // notifier (#815).
-    .with_verifier(Arc::new({{ $api.Deps }}.notifier.clone()))
-{{- end }}
-{{- if $api.IdentityPushDevices }}
-    // Session revocation and user disable revoke bound push devices (#932).
-    .with_push_device_revoker(Arc::new({{ $api.Deps }}.notifier.clone()))
-{{- end }};
-{{- if $api.WrapsIdentity }}
-{{ $api.IdentityAuthenticatorLets }}
-{{- end }}
-{{- end }}
-{{- if $api.ServiceAuthenticator }}
-    // It verifies a calling service's credential against its callers field
-    // (section 9.2).
-{{ $api.ServiceAuthenticatorLet $.Loopback }}
-{{- end }}
-{{- if $api.Imports }}
-    // Its importers serve their start and cancel routes (#820); a worker
-    // of their queue settles the lines.
-{{ $api.ImportsLet }}
-{{- end }}
-{{ $api.ImplementationsLet }}
-{{- if $api.Webhooks }}
-    // A router of the API panics without a verifier for each webhook
-    // provider.
-    {{ $api.Implementations }}
-        .validate_implementations()
-        .map_err(|err| format!("implementation of {{ rustFormatText $api.Service }}: {err}"))?;
-{{- end }}
+{{- template "rs-api-implementations" (.APIWiring $api) }}
 {{ if .App.APIField }}
     // {{ $api.Service }}'s own server, which the app calls over HTTP (#1394).
 {{ .App.EndpointLet $api.Service }}
@@ -245,9 +165,7 @@ async fn run() -> Result<(), Failure> {
     tracing::info!(app = APP, api = API, addr = %parts.addr, "app starting");
     let served = {{ .App.Alias }}::serve(parts).await;
 {{- range .MemoryStores }}
-    if let Err(err) = {{ .Var }}.close().await {
-        tracing::warn!(error = %err, store = {{ rustString .Service }}, "close memory store");
-    }
+    {{ .Var }}.close().await;
 {{- end }}
     if let Err(err) = served {
         return Err(format!("app {APP} of {API}: {err}").into());

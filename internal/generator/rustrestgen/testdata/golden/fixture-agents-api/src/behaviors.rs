@@ -1467,15 +1467,73 @@ where
     P: Serialize + ?Sized,
     R: DeserializeOwned,
 {
+    let (key, params) = operation_args(key, params)?;
+    let options = ExecuteOptions::default();
+    run_operation_inner(
+        behaviors, ctx, type_name, key, use_id, operation, params, options,
+    )
+    .await
+}
+
+/// Runs `operation` as `run_operation` does, with the caller's preconditions
+/// its input presents (D16, D104): the input's `preconditions` member, each
+/// use's entry by its use id (`{"Lease": {"token": 3}}`), taken out of the
+/// parameters and handed to the core with the command, which checks each
+/// against its use's behavior before it reads the row and hands it to that
+/// use's guard, a malformed one refused as `invalid_argument`. Public, as
+/// `run_operation` is, so a Topcoat crate's behavior panels run it (#587).
+pub async fn run_operation_with_preconditions<K, P, R>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    key: &K,
+    use_id: &str,
+    operation: &str,
+    input: &P,
+) -> Result<R, ApiError>
+where
+    K: Serialize + ?Sized,
+    P: Serialize + ?Sized,
+    R: DeserializeOwned,
+{
+    let (key, mut params) = operation_args(key, input)?;
+    let options = ExecuteOptions {
+        preconditions: presented(&mut params),
+        ..ExecuteOptions::default()
+    };
+    run_operation_inner(
+        behaviors, ctx, type_name, key, use_id, operation, params, options,
+    )
+    .await
+}
+
+fn operation_args<K: Serialize + ?Sized, P: Serialize + ?Sized>(
+    key: &K,
+    params: &P,
+) -> Result<(String, Value), ApiError> {
     let key = match serde_json::to_value(key).map_err(internal)? {
         Value::String(key) => key,
         other => other.to_string(),
     };
     let params = serde_json::to_value(params).map_err(internal)?;
+    Ok((key, params))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_operation_inner<R: DeserializeOwned>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    key: String,
+    use_id: &str,
+    operation: &str,
+    params: Value,
+    options: ExecuteOptions,
+) -> Result<R, ApiError> {
     let mut client = behaviors.pool.get().await.map_err(internal)?;
     let tx = client.transaction().await.map_err(internal)?;
     let host = host();
-    let ran = postgres::run_operation(
+    let ran = postgres::run_operation_with(
         &host,
         &*tx,
         type_name,
@@ -1484,6 +1542,7 @@ where
         operation,
         params,
         caller(behaviors, ctx),
+        &options,
     )
     .await;
     match ran {
@@ -1567,62 +1626,6 @@ where
         params,
         caller(behaviors, ctx),
         &ExecuteOptions::default(),
-    )
-    .await;
-    match ran {
-        Ok(result) => {
-            tx.commit().await.map_err(internal)?;
-            serde_json::from_value(result).map_err(internal)
-        }
-        // Dropping the transaction rolls it back.
-        Err(Error::Refused(refusal)) if is_problem(refusal.status) => Err(problem(*refusal)),
-        Err(err) => Err(internal(err)),
-    }
-}
-
-/// Runs `operation` as `run_operation` does, with the caller's preconditions
-/// its input presents (D16, D104): the input's `preconditions` member, each
-/// use's entry by its use id (`{"Lease": {"token": 3}}`), taken out of the
-/// parameters and handed to the core with the command, which checks each
-/// against its use's behavior before it reads the row and hands it to that
-/// use's guard, a malformed one refused as `invalid_argument`. Public, as
-/// `run_operation` is, so a Topcoat crate's behavior panels run it (#587).
-pub async fn run_operation_with_preconditions<K, P, R>(
-    behaviors: &Behaviors,
-    ctx: &RequestContext,
-    type_name: &str,
-    key: &K,
-    use_id: &str,
-    operation: &str,
-    input: &P,
-) -> Result<R, ApiError>
-where
-    K: Serialize + ?Sized,
-    P: Serialize + ?Sized,
-    R: DeserializeOwned,
-{
-    let key = match serde_json::to_value(key).map_err(internal)? {
-        Value::String(key) => key,
-        other => other.to_string(),
-    };
-    let mut params = serde_json::to_value(input).map_err(internal)?;
-    let options = ExecuteOptions {
-        preconditions: presented(&mut params),
-        ..ExecuteOptions::default()
-    };
-    let mut client = behaviors.pool.get().await.map_err(internal)?;
-    let tx = client.transaction().await.map_err(internal)?;
-    let host = host();
-    let ran = postgres::run_operation_with(
-        &host,
-        &*tx,
-        type_name,
-        &key,
-        use_id,
-        operation,
-        params,
-        caller(behaviors, ctx),
-        &options,
     )
     .await;
     match ran {

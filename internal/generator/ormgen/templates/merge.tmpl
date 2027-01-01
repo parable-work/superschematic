@@ -216,65 +216,13 @@ type mergeStep struct {
 
 // {{ lowerFirst .TypeName }}MergeParts are the links that a merge of {{ .TypeName }} could part.
 var {{ lowerFirst .TypeName }}MergeParts = []mergePart{
-{{- range .Merge.Parts }}
-	{
-		parted: {{ goRawString .Parted }},
-		why:    {{ printf "%q" .Why }},
-	},
-{{- end }}
+{{- template "mergeParts" .Merge.Parts }}
 }
 {{- end }}
 
 // {{ lowerFirst .TypeName }}MergeSteps are the relations of the schema that reference {{ .TypeName }}.
 var {{ lowerFirst .TypeName }}MergeSteps = []mergeStep{
-{{- range .Merge.Steps }}
-	{
-		source: {{ printf "%q" .Source }},
-		field:  {{ printf "%q" .Field }},
-		{{- if .SelfReference }}
-		selfReference: {{ goRawString .SelfReference }},
-		{{- end }}
-		{{- if .Before }}
-		before: []mergeStatement{
-			{{- range .Before }}
-			{sql: {{ goRawString .SQL }}{{ if .Actor }}, actor: true{{ end }}},
-			{{- end }}
-		},
-		{{- end }}
-		{{- with .Documents }}
-		{{- $holder := $.MergeDocumentsHolder . }}
-		documents: &mergeDocuments{
-			rows:      {{ goRawString .Rows }},
-			typeName:  {{ printf "%q" .Type }},
-			uuidKey:   {{ $holder.PrimaryKeyIsUUID }},
-			useID:     {{ printf "%q" .Use }},
-			operation: {{ printf "%q" .Operation }},
-			table:     {{ printf "%q" .Table }},
-			options: func(ctx context.Context) (*rules.ExecuteOptions, error) { return (&{{ $holder.Name }}{}).operationOptions(ctx), nil },
-		},
-		{{- end }}
-		{{- if .Collisions }}
-		collisions: []mergeStatement{
-			{{- range .Collisions }}
-			{sql: {{ goRawString .SQL }}{{ if .Actor }}, actor: true{{ end }}},
-			{{- end }}
-		},
-		{{- end }}
-		{{- if .Repoint.SQL }}
-		repoint: mergeStatement{sql: {{ goRawString .Repoint.SQL }}{{ if .Repoint.Actor }}, actor: true{{ end }}},
-		{{- end }}
-		{{- if and $.HeldByAccess .Reach }}
-		reachType: {{ printf "%q" .Reach.Type }},
-		reachRows: {{ goRawString .Reach.Rows }},
-		{{- if .Reach.Into }}
-		reachInto: true,
-		{{- end }}
-		{{- end }}
-		{{- if $sq := $.SearchQueueOf .Source }}
-		searchQueue: {{ printf "%q" $sq }},
-		{{- end }}
-	},
-{{- end }}
+{{- template "mergeSteps" ($.MergeTemplate .Merge) }}
 }
 
 {{ docComment "" (printf "MergeInto folds the %s row from into the row into (D147), in one transaction, the repository's own when it runs in one. It locks both rows, and for each relation of the schema that references %s it deletes the rows that reference from and that a unique index of their table would refuse once they referenced into, stamping one deleted where its table deletes softly and the index holds live rows alone, then repoints every other row that references from to into, deleted rows among them; the rows of a @manyToMany's join table and a @hasMany's back-reference are relations too. Then it deletes from as DeleteOne does%s%s. It returns how many rows of each table it repointed and deleted. It returns ErrMergeSelf, wrapped, when from and into are one row,%s ErrNotFound, wrapped, when either is no%s row, and ErrMergeSelfReference, wrapped, when into sits under from, at any depth, through a relation of %s to itself.%s A refused merge writes nothing. A relation of another schema's table, or of a table outside the schema, is not repointed: its foreign key decides what the delete of from does to it." .TypeName .TypeName (or (and .HasSoftDelete ", softly") "") (or (and .HasBehaviors ", through the behaviors' core") "") (or (and .Merge.RequiresUser " ErrNoUserInContext when the context names no user, since the merge stamps a row deleted,") "") (or (and .HasSoftDelete " live") "") .TypeName (or (and $.HeldByAccess " Under WithPrincipal (D156, D180) it keeps to the caller: either row the caller may not write is ErrNotFound, and a row of another table it would repoint or delete that the caller may not write is ErrMergeOutOfReach, wrapped, naming the table, each before it writes.") "")) }}

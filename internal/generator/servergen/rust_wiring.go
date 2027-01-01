@@ -122,6 +122,22 @@ func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken *codegen.NameAll
 	a.Wiring = wiring
 }
 
+// rustAPIWiring selects the bindings that differ between an HTTP server,
+// an app and an API in an embedded binary. The latter builds another copy
+// of its dependencies for its workers.
+type rustAPIWiring struct {
+	*RustAPI
+	DepsVar  string
+	Loopback *Loopback
+	App      bool
+	Embedded *EmbeddedAPI
+}
+
+// APIWiring is the context for rs-api-deps and rs-api-implementations.
+func (s *RustServer) APIWiring(api *RustAPI) rustAPIWiring {
+	return rustAPIWiring{RustAPI: api, DepsVar: api.Deps, Loopback: s.Loopback, App: s.App != nil}
+}
+
 // ProvidersInit is the expression Deps.providers is filled with: the
 // providers WiringDeps shares, or those the API's config configures.
 func (a *RustAPI) ProvidersInit() string {

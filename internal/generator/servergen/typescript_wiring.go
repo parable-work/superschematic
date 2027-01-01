@@ -25,6 +25,34 @@ import (
 // router the access log (ts-runtime-routes, RouterOptions). A worker of a
 // piece's queue hands each message to the piece's handler.
 
+// typeScriptAPIWiring describes one HTTP entrypoint or in-process worker
+// router. A router may exist for sockets or durable tasks without agents.
+type typeScriptAPIWiring struct {
+	*TypeScriptAPI
+	Mount, AttachMCP bool
+	WorkerEnv        string
+	Options          []string
+}
+
+// Wiring selects the environment and router options for ts-api-wiring.
+// A background worker may call the API but never mounts its HTTP routes.
+func (api *TypeScriptAPI) Wiring(worker *TypeScriptWorker) typeScriptAPIWiring {
+	w := typeScriptAPIWiring{
+		TypeScriptAPI: api, Mount: worker == nil,
+		AttachMCP: api.Agents && api.MCP && (worker == nil || worker.MCP),
+	}
+	if !w.Mount && api.Router == "" {
+		return w
+	}
+	if api.onWorkers {
+		w.WorkerEnv = "values"
+		w.Options = api.WorkersRouterOptions()
+	} else {
+		w.Options = api.RouterOptions()
+	}
+	return w
+}
+
 // planRuntime sets what api wires of o's runtime pieces. background is a
 // job's, a worker's or a deriver's entrypoint, which mounts no routes.
 func (api *TypeScriptAPI) planRuntime(o *tsrestgen.APIOutput, stem string, taken *codegen.NameAllocator, background bool) {

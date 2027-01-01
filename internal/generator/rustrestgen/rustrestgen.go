@@ -1818,6 +1818,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		}
 	}
 
+	generateFile := newFileWriter()
 	for _, file := range files {
 		if err := generateFile(file.templateName, filepath.Join(outputDir, file.outputName), output); err != nil {
 			return fmt.Errorf("generate %s: %w", file.outputName, err)
@@ -1835,7 +1836,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 
 	// The MCP endpoint's module, which the router declares with
 	// outputs.api.mcp on (D116).
-	if err := writeMCP(output, outputDir); err != nil {
+	if err := writeMCP(generateFile, output, outputDir); err != nil {
 		return err
 	}
 
@@ -1867,6 +1868,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 // files name the generated crate, not crate::, since they belong to the
 // service's own crate.
 func WriteScaffolds(output *APIOutput, scaffoldsDir string) (*codegen.ScaffoldResult, error) {
+	generateFile := newFileWriter()
 	moduleOf := func(namespace string) string { return rustutil.ToSnakeCase(namespace) }
 	namespaceByModule := make(map[string]string, len(output.Namespaces))
 	modules := make([]string, 0, len(output.Namespaces))
@@ -1944,10 +1946,14 @@ func WriteScaffolds(output *APIOutput, scaffoldsDir string) (*codegen.ScaffoldRe
 	return result, nil
 }
 
-func generateFile(templateName, outputPath string, data any) error {
-	return codegen.GenerateFile(
-		codegen.NewFileConfig(templatesFS, templateName, outputPath, data, templateFuncs()),
-	)
+type fileWriter func(templateName, outputPath string, data any) error
+
+// Reuse the parsed definitions across every file in one API or scaffold.
+func newFileWriter() fileWriter {
+	generator := codegen.NewFileGenerator(templatesFS, templateFuncs())
+	return func(templateName, outputPath string, data any) error {
+		return generator.GenerateFile(codegen.NewFileConfig(templatesFS, templateName, outputPath, data, nil))
+	}
 }
 
 func templateFuncs() template.FuncMap {

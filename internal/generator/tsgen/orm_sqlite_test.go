@@ -19,45 +19,46 @@ import (
 	"github.com/parable-work/superschematic/registry"
 )
 
-// tableDefinitionBlock is the block of a template that writes a table's
-// definition: from its doc comment to the line that closes the object.
-func tableDefinitionBlock(t *testing.T, name string) string {
-	t.Helper()
-	source, err := templatesFS.ReadFile("templates/" + name)
+// Both dialects share the table and query definitions. Only SQLite needs
+// a dialect marker on the query and a condition on every audience mark.
+func TestORMAudienceDefinitionsByDialect(t *testing.T) {
+	const fixture = "fixture-audience-queries-db"
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, fixture))
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(string(source), "\n")
-	start := -1
-	for i, line := range lines {
-		if strings.HasPrefix(line, "/** The {{.Table}} table") {
-			start = i
-			break
+	// The folder join runs on both dialects and checks each table's audience.
+	schema.Types["FolderDocuments"].Query.Dialects = []string{"postgres", "sqlite"}
+	out, err := Generate(schema, Options{SchemaName: fixture, SQLite: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := WriteTypes(out, dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{ORMFile, ORMSQLiteFile} {
+		data, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if start < 0 {
-		t.Fatalf("%s writes no table definition", name)
-	}
-	for end := start; end < len(lines); end++ {
-		if lines[end] == "};" {
-			return strings.Join(lines[start:end+1], "\n")
+		source := string(data)
+		query := "folderDocuments: {\n"
+		condition := ""
+		if file == ORMSQLiteFile {
+			query += "    dialect: 'sqlite',\n"
+			condition = ", contains: " + jsonQuote(sqlutil.SQLiteAudienceContains) + ", placeholder: " + jsonQuote(sqlutil.SQLiteAudiencePlaceholder)
 		}
-	}
-	t.Fatalf("%s's table definition does not end", name)
-	return ""
-}
-
-// TestTheSQLiteDefinitionOfATableIsPostgres: orm-sqlite.ts writes a table's
-// definition as orm.ts does, the same members from the same fields, but for
-// its doc comment and its audience's condition in SQLite's words (D182), so
-// a member a later change adds to one is added to the other.
-func TestTheSQLiteDefinitionOfATableIsPostgres(t *testing.T) {
-	postgres := tableDefinitionBlock(t, "orm.tmpl")
-	sqlite := tableDefinitionBlock(t, "orm_sqlite.tmpl")
-	sqlite = strings.Replace(sqlite, "/** The {{.Table}} table on SQLite, as", "/** The {{.Table}} table, as", 1)
-	sqlite = strings.Replace(sqlite, ", contains: {{jsonString .AudienceContains}}, placeholder: {{jsonString .AudiencePlaceholder}} }", " }", 1)
-	if postgres != sqlite {
-		t.Errorf("orm_sqlite.tmpl's table definition is not orm.tmpl's:\n%s\n----\n%s", sqlite, postgres)
+		for _, want := range []string{
+			query + "    text:",
+			`audience: { effective: "folder.effective_audience", agents: "folder.effective_agents"` + condition + " }",
+			`{ effective: "f.effective_audience", agents: "f.effective_agents"` + condition + " }",
+			`{ effective: "d.effective_audience", agents: "d.effective_agents"` + condition + " }",
+		} {
+			if !strings.Contains(source, want) {
+				t.Errorf("%s missing %q", file, want)
+			}
+		}
 	}
 }
 

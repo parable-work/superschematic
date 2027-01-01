@@ -11,7 +11,7 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-//go:embed templates/*.tmpl
+//go:embed templates/plain.tmpl
 var testTemplatesFS embed.FS
 
 func TestCaseHelpers(t *testing.T) {

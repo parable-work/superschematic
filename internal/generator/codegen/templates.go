@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"text/template"
+	"text/template/parse"
 	"time"
 
 	"github.com/parable-work/superschematic/internal/profile"
@@ -180,6 +181,7 @@ type FileGenerator struct {
 	funcs         template.FuncMap
 	templateMu    sync.Mutex
 	templates     map[string]*template.Template
+	partials      []*template.Template
 	profile       *profile.Profiler
 	phasePrefixes []string
 	skipFormat    bool
@@ -380,8 +382,50 @@ func (g *FileGenerator) template(templateName string) (*template.Template, error
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse template %s: %w", templateName, err)
 	}
+	if g.partials == nil {
+		g.partials, err = g.readPartials()
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, part := range g.partials {
+		if tmpl.Lookup(part.Name()) != nil {
+			return nil, fmt.Errorf("template %q defined in both %s and _partials.tmpl", part.Name(), templateName)
+		}
+		if _, err := tmpl.AddParseTree(part.Name(), part.Tree); err != nil {
+			return nil, fmt.Errorf("adding partial %q to %s: %w", part.Name(), templateName, err)
+		}
+	}
 	g.templates[templateName] = tmpl
 	return tmpl, nil
+}
+
+// readPartials parses the optional templates/_partials.tmpl once per writer
+// under templateMu. Only the immutable trees are shared. Each output file
+// keeps its own namespace for local definitions, even during parallel writes.
+func (g *FileGenerator) readPartials() ([]*template.Template, error) {
+	const name = "_partials.tmpl"
+	src, err := g.templatesFS.ReadFile("templates/" + name)
+	if errors.Is(err, os.ErrNotExist) {
+		return []*template.Template{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s: %w", name, err)
+	}
+	set, err := template.New(name).Funcs(g.funcs).Parse(string(src))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse %s: %w", name, err)
+	}
+	if !parse.IsEmptyTree(set.Root) {
+		return nil, fmt.Errorf("%s must contain only named template definitions", name)
+	}
+	parts := []*template.Template{}
+	for _, part := range set.Templates() {
+		if part != set {
+			parts = append(parts, part)
+		}
+	}
+	return parts, nil
 }
 
 // ConditionalFile describes a template-backed generated file that is

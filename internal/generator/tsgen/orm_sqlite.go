@@ -64,6 +64,7 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 		return ORMTable{}, reason, nil
 	}
 	out := table
+	out.SQLite = true
 	out.Merge, out.HistoryActor = nil, false
 	out.TableOrder = t.SQLiteTableOrderSQL()
 	if table.History != nil {

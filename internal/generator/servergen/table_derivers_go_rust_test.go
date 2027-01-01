@@ -326,9 +326,8 @@ func TestGoRustTableDeriverOnSQLite(t *testing.T) {
 		"use superschematic_http_runtime::orm;\nuse superschematic_http_runtime::orm::sqlite::{self, Database as SqliteFile};",
 		"database_types::orm::sqlite::Repositories;",
 		"open_file(",
-		"tokio::task::spawn_blocking(move || {",
-		`"staleDerivations" => database.read(run),`,
-		`_ => database.write(run),`,
+		`"staleDerivations" => database.read_async(run).await,`,
+		`_ => database.write_async(run).await,`,
 		`.ticket()?`,
 		`.table_operation("derived", operation, &params)`,
 		`deriver::run_deriver(`,
@@ -337,7 +336,7 @@ func TestGoRustTableDeriverOnSQLite(t *testing.T) {
 			t.Errorf("Rust SQLite deriver main.rs missing %s:\n%s", want, rsMain)
 		}
 	}
-	for _, unwanted := range []string{"postgres::", "Pool", "Article"} {
+	for _, unwanted := range []string{"postgres::", "Pool", "Article", "spawn_blocking"} {
 		if strings.Contains(rsMain, unwanted) {
 			t.Errorf("Rust SQLite deriver main.rs contains unwanted %s:\n%s", unwanted, rsMain)
 		}
