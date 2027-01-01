@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -11,6 +14,7 @@ import (
 	"github.com/parable-work/superschematic/internal/buildplan"
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/imports"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
@@ -32,6 +36,7 @@ type schemaVersion struct {
 	names        naming.Naming
 	reg          *registry.Registry
 	services     []buildplan.Service
+	imports      *importedCatalog
 	loadOpts     []loader.Option
 	programs     *tsreader.ProgramCache
 	schemas      map[string]*ir.Schema
@@ -50,15 +55,47 @@ func openSchemaVersion(servicesRoot string, names naming.Naming, reg *registry.R
 	if err != nil {
 		return nil, err
 	}
+	var importCatalog *importedCatalog
+	if len(names.Imports) > 0 {
+		resolved, _, err := imports.ResolveAll(context.Background(), imports.ResolveOptions{
+			SchemasRoot: filepath.Dir(servicesRoot),
+			Naming:      names,
+			Materialize: false,
+		})
+		if err != nil {
+			return nil, err
+		}
+		importCatalog = newImportedCatalog(resolved)
+	}
 	catalog := make(map[string]registry.SchemaCatalogEntry, len(services))
 	for _, service := range services {
 		catalog[service.Name] = registry.SchemaCatalogEntry{Kind: string(service.Config.Kind), AuthDB: service.Config.AuthDB}
+	}
+	if importCatalog != nil {
+		for _, alias := range slices.Sorted(maps.Keys(importCatalog.resolved)) {
+			imp := importCatalog.resolved[alias]
+			if imp == nil || imp.Bundle == nil {
+				continue
+			}
+			for _, name := range slices.Sorted(maps.Keys(imp.Bundle.Services)) {
+				svc := imp.Bundle.Services[name]
+				if svc == nil || svc.Config == nil {
+					continue
+				}
+				entry := registry.SchemaCatalogEntry{Kind: string(svc.Config.Kind), AuthDB: svc.Config.AuthDB}
+				catalog[alias+":"+name] = entry
+				if _, exists := catalog[name]; !exists {
+					catalog[name] = entry
+				}
+			}
+		}
 	}
 	v := &schemaVersion{
 		servicesRoot: servicesRoot,
 		names:        names,
 		reg:          reg,
 		services:     services,
+		imports:      importCatalog,
 		loadOpts:     []loader.Option{loader.WithSchemaCatalog(catalog), loader.WithNaming(names), loader.WithRegistry(reg)},
 		schemas:      map[string]*ir.Schema{},
 		configs:      map[string]*schemaconfig.SchemaConfig{},
@@ -185,6 +222,20 @@ func (v *schemaVersion) load(name string) (*ir.Schema, *schemaconfig.SchemaConfi
 	}
 	service, ok := v.service(name)
 	if !ok {
+		if v.imports != nil {
+			_, imported, err := v.imports.lookup(name)
+			if err != nil {
+				return nil, nil, err
+			}
+			if imported != nil {
+				if imported.Schema == nil || imported.Config == nil {
+					return nil, nil, fmt.Errorf("imported schema service %s is missing schema or config", name)
+				}
+				v.schemas[name] = imported.Schema
+				v.configs[name] = imported.Config
+				return imported.Schema, imported.Config, nil
+			}
+		}
 		return nil, nil, fmt.Errorf("schema service %s not found under %s", name, v.servicesRoot)
 	}
 	opts := append([]loader.Option(nil), v.loadOpts...)
@@ -233,7 +284,9 @@ func (v *schemaVersion) reads(database string, model *sqlmigrate.Model) ([]sqlmi
 		return nil, nil
 	}
 	var sets [][]sqlmigrate.Read
+	seen := make(map[string]bool, len(v.services))
 	for _, service := range v.services {
+		seen[service.Name] = true
 		if !v.readsSources(service) {
 			continue
 		}
@@ -246,6 +299,32 @@ func (v *schemaVersion) reads(database string, model *sqlmigrate.Model) ([]sqlmi
 			return nil, fmt.Errorf("reader %s: %w", service.Name, err)
 		}
 		sets = append(sets, reads)
+	}
+	if v.imports != nil {
+		for _, alias := range slices.Sorted(maps.Keys(v.imports.resolved)) {
+			imp := v.imports.resolved[alias]
+			if imp == nil || imp.Bundle == nil {
+				continue
+			}
+			for _, name := range slices.Sorted(maps.Keys(imp.Bundle.Services)) {
+				if seen[name] {
+					continue
+				}
+				svc := imp.Bundle.Services[name]
+				if svc == nil || svc.Config == nil || svc.Schema == nil {
+					continue
+				}
+				kind, ok := v.reg.Kind(string(svc.Config.Kind))
+				if !ok || kind.SourceProjectionRole == "" {
+					continue
+				}
+				reads, err := sqlmigrate.SourceReads(svc.Schema, database, model)
+				if err != nil {
+					return nil, fmt.Errorf("imported reader %s:%s: %w", alias, name, err)
+				}
+				sets = append(sets, reads)
+			}
+		}
 	}
 	return sqlmigrate.MergeReads(sets...), nil
 }
