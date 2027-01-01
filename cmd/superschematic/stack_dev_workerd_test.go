@@ -40,11 +40,14 @@ type workerdNotesAPI struct {
 	// request without a service credential.
 	calls          string
 	requiresCaller bool
+
+	// routePrefix is the setting of its server, in each environment.
+	routePrefix string
 }
 
 // files is the project's schemas root in the YAML form.
 func (n workerdNotes) files() map[string]string {
-	var deploy, expose string
+	var deploy, expose, settings string
 	files := map[string]string{"notes-stack/schema.config.yaml": "name: notes-stack\nkind: Stack\noutputs: {}\n"}
 	for _, api := range n.apis {
 		var calls, callers string
@@ -109,6 +112,9 @@ $callers    operations:
 		if api.exposed {
 			expose += fill("        - { service: { name: $names-api, kind: API } }\n")
 		}
+		if api.routePrefix != "" {
+			settings += fill("        - { of: { service: { name: $names-api, kind: API } }, values: { routePrefix: " + api.routePrefix + " } }\n")
+		}
 	}
 	var mesh, placed string
 	if n.gate {
@@ -149,11 +155,14 @@ operationSets:
 `
 		placed = `      networks:
         - { of: Mesh, provider: tailscale, values: { tailnetId: T123CNTRL } }
-      settings:
-        - of: { service: { name: gate-api, kind: API } }
+`
+		settings += `        - of: { service: { name: gate-api, kind: API } }
           platform: tailscale.host
           values: { host: box, os: linux, runtime: workerd }
 `
+	}
+	if settings != "" {
+		placed += "      settings:\n" + settings
 	}
 	files["notes-stack/src/stack.schema.yaml"] = fmt.Sprintf(`kind: Stack
 types:
@@ -409,15 +418,8 @@ export const create: Constructor = deps => ({
 						t.Errorf("GET /api/notes = %d %s, want what tags-api answers notes-api", status, body)
 					}
 				}
-				// The multi-isolate router sends a path to the first exposed
-				// server alone, so there tags-api takes no request from
-				// outside.
-				want := http.StatusUnauthorized
-				if environment == "Isolated" {
-					want = http.StatusNotFound
-				}
-				if status, _, body := request(t, http.MethodGet, base+"tags", "", nil); status != want {
-					t.Errorf("GET /api/tags from outside = %d %s, want %d", status, body, want)
+				if status, _, body := request(t, http.MethodGet, base+"tags", "", nil); status != http.StatusUnauthorized {
+					t.Errorf("GET /api/tags from outside = %d %s, want %d", status, body, http.StatusUnauthorized)
 				}
 			}
 			log, stop := startStackDevOnWorkerd(t, environment)
@@ -432,6 +434,74 @@ export const create: Constructor = deps => ({
 			image := layOutWorkerdImage(t, filepath.Join(schemasRoot, "dist", "workerd", "notes-stack", environment))
 			stop = image.start(t, workerd, nil, nil, ports[environment], "/readyz")
 			servesTheCall(t)
+			stop()
+		})
+	}
+}
+
+// TestStackDevRoutesToExposedWorkerdServers runs `superschematic stack dev`,
+// and then what the bundle's Dockerfile copies, on a workerd environment of
+// each isolateMode. A request from outside reaches each server the stack
+// exposes, the second as well as the first, and the one with a routePrefix
+// under it alone. It does not reach tags-api, which the stack does not
+// expose, while notes-api's call to it does.
+func TestStackDevRoutesToExposedWorkerdServers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("-short: stack dev runs Bun and workerd")
+	}
+	ports := map[string]int{"Composed": freePort(t), "Isolated": freePort(t)}
+	memos := workerdD1API("memo", true)
+	memos.routePrefix = "/shelf"
+	notes := workerdD1API("note", true)
+	notes.calls = "tag"
+	notes.implementation = `import type { Constructor } from '@schemas/notes-api-api';
+
+export const create: Constructor = deps => ({
+  notes: {
+    async getNoteSummary() {
+      return { notes: 7 + (await deps.tagsApi.tags.getTagSummary()).tags };
+    },
+  },
+});
+`
+	project := workerdNotes{
+		apis:     []workerdNotesAPI{workerdD1API("tag", false), workerdD1API("label", true), memos, notes},
+		composed: fmt.Sprintf("port: %d", ports["Composed"]),
+		isolated: fmt.Sprintf("port: %d", ports["Isolated"]),
+	}
+	schemasRoot, workerd := project.project(t)
+	t.Setenv("SUPERSCHEMATIC_WORKERD", workerd)
+
+	for _, environment := range []string{"Composed", "Isolated"} {
+		t.Run(environment, func(t *testing.T) {
+			routes := func(t *testing.T, answers map[string]string) {
+				t.Helper()
+				for path, want := range answers {
+					status, _, body := request(t, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", ports[environment], path), "", nil)
+					if got := fmt.Sprintf("%d %s", status, body); !strings.HasPrefix(got, want) {
+						t.Errorf("GET %s = %s, want %s", path, got, want)
+					}
+				}
+			}
+			const none = "404 "
+			log, stop := startStackDevOnWorkerd(t, environment)
+			routes(t, map[string]string{
+				"/api/labels":      `200 {"data":{"labels":0}`,
+				"/api/notes":       `200 {"data":{"notes":7}`,
+				"/shelf/api/memos": `200 {"data":{"memos":0}`,
+				"/api/memos":       none,
+				"/shelf/api/notes": none,
+				"/api/tags":        none,
+			})
+			stop()
+			if t.Failed() {
+				t.Logf("stack dev said:\n%s", log)
+			}
+
+			// The image has no table yet, so an API that is reached fails.
+			image := layOutWorkerdImage(t, filepath.Join(schemasRoot, "dist", "workerd", "notes-stack", environment))
+			stop = image.start(t, workerd, nil, nil, ports[environment], "/healthz")
+			routes(t, map[string]string{"/api/labels": "500 ", "/api/notes": "500 ", "/shelf/api/memos": "500 ", "/api/memos": none, "/api/tags": none})
 			stop()
 		})
 	}

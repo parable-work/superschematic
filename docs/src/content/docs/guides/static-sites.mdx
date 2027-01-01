@@ -65,7 +65,7 @@ cloud that behaves otherwise.
 | `gcp` | Yes: the load balancer sends each API's path to its Cloud Run service, or to an API on another provider through an internet network endpoint group | a golden environment; a stand-in load balancer that follows the URL map, with a cookie sign-in through it | No run recorded |
 | `cloudflare` | Yes, for APIs on Cloudflare: the site's Worker forwards each through a service binding | a golden environment; the site's Worker and an API's under the pinned workerd | No run recorded |
 | `cloudflare`, in front of an API on gcp | In part: it resolves, and no environment deploys it | a test of the resolved graph | No |
-| `workerd` | No `origins`: a site and its APIs share the bundle's one address without it | | |
+| `workerd` | Yes: the bundle hands each API's path to its server. Without `origins`, a site and its APIs share the bundle's one address too | a site and an API's server under the pinned workerd, in both isolate modes | needs none |
 | `embedded` | Yes: the binary serves both | `examples/embedded-notes`, built and run in a test | needs none |
 
 The run a maintainer makes on Google Cloud or Cloudflare is

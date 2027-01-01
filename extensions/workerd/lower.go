@@ -9,9 +9,13 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
-func serverAddress(ctx registry.PlatformContext) any {
+func serverAddress(ctx registry.PlatformContext) any { return bundleAddress(ctx) }
+
+// bundleAddress is where the environment's own network reaches its bundle.
+func bundleAddress(ctx registry.PlatformContext) string {
 	v := valuesOf(ctx.Environment)
 	if v.kubernetes != nil {
 		return fmt.Sprintf("http://%s.%s.svc.%s", composedServiceName(ctx.Environment), v.kubernetes.namespace, v.kubernetes.clusterDomain)
@@ -26,18 +30,22 @@ func serverAddress(ctx registry.PlatformContext) any {
 // domain, whose proxy terminates TLS in front of the bundle. Without one it is
 // the address the environment's own servers use, which on Kubernetes only the
 // cluster resolves.
-func publicAddress(ctx registry.PlatformContext) any {
+func publicAddress(ctx registry.PlatformContext) string {
 	if ctx.Environment.Domain != "" {
 		return "https://" + ctx.Environment.Domain
 	}
-	return serverAddress(ctx)
+	return bundleAddress(ctx)
 }
 
+// serverPublicAddress is where a caller outside the bundle reaches an exposed
+// server: under its routePrefix, which the bundle takes off the path. A call
+// inside the bundle goes to the server itself, so its Address has none.
 func serverPublicAddress(ctx registry.PlatformContext) any {
 	if !ctx.Deployable.Exposed {
 		return nil
 	}
-	return publicAddress(ctx)
+	prefix, _ := ctx.Deployable.Settings["routePrefix"].(string)
+	return publicAddress(ctx) + workerdconfig.RoutePrefix(prefix)
 }
 
 func siteAddress(ctx registry.PlatformContext) any {

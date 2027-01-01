@@ -7971,6 +7971,31 @@ says so for each such caller. In the other direction a `workerd.server`
 calls no server on `tailscale.host`: resolution refuses the edge, since the
 one joins no private network and the other has no public address.
 
+A request from outside goes to a server by its path, and only to one the
+stack exposes, wherever the bundle runs: under `stack dev`, from its
+Dockerfile or on Kubernetes. Any other server is reached along its edges
+alone (section 4). `entrypoint.ts` and the multi-isolate `router.ts` hold
+the same routing code (`workerd_routes.go`), so an environment answers
+alike in either `isolateMode`. Once `/healthz`, `/readyz` and the D1 admin
+hook are answered, the first of these that applies takes the request:
+
+1. An API the site has on its own origin (D91), at `/api/<service>`, its
+   server exposed or not.
+2. The exposed servers whose `routePrefix` the path is under, the longest
+   prefix first. The server gets the path without the prefix, with
+   `X-Forwarded-Prefix` naming it, and answers no request without it. Its
+   `PublicAddress` has the prefix. Its `Address` has none, since a call
+   inside the bundle does not go through the routing.
+3. The site's files.
+4. The exposed servers without a `routePrefix`. The bundle does not know
+   their routes, so it asks each in turn and passes over one that answers
+   the runtime's 404 for a path with no route. Any other answer is the
+   server's own, a 404 for a row that is not there among them.
+5. The site's fallback, for a `GET` no server has a route for.
+
+Two exposed servers with the same route need a `routePrefix`: without one,
+the first of them answers.
+
 A composed bundle that reaches Postgres has a `workerd.capnp` in place of
 its `wrangler.jsonc` (`workerd_composed_capnp.go`), with the same bindings
 and each service's data where workerd keeps it for a `wrangler.jsonc`, so an
@@ -8008,9 +8033,7 @@ deployable's secrets, a Postgres connection string among them, from their
 Kubernetes Secrets. The Deployment passes the image no
 command, only a cluster's options. A single-mode environment that keeps
 state on disk has one replica (`workerd-single-replica`) and a
-PersistentVolumeClaim, mounted where its image keeps it. Behind a public
-Service, the composed bundle routes requests by path to its exposed servers
-alone. The target keeps no bundles, so `stack plan` and `stack deploy`
+PersistentVolumeClaim, mounted where its image keeps it. The target keeps no bundles, so `stack plan` and `stack deploy`
 refuse an environment with a server, job or worker on it, and its operator
 builds the image and applies the nodes.
 
