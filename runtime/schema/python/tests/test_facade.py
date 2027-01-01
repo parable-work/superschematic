@@ -8,6 +8,7 @@ from superschematic_schema_runtime import (
     Runtime,
     RuntimeOptions,
     Schema,
+    create_default_scalar_parse_registry,
     has_errors,
     load_input,
     load_type,
@@ -135,6 +136,25 @@ def test_runtime_options_strict_override(connector_schema):
     result = rt.load_type("Connector", {"email": "a@b.com", "password": "p4ssw0rd!", "extra": 1})
     assert has_errors(result.errors)
     assert "extra" in result.errors
+
+
+def test_call_options_inherit_runtime_flags(connector_schema):
+    rt = Runtime(connector_schema, RuntimeOptions(strict=True, mask_secrets=True))
+    data = {"email": "a@b.com", "password": "p4ssw0rd!", "extra": 1}
+    call = RuntimeOptions(parse_registry=create_default_scalar_parse_registry())
+    assert "extra" in rt.load_input("ConnectorInput", data, call).errors
+    assert rt.input_to_map("ConnectorInput", data, call).data["password"] is None
+
+
+def test_call_flags_can_be_disabled_independently(connector_schema):
+    rt = Runtime(connector_schema, RuntimeOptions(strict=True, mask_secrets=True))
+    data = {"email": "a@b.com", "password": "p4ssw0rd!", "extra": 1}
+    lenient = rt.input_to_map("ConnectorInput", data, RuntimeOptions(strict=False))
+    assert lenient.errors == {}
+    assert lenient.data["password"] is None
+    unmasked = rt.input_to_map("ConnectorInput", data, RuntimeOptions(mask_secrets=False))
+    assert "extra" in unmasked.errors
+    assert unmasked.data["password"] == "p4ssw0rd!"
 
 
 def test_lenient_load_coerces_the_ir_number_and_boolean():

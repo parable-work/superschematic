@@ -70,10 +70,20 @@ type ReplyInput struct {
 	ProviderMessageID string
 }
 
+// Values of ReplyOutcome.Outcome. A verification returns ReplyVerified
+// and records ReplyDone for the verify verb.
+const (
+	ReplyDone         = "done"
+	ReplyVerified     = "verified"
+	ReplyRefused      = "refused"
+	ReplyUnknown      = "unknown"
+	ReplyAmbiguous    = "ambiguous"
+	ReplyFailed       = "failed"
+	ReplyInterpreting = "interpreting"
+)
+
 // ReplyOutcome is what a reply came to.
 type ReplyOutcome struct {
-	// Outcome is done, refused, unknown, ambiguous, failed, verified or
-	// interpreting.
 	Outcome string
 	// Reply is its row in the replies table.
 	Reply  string
@@ -260,17 +270,17 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 					return ReplyOutcome{}, err
 				}
 				if ok {
-					id, err := n.record(ctx, n.host, with(map[string]any{"identity": identity.str("id"), "principal": identity.str("principal"), "verb": "verify", "outcome": "done"}))
+					id, err := n.record(ctx, n.host, with(map[string]any{"identity": identity.str("id"), "principal": identity.str("principal"), "verb": "verify", "outcome": ReplyDone}))
 					if err != nil {
 						return ReplyOutcome{}, err
 					}
 					n.echo(ctx, input, address, "This address is confirmed.", identity.str("principal"))
-					return ReplyOutcome{Outcome: "verified", Reply: id, Verb: "verify", Principal: &RecipientRef{Kind: identity.str("principalKind"), ID: identity.str("principal"), Table: identity.str("principalTable")}}, nil
+					return ReplyOutcome{Outcome: ReplyVerified, Reply: id, Verb: "verify", Principal: &RecipientRef{Kind: identity.str("principalKind"), ID: identity.str("principal"), Table: identity.str("principalTable")}}, nil
 				}
 			}
 		}
-		id, err := n.record(ctx, n.host, with(map[string]any{"outcome": "unknown", "detail": "no verified identity holds the address"}))
-		return ReplyOutcome{Outcome: "unknown", Reply: id}, err
+		id, err := n.record(ctx, n.host, with(map[string]any{"outcome": ReplyUnknown, "detail": "no verified identity holds the address"}))
+		return ReplyOutcome{Outcome: ReplyUnknown, Reply: id}, err
 	}
 	principals := map[string]bool{}
 	for _, identity := range identities {
@@ -278,8 +288,8 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 	}
 	if len(principals) != 1 {
 		detail := "the address resolves to more than one principal"
-		id, err := n.record(ctx, n.host, with(map[string]any{"outcome": "ambiguous", "detail": detail}))
-		return ReplyOutcome{Outcome: "ambiguous", Reply: id, Detail: detail}, err
+		id, err := n.record(ctx, n.host, with(map[string]any{"outcome": ReplyAmbiguous, "detail": detail}))
+		return ReplyOutcome{Outcome: ReplyAmbiguous, Reply: id, Detail: detail}, err
 	}
 	identity := identities[0]
 	r := &replying{
@@ -301,21 +311,21 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 
 	if r.read.Undoes() {
 		if !r.read.HasReference || n.reply == nil {
-			return n.refuse(ctx, r, "ambiguous", "Reply UNDO and the reference number.", "")
+			return n.refuse(ctx, r, ReplyAmbiguous, "Reply UNDO and the reference number.", "")
 		}
 		notice, err := n.noticeOf(ctx, r.recipient, r.read.Reference)
 		if err != nil {
 			return ReplyOutcome{}, err
 		}
 		if notice == nil {
-			return n.refuse(ctx, r, "refused", fmt.Sprintf("No notice %d is yours.", r.read.Reference), "")
+			return n.refuse(ctx, r, ReplyRefused, fmt.Sprintf("No notice %d is yours.", r.read.Reference), "")
 		}
-		done, err := n.findOne(ctx, n.host, n.reply.where().eq("notice", notice.ID).eq("principal", r.recipient.ID).eq("outcome", "done").null("undoneAt"), n.reply.c("receivedAt")+" DESC")
+		done, err := n.findOne(ctx, n.host, n.reply.where().eq("notice", notice.ID).eq("principal", r.recipient.ID).eq("outcome", ReplyDone).null("undoneAt"), n.reply.c("receivedAt")+" DESC")
 		if err != nil {
 			return ReplyOutcome{}, err
 		}
 		if done == nil {
-			return n.refuse(ctx, r, "refused", fmt.Sprintf("Nothing to undo on %d.", r.read.Reference), notice.ID)
+			return n.refuse(ctx, r, ReplyRefused, fmt.Sprintf("Nothing to undo on %d.", r.read.Reference), notice.ID)
 		}
 		return n.runUndo(ctx, r, *notice, done)
 	}
@@ -327,7 +337,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 			return ReplyOutcome{}, err
 		}
 		if notice == nil {
-			return n.refuse(ctx, r, "refused", fmt.Sprintf("No notice %d is yours.", r.read.Reference), "")
+			return n.refuse(ctx, r, ReplyRefused, fmt.Sprintf("No notice %d is yours.", r.read.Reference), "")
 		}
 	} else {
 		open, err := n.Inbox(ctx, r.recipient, []string{"unread", "read"}, 50)
@@ -353,7 +363,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 				}
 				detail = "Name the reference: " + strings.Join(refs, ", ") + "."
 			}
-			return n.refuse(ctx, r, "ambiguous", detail, "")
+			return n.refuse(ctx, r, ReplyAmbiguous, detail, "")
 		}
 		notice = &waiting[0]
 	}
@@ -379,7 +389,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 
 	if r.read.Acknowledges() {
 		if notice.closed() {
-			return n.refuse(ctx, r, "refused", fmt.Sprintf("%d is acknowledged already.", notice.Reference), notice.ID)
+			return n.refuse(ctx, r, ReplyRefused, fmt.Sprintf("%d is acknowledged already.", notice.Reference), notice.ID)
 		}
 		var id string
 		err := n.host.Transaction(ctx, func(h notifications.Host) error {
@@ -387,7 +397,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 				return err
 			}
 			var err error
-			id, err = n.record(ctx, h, r.values(map[string]any{"verb": "ack", "notice": notice.ID, "reference": notice.Reference, "outcome": "done", "undo": map[string]any{"previous": notice.State}}))
+			id, err = n.record(ctx, h, r.values(map[string]any{"verb": "ack", "notice": notice.ID, "reference": notice.Reference, "outcome": ReplyDone, "undo": map[string]any{"previous": notice.State}}))
 			return err
 		})
 		if err != nil {
@@ -396,7 +406,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 		said := fmt.Sprintf("Acknowledged %d: %s. Reply UNDO %d to undo.", notice.Reference, notice.Title, notice.Reference)
 		n.echo(ctx, input, address, said, r.recipient.ID)
 		recipient := r.recipient
-		return ReplyOutcome{Outcome: "done", Reply: id, Notice: notice.ID, Verb: "ack", Echo: said, Principal: &recipient}, nil
+		return ReplyOutcome{Outcome: ReplyDone, Reply: id, Notice: notice.ID, Verb: "ack", Echo: said, Principal: &recipient}, nil
 	}
 
 	verb := r.read.Verb
@@ -407,7 +417,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 		return n.handToInterpreter(ctx, r, *notice, text)
 	}
 	if !ok || action.Run == nil {
-		return n.refuse(ctx, r, "refused", fmt.Sprintf("%q is no reply %d takes.", verb, notice.Reference), notice.ID)
+		return n.refuse(ctx, r, ReplyRefused, fmt.Sprintf("%q is no reply %d takes.", verb, notice.Reference), notice.ID)
 	}
 	if action.Permission != "" && !ReplyAllows(held, limit, action.Permission) {
 		detail := fmt.Sprintf("You may not %s %d.", verb, notice.Reference)
@@ -418,7 +428,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 			}
 			detail = fmt.Sprintf("A reply by %s may not %s: its trust is %s. Use the app.", input.Channel, verb, trust)
 		}
-		return n.refuse(ctx, r, "refused", detail, notice.ID)
+		return n.refuse(ctx, r, ReplyRefused, detail, notice.ID)
 	}
 	var id string
 	err = n.host.Transaction(ctx, func(h notifications.Host) error {
@@ -441,11 +451,11 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 		if action.Undo != nil {
 			undo = map[string]any{"data": data, "previous": notice.State}
 		}
-		id, err = n.record(ctx, h, r.values(map[string]any{"verb": verb, "notice": notice.ID, "reference": notice.Reference, "outcome": "done", "undo": undo}))
+		id, err = n.record(ctx, h, r.values(map[string]any{"verb": verb, "notice": notice.ID, "reference": notice.Reference, "outcome": ReplyDone, "undo": undo}))
 		return err
 	})
 	if err != nil {
-		return n.refuse(ctx, r, "failed", fmt.Sprintf("%s %d failed: %s", verb, notice.Reference, err.Error()), notice.ID)
+		return n.refuse(ctx, r, ReplyFailed, fmt.Sprintf("%s %d failed: %s", verb, notice.Reference, err.Error()), notice.ID)
 	}
 	describe := action.Describe
 	if describe == "" {
@@ -459,7 +469,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 	}
 	n.echo(ctx, input, address, said, r.recipient.ID)
 	recipient := r.recipient
-	return ReplyOutcome{Outcome: "done", Reply: id, Notice: notice.ID, Verb: verb, Echo: said, Principal: &recipient}, nil
+	return ReplyOutcome{Outcome: ReplyDone, Reply: id, Notice: notice.ID, Verb: verb, Echo: said, Principal: &recipient}, nil
 }
 
 // noticeOf is recipient's notice of reference, nil for none.
@@ -498,8 +508,8 @@ func (n *Notifier) runUndo(ctx context.Context, r *replying, notice Notice, done
 	}
 	recipient := r.recipient
 	if undo == nil || (verb != "ack" && (!hasAction || action.Undo == nil)) {
-		id, err := n.record(ctx, n.host, r.values(map[string]any{"verb": UndoVerb, "notice": notice.ID, "reference": notice.Reference, "outcome": "refused", "detail": verb + " cannot be undone here"}))
-		return ReplyOutcome{Outcome: "refused", Reply: id, Notice: notice.ID, Verb: UndoVerb, Principal: &recipient}, err
+		id, err := n.record(ctx, n.host, r.values(map[string]any{"verb": UndoVerb, "notice": notice.ID, "reference": notice.Reference, "outcome": ReplyRefused, "detail": verb + " cannot be undone here"}))
+		return ReplyOutcome{Outcome: ReplyRefused, Reply: id, Notice: notice.ID, Verb: UndoVerb, Principal: &recipient}, err
 	}
 	var id string
 	err = n.host.Transaction(ctx, func(h notifications.Host) error {
@@ -524,7 +534,7 @@ func (n *Notifier) runUndo(ctx context.Context, r *replying, notice Notice, done
 			return err
 		}
 		var err error
-		id, err = n.record(ctx, h, r.values(map[string]any{"verb": UndoVerb, "notice": notice.ID, "reference": notice.Reference, "outcome": "done"}))
+		id, err = n.record(ctx, h, r.values(map[string]any{"verb": UndoVerb, "notice": notice.ID, "reference": notice.Reference, "outcome": ReplyDone}))
 		return err
 	})
 	if err != nil {
@@ -532,7 +542,7 @@ func (n *Notifier) runUndo(ctx context.Context, r *replying, notice Notice, done
 	}
 	said := fmt.Sprintf("Undone: %s %d.", verb, notice.Reference)
 	n.echo(ctx, r.input, r.address, said, r.recipient.ID)
-	return ReplyOutcome{Outcome: "done", Reply: id, Notice: notice.ID, Verb: UndoVerb, Echo: said, Principal: &recipient}, nil
+	return ReplyOutcome{Outcome: ReplyDone, Reply: id, Notice: notice.ID, Verb: UndoVerb, Echo: said, Principal: &recipient}, nil
 }
 
 func (n *Notifier) slotChannel(ctx context.Context, slot string) (channel, error) {

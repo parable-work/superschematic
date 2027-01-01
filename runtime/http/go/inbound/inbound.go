@@ -834,7 +834,7 @@ func (in *Inbound) Receive(ctx context.Context, input ReceivedMessage) (Outcome,
 		if err != nil {
 			return Outcome{}, err
 		}
-		if reply.Outcome != "acted" && reply.Outcome != "verified" {
+		if reply.Outcome != notify.ReplyDone && reply.Outcome != notify.ReplyVerified {
 			if fn := in.steerRunFn(); fn != nil {
 				steered, err := fn(ctx, SteerRunInput{
 					Sender:   SteerSender{Kind: "user", Subject: users[0].Principal},
@@ -932,7 +932,7 @@ func (in *Inbound) Receive(ctx context.Context, input ReceivedMessage) (Outcome,
 		if err != nil {
 			return Outcome{}, err
 		}
-		if reply.Outcome == "verified" {
+		if reply.Outcome == notify.ReplyVerified {
 			var party *orchestration.PartyRef
 			if reply.Principal != nil && reply.Principal.Kind == "party" && reply.Principal.Table != "" {
 				party = &orchestration.PartyRef{Table: reply.Principal.Table, Key: notify.SameID(reply.Principal.ID)}

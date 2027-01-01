@@ -212,26 +212,13 @@ fn matches_reserved(text: &str, constraints: &ValueConstraints) -> bool {
 }
 
 /// Validates a canonical hyphenated UUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`),
-/// 32-hex compact UUID, or 22-character base62 wire UUID.
+/// 32-hex compact UUID, or 1-to-22 character base62 wire UUID.
 #[inline]
 pub fn is_valid_uuid(text: &str) -> bool {
-    let b = text.as_bytes();
-    if b.len() == 36 {
-        return b[8] == b'-'
-            && b[13] == b'-'
-            && b[18] == b'-'
-            && b[23] == b'-'
-            && b.iter()
-                .enumerate()
-                .all(|(i, &c)| matches!(i, 8 | 13 | 18 | 23) || c.is_ascii_hexdigit());
+    if text.len() == 32 {
+        return text.as_bytes().iter().all(u8::is_ascii_hexdigit);
     }
-    if b.len() == 32 {
-        return b.iter().all(u8::is_ascii_hexdigit);
-    }
-    if b.len() == 22 {
-        return b.iter().all(u8::is_ascii_alphanumeric);
-    }
-    false
+    parse_uuid_u128(text).is_some()
 }
 
 /// Fast zero-allocation structural email check (`local@domain.tld`).
@@ -497,9 +484,21 @@ mod tests {
     }
 
     #[test]
+    fn validates_unpadded_base62_uuids_within_128_bits() {
+        assert!(is_valid_uuid("0"));
+        assert!(is_valid_uuid("7n42DGM5Tflk9n8mt7Fhc7")); // u128::MAX
+        assert!(!is_valid_uuid("7n42DGM5Tflk9n8mt7Fhc8")); // 2^128
+        assert!(!is_valid_uuid("00000000000000000000000"));
+        assert!(!is_valid_uuid("a-b"));
+        assert!(!is_valid_uuid(""));
+    }
+
+    #[test]
     fn validates_uuids_emails_and_ips() {
         assert!(is_valid_uuid("550e8400-e29b-41d4-a716-446655440000"));
         assert!(!is_valid_uuid("550e8400-e29b-41d4-a716-44665544000z"));
+        assert!(is_valid_uuid("550e8400e29b41d4a716446655440000"));
+        assert!(!is_valid_uuid("550e8400e29b41d4a71644665544000z"));
         assert!(is_valid_email("alice.smith+tag@example.com"));
         assert!(!is_valid_email("not-an-email"));
         assert!(!is_valid_email("a@.com"));

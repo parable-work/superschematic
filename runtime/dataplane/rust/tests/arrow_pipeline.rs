@@ -77,7 +77,7 @@ fn streams_ir_schema_jsonl_to_arrow_with_nested_structs_lists_and_raw_json() {
     let jsonl = concat!(
         r#"{"id":"550e8400-e29b-41d4-a716-446655440001","published":"2026-12-02T10:00:00.500000Z","day":"2026-12-02","severity":"info","latencyMs":12,"score":0.95,"ok":true,"actor":{"id":"a1","email":"alice@example.com"},"tags":["auth","login"],"targets":[{"kind":"user","code":200},{"kind":"session","code":201}],"debugData":{"raw":[1,2,3],"nested":true}}"#,
         "\n",
-        r#"{"id":"550e8400-e29b-41d4-a716-446655440002","published":"2026-12-02T10:05:00Z","severity":"error","latencyMs":450,"score":0.2,"ok":false,"actor":null,"tags":[],"targets":[],"debugData":null}"#,
+        r#"{"id":"2yc3TTypVPRWSmFuH1psY","published":"2026-12-02T10:05:00Z","severity":"error","latencyMs":450,"score":0.2,"ok":false,"actor":null,"tags":[],"targets":[],"debugData":null}"#,
         "\n",
         r#"{"id":"550e8400-e29b-41d4-a716-446655440003","published":"2026-12-02T10:10:00Z","severity":"warn","ok":true,"actor":{"id":"a3"},"debugData":{"escaped":"hi\"there"}}"#,
         "\n"
@@ -107,6 +107,7 @@ fn streams_ir_schema_jsonl_to_arrow_with_nested_structs_lists_and_raw_json() {
         .downcast_ref::<StringArray>()
         .unwrap();
     assert_eq!(ids.value(0), "550e8400-e29b-41d4-a716-446655440001");
+    assert_eq!(ids.value(1), "2yc3TTypVPRWSmFuH1psY"); // Unpadded base62 UUIDv7.
     assert_eq!(ids.value(2), "550e8400-e29b-41d4-a716-446655440003");
 
     let ts = batch

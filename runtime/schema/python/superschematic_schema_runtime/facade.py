@@ -69,8 +69,10 @@ class LoadResult:
 
 @dataclass
 class RuntimeOptions:
-    strict: bool = False
-    mask_secrets: bool = False
+    """Unset flags inherit the runtime's settings and otherwise default to False."""
+
+    strict: bool | None = None
+    mask_secrets: bool | None = None
     parse_registry: ScalarParseRegistry | None = None
     normalize_registry: ScalarNormalizeRegistry | None = None
     validate_registry: ScalarValidatorRegistry | None = None
@@ -80,7 +82,7 @@ def _parse_options_from(opts: RuntimeOptions | None) -> ParseOptions:
     if opts is None:
         return ParseOptions()
     return ParseOptions(
-        strict=opts.strict,
+        strict=bool(opts.strict),
         parse_registry=opts.parse_registry,
         normalize_registry=opts.normalize_registry,
     )
@@ -89,7 +91,7 @@ def _parse_options_from(opts: RuntimeOptions | None) -> ParseOptions:
 def _serialize_options_from(opts: RuntimeOptions | None) -> SerializeOptions:
     if opts is None:
         return SerializeOptions()
-    return SerializeOptions(strict=opts.strict, mask_secrets=opts.mask_secrets)
+    return SerializeOptions(strict=bool(opts.strict), mask_secrets=bool(opts.mask_secrets))
 
 
 def _validation_options_from(opts: RuntimeOptions | None) -> ValidationOptions:
