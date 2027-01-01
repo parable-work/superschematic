@@ -322,3 +322,27 @@ func TestIdentityAPIWiringEmitsWrapAuthenticator(t *testing.T) {
 		}
 	}
 }
+
+// Rust needs the roles repository for grants and a runs queue for inbound.
+// The dispatcher consumes that queue only when it has requests of its own.
+func TestRuntimeRustRequirements(t *testing.T) {
+	db := &ir.Schema{Types: map[string]*ir.TypeDef{
+		"Grant":         {AccessGrants: &ir.AccessGrantsDef{}},
+		"Dispatch":      {Name: "Dispatch", Notifier: &ir.NotifierDef{Part: ir.NotifierDispatch}},
+		"Conversations": {Conversations: &ir.ConversationsDef{Part: ir.ConversationsPart}},
+		"Messages":      {Conversations: &ir.ConversationsDef{Part: ir.MessagesPart}},
+		"Channels":      {ChannelIdentities: &ir.ChannelIdentitiesDef{}},
+	}}
+	if w := wiringOf(db, false); w == nil || w.Grants || w.Inbound {
+		t.Fatalf("unexpected Rust grants or inbound: %+v", w)
+	}
+	db.Types["Roles"] = &ir.TypeDef{UserRole: &ir.UserRoleTrait{}}
+	db.Types["Runs"] = &ir.TypeDef{Name: "Runs", RunRequests: &ir.RunRequestsDef{}}
+	if w := wiringOf(db, true); w == nil || !w.Grants || !w.Inbound || w.RuntimeOf("Runs") != "" {
+		t.Fatalf("unexpected Rust wiring without requests: %+v", w)
+	}
+	db.Types["Requests"] = &ir.TypeDef{Name: "Requests", Agents: &ir.AgentsDef{Part: ir.AgentRequests}}
+	if w := wiringOf(db, false); w.RuntimeOf("Runs") != RuntimeRuns {
+		t.Fatalf("runs handler = %q", w.RuntimeOf("Runs"))
+	}
+}

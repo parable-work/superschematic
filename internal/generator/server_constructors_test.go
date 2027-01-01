@@ -60,7 +60,7 @@ func TestCheckConstructorsContinuesToTheNextAPI(t *testing.T) {
 			writeFile(t, tsFile, "export const other = 1;")
 			wantMissing := func() {
 				t.Helper()
-				err := check("app", deployments, services, nil, nil, nil)
+				err := check("app", deployments, services, nil)
 				if err == nil || !strings.Contains(err.Error(), "second-api") || !strings.Contains(err.Error(), tc.second) {
 					t.Errorf("got %v, want second-api missing %s", err, tc.second)
 				}
@@ -78,14 +78,14 @@ func TestCheckConstructorsContinuesToTheNextAPI(t *testing.T) {
 				constructor = "pub async fn " + tc.first + "() {}\n"
 			}
 			writeFile(t, firstFile, base)
-			err := check("app", deployments, services, nil, nil, nil)
+			err := check("app", deployments, services, nil)
 			if err == nil || !strings.Contains(err.Error(), "first-api") || !strings.Contains(err.Error(), tc.first) {
 				t.Errorf("got %v, want first-api missing %s", err, tc.first)
 			}
 			writeFile(t, firstFile, base+constructor)
 			wantMissing()
 			writeFile(t, tsFile, "export const "+tc.second+" = () => ({});")
-			if err := check("app", deployments, services, nil, nil, nil); err != nil {
+			if err := check("app", deployments, services, nil); err != nil {
 				t.Fatal(err)
 			}
 		})

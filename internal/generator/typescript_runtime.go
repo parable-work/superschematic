@@ -13,6 +13,8 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
+	"github.com/parable-work/superschematic/internal/loader/mcpevents"
+	"github.com/parable-work/superschematic/internal/loader/mcptasks"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -160,140 +162,75 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 	if db == nil {
 		return
 	}
-	if dispatch := db.NotifierTable(ir.NotifierDispatch); dispatch != nil {
-		deps.Notifier = &tsrestgen.DepsNotifier{
-			Dispatch:    dispatch.Name,
-			PushDevices: db.NotifierTable(ir.NotifierPushDevices) != nil,
-		}
-		if runs := db.RunRequestsQueue(); runs != nil && db.ConversationsTable(ir.ConversationsPart) != nil {
-			deps.Inbound = &tsrestgen.DepsInbound{Runs: runs.Name}
-		}
-	}
-	for _, td := range db.SearchableTables() {
-		deps.Routes.Search = true
-		if q := td.Searchable.Queue; q != "" && !slices.Contains(deps.Routes.SearchQueues, q) {
-			deps.Routes.SearchQueues = append(deps.Routes.SearchQueues, q)
+	p := sqlutil.RuntimeParts(db)
+	// The TypeScript dispatcher can run independently of the notifier
+	// and takes the runs queue even when inbound isn't installed.
+	if p.Requests != nil {
+		deps.Agents = &tsrestgen.DepsAgents{Requests: p.Requests.Name}
+		if p.RunRequests != nil {
+			deps.Agents.RunRequests = p.RunRequests.Name
 		}
 	}
-	slices.Sort(deps.Routes.SearchQueues)
-	deps.Routes.SearchEnvironment = deps.Routes.Search && db.SearchesEnvironment()
-	for _, td := range db.AudienceTables() {
-		if q := td.Audience.Queue; q != "" && !slices.Contains(deps.Routes.AudienceQueues, q) {
-			deps.Routes.AudienceQueues = append(deps.Routes.AudienceQueues, q)
+	if p.Dispatch != nil {
+		deps.Notifier = &tsrestgen.DepsNotifier{Dispatch: p.Dispatch.Name, PushDevices: p.PushDevices}
+		// TypeScript requires conversations and the queue for inbound.
+		if p.RunRequests != nil && p.Conversations {
+			deps.Inbound = &tsrestgen.DepsInbound{Runs: p.RunRequests.Name}
 		}
 	}
-	slices.Sort(deps.Routes.AudienceQueues)
-	for _, td := range db.MentionsTables() {
-		if q := td.Mentions.Queue; q != "" && !slices.Contains(deps.Routes.MentionQueues, q) {
-			deps.Routes.MentionQueues = append(deps.Routes.MentionQueues, q)
-		}
+	deps.Routes.Search = p.Search
+	deps.Routes.SearchQueues = p.SearchQueues
+	deps.Routes.SearchEnvironment = p.SearchEnvironment
+	deps.Routes.AudienceQueues = p.AudienceQueues
+	// Keep the declarations even without a notifier. Only a server with
+	// one installs mention handlers (tsrestgen.runtimeOf).
+	deps.Routes.MentionQueues = p.MentionQueues
+	deps.Routes.Calendar = p.Calendar
+	deps.Routes.Files = p.Files
+	if p.ImportWork != nil {
+		deps.Routes.ImportQueue = p.ImportWork.Name
 	}
-	slices.Sort(deps.Routes.MentionQueues)
-	for _, td := range db.Types {
-		if td != nil && len(td.CalendarSources) > 0 {
-			deps.Routes.Calendar = true
-		}
+	deps.Routes.Grants = p.Grants
+	deps.Routes.AccessLog = p.AccessLog
+	deps.Routes.Teams = p.Teams
+	deps.Routes.ShareLinks = p.ShareLinks
+	deps.Routes.Moderation = p.Restrictions != nil
+	// Durable tasks require a work queue. Event delivery can be wired
+	// independently of the subscriptions table.
+	if p.Tasks != nil && p.Work != nil && p.Work.Queue != nil {
+		deps.MCPTasks = &tsrestgen.DepsMCPTasks{Tasks: mcpScopedTableOf(db, p.Tasks), Work: p.Work.Name}
 	}
-	for _, td := range db.Types {
-		if td != nil && td.Attachments != nil {
-			deps.Routes.Files = true
-		}
-	}
-	if work := db.ImportsPart(ir.ImportsPartWork); work != nil {
-		deps.Routes.ImportQueue = work.Name
-	}
-	deps.Routes.Grants = db.AccessGrantsTable() != nil
-	deps.Routes.AccessLog = db.AccessLogTable() != nil
-	deps.Routes.Teams = db.TeamMembersTable() != nil
-	deps.Routes.ShareLinks = db.ShareLinksTable() != nil
-	deps.Routes.Moderation = db.ModerationTable(ir.ModerationRestrictions) != nil
-	// The durable MCP task and event sets (#1106): the task table with
-	// its work queue, and the event log with its subscriptions.
-	if tasks, work := db.MCPTasksPart(ir.MCPTasksPartTasks), db.MCPTasksPart(ir.MCPTasksPartWork); tasks != nil && work != nil && work.Queue != nil {
-		// A tasks table tenancy scopes names its tenant column (#1269), as
-		// the event tables do; the work queue's scoping is its queue
-		// definition's (tenantScoped), which stamps and restores the tenant.
-		deps.MCPTasks = &tsrestgen.DepsMCPTasks{Tasks: mcpScopedTableOf(db, tasks, mcpTaskMembers), Work: work.Name}
-	}
-	if log := db.MCPEventsPart(ir.MCPEventsPartLog); log != nil {
-		deps.MCPEvents = &tsrestgen.DepsMCPEvents{Log: mcpScopedTableOf(db, log, mcpEventLogMembers)}
-		if subs := db.MCPEventsPart(ir.MCPEventsPartSubscriptions); subs != nil {
-			members := mcpEventSubscriptionMembers
-			if subs.KeepsWebhookEndpoints() {
-				members = slices.Concat(members, webhookEndpointMembers)
-			}
-			table := mcpScopedTableOf(db, subs, members)
+	if p.Log != nil {
+		deps.MCPEvents = &tsrestgen.DepsMCPEvents{Log: mcpScopedTableOf(db, p.Log)}
+		if p.Subscriptions != nil {
+			table := mcpScopedTableOf(db, p.Subscriptions)
 			deps.MCPEvents.Subscriptions = &table
 		}
-		if deliveries := db.MCPEventsPart(ir.MCPEventsPartDeliveries); deliveries != nil && deliveries.Queue != nil {
-			deps.MCPEvents.Deliveries = deliveries.Name
+		if p.Deliveries != nil && p.Deliveries.Queue != nil {
+			deps.MCPEvents.Deliveries = p.Deliveries.Name
 		}
 	}
 }
 
-// The fields of each expanded @mcpTasks and @mcpEvents table the runtime's
-// durable sets read, each the member its table interface names it by
-// (mcp-tasks-sql.ts, mcp-events-sql.ts).
-var (
-	mcpTaskMembers = []string{"id", "callerSubject", "callerJson", "toolName", "operationKey", "idempotencyKey", "argumentsJson", "status", "statusMessage",
-		"inputRequestsJson", "inputResponsesJson", "resultJson", "errorJson", "pollIntervalMs", "expiresAt", "traceparent", "createdAt", "updatedAt"}
-	mcpEventLogMembers          = []string{"id", "seq", "eventId", "name", "subjectTable", "subjectKey", "payloadJson", "createdAt"}
-	mcpEventSubscriptionMembers = []string{"id", "callerSubject", "eventName", "filterJson", "callbackUrl", "secret", "expiresAt", "lastSeq", "createdAt", "updatedAt"}
-	// webhookEndpointMembers are those { endpoints: true } adds (#821), and
-	// webhookEndpointColumns reads.
-	webhookEndpointMembers = []string{"endpoint", "owner", "description", "disabledAt", "disabledReason", "previousSecret", "previousSecretUntil"}
-)
-
-// mcpTableOf is td's names as the runtime reads them: its SQL table, and
-// the column of each of members, the field of its name, which the loader
-// adds unless the class declares it.
-func mcpTableOf(db *ir.Schema, td *ir.TypeDef, members []string) tsrestgen.MCPTable {
+// mcpScopedTableOf uses the same members in the same order as the loader,
+// including optional webhook endpoint fields. Resolve declared overrides
+// against the actual schema and keep the default column for a missing
+// member. The store scopes each statement to the table's tenant (#1269).
+func mcpScopedTableOf(db *ir.Schema, td *ir.TypeDef) tsrestgen.MCPTable {
+	var fields []*ir.FieldDef
+	if td.MCPTasks != nil {
+		fields, _ = mcptasks.PartFields(td.MCPTasks.Part)
+	} else {
+		fields, _ = mcpevents.PartFields(td.MCPEvents)
+	}
 	out := tsrestgen.MCPTable{Type: td.Name, Table: sqlutil.TableName(td)}
-	for _, member := range members {
-		column := sqlutil.ColumnNameOf(member)
-		for _, f := range td.Fields {
-			if f != nil && f.Name == member {
-				column = sqlutil.ColumnNameIn(db, f)
-				break
-			}
-		}
-		out.Columns = append(out.Columns, tsrestgen.MCPColumn{Member: member, Column: column})
+	for _, field := range fields {
+		out.Columns = append(out.Columns, tsrestgen.MCPColumn{
+			Member: field.Name, Column: sqlutil.KeyColumnIn(db, td, field.Name),
+		})
 	}
-	return out
-}
-
-// mcpScopedTableOf is an @mcpEvents or @mcpTasks table's names, as
-// mcpTableOf's, and its tenant column when tenancy scopes it (#1166,
-// #1269): the store names the tenant in every statement on it, as the
-// idempotency store does (#1122). A @tenantGlobal table names none.
-func mcpScopedTableOf(db *ir.Schema, td *ir.TypeDef, members []string) tsrestgen.MCPTable {
-	out := mcpTableOf(db, td, members)
 	if td.TenantScoped && !td.TenantGlobal {
 		out.Tenant = ir.TenantIDColumn
 	}
 	return out
-}
-
-// typeScriptRuntimeQueues are the queues of db, schema, whose @worker a
-// runtime piece runs in TypeScript beside the dispatcher's: the notifier's
-// dispatch queue (D153), the @searchable declarations' queues (D155) and
-// the @audience declarations' (D156, #734) and the @mentions' (#1348),
-// whichever dialect the database's DB service lists first (#702).
-// typeScriptRuntime sets the same for the API's own build.
-func (r run) typeScriptRuntimeQueues(db string, schema *ir.Schema) []string {
-	deps := tsrestgen.DepsInfo{}
-	typeScriptRuntime(&deps, schema)
-	var out []string
-	if deps.Notifier != nil {
-		out = append(out, deps.Notifier.Dispatch)
-	}
-	out = append(out, deps.Routes.SearchQueues...)
-	if deps.MCPTasks != nil {
-		out = append(out, deps.MCPTasks.Work)
-	}
-	if deps.MCPEvents != nil && deps.MCPEvents.Deliveries != "" {
-		out = append(out, deps.MCPEvents.Deliveries)
-	}
-	out = append(out, deps.Routes.AudienceQueues...)
-	return append(out, deps.Routes.MentionQueues...)
 }

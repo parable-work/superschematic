@@ -89,3 +89,21 @@ func TestDepsHoldTheRuntimePieces(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeWorkerMasks(t *testing.T) {
+	deps := DepsInfo{
+		Agents: &DepsAgents{Requests: "Agents", RunRequests: "Runs"},
+		Routes: DepsRoutes{MentionQueues: []string{"Mention"}, ImportQueue: "Import"},
+	}
+	if runtimeOf(deps, "Mention") != "" || runtimeOf(deps, "Import") != WorkerImports || runtimeOf(deps, "Runs") != WorkerAgents {
+		t.Fatal("TypeScript requires a notifier for mentions but can run import and agent workers independently")
+	}
+	deps.Notifier = &DepsNotifier{Dispatch: "Dispatch"}
+	if runtimeOf(deps, "Mention") != WorkerMentions || runtimeOf(deps, "Dispatch") != WorkerNotifier {
+		t.Fatal("notifier should handle mentions and dispatch")
+	}
+	deps.Notifier.Dispatch = "Runs"
+	if runtimeOf(deps, "Runs") != WorkerAgents {
+		t.Fatal("the agent handler should take priority on overlapping declarations")
+	}
+}

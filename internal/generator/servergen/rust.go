@@ -739,21 +739,10 @@ type RustAPI struct {
 }
 
 // RustCall is a client in an API's Deps.
-type RustCall struct {
-	Field  string
-	Client *RustClient
-}
+type RustCall = clientCall[RustClient]
 
 // RustBucketUse is a bucket in an API's Deps.
-type RustBucketUse struct {
-	Field  string
-	Bucket *RustBucket
-
-	// ContentAddressed is true for a bucket Deps holds as the runtime's
-	// bucket::ContentBucket, which puts at most MaxBytes (D142).
-	ContentAddressed bool
-	MaxBytes         int64
-}
+type RustBucketUse = BucketUse
 
 // Init is the Deps field's initializer, indented by indent, as rustfmt
 // lays it out: the bucket main.rs opened, an Arc clone of it when shared,
@@ -779,35 +768,15 @@ func (b RustBucketUse) Init(indent string, shared bool) string {
 // names: GCS or the emulator it names through the gcs feature (D54), or S3,
 // Azure or a local directory through the bucket-s3, bucket-azure and
 // bucket-local features, which Cargo.toml forwards (#1088).
-type RustBucket struct {
-	Service string
-	Var     string
-
-	// Field is the derived config field the connection is read from, and
-	// From the expression that reads it from the first API's config.
-	Field string
-	From  string
-}
+type RustBucket = Bucket
 
 // RustMemoryStoreUse is a memory store in an API's Deps.
-type RustMemoryStoreUse struct {
-	Field string
-	Store *RustMemoryStore
-}
+type RustMemoryStoreUse = MemoryStoreUse
 
 // RustMemoryStore is a memory store main.rs opens once, for every API that
 // lists it, on Redis through the HTTP runtime's memorystore-redis feature,
 // or disabled when its field is unset or its connection refused (D75).
-type RustMemoryStore struct {
-	Service string
-	Var     string
-
-	// Field is the derived config field the connection is read from, and
-	// From the expression of its value in the first API's config, an
-	// Option<MemoryStore>.
-	Field string
-	From  string
-}
+type RustMemoryStore = MemoryStore
 
 // OpenLet is main.rs's statement that opens the store, as rustfmt lays
 // it out.
@@ -1053,57 +1022,42 @@ func crateIdent(crate string) string {
 // server does, and no routes, identity service or service authenticator.
 func PlanRust(in RustInput) (*RustServer, error) {
 	n := in.Naming.OrDefault()
+	p, err := newDeployablePlan[RustDatabase, RustClient](in.Stack, in.Server, len(in.APIs), in.Job, in.Worker, in.Deriver, in.App != nil)
+	if err != nil {
+		return nil, err
+	}
 	s := &RustServer{
 		Stack:       in.Stack,
 		Name:        in.Server,
-		Kind:        "server",
+		Kind:        p.Kind,
 		Package:     n.RustServerCrate(in.Stack, in.Server),
 		Binary:      in.Server,
 		Naming:      n,
 		RustVersion: RustVersion,
 	}
-	switch {
-	case in.Job != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: job %s runs a job of %d APIs; a job belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	switch p.Kind {
+	case "job":
 		o := in.APIs[0].Output
-		i := slices.IndexFunc(o.Jobs, func(j rustrestgen.JobInfo) bool { return j.Name == in.Job.Name })
-		if i < 0 {
-			return nil, fmt.Errorf("stack %s: job %s runs %s of %s, which declares no such job", in.Stack, in.Server, in.Job.Name, o.SchemaName)
+		s.Job, err = p.job(in.Job.Name, o.SchemaName, o.Jobs)
+		if err != nil {
+			return nil, err
 		}
-		s.Kind = "job"
-		s.Job = &Job{Name: o.Jobs[i].Name, Method: o.Jobs[i].Method}
 		s.Package = n.RustJobCrate(in.Stack, in.Server)
-	case in.Worker != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: worker %s runs a worker of %d APIs; a worker belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	case "worker":
 		o := in.APIs[0].Output
-		named := func(w rustrestgen.WorkerInfo) bool { return w.Name == in.Worker.Name }
-		var w rustrestgen.WorkerInfo
-		if i := slices.IndexFunc(o.Workers, named); i >= 0 {
-			w = o.Workers[i]
-		} else if i := slices.IndexFunc(o.RuntimeWorkers, named); i >= 0 {
-			// A queue of a runtime part runs through it (#620, #622).
-			w = o.RuntimeWorkers[i]
-		} else if i := slices.IndexFunc(o.BehaviorWorkers, named); i >= 0 {
-			// A behavior worker runs its table's behavior queues (D103).
-			w = o.BehaviorWorkers[i]
-		} else {
-			return nil, fmt.Errorf("stack %s: worker %s runs %s of %s, which declares no such worker", in.Stack, in.Server, in.Worker.Name, o.SchemaName)
+		var db string
+		if o.Deps != nil {
+			db = o.Deps.Database
 		}
-		if o.Deps == nil || o.Deps.Database == "" {
-			return nil, fmt.Errorf("stack %s: worker %s of %s claims queue %s, and %s connects to no database", in.Stack, in.Server, o.SchemaName, w.Queue, o.SchemaName)
+		w, err := planWorker(p, in.Worker.Name, o.SchemaName, db, func(w rustrestgen.WorkerInfo) (string, string) {
+			return w.Name, w.Queue
+		}, o.Workers, o.RuntimeWorkers, o.BehaviorWorkers)
+		if err != nil {
+			return nil, err
 		}
 		if o.Deps.DatabaseTypesCrate == "" {
 			return nil, fmt.Errorf("stack %s: worker %s of %s claims queue %s of %s, whose Rust types the API crate does not re-export as %s", in.Stack, in.Server, o.SchemaName, w.Queue, o.Deps.Database, rustrestgen.DatabaseTypesModule)
 		}
-		grace := in.Worker.GraceSeconds
-		if grace <= 0 {
-			grace = ir.DefaultWorkerGraceSeconds
-		}
-		s.Kind = "worker"
 		tenantScoped := false
 		if w.Behavior != nil {
 			tenantScoped = w.Behavior.DeadlineTenantScoped || w.Behavior.ChangeTenantScoped || w.Behavior.EventTenantScoped
@@ -1118,7 +1072,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			Queue:        w.Queue,
 			QueueConst:   w.QueueConst,
 			Concurrency:  max(w.Concurrency, 1),
-			GraceSeconds: grace,
+			GraceSeconds: p.GraceSeconds,
 			Behavior:     w.Behavior,
 			Queues:       w.BehaviorQueues,
 			Runtime:      w.Runtime,
@@ -1128,28 +1082,20 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			s.Worker.RunFunc = w.RunFunc()
 		}
 		s.Package = n.RustWorkerCrate(in.Stack, in.Server)
-	case in.Deriver != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: deriver %s runs a deriver of %d APIs; a deriver belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	case "deriver":
 		o := in.APIs[0].Output
 		d := o.Deriver(in.Deriver.Name)
 		if d == nil {
-			return nil, fmt.Errorf("stack %s: deriver %s runs %s of %s, which declares no such deriver (D146)", in.Stack, in.Server, in.Deriver.Name, o.SchemaName)
+			return nil, p.missing(in.Deriver.Name, o.SchemaName, "deriver (D146)")
 		}
-		s.Kind = "deriver"
 		s.Deriver = &RustDeriver{DeriverInfo: *d}
 		s.Package = n.RustDeriverCrate(in.Stack, in.Server)
-	case in.App != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: app %s runs an app of %d APIs; an app belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	case "app":
 		o := in.APIs[0].Output
 		info := o.App(in.App.Name)
 		if info == nil || !o.HasApps() {
-			return nil, fmt.Errorf("stack %s: app %s runs %s of %s, which declares no such app", in.Stack, in.Server, in.App.Name, o.SchemaName)
+			return nil, p.missing(in.App.Name, o.SchemaName, "app")
 		}
-		s.Kind = "app"
 		s.App = &RustApp{AppInfo: *info, Crate: in.App.Implementation.Crate, Lib: in.App.Implementation.Lib, APIField: ownAPIField(info.CallsAPI, o.SchemaName, in.Naming)}
 		if in.ImplementationRoot != "" {
 			if rel, err := filepath.Rel(in.ImplementationRoot, in.App.Implementation.Dir); err == nil {
@@ -1157,17 +1103,14 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			}
 		}
 		s.Package = n.RustAppCrate(in.Stack, in.Server)
-	case len(in.APIs) == 0:
-		return nil, fmt.Errorf("stack %s: server %s serves no API", in.Stack, in.Server)
-	case in.Embedded:
-		// PlanEmbedded checked each server's routes.
 	default:
-		routes := Input{Stack: in.Stack, Server: in.Server}
-		for _, a := range in.APIs {
-			routes.APIs = append(routes.APIs, APIInput{Output: a.Routes})
-		}
-		if err := checkRoutes(routes); err != nil {
-			return nil, err
+		// PlanEmbedded checks each server's routes separately.
+		if !in.Embedded {
+			if err := checkAPIRoutes(in.Stack, in.Server, in.APIs, func(a RustAPIInput) *apigen.APIOutput {
+				return a.Routes
+			}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if !rustBinaryName.MatchString(in.Server) {
@@ -1177,14 +1120,10 @@ func PlanRust(in RustInput) (*RustServer, error) {
 	// no end user, and verifies no caller (D52, D53).
 	background := s.Background()
 	taken := rustNames()
-	databases := map[string]*RustDatabase{}
-	clients := map[string]*RustClient{}
-	buckets := map[string]*RustBucket{}
 	if s.App != nil {
 		// The app's program, as main.rs names it.
 		s.App.Alias = taken.Take(rustStem(in.Server) + "_app")
 	}
-	stores := map[string]*RustMemoryStore{}
 	// A behavior worker opens the API's database alone: it builds no Deps,
 	// so it opens no client, bucket or memory store (D103), unless
 	// its table's behaviors emit events, whose handler hands each to the
@@ -1217,16 +1156,12 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				api.ImplDir = filepath.ToSlash(rel)
 			}
 		}
-		derived := map[string]string{}
 		if a.Config != nil && o.HasEnvConfig {
 			api.Config = taken.Take(stem + "_config")
 			api.Providers = o.Providers != nil
 			if api.Providers && o.Providers.CallerKeys && (o.ChecksEndUsers() || o.Identity != nil) && !background {
 				api.CallerProviders = taken.Take(stem + "_caller_providers")
 				api.HandlersRest = len(o.HandlersFields()) > 1
-			}
-			for _, f := range a.Config.Derived {
-				derived[string(f.Kind)+" "+f.Service] = f.Key
 			}
 			switch {
 			case background && a.Config.CallersField != "":
@@ -1253,27 +1188,24 @@ func PlanRust(in RustInput) (*RustServer, error) {
 		if o.Deps == nil {
 			return nil, fmt.Errorf("stack %s: server %s serves %s, whose crate has no Deps", in.Stack, in.Server, o.SchemaName)
 		}
+		site := p.site(o.SchemaName, a.Config, api.Config, func(f envgen.DerivedField) string { return envgen.RustFieldName(f.Key) })
 		if db := o.Deps.Database; db != "" {
-			d := databases[db]
-			if d == nil {
-				key, ok := derived[string(ir.EdgeSQL)+" "+db]
-				if !ok || api.Config == "" {
-					return nil, fmt.Errorf("stack %s: %s %s serves %s, whose config has no field for its database %s", in.Stack, s.Kind, in.Server, o.SchemaName, db)
-				}
-				d = &RustDatabase{
+			all := &s.Databases
+			if o.Deps.SQLite {
+				all = &s.Files
+			}
+			d, err := p.database(site, db, all, func(field handleField) *RustDatabase {
+				d := &RustDatabase{
 					Service: db,
 					Var:     taken.Take(rustStem(db) + "_pool"),
-					Field:   key,
-					From:    api.Config + "." + envgen.RustFieldName(key),
+					Field:   field.key,
+					From:    field.from,
+					SQLite:  o.Deps.SQLite,
 				}
-				databases[db] = d
-				switch {
-				case o.Deps.SQLite:
-					d.SQLite = true
-					s.Files = append(s.Files, d)
-				default:
-					s.Databases = append(s.Databases, d)
-				}
+				return d
+			})
+			if err != nil {
+				return nil, err
 			}
 			api.Database = d
 			if source := o.Deps.FormulaSource; source != "" && s.FormulasSubject == "" {
@@ -1417,16 +1349,12 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				api.TenancyLookupVar = taken.Take(stem + "_tenant_lookup")
 			}
 		}
-		site := handleSite{Stack: in.Stack, Kind: s.Kind, Server: in.Server, Schema: o.SchemaName, Derived: derived, Config: api.Config != ""}
-		for _, call := range o.Deps.Calls {
-			if bare {
-				break
-			}
-			c, err := shareHandle(clients, &s.Clients, call.Service, func() (*RustClient, error) {
-				key, err := site.key(ir.EdgeHTTP, call.Service)
-				if err != nil {
-					return nil, err
-				}
+		deps := o.Deps.Core()
+		if bare {
+			deps.Calls, deps.Buckets, deps.MemoryStores = nil, nil, nil
+		}
+		handles, err := p.handles(site, deps, taken, handleTarget[RustClient]{
+			client: func(call rustrestgen.DepsCall, field handleField) *RustClient {
 				callee := rustStem(call.Service)
 				return &RustClient{
 					Service:     call.Service,
@@ -1435,70 +1363,30 @@ func PlanRust(in RustInput) (*RustServer, error) {
 					Crate:       call.Crate,
 					Alias:       taken.Take(callee + "_sdk"),
 					Client:      call.Client,
-					From:        api.Config + "." + envgen.RustFieldName(key),
-				}, nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			api.Calls = append(api.Calls, RustCall{Field: call.Field, Client: c})
-		}
-		for _, b := range o.Deps.Buckets {
-			if bare {
-				break
-			}
-			h, err := shareHandle(buckets, &s.Buckets, b.Service, func() (*RustBucket, error) {
-				key, err := site.key(ir.EdgeBucket, b.Service)
-				if err != nil {
-					return nil, err
+					From:        field.from,
 				}
-				return &RustBucket{
-					Service: b.Service,
-					Var:     taken.Take(rustStem(b.Service) + "_bucket"),
-					Field:   key,
-					From:    api.Config + "." + envgen.RustFieldName(key),
-				}, nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			use := RustBucketUse{Field: b.Field, Bucket: h, ContentAddressed: b.ContentAddressed, MaxBytes: b.MaxBytes}
-			api.Buckets = append(api.Buckets, use)
-			if b.Field == o.RowFeatureBucketField() {
-				u := use
-				api.AttachmentsBucket = &u
-			}
-		}
-		if api.RowFeatures && o.RowFeatureBucket() != "" && api.AttachmentsBucket == nil {
-			return nil, fmt.Errorf("stack %s: %s %s serves %s, whose file operations sign the URLs of bucket %s (#723), and opens no bucket for it", in.Stack, s.Kind, in.Server, o.SchemaName, o.RowFeatureBucket())
-		}
-		for _, m := range o.Deps.MemoryStores {
-			if bare {
-				break
-			}
-			h, err := shareHandle(stores, &s.MemoryStores, m.Service, func() (*RustMemoryStore, error) {
-				key, err := site.key(ir.EdgeMemoryStore, m.Service)
-				if err != nil {
-					return nil, err
+			},
+			useRateLimit: !background,
+			bucket:       func(service string) string { return rustStem(service) + "_bucket" },
+			store:        func(service string) string { return rustStem(service) + "_store" },
+			afterBuckets: func(uses []BucketUse) error {
+				for _, use := range uses {
+					if use.Field == o.RowFeatureBucketField() {
+						api.AttachmentsBucket = &use
+					}
 				}
-				return &RustMemoryStore{
-					Service: m.Service,
-					Var:     taken.Take(rustStem(m.Service) + "_store"),
-					Field:   key,
-					From:    api.Config + "." + envgen.RustFieldName(key),
-				}, nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			api.MemoryStores = append(api.MemoryStores, RustMemoryStoreUse{Field: m.Field, Store: h})
-			// A job or a worker serves no route, whose rate limit it would
-			// count.
-			if o.Deps.RateLimitStore == m.Service && !background {
-				api.RateLimitStore = h
-				api.RouterOptions = taken.Take(stem + "_router_options")
-			}
+				if api.RowFeatures && o.RowFeatureBucket() != "" && api.AttachmentsBucket == nil {
+					return fmt.Errorf("stack %s: %s %s serves %s, whose file operations sign the URLs of bucket %s (#723), and opens no bucket for it", in.Stack, s.Kind, in.Server, o.SchemaName, o.RowFeatureBucket())
+				}
+				return nil
+			},
+			onRateLimit: func() { api.RouterOptions = taken.Take(stem + "_router_options") },
+		})
+		if err != nil {
+			return nil, err
 		}
+		api.Calls, api.Buckets = handles.calls, handles.buckets
+		api.MemoryStores, api.RateLimitStore = handles.stores, handles.rateLimit
 		if o.MCP != nil && len(o.MCP.Confirming) > 0 && !background {
 			// The MCP endpoint signs the confirmations of its tools that
 			// ask with the secret its config names (D93, D116).
@@ -1508,11 +1396,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			}
 			api.MCPConfirmationKey = api.Config + "." + envgen.RustFieldName(o.MCP.ConfirmationKey)
 			if s.App == nil {
-				if api.RateLimitStore != nil {
-					api.MCPConfirmationStore = api.RateLimitStore
-				} else if len(api.MemoryStores) > 0 {
-					api.MCPConfirmationStore = api.MemoryStores[0].Store
-				}
+				api.MCPConfirmationStore = handles.preferredStore()
 				if api.RouterOptions == "" {
 					api.RouterOptions = taken.Take(stem + "_router_options")
 				}
@@ -1574,25 +1458,17 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				return nil, fmt.Errorf("stack %s: worker %s of %s runs %s through a runtime part of %s, which the API's crate builds none of", in.Stack, in.Server, o.SchemaName, s.Worker.Queue, o.Deps.Database)
 			}
 		}
+
+		if api.Subscriptions != "" && api.Database != nil && api.Database.SubscriptionsHub == api.Subscriptions {
+			p.subscribe(api.Database, handles)
+		}
 		s.APIs = append(s.APIs, api)
 	}
-	// A database's subscription hub shares its notices with the server's
-	// other replicas through a memory store an API on it lists (#696).
-	for _, api := range s.APIs {
-		d := api.Database
-		if api.Subscriptions == "" || d == nil || d.SubscriptionsHub != api.Subscriptions || d.SubscriptionsStore != nil {
-			continue
-		}
-		store := api.RateLimitStore
-		if store == nil && len(api.MemoryStores) > 0 {
-			store = api.MemoryStores[0].Store
-		}
-		if store == nil {
-			continue
-		}
+	s.Clients, s.Buckets, s.MemoryStores = p.Clients, p.Buckets, p.MemoryStores
+	p.attachStores(func(d *RustDatabase, store *MemoryStore) {
 		d.SubscriptionsStore = store
 		d.SubscriptionsBridge = taken.Take(d.SubscriptionsHub + "_bridge")
-	}
+	})
 	if s.Deriver != nil {
 		// A deriver of tables pulls and settles through the repositories
 		// of the API's database, on its pool (D146).
@@ -1601,7 +1477,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 		}
 		s.Deriver.Database = s.APIs[0].Database
 	}
-	if err := s.planRustEnvironmentSearch(in, databases, taken); err != nil {
+	if err := s.planRustEnvironmentSearch(in, p, taken); err != nil {
 		return nil, err
 	}
 	s.planLoopback(taken)
@@ -1894,20 +1770,8 @@ func planRustDocker(in RustInput, s *RustServer, dir string) (*RustDocker, strin
 	if err != nil {
 		return nil, "", err
 	}
-	rel := func(p string) (string, bool) {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			return "", false
-		}
-		r, err := filepath.Rel(root, abs)
-		if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
-			return "", false
-		}
-		return filepath.ToSlash(r), true
-	}
-	outside := func(what, p string) string {
-		return fmt.Sprintf("%s %s lies outside the repository root %s, the build context", what, p, root)
-	}
+	context := dockerContext(root)
+	rel, outside := context.rel, context.outside
 	d := &RustDocker{}
 	var ok bool
 	if d.Workspace, ok = rel(in.OutputRoot); !ok {

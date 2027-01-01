@@ -28,7 +28,7 @@ const EmbeddedDefaultPort = 8080
 // that builds as one binary, in declaration order. It refuses an
 // environment that holds, beside its binary, a server, a job or a worker
 // that runs outside it.
-func (r run) planEmbedded(stackName string, envs []*ir.ResolvedEnvironment) ([]*servergen.EmbeddedCrate, error) {
+func (r *serverPlanner) planEmbedded(stackName string, envs []*ir.ResolvedEnvironment) ([]*servergen.EmbeddedCrate, error) {
 	var crates []*servergen.EmbeddedCrate
 	for _, env := range envs {
 		if !env.IsBinary() {
@@ -62,7 +62,7 @@ func (r run) planEmbedded(stackName string, envs []*ir.ResolvedEnvironment) ([]*
 // servers with the APIs each serves, its workers that run, the file of
 // each DB schema its databases host, the variables it binds, and its
 // site.
-func (r run) embeddedInput(stackName string, env *ir.ResolvedEnvironment) (servergen.EmbeddedInput, error) {
+func (r *serverPlanner) embeddedInput(stackName string, env *ir.ResolvedEnvironment) (servergen.EmbeddedInput, error) {
 	out := r.Options.OutputRoot
 	where := fmt.Sprintf("stack %s: environment %s builds as one binary (D116)", stackName, env.Environment)
 	in := servergen.EmbeddedInput{
@@ -159,7 +159,7 @@ func (r run) embeddedInput(stackName string, env *ir.ResolvedEnvironment) (serve
 // planRust reads a Rust server's: its crate, its routes, its EnvConfig
 // and its implementation, which the plan of the stack's servers scaffolds
 // when it is missing.
-func (r run) embeddedAPI(stackName string, d *ir.ResolvedDeployable, service string) (servergen.RustAPIInput, error) {
+func (r *serverPlanner) embeddedAPI(stackName string, d *ir.ResolvedDeployable, service string) (servergen.RustAPIInput, error) {
 	served, err := r.servedRun(stackName, d.Name, service)
 	if err != nil {
 		return servergen.RustAPIInput{}, err

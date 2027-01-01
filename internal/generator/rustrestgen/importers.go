@@ -7,6 +7,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -22,7 +23,7 @@ const ImportersFile = "importers.rs"
 
 // RuntimeImports is the Runtime of a worker of the @imports("work") queue,
 // whose handler settles the lines of a part of an import.
-const RuntimeImports = "imports"
+const RuntimeImports = sqlutil.RuntimeImports
 
 // ImportersInfo is what src/importers.rs holds.
 type ImportersInfo struct {
