@@ -15,6 +15,7 @@ import type { ErrorObject, ValidateFunction } from 'ajv/dist/2020.js';
 import type { Document } from '@superschematic/schema-ir/schema-file';
 import coreMetaSchema from '@superschematic/schema-ir/schema-file.json';
 
+import { compareCodePoints } from '../code-points';
 import {
   JSONNumber,
   decimalDigits,
@@ -641,20 +642,6 @@ function issuesOf(errors: ErrorObject[]): SchemaFileIssue[] {
         compareCodePoints(a.issue.path, b.issue.path) || compareCodePoints(a.keyword, b.keyword) || compareCodePoints(a.issue.message, b.issue.message)
     )
     .map(({ issue }) => issue);
-}
-
-// compareCodePoints orders two strings by Unicode code point, as their
-// UTF-8 bytes order, not by UTF-16 code unit as `<` does.
-function compareCodePoints(a: string, b: string): number {
-  const left = [...a];
-  const right = [...b];
-  for (let index = 0; index < left.length && index < right.length; index += 1) {
-    const difference = (left[index].codePointAt(0) as number) - (right[index].codePointAt(0) as number);
-    if (difference !== 0) {
-      return difference;
-    }
-  }
-  return left.length - right.length;
 }
 
 function toIssue(error: ErrorObject): SchemaFileIssue {

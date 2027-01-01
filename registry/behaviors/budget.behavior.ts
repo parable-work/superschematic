@@ -2,13 +2,11 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Generic, Temporal } from "superscalar";
 import { declaresBehavior, subTable, volatile, type Integer, type JsonSchema, type Capacity } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { MemberName, Named } from "./refinements";
 
 interface BudgetConfig {
   /** The meters, by name: camelCase, at most 64 characters. */
-  meters: JsonSchema<Record<JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>, {
+  meters: JsonSchema<Record<MemberName, {
     /**
      * The most the instance may have used and reserved together; with
      * limitField, the limit while the field holds no value of at least 0. No
@@ -39,7 +37,7 @@ interface BudgetConfig {
      * and usage of the meter here is taken there too, and on up its own
      * scope.
      */
-    scope?: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+    scope?: MemberName;
     /**
      * When the used amount starts again at 0, in UTC; reservations are kept.
      * daily: at each UTC day. hourly, weekly (each Monday), monthly (each

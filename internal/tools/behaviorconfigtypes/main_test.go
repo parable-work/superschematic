@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // TestCommittedFileIsCurrent holds the committed file to what the command
@@ -24,24 +25,33 @@ func TestCommittedFileIsCurrent(t *testing.T) {
 	}
 }
 
-// TestBehaviorsAreTheEngines: the file covers the behaviors an engine
-// runs that D103 has not folded, and none the behaviors' core alone runs.
-func TestBehaviorsAreTheEngines(t *testing.T) {
-	names := map[string]bool{}
-	for _, b := range engineBehaviors() {
-		names[b.Name] = true
+// TestConfigBehaviors includes both authoring surfaces and excludes
+// behaviors folded into schema features by D103.
+func TestConfigBehaviors(t *testing.T) {
+	general, tableOnly := map[string]bool{}, map[string]bool{}
+	for _, b := range configBehaviors() {
+		if registry.GeneralSchemaComposes(b) {
+			general[b.Name] = true
+		} else {
+			tableOnly[b.Name] = true
+		}
 	}
 	for _, name := range []string{"Workflow", "Comments", "Lease", "Payments"} {
-		if !names[name] {
-			t.Errorf("%s is missing", name)
+		if !general[name] {
+			t.Errorf("%s is missing from General schemas", name)
 		}
 	}
-	for _, name := range []string{"Links", "Search", "Queue", "Branches", "Seats", "Schedules", "Recurrence"} {
-		if names[name] {
-			t.Errorf("%s is listed", name)
+	for _, name := range []string{"Seats", "Schedules", "Recurrence", "Tree"} {
+		if !tableOnly[name] {
+			t.Errorf("%s is missing from table-only behaviors", name)
 		}
 	}
-	if len(names) != 25 {
-		t.Errorf("%d behaviors, want the 25 BehaviorConfigs lists", len(names))
+	for name := range registry.FoldedBehaviors {
+		if general[name] || tableOnly[name] {
+			t.Errorf("folded behavior %s is listed", name)
+		}
+	}
+	if len(general) != 25 || len(tableOnly) != 15 {
+		t.Errorf("got %d General and %d table-only behaviors, want 25 and 15", len(general), len(tableOnly))
 	}
 }

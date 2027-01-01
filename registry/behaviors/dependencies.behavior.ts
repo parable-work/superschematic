@@ -1,17 +1,15 @@
 // Dependencies's class (D103): the build derives dependencies.behavior.json from it
 // (make behaviors), which the behaviors' core and the engine read.
 import { Temporal } from "superscalar";
-import { declaresBehavior, subTable, volatile, type Integer, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import { declaresBehavior, subTable, volatile, type JsonSchema } from "@superschematic/db";
+import type { Named, PageLimit, SchemaName } from "./refinements";
 
 interface DependenciesConfig {
   /**
    * The schemas whose instances may block this type's, each composing
    * Workflow; the type's own schema when absent.
    */
-  schemas?: JsonSchema<JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>[], { minItems: 1; uniqueItems: true }>;
+  schemas?: JsonSchema<SchemaName[], { minItems: 1; uniqueItems: true }>;
   /**
    * The states of the type's Workflow that a transition into waits for every
    * blocker to finish; every terminal state when absent.
@@ -27,7 +25,7 @@ interface DependenciesConfig {
 
 interface AddBlockerParams {
   /** The blocker's schema; the instance's own when absent. */
-  schema?: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+  schema?: SchemaName;
   /** The blocker's id. */
   id: JsonSchema<string, { pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$" }>;
 }
@@ -46,7 +44,7 @@ interface AddBlockerResult {
 
 interface RemoveBlockerParams {
   /** The blocker's schema; the instance's own when absent. */
-  schema?: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+  schema?: SchemaName;
   /** The blocker's id. */
   id: JsonSchema<string, { pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$" }>;
 }
@@ -58,7 +56,7 @@ interface RemoveBlockerResult {
 
 interface ListBlockersParams {
   /** At most this many blockers; 50 when absent. */
-  limit?: JsonSchema<Integer, { minimum: 1; maximum: 500 }>;
+  limit?: PageLimit;
   /** The next of the previous page. */
   cursor?: string;
 }
@@ -84,7 +82,7 @@ interface ListDependentsParams {
    * At most this many dependents; 50 when absent. A page holds fewer when the
    * caller may not read some of their schemas.
    */
-  limit?: JsonSchema<Integer, { minimum: 1; maximum: 500 }>;
+  limit?: PageLimit;
   /** The next of the previous page. */
   cursor?: string;
 }
@@ -104,7 +102,7 @@ interface DependenciesCreateParams {
    */
   blockers?: JsonSchema<{
     /** The blocker's schema; the instance's own when absent. */
-    schema?: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+    schema?: SchemaName;
     /** The blocker's id. */
     id: JsonSchema<string, { pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$" }>;
   }[], { maxItems: 500 }>;

@@ -1,8 +1,8 @@
 // EffectiveDates' class. The build derives effectivedates.behavior.json from it.
 import { Generic } from "superscalar";
 import { declaresBehavior, subTable, type JsonSchema } from "@superschematic/db";
+import type { Named } from "./refinements";
 
-type Named = JsonSchema<string, { minLength: 1 }>;
 type BusinessDate = JsonSchema<string, { pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }>;
 type EffectiveValue = JsonSchema<unknown, { type: ["number", "string", "boolean", "object"] }>;
 

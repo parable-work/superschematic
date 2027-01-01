@@ -25,6 +25,7 @@ export abstract class Task implements Approvals<Task, {
 // status names the field whose Workflow the gates are of; a gate without
 // resetOn follows resetOnChange.
 const reviewGates: ApprovalsOn<Task> = { gates: { reviewed: { count: 2, permission: "tasks.review", excludeCreator: false } }, resetOnChange: false, status: "review" };
+const agentGate: ApprovalsGateOn<Task> = { count: 1, permission: "tasks.review", callers: ["agent"], agentRole: true };
 const pinnedGate: ApprovalsGateOn<Task> = { count: 1, permission: "tasks.review", pinned: true };
 
 // resetOn lists the table's fields, pinned is a boolean, status names a
@@ -77,6 +78,10 @@ export abstract class Change implements Approvals<Change, {
 
 const rowsGate: ApprovalsGateOn<Change> = { resetOn: [], requirementsFrom: { schema: "MergeRequirement", link: "rule", in: "rules" } };
 
+// @ts-expect-error agentRole is a boolean
+type InvalidAgentRole = Approvals<Change, { gates: { done: { count: 1; permission: "p"; agentRole: "yes" } } }>;
+// @ts-expect-error a row supplies its own requirement, including agentRole
+type RowsWithAgentRole = Approvals<Change, { gates: { ready: { agentRole: true; resetOn: []; requirementsFrom: { schema: "R"; link: "rule" } } } }>;
 // @ts-expect-error a gate that reads rows names no count: each row holds its own
 type RowsWithCount = Approvals<Change, { gates: { ready: { count: 1; resetOn: []; requirementsFrom: { schema: "R"; link: "rule" } } } }>;
 // @ts-expect-error a gate that reads rows names its resetOn

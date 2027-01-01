@@ -1,14 +1,18 @@
 // @generated; do not edit
-// The config schema of each behavior an engine runs, as TypeScript: the
-// configSchema of its declaration (registry/behaviors in the
-// superschematic repository), every member it accepts, a table's alone
-// among them. behavior.ts holds the types an engine type's author writes
-// against, and behavior-config.typecheck.ts holds them to these.
+// Each core behavior's configSchema from registry/behaviors, including
+// table-only behaviors. The schema and db packages check their authoring
+// types against these in behavior-config.typecheck.ts.
 // Regenerate with:
 //   go run ./internal/tools/behaviorconfigtypes
 
 /** A JSON object whose members the schema does not name. */
 export type JSONObject = { readonly [key: string]: unknown };
+
+/** Aliased's configSchema. */
+export type AliasedConfigSchema = {
+  /** How two names are read as one: lower, the default, compares them in lower case with the white space at their ends dropped and each run of it within one space; slug compares only their letters and digits, in lower case, each run of anything else one hyphen. */
+  readonly normalize?: 'lower' | 'slug';
+};
 
 /** Approvals' configSchema. */
 export type ApprovalsConfigSchema = {
@@ -235,6 +239,48 @@ export type CalendarConfigSchema = {
   readonly timeZone: string;
 };
 
+/** Checklist's configSchema. */
+export type ChecklistConfigSchema = {
+  /** States where checks and the fields they cover cannot change. */
+  readonly frozenIn?: readonly string[];
+  /** States and the checks required to enter each of them. */
+  readonly gates: { readonly [key: string]: readonly string[] };
+  /** Named requirements, each with its own permission and reset rules. */
+  readonly items: { readonly [key: string]: {
+    /** Permission to record or withdraw this check. */
+    readonly permission?: string;
+    /** Editing one of these own fields invalidates this item. */
+    readonly resetOn?: readonly string[];
+  } };
+  /** Workflow field, required when the table has several. */
+  readonly status?: string;
+};
+
+/** Collaborative's configSchema. */
+export type CollaborativeConfigSchema = {
+  /** Automatically commit the merged draft to the row in one transaction whenever it validates; true when absent. */
+  readonly autoCommit?: boolean;
+  /** Number of pending updates before compacting the update log into the snapshot; 64 when absent. */
+  readonly compactAfterUpdates?: number;
+  /** Own fields of the table edited collaboratively as one Loro CRDT document. */
+  readonly fields: readonly string[];
+  /** Optional truncated history sub-table of collaborative commits. */
+  readonly history?: {
+    /** Record committed collaborative changes in the truncated history sub-table. */
+    readonly enabled?: boolean;
+    /** Maximum number of history entries retained per row; 100 when absent. */
+    readonly maxEntries?: number;
+  };
+  /** Maximum serialized CRDT document size in bytes; 1048576 (1 MiB) when absent. */
+  readonly maxDocumentBytes?: number;
+  /** Maximum single update payload size in bytes; 262144 (256 KiB) when absent. */
+  readonly maxUpdateBytes?: number;
+  /** Maximum number of updates one editor may apply per minute; 600 when absent. */
+  readonly maxUpdatesPerMinute?: number;
+  /** Number of commits before compaction truncates history to a shallow snapshot (0 disables shallow truncation); 100 when absent. */
+  readonly shallowAfterCommits?: number;
+};
+
 /** Comments' configSchema. */
 export type CommentsConfigSchema = {
   /** The permission that lets a caller move the anchor of a code block on another's message with moveAnchor, as a git extension does after a push. Absent, only the message's author and a caller holding moderatePermission may. */
@@ -317,6 +363,42 @@ export type DerivedConfigSchema = {
   readonly maxAttempts?: number;
   /** The permission a deriver needs to pull, settle and apply values. */
   readonly permission: string;
+};
+
+/** EffectiveDates' configSchema. */
+export type EffectiveDatesConfigSchema = {
+  /** Permission to resolve dates and retrieve old versions. Omit for public reads. */
+  readonly readPermission?: string;
+  /** The kind of value this row's intervals carry. Use integer for minor currency units. */
+  readonly valueType: 'integer' | 'number' | 'string' | 'boolean' | 'object';
+  /** Permission to schedule, supersede or cancel an interval. */
+  readonly writePermission: string;
+};
+
+/** Evidence's configSchema. */
+export type EvidenceConfigSchema = {
+  /** Workflow states that require at least one citation and all reviews current. */
+  readonly gatedStates?: readonly string[];
+  /** Permission to record or renew a review and inspect stale citations. */
+  readonly reviewPermission?: string;
+  /** Allowed source types, each composing Evidence with an empty config. */
+  readonly schemas?: readonly string[];
+  /** The use id of the Workflow to gate when the type has several. */
+  readonly status?: string;
+};
+
+/** ExternalAction's configSchema. */
+export type ExternalActionConfigSchema = {
+  /** Lease duration for one send, in milliseconds. Defaults to 60000. */
+  readonly leaseMs?: number;
+  /** Provider guarantee to use after an uncertain result. Pinned at request time. */
+  readonly recovery: 'idempotent' | 'query' | 'manual';
+  /** Permission to create an intent. */
+  readonly requestPermission: string;
+  /** Permission for an operator to resolve an uncertain outcome. */
+  readonly reviewPermission: string;
+  /** Permission to claim, report and recover as the adapter. */
+  readonly workerPermission: string;
 };
 
 /** Formulas' configSchema. */
@@ -496,6 +578,22 @@ export type LeaseConfigSchema = {
   readonly ttlMs?: number;
 };
 
+/** Moderation's configSchema. */
+export type ModerationConfigSchema = {
+  /** The field of the table that holds the author principal subject to timeout or ban actions. */
+  readonly authorField: string;
+  /** The permission a caller needs to escalate an item to platform safety; moderatorPermission when absent. */
+  readonly escalatePermission?: string;
+  /** The permission a caller needs to remove or restore content and act on moderation reports. */
+  readonly moderatorPermission: string;
+  /** The permission whose holder may restrict a peer moderator or owner; absent, no moderator may restrict another moderator or owner. */
+  readonly ownerPermission?: string;
+  /** The abuse-report reasons callers may submit, at least one and unique. */
+  readonly reasons: readonly string[];
+  /** The own field of the table masked with a sanitized tombstone on removal for non-moderators. */
+  readonly tombstoneField: string;
+};
+
 /** Numbering's configSchema. */
 export type NumberingConfigSchema = {
   /** How a number prints: text with {seq}, or {seq:N} zero-padded to N digits (1 to 10), exactly once, and {yyyy} or {yy}, the UTC year the instance was created in, as often as wanted. No other {...} is allowed. */
@@ -557,6 +655,18 @@ export type PaymentsConfigSchema = {
   readonly require?: { readonly [key: string]: 'authorized' | 'paid' };
   /** The states whose entry cancels the open attempts and voids the authorized ones. */
   readonly voidOn?: readonly string[];
+};
+
+/** Pool's configSchema. */
+export type PoolConfigSchema = {
+  /** The own number field whose value ranks the members, lowest first, a member with no value after every one with one, ties by key. */
+  readonly order: string;
+  /** How long markOut, and a check that finds no room, puts a member out when it names no time, in milliseconds; 1800000, thirty minutes, when absent. */
+  readonly outForMs?: number;
+  /** The permission a caller needs for markOut and reportRoom; any caller the route admits when absent. pick needs none. */
+  readonly permission?: string;
+  /** How often an out member past its outUntil is rechecked until a check comes, in milliseconds, and the least time after a check without room before the next; 120000, two minutes, when absent. */
+  readonly recheckAfterMs?: number;
 };
 
 /** Presence's configSchema. */
@@ -711,6 +821,66 @@ export type ReactionsConfigSchema = {
   readonly status?: string;
 };
 
+/** Reconcile's configSchema. */
+export type ReconcileConfigSchema = {
+  /** The permission a caller needs to observe. */
+  readonly observePermission: string;
+  /** How long after an observation's at a row goes stale, in milliseconds: its deadline then moves the row to unreachable. Needs unreachable. */
+  readonly staleAfterMs?: number;
+  /** The field of the type whose Workflow an observation moves; a Workflow anchored on the type is named Workflow. */
+  readonly status: string;
+  /** The state of that Workflow the stale deadline moves a row to: every state but a terminal one reaches it, and it reaches every state. Needs staleAfterMs. */
+  readonly unreachable?: string;
+};
+
+/** Recurrence's configSchema. */
+export type RecurrenceConfigSchema = {
+  /** How a due date on a weekend day or a holiday moves when setRecurrence names none: before, after, or none (it stays); none when absent. */
+  readonly adjust?: 'none' | 'before' | 'after';
+  /** The anchors a row's recurrence may take: calendar, an RRULE from a start; afterDone, an interval after the last completion; relative, an offset from the date relative names. */
+  readonly anchors: ReadonlyArray<'calendar' | 'afterDone' | 'relative'>;
+  /** How many days a finished occurrence (done, missed, skipped) is kept after its due before a write prunes it; 1100 when absent. */
+  readonly historyDays?: number;
+  /** The holiday table: a table of the app's rows, each a date of a holiday calendar, and the field of this table that names a row's calendar. */
+  readonly holidays?: {
+    /** The holiday table's field that names its calendar. */
+    readonly calendarField: string;
+    /** The holiday table's date field: a Temporal.Date, or a string of a wall date; nullable when weekdayField is given. */
+    readonly dateField: string;
+    /** This table's field that names the calendar a row's due dates move off; a row with none moves off weekend days alone. */
+    readonly field: string;
+    /** The holiday table's type. */
+    readonly table: string;
+    /** The holiday table's string field that names a weekday (friday) on a row whose date is null: that day closes every week in the row's calendar. A calendar with one such row or more takes its weekday rows as its weekend, in place of weekendDays (#729). */
+    readonly weekdayField?: string;
+  };
+  /** How many days ahead the occurrences are kept materialised; 400 when absent. */
+  readonly horizonDays?: number;
+  /** The permission setRecurrence, skip and moveOne need; permission when absent. */
+  readonly managePermission?: string;
+  /** How long before its due an occurrence opens, an ISO 8601 duration (P14D); with none it opens when the occurrence before it falls due, the first when it is planned. */
+  readonly opensBefore?: string;
+  /** How long after its due an open occurrence is missed, an ISO 8601 duration (P1D); at its due when absent. */
+  readonly overdueAfter?: string;
+  /** The permission complete and listOccurrences need; any caller when absent. */
+  readonly permission?: string;
+  /** Where the relative anchor's date is: a to-one relation of this table and a date or date-time field of the table it points at. */
+  readonly relative?: {
+    /** That type's date or date-time field. */
+    readonly field: string;
+    /** The type the relation points at. */
+    readonly type: string;
+    /** This table's to-one relation field. */
+    readonly via: string;
+  };
+  /** How long before its due an occurrence reminds, an ISO 8601 duration (P3D): the deadline remind. */
+  readonly remindBefore?: string;
+  /** The IANA time zone a recurrence is read in when setRecurrence names none; UTC when absent. */
+  readonly timeZone?: string;
+  /** The days a due date moves off, by English name; saturday and sunday when absent. */
+  readonly weekendDays?: ReadonlyArray<'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' | 'sunday'>;
+};
+
 /** Retries' configSchema. */
 export type RetriesConfigSchema = {
   /** The failure classes, by name: each its own cap of attempts, with an optional hint for the next attempt, or terminal, which exhausts the instance at its first failure. */
@@ -821,6 +991,89 @@ export type RollupsConfigSchema = {
   } };
 };
 
+/** Schedules' configSchema. */
+export type SchedulesConfigSchema = {
+  /** The states of the Workflow status names whose entry finishes every live schedule of the row; a row in one takes no live schedule. */
+  readonly endOn?: {
+    /** The states, each a state of that Workflow. */
+    readonly enters: readonly string[];
+  };
+  /** The kinds a schedule may be: after, one run a delay after it is set; every, a run at each whole interval from when it is set; cron, a run at each time a cron line names. */
+  readonly kinds: ReadonlyArray<'after' | 'every' | 'cron'>;
+  /** How many schedules a row holds live, active or paused, at once. */
+  readonly max: number;
+  /** The greatest delay of an after schedule and interval of an every one, and how far off a cron line's next run may be when it is set, in milliseconds; 2592000000, thirty days, when absent. */
+  readonly maxMs?: number;
+  /** The least delay of an after schedule and interval of an every one, and the least gap between two runs of a cron line, read across its times of day and the dates its day fields name, in milliseconds; 60000, a minute, when absent. */
+  readonly minMs?: number;
+  /** The outcomes reportRun records of a run. */
+  readonly outcomes: readonly string[];
+  /** The permission a caller needs for every operation of Schedules; any caller when absent. */
+  readonly permission?: string;
+  /** The outcome that tries a run again, and how long after its report: the try is the run's next attempt, armed unless the schedule's next regular run comes first. */
+  readonly retry?: {
+    /** How long after the report the run is tried again, in milliseconds, between minMs and maxMs. */
+    readonly afterMs: number;
+    /** One of outcomes. */
+    readonly outcome: string;
+  };
+  /** The field of the type whose Workflow endOn reads; a Workflow anchored on the type is named Workflow. Implied when the type has one Workflow. Needs endOn. */
+  readonly status?: string;
+  /** The IANA time zone a cron line is read in when setSchedule names none; UTC when absent. Needs cron among kinds. */
+  readonly timeZone?: string;
+};
+
+/** Seats' configSchema. */
+export type SeatsConfigSchema = {
+  /** The seats, by name. */
+  readonly seats: { readonly [key: string]: {
+    /** The permission a caller needs to seat or unseat another subject; no caller may when absent. A caller leaves a seat it holds without it. */
+    readonly assign?: string;
+    /** An own field that holds a subject (string, Identity.UUID or Identity.UserID): the subject it holds is seated, counts toward max, is never displaced, and cannot leave the seat while the field holds them. */
+    readonly fromField?: string;
+    /** How many subjects the seat holds at most, the subject its fromField holds among them; no cap when absent. */
+    readonly max?: number;
+    /** What a take of a full seat does: refuse, the veto seat_full, or displace, which unseats the subject seated longest that the seat's fromField does not hold; refuse when absent. Needs max. */
+    readonly onFull?: 'refuse' | 'displace';
+    /** The permission a caller needs to seat itself; any caller may when absent. */
+    readonly take?: string;
+  } };
+};
+
+/** ServiceClock's configSchema. */
+export type ServiceClockConfigSchema = {
+  /** States that count staffed time. */
+  readonly active: readonly string[];
+  /** Label for the calendar pinned to a cycle when it starts. */
+  readonly calendarVersion: string;
+  /** Whole local dates off, in YYYY-MM-DD form. */
+  readonly holidays?: readonly string[];
+  /** Local [open, close) intervals, as in Calendar. Omitted days are closed. */
+  readonly hours: {
+    readonly fri?: ReadonlyArray<readonly unknown[]>;
+    readonly mon?: ReadonlyArray<readonly unknown[]>;
+    readonly sat?: ReadonlyArray<readonly unknown[]>;
+    readonly sun?: ReadonlyArray<readonly unknown[]>;
+    readonly thu?: ReadonlyArray<readonly unknown[]>;
+    readonly tue?: ReadonlyArray<readonly unknown[]>;
+    readonly wed?: ReadonlyArray<readonly unknown[]>;
+  };
+  /** States that pause the clock without losing elapsed time. */
+  readonly paused?: readonly string[];
+  /** Permission to read the clock. Any caller may read it when omitted. */
+  readonly permission?: string;
+  /** The Workflow field to follow, required when the table has several. */
+  readonly status?: string;
+  /** States that close a cycle. Leaving these starts a new cycle. */
+  readonly stopped: readonly string[];
+  /** Staffed milliseconds from the start of a cycle to breach. */
+  readonly targetMs: number;
+  /** IANA time zone for the weekly hours and holiday dates. */
+  readonly timeZone: string;
+  /** Staffed milliseconds from the start to warning, less than targetMs. */
+  readonly warningMs?: number;
+};
+
 /** StateRules' configSchema. */
 export type StateRulesConfigSchema = {
   /** The permission a caller needs to change a field a state freezes; nobody may when absent. What a state requires holds for every caller. */
@@ -907,6 +1160,41 @@ export type TimersConfigSchema = {
   readonly sweepMs?: number;
 };
 
+/** Tree's configSchema. */
+export type TreeConfigSchema = {
+  /** An own text field that ancestors and subtree answer beside each row's id. */
+  readonly label?: string;
+  /** How many levels the tree may have, the top one counted; 64 when absent. */
+  readonly maxDepth?: number;
+  /** The most rows one delete may take along and one copy may make, and how many one purge deletes at a time; 1000 when absent. */
+  readonly maxRows?: number;
+  /** The table's Ordered field, whose within is the parent: the order of the rows under one parent. moveTo and copy take a place in it. */
+  readonly order?: string;
+  /** The to-one relation of the table to itself that holds a row's parent. A row whose parent holds none is at the top. It stays while the table has rows. */
+  readonly parent: string;
+  /** Deletes a row in the trash for good, with every deleted row below it, this long after its delete. The table keeps deleted rows (deletedAt). A deleted row stays until it is restored when absent. */
+  readonly trash?: {
+    /** How many days a deleted row stays in the trash. */
+    readonly purgeAfterDays: number;
+  };
+};
+
+/** Waitlist's configSchema. */
+export type WaitlistConfigSchema = {
+  /** Entering this state commits the held unit. */
+  readonly accepted: string;
+  /** Own field containing the subject who may join and respond to this claim. */
+  readonly claimant: string;
+  /** Lifetime of each offer, in milliseconds. */
+  readonly offerMs: number;
+  /** Permission to offer a unit to the oldest waiting claim. */
+  readonly offerPermission: string;
+  /** Entering this Workflow state takes the one unit specified by Holds. */
+  readonly offered: string;
+  /** Withdrawal, decline and expiry move here. Holds releases any reservation. */
+  readonly released: string;
+};
+
 /** Workflow's configSchema. */
 export type WorkflowConfigSchema = {
   /** The outcome of each state it names that a transition leaves: success, failure or neutral. Such a state counts as finished for the rules that read an outcome, as a terminal state does, though a row may leave it: a task that is done and may be reopened. Each key is a state of states that a transition leaves; a terminal state's outcome is outcomes'. A table's alone: an engine type refuses it. */
@@ -945,8 +1233,8 @@ export type WorkflowConfigSchema = {
   }>;
 };
 
-/** Each behavior's config schema, by the behavior's name. */
-export interface BehaviorConfigSchemas {
+/** Config schemas for behaviors a General schema composes. */
+export interface GeneralBehaviorConfigSchemas {
   Approvals: ApprovalsConfigSchema;
   Assignment: AssignmentConfigSchema;
   Blueprint: BlueprintConfigSchema;
@@ -972,4 +1260,23 @@ export interface BehaviorConfigSchemas {
   Stock: StockConfigSchema;
   Timers: TimersConfigSchema;
   Workflow: WorkflowConfigSchema;
+}
+
+/** All core config schemas, including table-only behaviors. */
+export interface BehaviorConfigSchemas extends GeneralBehaviorConfigSchemas {
+  Aliased: AliasedConfigSchema;
+  Checklist: ChecklistConfigSchema;
+  Collaborative: CollaborativeConfigSchema;
+  EffectiveDates: EffectiveDatesConfigSchema;
+  Evidence: EvidenceConfigSchema;
+  ExternalAction: ExternalActionConfigSchema;
+  Moderation: ModerationConfigSchema;
+  Pool: PoolConfigSchema;
+  Reconcile: ReconcileConfigSchema;
+  Recurrence: RecurrenceConfigSchema;
+  Schedules: SchedulesConfigSchema;
+  Seats: SeatsConfigSchema;
+  ServiceClock: ServiceClockConfigSchema;
+  Tree: TreeConfigSchema;
+  Waitlist: WaitlistConfigSchema;
 }

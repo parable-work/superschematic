@@ -3,9 +3,7 @@
 // core reads.
 import { Generic, Temporal } from "superscalar";
 import { declaresBehavior, subTable, type Integer, type JsonSchema, type Names } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named, PageLimit } from "./refinements";
 
 interface CollaborativeHistoryConfig {
   /** Record committed collaborative changes in the truncated history sub-table. */
@@ -44,7 +42,7 @@ interface PendingReason {
 
 interface ApplyUpdateParams {
   /** Base64-encoded Loro binary update or snapshot delta produced by a client document. */
-  update: JsonSchema<string, { minLength: 1 }>;
+  update: Named;
   /** Optional client/session tag echoed on the draftUpdate signal for local-echo deduplication. */
   clientId?: JsonSchema<string, { minLength: 1; maxLength: 128 }>;
   /** Override autoCommit for this call: true attempts to commit immediately; false appends to the draft without committing. */
@@ -159,7 +157,7 @@ interface DiscardDraftResult {
 
 interface ListHistoryParams {
   /** At most this many history entries; 50 when absent. */
-  limit?: JsonSchema<Integer, { minimum: 1; maximum: 500 }>;
+  limit?: PageLimit;
   /** Cursor returned by the previous page. */
   cursor?: string;
 }
@@ -238,7 +236,7 @@ interface SendPresenceResult {
 
 interface ReadDocumentParams {
   /** The RichText field to read. */
-  field: JsonSchema<string, { minLength: 1 }>;
+  field: Named;
   /** How to write the document: json (when absent) is ProseMirror JSON, markdown is CommonMark with tags for what it has no words for. */
   format?: "json" | "markdown";
   /** Whether each block carries its id, which editDocument and annotate name it by: attrs.id in JSON, true when absent; a comment line before the block in Markdown, false when absent. */
@@ -262,34 +260,34 @@ interface DocumentEdit {
   /** Adds this content at the place that before, after, into or at names. Beside a row or into a table, one table (or tableRows in JSON) adds its rows; beside a column, one table adds its columns. */
   insert?: unknown;
   /** Puts the content of with in the place of the block of this id. Rows replace a row, columns a column, and text blocks a cell's text, a line each. */
-  replace?: JsonSchema<string, { minLength: 1 }>;
+  replace?: Named;
   /** Puts the content of with under the heading of these words or this id, up to the next heading of its level or above. Content that starts with a heading of that level replaces the heading too. */
-  replaceSection?: JsonSchema<string, { minLength: 1 }>;
+  replaceSection?: Named;
   /** Puts the text of with in the place of this text, which must stand in one place alone, within one block. The words around it keep their marks. */
-  replaceText?: JsonSchema<string, { minLength: 1 }>;
+  replaceText?: Named;
   /** Deletes the block of this id. A row or a column goes with its cells, and the last one takes the table; a cell is emptied. */
-  delete?: JsonSchema<string, { minLength: 1 }>;
+  delete?: Named;
   /** Moves the block of this id to the place that before, after, into or at names. A row moves in its table or to one with as many columns, a column in its own table. */
-  move?: JsonSchema<string, { minLength: 1 }>;
+  move?: Named;
   /** Makes the document this content. Blocks it leaves as they were keep their ids. */
   setDocument?: unknown;
   /** What replace and replaceSection put in: content. What replaceText puts in: plain text. */
   with?: unknown;
   /** Id of the block that insert or move puts its blocks before; of a row for rows, of a column for columns. */
-  before?: JsonSchema<string, { minLength: 1 }>;
+  before?: Named;
   /** Id of the block that insert or move puts its blocks after; of a row for rows, of a column for columns. */
-  after?: JsonSchema<string, { minLength: 1 }>;
+  after?: Named;
   /** Id of the block that insert or move puts its blocks into, after what it holds: a list, a quote, a callout, a toggle or an item of a list; columns side by side, or one of them; or a table, which takes rows. */
-  into?: JsonSchema<string, { minLength: 1 }>;
+  into?: Named;
   /** Puts what insert or move brings at the start or the end of the document. */
   at?: "start" | "end";
   /** Id of the only block replaceText looks in, with the blocks inside it. */
-  in?: JsonSchema<string, { minLength: 1 }>;
+  in?: Named;
 }
 
 interface EditDocumentParams {
   /** The RichText field to edit. */
-  field: JsonSchema<string, { minLength: 1 }>;
+  field: Named;
   /** The edits, made in order, all or none. Each names one of insert, replace, replaceSection, replaceText, delete, move or setDocument. */
   edits: JsonSchema<DocumentEdit[], { minItems: 1; maxItems: 1000 }>;
   /** How the edits write their content: json (when absent) is a block, a list of blocks or a document of ProseMirror JSON; markdown is text. */
@@ -322,11 +320,11 @@ interface EditDocumentResult {
 
 interface RepointLinksParams {
   /** The table the row that is no more was of, by its type's name: what a link, a mention or an attribute of a project's block names. */
-  table: JsonSchema<string, { minLength: 1 }>;
+  table: Named;
   /** Key of the row that is no more. A UUID is found in both of its forms, and the new key is written in the form the old one had. */
-  from: JsonSchema<string, { minLength: 1 }>;
+  from: Named;
   /** Key of the row to name in its place. */
-  into: JsonSchema<string, { minLength: 1 }>;
+  into: Named;
 }
 
 interface RepointLinksResult {
@@ -346,14 +344,14 @@ interface RepointLinksResult {
 
 interface DocumentPoint {
   /** Id of the block. */
-  block: JsonSchema<string, { minLength: 1 }>;
+  block: Named;
   /** Unicode code points of the block's text before the place; a line break and a mention count as one each. */
   offset: JsonSchema<Integer, { minimum: 0 }>;
 }
 
 interface AnnotateParams {
   /** The RichText field the words are in. */
-  field: JsonSchema<string, { minLength: 1 }>;
+  field: Named;
   /** Key of the comment thread the words are for. */
   thread: JsonSchema<string, { minLength: 1; maxLength: 64 }>;
   /** Where the words start. */
@@ -366,7 +364,7 @@ interface AnnotateParams {
 
 interface RemoveAnnotationParams {
   /** The RichText field the thread's words are in. */
-  field: JsonSchema<string, { minLength: 1 }>;
+  field: Named;
   /** Key of the comment thread. */
   thread: JsonSchema<string, { minLength: 1; maxLength: 64 }>;
 }

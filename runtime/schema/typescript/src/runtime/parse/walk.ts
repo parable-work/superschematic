@@ -14,14 +14,13 @@ import {
   type ValidationErrors,
 } from 'superscalar/validation';
 import { isAnyJSONScalar, jsonShapeOf, structuredJSONType } from '../validation/types';
-import type { FieldDef, ScalarDef, Schema, TypeDef, TypeRef } from '../validation/types';
+import type { FieldDef, ScalarDef, Schema, TypeDef } from '../validation/types';
 import { coerceBool, coerceFloat, coerceInt } from './coerce';
 import { applyDefault } from './defaults';
 import type { ScalarNormalizeRegistry, ScalarParseRegistry } from './registry';
+import { fieldKey, isObject, resolveRefKind, type RefKind } from '../walk-common';
 
-const BUILTIN_SCALARS = new Set(['String', 'Int', 'Float', 'Boolean', 'ID']);
-
-type RefKind = 'scalar' | 'enum' | 'type' | 'input' | 'builtin';
+export { fieldKey };
 
 export interface WalkContext {
   schema: Schema;
@@ -424,24 +423,7 @@ function typeMismatchMessage(scalar: ScalarDef): string {
   }
 }
 
-function resolveRefKind(schema: Schema, ref: TypeRef): RefKind {
-  if (schema.scalars && schema.scalars[ref.name]) return 'scalar';
-  if (schema.enums && schema.enums[ref.name]) return 'enum';
-  if (schema.types && schema.types[ref.name]) return 'type';
-  if (schema.inputs && schema.inputs[ref.name]) return 'input';
-  if (BUILTIN_SCALARS.has(ref.name)) return 'builtin';
-  return 'builtin';
-}
-
 function scalarDefFor(schema: Schema, name: string): ScalarDef | null {
   if (!schema.scalars) return null;
   return schema.scalars[name] || null;
-}
-
-export function fieldKey(field: FieldDef): string {
-  return field.jsonKey || field.name;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

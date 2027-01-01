@@ -4,12 +4,7 @@
 // StateRules from the declaration, with no Rust behavior of its own (D103's step
 // 5); the engine reads the declaration without them.
 import { declaresBehavior, type Const, type JsonSchema } from "@superschematic/db";
-
-/** A state's name, as a config writes it. */
-type StateName = JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]*$"; maxLength: 64 }>;
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named, StateName } from "./refinements";
 
 interface StateRulesConfig {
   /** The rules, by a state of the type's Workflow. */

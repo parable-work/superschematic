@@ -2,13 +2,18 @@ import type {
   ApprovalsGate,
   BehaviorConfigs,
   BudgetMeter,
+  CommentsConfig,
   LeaseConfig,
+  NumberingConfig,
+  OrderedConfig,
   PresenceTransition,
   RetriesConfig,
   TimersDeadline,
   WorkflowOutcome,
   WorkflowTransition,
 } from "@superschematic/schema";
+
+export type { CommentsBlockKind, NumberingConfig, OrderedConfig } from "@superschematic/schema";
 
 // FK ON DELETE actions expressible on a relation. SET NULL clears the
 // reference instead of deleting the row, so it needs a nullable foreign key
@@ -505,6 +510,8 @@ export interface ApprovalsRequirementGateOn<T> extends ApprovalsGateBaseOn<T>, A
   readonly excludeSubjectsIn?: readonly FieldOf<T>[];
   /** Whether each guard reads each signer's permission again; false when absent. */
   readonly recheckPermission?: boolean;
+  /** Count a run signing as its Agent through the permissions of the Agent's current role. */
+  readonly agentRole?: boolean;
   /** The conditions under which it applies, all of them; it always applies when absent. */
   readonly when?: readonly ApprovalsConditionOn<T>[];
   readonly requirementsFrom?: never;
@@ -531,6 +538,7 @@ export interface ApprovalsRowsGateOn<T> extends ApprovalsGateBaseOn<T> {
   readonly excludeCreatorPerson?: never;
   readonly excludeSubjectsIn?: never;
   readonly recheckPermission?: never;
+  readonly agentRole?: never;
   readonly when?: never;
 }
 
@@ -795,16 +803,6 @@ export interface ReconcileConfig {
  */
 export type Reconcile<C extends ReconcileConfig> = string | null;
 
-/** Numbering's config on a field (D56, D103's step 4). */
-export interface NumberingConfig {
-  /** How a number prints: text with {seq}, or {seq:N} zero-padded to N digits (1 to 10), exactly once, and {yyyy} or {yy}, the UTC year the row was created in, as often as wanted. No other {...} is allowed. */
-  readonly format: string;
-  /** Counts per target of a required to-one relation of the table, named by the relation's field: each target's rows are numbered 1, 2, 3, ... of their own. */
-  readonly scope?: { readonly link: string };
-  /** yearly starts the count again at 1 each UTC year, the year the row was created in; the format must then print the year. */
-  readonly reset?: "yearly";
-}
-
 /**
  * A number a person reads on each row, set when the row is created from a
  * count per table, per target of a relation, or per year (D56, D103's step
@@ -820,12 +818,6 @@ export interface NumberingConfig {
  * repository's row types the field string | null.
  */
 export type Numbering<C extends NumberingConfig> = string | null;
-
-/** Ordered's config on a field (#1316). */
-export interface OrderedConfig {
-  /** What the rows are ordered within: an own field or a to-one relation of the table, by its name, a sheet's rows among themselves. One order for the whole table when absent. It stays while the table has rows. */
-  readonly within?: string;
-}
 
 /**
  * A table's rows in an order a person sets (#1316): `rank: Ordered` for
@@ -902,39 +894,16 @@ export interface RevisionsOn {
  */
 export type Revisions<T, C extends RevisionsOn> = NonNullable<unknown>;
 
-/** A kind of block a table's Comments takes on a message (D77, D103's step 4): ref, another row; action, a card for what the poster did; code, a place in code at a revision; attachment, a file the deployment keeps (D154). */
-export type CommentsBlockKind = "ref" | "action" | "code" | "attachment";
-
 /** What an attachment block may describe (D154): the URI schemes its uri may use, the media types it may have, and the largest file. */
-export interface CommentsAttachmentsOn {
-  /** The largest file an attachment block may describe, in bytes; no limit when absent. */
-  readonly maxBytes?: number;
-  /** The media types an attachment may have, each type/subtype or type/* in lower case; any when absent. */
-  readonly mediaTypes?: readonly string[];
-  /** The URI schemes an attachment's uri may use, in lower case: attachment, for a file of the row's Attachments (attachment:<id>); https alone when absent. */
-  readonly schemes?: readonly string[];
-}
+export interface CommentsAttachmentsOn extends NonNullable<CommentsConfig["attachments"]> {}
 
 /** Comments' config on a table (D77, D103's step 4): the longest body, how long an author may edit, the block kinds a message may hold, what an attachment block may describe, the permissions that moderate, pin, resolve and import, whether a reply reopens its resolved thread, and whether it emits events for the notifier (#713). Every member is optional. Streamed replies, claiming deliveries and code anchors wait for the core, so their members are not a table's. */
-export interface CommentsOn {
-  /** The longest body a post or an edit gives, in code points: 1 to 40000, 40000 when absent. */
-  readonly maxBodyLength?: number;
-  /** How long after a message's postedAt its author may edit it, in milliseconds, at least 1000; no limit when absent. A caller holding moderatePermission is not held to it. */
-  readonly editWindowMs?: number;
-  /** The block kinds a post or an edit may give, each once; every kind when absent, none when empty. */
-  readonly blocks?: readonly CommentsBlockKind[];
+export interface CommentsOn extends Pick<
+  CommentsConfig,
+  "maxBodyLength" | "editWindowMs" | "blocks" | "moderatePermission" | "pinPermission" | "resolvePermission" | "reopenOnReply" | "importPermission"
+> {
   /** What an attachment block may describe (D154): its uri's scheme, its media type and its size. */
   readonly attachments?: CommentsAttachmentsOn;
-  /** The permission that lets a caller edit and delete another's message, edit past editWindowMs, and purge. Absent, only a message's author edits or deletes it, and nobody purges. */
-  readonly moderatePermission?: string;
-  /** The permission a caller needs to pin and unpin. Absent, any caller the route lets call them may. */
-  readonly pinPermission?: string;
-  /** The permission that lets a caller resolve and reopen another's thread. Absent, only a thread's author does. */
-  readonly resolvePermission?: string;
-  /** Whether a reply that comes to stand in a resolved thread reopens it, whoever replies (#1048). Absent or false, a reply leaves the thread resolved. */
-  readonly reopenOnReply?: boolean;
-  /** The permission that lets a caller give a message the time it was posted at (post's postedAt) and a thread the time it was resolved at (resolve's resolvedAt), as an import of a conversation from another system does (#1044). Absent, nobody may. */
-  readonly importPermission?: string;
   /** Whether a message that comes to stand, and an edit that adds a mention, emits mentioned and replied about the row (#713), which the API's @behaviorWorker hands to its Workers and the notifier raises into its inbox; none when absent. */
   readonly events?: boolean;
 }

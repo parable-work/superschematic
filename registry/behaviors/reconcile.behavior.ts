@@ -2,9 +2,7 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Generic, Temporal } from "superscalar";
 import { declaresBehavior, valueField, type Integer, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named } from "./refinements";
 
 interface ReconcileConfig {
   /**

@@ -2,18 +2,16 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Generic } from "superscalar";
 import { computed, declaresBehavior, subTable, type Integer, type JsonSchema, type OneOf } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { LinkName, MemberName, Named } from "./refinements";
 
 interface HoldsConfig {
   /** The holds, by name: camelCase, at most 64 characters. */
-  holds: JsonSchema<Record<JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>, JsonSchema<{
+  holds: JsonSchema<Record<MemberName, JsonSchema<{
     /**
      * A single-valued link of the type's Links config whose target is the
      * supply: one item.
      */
-    link?: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+    link?: LinkName;
     /**
      * An own list field of the type whose elements each name a supply of
      * schema: one item per element.

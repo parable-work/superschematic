@@ -9,12 +9,9 @@
  * - Unknown fields in `data` are preserved on the output.
  */
 
-import type { FieldDef, Schema, SchemaInput, TypeDef, TypeRef } from '../validation/types';
+import type { FieldDef, Schema, SchemaInput, TypeDef } from '../validation/types';
 import { resolveSchema } from '../validation/validate';
-
-const BUILTIN_SCALARS = new Set(['String', 'Int', 'Float', 'Boolean', 'ID']);
-
-type RefKind = 'scalar' | 'enum' | 'type' | 'input' | 'builtin';
+import { fieldKey, isObject, nestedType, resolveRefKind } from '../walk-common';
 
 export function maskType(
   schema: SchemaInput,
@@ -45,12 +42,17 @@ function maskTypeDef(
   td: TypeDef,
   data: Record<string, unknown>
 ): Record<string, unknown> {
-  const masked: Record<string, unknown> = deepCopyMap(data);
+  // Keep input order. Each declared field makes its own copy, or replaces
+  // a secret without visiting its contents.
+  const masked = { ...data };
+  const unknown = new Set(Object.keys(masked));
   for (const field of td.fields) {
     const key = fieldKey(field);
     if (!Object.prototype.hasOwnProperty.call(data, key)) continue;
-    masked[key] = maskField(schema, field, data[key]);
+    const value = unknown.delete(key) ? masked[key] : data[key];
+    masked[key] = maskField(schema, field, value);
   }
+  for (const key of unknown) masked[key] = deepCopyValue(masked[key]);
   return masked;
 }
 
@@ -61,40 +63,22 @@ function maskField(schema: Schema, field: FieldDef, value: unknown): unknown {
     return zeroSecretValue(schema, field);
   }
 
-  const kind = resolveRefKind(schema, field.typeRef);
+  const nested = nestedType(schema, field.typeRef);
   if (field.typeRef.isArray) {
     if (!Array.isArray(value)) return deepCopyValue(value);
     if (field.typeRef.isArrayOfArrays) {
       // T[][]: mask the elements of every inner list.
       return value.map(inner =>
-        Array.isArray(inner) ? maskArrayField(schema, field, kind, inner) : deepCopyValue(inner)
+        Array.isArray(inner) ? maskArrayField(schema, nested, inner) : deepCopyValue(inner)
       );
     }
-    return maskArrayField(schema, field, kind, value);
+    return maskArrayField(schema, nested, value);
   }
 
-  switch (kind) {
-    case 'type': {
-      const td = schema.types ? schema.types[field.typeRef.name] : undefined;
-      if (!td || !isObject(value)) return deepCopyValue(value);
-      return maskTypeDef(schema, td, value);
-    }
-    case 'input': {
-      const td = schema.inputs ? schema.inputs[field.typeRef.name] : undefined;
-      if (!td || !isObject(value)) return deepCopyValue(value);
-      return maskTypeDef(schema, td, value);
-    }
-    default:
-      return deepCopyValue(value);
-  }
+  return nested && isObject(value) ? maskTypeDef(schema, nested, value) : deepCopyValue(value);
 }
 
-function maskArrayField(
-  schema: Schema,
-  field: FieldDef,
-  kind: RefKind,
-  arr: unknown[]
-): unknown[] {
+function maskArrayField(schema: Schema, nested: TypeDef | undefined, arr: unknown[]): unknown[] {
   const out: unknown[] = new Array(arr.length);
   for (let i = 0; i < arr.length; i += 1) {
     const elem = arr[i];
@@ -102,20 +86,7 @@ function maskArrayField(
       out[i] = null;
       continue;
     }
-    if (kind === 'type') {
-      const td = schema.types ? schema.types[field.typeRef.name] : undefined;
-      if (td && isObject(elem)) {
-        out[i] = maskTypeDef(schema, td, elem);
-        continue;
-      }
-    } else if (kind === 'input') {
-      const td = schema.inputs ? schema.inputs[field.typeRef.name] : undefined;
-      if (td && isObject(elem)) {
-        out[i] = maskTypeDef(schema, td, elem);
-        continue;
-      }
-    }
-    out[i] = deepCopyValue(elem);
+    out[i] = nested && isObject(elem) ? maskTypeDef(schema, nested, elem) : deepCopyValue(elem);
   }
   return out;
 }
@@ -157,28 +128,9 @@ function zeroForPrimitive(name: string): unknown {
   }
 }
 
-function resolveRefKind(schema: Schema, ref: TypeRef): RefKind {
-  if (schema.scalars && schema.scalars[ref.name]) return 'scalar';
-  if (schema.enums && schema.enums[ref.name]) return 'enum';
-  if (schema.types && schema.types[ref.name]) return 'type';
-  if (schema.inputs && schema.inputs[ref.name]) return 'input';
-  if (BUILTIN_SCALARS.has(ref.name)) return 'builtin';
-  return 'builtin';
-}
-
-function fieldKey(field: FieldDef): string {
-  return field.jsonKey || field.name;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 export function deepCopyMap(input: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(input)) {
-    out[k] = deepCopyValue(v);
-  }
+  const out = { ...input };
+  for (const key of Object.keys(out)) out[key] = deepCopyValue(out[key]);
   return out;
 }
 

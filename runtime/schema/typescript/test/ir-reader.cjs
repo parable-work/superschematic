@@ -216,7 +216,7 @@ test('rejects non-object input', () => {
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseSchema } = require('../dist/runtime/index.js');
-const { writeSchemaJson } = require('../dist/runtime/index.js');
+const { writeSchemaJson, writeScalarsJson } = require('../dist/runtime/index.js');
 
 const legacyMetadataSchema = JSON.parse(
   fs.readFileSync(path.join(__dirname, '../../testdata/fielddef_legacy.json'), 'utf8')
@@ -238,6 +238,36 @@ test('parseSchema picks up field title, x-purpose, x-icon and x-placeholder', ()
   assert.strictEqual(fields.client_domain.icon, 'globe');
   assert.strictEqual(fields.client_domain.placeholder, 'acme');
   assert.strictEqual(fields.client_domain.validatePattern, '^[A-Za-z0-9][A-Za-z0-9-]*$');
+});
+
+test('schema and scalar writers use Unicode code-point order for names', () => {
+  // Mixed case distinguishes locale order. U+E000 and U+10000 distinguish
+  // code-point order from the default JavaScript UTF-16 ordering.
+  const names = ['a', '\u{10000}', 'Z', '\ue000', 'AA', 'A'];
+  const ordered = ['A', 'AA', 'Z', 'a', '\ue000', '\u{10000}'];
+  const byName = Object.fromEntries(names.map(name => [name, name]));
+  const fields = names.map(name => ({ name, typeRef: { name: 'String' }, required: true }));
+  const schema = parseSchemaIR({
+    imports: names.map(from => ({ from, types: ['*'] })),
+    types: Object.fromEntries(names.map(name => [name, { fields: name === 'A' ? fields : [] }])),
+    unions: { Choice: { types: names, by: 'key', arms: byName } },
+  });
+  schema.scalars = {};
+  schema.queries = { operations: schema.types.A.fields };
+  const doc = JSON.parse(writeSchemaJson(schema));
+  assert.deepStrictEqual(Object.keys(doc.definitions), ordered);
+  assert.deepStrictEqual(Object.keys(doc.definitions.A.properties), ordered);
+  assert.deepStrictEqual(doc.definitions.A.required, names, 'field declaration order is preserved');
+  assert.deepStrictEqual(doc['x-queries'].required, ordered);
+  assert.deepStrictEqual(doc['x-imports'].map(entry => entry.from), ordered);
+  assert.deepStrictEqual(doc['x-unions'].Choice.anyOf.map(ref => ref.$ref), ordered.map(name => '#/definitions/' + name));
+  assert.deepStrictEqual(Object.keys(doc['x-unions'].Choice['x-arms']), ordered);
+
+  const scalar = parseSchemaIR(sampleIR).scalars.Generic_Int64;
+  const scalars = Object.fromEntries(names.map(name => [name, { ...scalar, name, typeMappings: byName }]));
+  const { definitions } = JSON.parse(writeScalarsJson(scalars));
+  assert.deepStrictEqual(Object.keys(definitions), ordered);
+  assert.deepStrictEqual(Object.keys(definitions.A['x-typeMapping']), ordered);
 });
 
 test('writeSchemaJson round-trips title, x-purpose, x-icon and x-placeholder to legacy keys', () => {

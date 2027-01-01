@@ -50,10 +50,10 @@ const maxSchemaDepth = 32
 //   - an interface or a type literal is an object that sets
 //     additionalProperties false, its members' properties described by
 //     their JSDoc and its required the members not marked ?, in the order
-//     written; Record<K, V> or an index signature is an object of V, whose
-//     propertyNames are K's schema when K is not string;
-//   - a type alias is its type, and JsonSchema<T, K> T's schema with the
-//     keywords the literal type K holds, K's winning.
+//     written, inherited members first. Record<K, V> or an index signature
+//     is an object of V, whose propertyNames are K's schema when K is not string;
+//   - a local or imported alias is its type, and JsonSchema<T, K> T's
+//     schema with the keywords the literal type K holds, K's winning.
 func (r *behaviorClassReader) schema(node *astNode) (map[string]any, bool) {
 	return r.schemaAt(node, 0)
 }
@@ -201,6 +201,16 @@ func (r *behaviorClassReader) unionSchema(node *astNode, depth int, oneOfAlways 
 	return map[string]any{"oneOf": oneOf}, true
 }
 
+// schemaPropertyName accepts static keys only. A computed name has no
+// literal text for the behavior schema or its reference paths.
+func (r *behaviorClassReader) schemaPropertyName(member *astNode) (string, bool) {
+	name, ok := propertyName(member)
+	if !ok {
+		r.fail(member, "a property of a behavior's schema needs an identifier, string or numeric literal as its name")
+	}
+	return name, ok
+}
+
 // objectSchema is the schema of an object type's members: a closed object,
 // or a map when its one member is an index signature.
 func (r *behaviorClassReader) objectSchema(members []*astNode, depth int) (map[string]any, bool) {
@@ -211,7 +221,10 @@ func (r *behaviorClassReader) objectSchema(members []*astNode, depth int) (map[s
 		switch m.Kind {
 		case kindPropertySignature:
 			sig := m.AsPropertySignatureDeclaration()
-			name := m.Name().Text()
+			name, ok := r.schemaPropertyName(m)
+			if !ok {
+				return nil, false
+			}
 			if sig.Type == nil {
 				r.fail(m, "member %s names its type", name)
 				return nil, false
@@ -268,13 +281,15 @@ func (r *behaviorClassReader) referenceSchema(node *astNode, depth int) (map[str
 		args = ref.TypeArguments.Nodes
 	}
 	name := entityNameText(ref.TypeName)
-	if r.params[name] {
-		r.fail(node, "a behavior's schema names no type parameter of its class (%s): write the type it stands for", name)
-		return nil, false
-	}
+	// Resolve through imports and re-exports before comparing names. Read
+	// the alias's declaration below, preserving the literal refinements.
 	id, ok := r.w.identityOf(ref.TypeName)
 	if !ok {
 		r.fail(node, "cannot resolve type %s", name)
+		return nil, false
+	}
+	if r.params[id.decl] {
+		r.fail(node, "a behavior's schema names no type parameter of its class (%s): write the type it stands for", name)
 		return nil, false
 	}
 	if id.pkg == behaviorFieldPackage {
@@ -383,11 +398,15 @@ func (r *behaviorClassReader) referenceSchema(node *astNode, depth int) (map[str
 	switch id.decl.Kind {
 	case kindInterfaceDeclaration:
 		iface := id.decl.AsInterfaceDeclaration()
-		if iface.TypeParameters != nil || len(args) > 0 || iface.HeritageClauses != nil {
-			r.fail(node, "interface %s of a behavior's schema takes no type parameter and extends nothing", name)
+		if iface.TypeParameters != nil || len(args) > 0 {
+			r.fail(node, "interface %s of a behavior's schema takes no type parameter", name)
 			return nil, false
 		}
-		return r.objectSchema(iface.Members.Nodes, depth)
+		members, ok := r.interfaceMembers(id.decl)
+		if !ok {
+			return nil, false
+		}
+		return r.objectSchema(members, depth)
 	case kindTypeAliasDeclaration:
 		alias := id.decl.AsTypeAliasDeclaration()
 		if alias.TypeParameters != nil || len(args) > 0 {
@@ -398,6 +417,77 @@ func (r *behaviorClassReader) referenceSchema(node *astNode, depth int) (map[str
 	}
 	r.fail(node, "a behavior's class writes no JSON Schema for %s: an interface, a type alias or an authoring type of @superschematic/db (JsonSchema, Integer, Const)", name)
 	return nil, false
+}
+
+// interfaceMembers flattens same-file bases in extends order before
+// objectSchema reads the members. Working on the declarations keeps their
+// docs, source locations, required order and config references together.
+// A diamond contributes its shared base once. A redeclared property takes
+// its derived type and optionality at its original position.
+func (r *behaviorClassReader) interfaceMembers(decl *astNode) ([]*astNode, bool) {
+	if iface := decl.AsInterfaceDeclaration(); iface.HeritageClauses == nil {
+		return iface.Members.Nodes, true
+	}
+	file := getSourceFileOfNode(decl)
+	var members []*astNode
+	positions := map[string]int{}
+	// A present but unfinished declaration is on the current extends path.
+	finished := map[*astNode]bool{}
+	var collect func(*astNode, *astNode, int) bool
+	collect = func(node, base *astNode, depth int) bool {
+		if done, seen := finished[base]; seen {
+			if !done {
+				r.fail(node, "interface %s of a behavior's schema extends itself", base.Name().Text())
+			}
+			return done
+		}
+		if depth > maxSchemaDepth {
+			r.fail(node, "interface %s of a behavior's schema extends too many levels of interfaces", decl.Name().Text())
+			return false
+		}
+		finished[base] = false
+		iface := base.AsInterfaceDeclaration()
+		if clauses := iface.HeritageClauses; clauses != nil {
+			for _, clause := range clauses.Nodes {
+				hc := clause.AsHeritageClause()
+				for _, t := range hc.Types.Nodes {
+					ref := t.AsExpressionWithTypeArguments()
+					parent, ok := r.w.identityOf(ref.Expression)
+					if hc.Token != kindExtendsKeyword || !ok || parent.decl == nil || parent.decl.Kind != kindInterfaceDeclaration || getSourceFileOfNode(parent.decl) != file {
+						r.fail(t, "interface %s of a behavior's schema may extend only an interface declared in the same file", base.Name().Text())
+						return false
+					}
+					if ref.TypeArguments != nil || parent.decl.AsInterfaceDeclaration().TypeParameters != nil {
+						r.fail(t, "interface %s of a behavior's schema takes no type parameter", parent.name)
+						return false
+					}
+					if !collect(t, parent.decl, depth+1) {
+						return false
+					}
+				}
+			}
+		}
+		for _, m := range iface.Members.Nodes {
+			if m.Kind == kindPropertySignature {
+				key, ok := r.schemaPropertyName(m)
+				if !ok {
+					return false
+				}
+				if i, ok := positions[key]; ok {
+					members[i] = m
+					continue
+				}
+				positions[key] = len(members)
+			}
+			members = append(members, m)
+		}
+		finished[base] = true
+		return true
+	}
+	if !collect(decl, decl, 0) {
+		return nil, false
+	}
+	return members, true
 }
 
 // scalarSchema is the schema of the superscalar scalar a type names: the
@@ -536,11 +626,15 @@ func (r *behaviorClassReader) literalType(node *astNode) (any, bool) {
 				r.fail(m, "a member of a literal object type is a property with a literal type")
 				return nil, false
 			}
+			name, ok := r.schemaPropertyName(m)
+			if !ok {
+				return nil, false
+			}
 			v, ok := r.literalType(m.AsPropertySignatureDeclaration().Type)
 			if !ok {
 				return nil, false
 			}
-			out[strings.Trim(m.Name().Text(), `"'`)] = v
+			out[strings.Trim(name, `"'`)] = v
 		}
 		return out, true
 	case kindTrueKeyword, kindFalseKeyword, kindNullKeyword:

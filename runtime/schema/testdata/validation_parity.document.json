@@ -587,19 +587,6 @@
         "sql": "CITEXT"
       }
     },
-    "Identity_UserID": {
-      "description": "UUID v4 string as base62",
-      "pattern": "^[0-9A-Za-z]{1,22}$",
-      "type": "string",
-      "x-example": "YQJpYwUwvbaLOwTUr4thA",
-      "x-hasCustomParse": true,
-      "x-scalar": "Identity_UserID",
-      "x-typeMapping": {
-        "go": "IdentityUserID",
-        "json_schema": "string",
-        "sql": "UUID"
-      }
-    },
     "Identity_UUID": {
       "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
       "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
@@ -613,6 +600,19 @@
         "rust": "uuid::Uuid",
         "sql": "UUID",
         "typescript": "string"
+      }
+    },
+    "Identity_UserID": {
+      "description": "UUID v4 string as base62",
+      "pattern": "^[0-9A-Za-z]{1,22}$",
+      "type": "string",
+      "x-example": "YQJpYwUwvbaLOwTUr4thA",
+      "x-hasCustomParse": true,
+      "x-scalar": "Identity_UserID",
+      "x-typeMapping": {
+        "go": "IdentityUserID",
+        "json_schema": "string",
+        "sql": "UUID"
       }
     },
     "JsonMatrix": {

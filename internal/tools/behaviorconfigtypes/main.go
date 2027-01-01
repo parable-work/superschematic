@@ -1,24 +1,17 @@
-// Command behaviorconfigtypes writes the config schema of each behavior an
-// engine runs as a TypeScript type, into the @superschematic/schema
-// package:
+// Command behaviorconfigtypes writes the core behaviors' config schemas as
+// TypeScript types in the @superschematic/schema package:
 //
 //	packages/schema/src/behavior-config-schemas.ts
 //
-// Each <Name>ConfigSchema is the behavior's configSchema
-// (registry/behaviors/<name>.behavior.json) as
-// behaviortypes.TSRenderer writes it, readonly as the authoring types are,
-// and BehaviorConfigSchemas keys them by name. They are the table's form:
-// every member the schema accepts, a table's alone among them. The types a
-// schema's author writes against stay in behavior.ts, by hand: they are an
-// engine type's form, which leaves out what an engine type refuses, and
-// say in TypeScript what the schema says with if, prefixItems and the
-// engine's checks. behavior-config.typecheck.ts holds the two to each
-// other, so `bun run typecheck` in packages fails when a behavior's
-// configSchema moves and behavior.ts does not.
+// Each <Name>ConfigSchema is the behavior's configSchema from
+// registry/behaviors/<name>.behavior.json as behaviortypes.TSRenderer
+// writes it, readonly as the authoring types are. BehaviorConfigSchemas
+// includes the behaviors only a table composes. Its base interface lists
+// just the behaviors a General schema composes.
 //
-// The behaviors are the core's that a General schema composes
-// (registry.GeneralSchemaComposes), less those D103 folds into a schema feature
-// (verify.FoldedBehaviors): the names BehaviorConfigs lists.
+// The schema and db packages' behavior-config.typecheck.ts files check
+// their hand-written authoring types against these schemas. They allow
+// narrower forms such as the names of fields on a particular table.
 //
 // Run from the repository root: go run ./internal/tools/behaviorconfigtypes
 // With -check the command exits 1 when the committed file differs from what
@@ -68,12 +61,11 @@ func main() {
 	}
 }
 
-// engineBehaviors are the core's behaviors BehaviorConfigs lists, in the
-// registry's order.
-func engineBehaviors() []registry.Behavior {
+// configBehaviors lists the core behaviors in registry order.
+func configBehaviors() []registry.Behavior {
 	var out []registry.Behavior
 	for _, b := range registry.New(naming.Naming{}).Behaviors() {
-		if b.Extension != "" || !registry.GeneralSchemaComposes(b) || verify.IsFoldedBehavior(b.Name) {
+		if b.Extension != "" || verify.IsFoldedBehavior(b.Name) {
 			continue
 		}
 		out = append(out, b)
@@ -83,9 +75,9 @@ func engineBehaviors() []registry.Behavior {
 
 // render returns the file's content.
 func render() ([]byte, error) {
-	behaviors := engineBehaviors()
+	behaviors := configBehaviors()
 	r := behaviortypes.TSRenderer{Readonly: true}
-	var types strings.Builder
+	var types, general, tableOnly strings.Builder
 	for _, b := range behaviors {
 		rendered := "undefined"
 		if len(b.ConfigSchema) > 0 {
@@ -98,15 +90,19 @@ func render() ([]byte, error) {
 			rendered = r.Render(schema, "")
 		}
 		fmt.Fprintf(&types, "\n/** %s configSchema. */\nexport type %sConfigSchema = %s;\n", possessive(b.Name), b.Name, rendered)
+
+		members := &general
+		if !registry.GeneralSchemaComposes(b) {
+			members = &tableOnly
+		}
+		fmt.Fprintf(members, "  %s: %sConfigSchema;\n", behaviortypes.TSPropertyKey(b.Name), b.Name)
 	}
 
 	var b strings.Builder
 	b.WriteString(`// @generated; do not edit
-// The config schema of each behavior an engine runs, as TypeScript: the
-// configSchema of its declaration (registry/behaviors in the
-// superschematic repository), every member it accepts, a table's alone
-// among them. behavior.ts holds the types an engine type's author writes
-// against, and behavior-config.typecheck.ts holds them to these.
+// Each core behavior's configSchema from registry/behaviors, including
+// table-only behaviors. The schema and db packages check their authoring
+// types against these in behavior-config.typecheck.ts.
 // Regenerate with:
 //   go run ./internal/tools/behaviorconfigtypes
 `)
@@ -115,10 +111,10 @@ func render() ([]byte, error) {
 		fmt.Fprintf(&b, "export type %s = { readonly [key: string]: unknown };\n", behaviortypes.JSONObjectType)
 	}
 	b.WriteString(types.String())
-	b.WriteString("\n/** Each behavior's config schema, by the behavior's name. */\nexport interface BehaviorConfigSchemas {\n")
-	for _, behavior := range behaviors {
-		fmt.Fprintf(&b, "  %s: %sConfigSchema;\n", behaviortypes.TSPropertyKey(behavior.Name), behavior.Name)
-	}
+	b.WriteString("\n/** Config schemas for behaviors a General schema composes. */\nexport interface GeneralBehaviorConfigSchemas {\n")
+	b.WriteString(general.String())
+	b.WriteString("}\n\n/** All core config schemas, including table-only behaviors. */\nexport interface BehaviorConfigSchemas extends GeneralBehaviorConfigSchemas {\n")
+	b.WriteString(tableOnly.String())
 	b.WriteString("}\n")
 	return []byte(b.String()), nil
 }

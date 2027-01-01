@@ -2,9 +2,7 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Generic, Temporal } from "superscalar";
 import { computed, declaresBehavior, subTable, type Integer, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named, PageLimit, SchemaName } from "./refinements";
 
 interface RevisionsConfig {
   /** Turns on the review step: propose, approve, reject and listProposals. */
@@ -38,7 +36,7 @@ interface RevisionsConfig {
 
 interface ListRevisionsParams {
   /** At most this many revisions; 50 when absent. */
-  limit?: JsonSchema<Integer, { minimum: 1; maximum: 500 }>;
+  limit?: PageLimit;
   /** The next of the previous page, listed in the same order. */
   cursor?: string;
   /** Newest first; oldest first when absent. */
@@ -115,7 +113,7 @@ interface NameRevisionParams {
    * The name, 1 to 200 characters without the spaces around it, or null to
    * take it away. Two revisions may have one name.
    */
-  name: JsonSchema<string, { minLength: 1 }> | null;
+  name: Named | null;
 }
 
 interface NameRevisionResult {
@@ -174,7 +172,7 @@ interface ProposeParams {
    */
   evidence?: JsonSchema<{
     /** The schema of the instance cited. */
-    schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+    schema: SchemaName;
     /** The instance's id. */
     id: JsonSchema<string, { pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$" }>;
     /** The revision of it the proposal rests on. */
@@ -267,7 +265,7 @@ interface ListProposalsParams {
   /** Only proposals in this state. */
   state?: JsonSchema<"pending" | "approved" | "rejected", { type: "string" }>;
   /** At most this many proposals; 50 when absent. */
-  limit?: JsonSchema<Integer, { minimum: 1; maximum: 500 }>;
+  limit?: PageLimit;
   /** The next of the previous page. */
   cursor?: string;
 }

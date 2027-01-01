@@ -2,9 +2,7 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Generic, Temporal } from "superscalar";
 import { declaresBehavior, type Integer, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named, SchemaName } from "./refinements";
 
 interface PresenceConfig {
   /**
@@ -46,7 +44,7 @@ interface PresenceConfig {
    * heartbeats show it alive. The principal that applies the miss, the
    * runner's in the sweep, needs Lease's overridePermission on each.
    */
-  releaseLeases?: JsonSchema<JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>[], { uniqueItems: true }>;
+  releaseLeases?: JsonSchema<SchemaName[], { uniqueItems: true }>;
   /**
    * How often the engine's runner misses the instances past their deadline,
    * in milliseconds; 5000 when absent.

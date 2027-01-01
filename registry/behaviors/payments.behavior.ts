@@ -2,9 +2,7 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Generic } from "superscalar";
 import { computed, declaresBehavior, subTable, type Integer, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { LinkName, Named, PageLimit } from "./refinements";
 
 type PaymentsConfig = JsonSchema<{
   /**
@@ -45,7 +43,7 @@ type PaymentsConfig = JsonSchema<{
    * authorized, every amount due authorized or paid; paid, every amount due
    * captured.
    */
-  require?: JsonSchema<Record<JsonSchema<string, { minLength: 1 }>, JsonSchema<"authorized" | "paid", { type: "string" }>>, { minProperties: 1 }>;
+  require?: JsonSchema<Record<Named, JsonSchema<"authorized" | "paid", { type: "string" }>>, { minProperties: 1 }>;
   /**
    * The states whose entry cancels the open attempts and voids the authorized
    * ones.
@@ -79,7 +77,7 @@ type PaymentsConfig = JsonSchema<{
      * A required, single-valued link of the type's Links config to the
      * instance refunded, which composes Payments.
      */
-    link: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+    link: LinkName;
   };
   /**
    * With refundOf, the states whose entry asks the linked instance to refund
@@ -210,7 +208,7 @@ interface ListPaymentActionsParams {
    */
   provider: JsonSchema<string, { pattern: "^[a-z][a-z0-9_-]{0,63}$" }>;
   /** At most this many; 50 when absent. */
-  limit?: JsonSchema<Integer, { minimum: 1; maximum: 500 }>;
+  limit?: PageLimit;
   /** The next of the previous page. */
   cursor?: string;
 }

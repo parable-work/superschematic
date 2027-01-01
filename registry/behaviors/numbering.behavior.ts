@@ -2,6 +2,7 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Generic } from "superscalar";
 import { declaresBehavior, subTable, valueField, type Integer, type JsonSchema } from "@superschematic/db";
+import type { LinkName } from "./refinements";
 
 interface NumberingConfig {
   /**
@@ -17,7 +18,7 @@ interface NumberingConfig {
    */
   scope?: {
     /** The link's name in the type's Links config. */
-    link: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+    link: LinkName;
   };
   /**
    * yearly starts the count again at 1 each UTC year, the year the instance

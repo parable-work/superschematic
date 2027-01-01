@@ -16,6 +16,7 @@ import {
 } from 'superscalar/validation';
 import type { Schema, SchemaInput } from '../validation/types';
 import { resolveSchema } from '../validation/validate';
+import { isObject } from '../walk-common';
 import {
   ScalarNormalizeRegistry,
   ScalarParseRegistry,
@@ -69,10 +70,6 @@ function unknownTypeError(name: string, kind: 'type' | 'input'): ParseResult {
   const errs = newValidationErrors();
   addFieldError(errs, '', 'type', `unknown ${kind} "${name}"`);
   return { data: {}, errors: errs };
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function objectFromValue(value: unknown): Record<string, unknown> {

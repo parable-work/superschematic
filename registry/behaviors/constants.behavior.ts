@@ -4,9 +4,7 @@
 // Constants from the declaration, with no Rust behavior of its own (D103's step
 // 5); the engine reads the declaration without them.
 import { declaresBehavior, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named } from "./refinements";
 
 interface ConstantsConfig {
   /**

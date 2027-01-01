@@ -216,6 +216,14 @@ describe('keyPermissions', () => {
 });
 
 describe('capabilities', () => {
+  test('orders operation ids by Unicode code point, including a shared supplementary prefix', () => {
+    const ids = ['a😀b', 'a😀', 'a\ue000', 'a', 'a😀a', 'b'];
+    const routes = ids.map(operationId => ({
+      operationId, requiresAuth: false, permissions: [], requireOwnership: false, serviceOnly: false,
+    }));
+    expect(Object.keys(capabilitiesOf(routes, []))).toEqual(['a', 'a\ue000', 'a😀', 'a😀a', 'a😀b', 'b']);
+  });
+
   const capabilities = corpus.capabilities as {
     routes: IdentityRoute[];
     callers: (Named & { permissions: string[]; want: Record<string, boolean> })[];

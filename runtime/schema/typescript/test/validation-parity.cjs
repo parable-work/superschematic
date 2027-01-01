@@ -63,6 +63,18 @@ function verdicts(schema, vector) {
   return result === true ? {} : flatten(result);
 }
 
+test('compiled schema patterns are reused across independent checks', () => {
+  for (const pattern of ['^ab$', '(?i)^ab$']) {
+    const compiled = compilePattern(pattern);
+    assert.strictEqual(compiled.test('ab'), true);
+    assert.strictEqual(compilePattern(pattern), compiled);
+    assert.strictEqual(compiled.test('ab'), true);
+    assert.strictEqual(compiled.test('x'), false);
+    assert.strictEqual(compiled.test('AB'), pattern.startsWith('(?i)'));
+    assert.strictEqual(compiled.lastIndex, 0);
+  }
+});
+
 const fromIR = parseSchemaIR(corpus.schema);
 const document = `${JSON.stringify(JSON.parse(writeSchemaJson(fromIR)), null, 2)}\n`;
 

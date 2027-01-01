@@ -142,9 +142,9 @@ func ReadBehaviorClasses(dir string, reg *registry.Registry) ([]BehaviorClass, e
 type behaviorClassReader struct {
 	w    *walker
 	errs SchemaErrorList
-	// params are the class's type parameters, the table and the config,
-	// which a schema's types may not name.
-	params map[string]bool
+	// Track the class's type parameters by declaration. An imported
+	// refinement can refer to a different type with the same spelling.
+	params map[*astNode]bool
 	// at is the config path of the member being read (registry's
 	// ConfigPath, by segment), and refs, while the config is read, the
 	// references its members' types mark (Names, Hears); nil otherwise.
@@ -175,11 +175,11 @@ func (r *behaviorClassReader) read(node *astNode, marker decoratorRef) BehaviorC
 
 	// The config is the last type parameter's constraint; a first of two
 	// is the table the behavior sits on.
-	r.params = map[string]bool{}
+	r.params = map[*astNode]bool{}
 	if class.TypeParameters != nil {
 		params := class.TypeParameters.Nodes
 		for _, p := range params {
-			r.params[p.Name().Text()] = true
+			r.params[p] = true
 		}
 		if len(params) > 2 {
 			r.fail(params[2], "behavior class %s takes at most two type parameters: the table it sits on and its config (D103)", name)

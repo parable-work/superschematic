@@ -2,9 +2,7 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Generic, Temporal } from "superscalar";
 import { computed, declaresBehavior, subTable, type Integer, type JsonSchema, type Supply } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named, PageLimit } from "./refinements";
 
 interface StockConfig {
   /**
@@ -287,7 +285,7 @@ interface CheckHoldResult {
 
 interface ListStockMovementsParams {
   /** At most this many; 50 when absent. */
-  limit?: JsonSchema<Integer, { minimum: 1; maximum: 500 }>;
+  limit?: PageLimit;
   /** The next of the previous page. */
   cursor?: string;
 }

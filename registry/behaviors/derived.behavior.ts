@@ -2,9 +2,7 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Crypto, Generic, Temporal } from "superscalar";
 import { computed, declaresBehavior, subTable, volatile, type Integer, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named } from "./refinements";
 
 interface DerivedConfig {
   /** The derived fields, by own top-level field. */

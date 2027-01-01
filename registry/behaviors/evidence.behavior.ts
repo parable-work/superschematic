@@ -1,9 +1,7 @@
 // Evidence's class. The build derives evidence.behavior.json from it.
 import { Generic, Temporal } from "superscalar";
 import { declaresBehavior, subTable, type Integer, type JsonSchema } from "@superschematic/db";
-
-type SchemaName = JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named, RowId, SchemaName } from "./refinements";
 
 interface EvidenceConfig {
   /** Allowed source types, each composing Evidence with an empty config. */
@@ -20,7 +18,7 @@ interface ReviewParams {
   /** One of the configured source types. */
   schema: SchemaName;
   /** The reviewed source row's key. */
-  id: JsonSchema<string, { minLength: 1; maxLength: 256 }>;
+  id: RowId;
   /** The evidenceOrigin on the source row that was reviewed. */
   origin: Named;
   /** The source row version that was reviewed. */

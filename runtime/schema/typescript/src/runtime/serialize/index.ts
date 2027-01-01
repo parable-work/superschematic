@@ -20,13 +20,10 @@ import {
   newValidationErrors,
   type ValidationErrors,
 } from 'superscalar/validation';
-import type { FieldDef, Schema, SchemaInput, TypeDef, TypeRef } from '../validation/types';
+import type { FieldDef, Schema, SchemaInput, TypeDef } from '../validation/types';
 import { resolveSchema } from '../validation/validate';
 import { maskInput, maskType } from '../mask';
-
-const BUILTIN_SCALARS = new Set(['String', 'Int', 'Float', 'Boolean', 'ID']);
-
-type RefKind = 'scalar' | 'enum' | 'type' | 'input' | 'builtin';
+import { fieldKey, isObject, nestedType } from '../walk-common';
 
 export interface SerializeOptions {
   strict?: boolean;
@@ -198,45 +195,25 @@ function walkField(
   if (value === null || value === undefined) {
     return field.typeRef.isArray ? [] : null;
   }
-  const kind = resolveRefKind(ctx.schema, field.typeRef);
+  const nested = nestedType(ctx.schema, field.typeRef);
 
   if (field.typeRef.isArray) {
     if (!Array.isArray(value)) return value;
     if (field.typeRef.isArrayOfArrays) {
       // T[][]: walk the elements of every inner list, at path[i][j].
       return value.map((inner, i) =>
-        Array.isArray(inner) ? walkElems(ctx, field, kind, inner, errors, `${path}[${i}]`) : inner
+        Array.isArray(inner) ? walkElems(ctx, nested, inner, errors, `${path}[${i}]`) : inner
       );
     }
-    return walkElems(ctx, field, kind, value, errors, path);
+    return walkElems(ctx, nested, value, errors, path);
   }
 
-  switch (kind) {
-    case 'type': {
-      const nestedTd = ctx.schema.types ? ctx.schema.types[field.typeRef.name] : undefined;
-      if (!nestedTd || !isObject(value)) return value;
-      const nestedErrs = newValidationErrors();
-      const result = walkTypeDef(ctx, nestedTd, value, nestedErrs);
-      if (hasErrors(nestedErrs)) addNestedErrors(errors, path, nestedErrs);
-      return result;
-    }
-    case 'input': {
-      const nestedTd = ctx.schema.inputs ? ctx.schema.inputs[field.typeRef.name] : undefined;
-      if (!nestedTd || !isObject(value)) return value;
-      const nestedErrs = newValidationErrors();
-      const result = walkTypeDef(ctx, nestedTd, value, nestedErrs);
-      if (hasErrors(nestedErrs)) addNestedErrors(errors, path, nestedErrs);
-      return result;
-    }
-    default:
-      return value;
-  }
+  return walkElem(ctx, nested, value, errors, path);
 }
 
 function walkElems(
   ctx: Ctx,
-  field: FieldDef,
-  kind: RefKind,
+  nested: TypeDef | undefined,
   elems: unknown[],
   errors: ValidationErrors,
   path: string
@@ -244,37 +221,24 @@ function walkElems(
   const out: unknown[] = new Array(elems.length);
   for (let i = 0; i < elems.length; i += 1) {
     const elemPath = `${path}[${i}]`;
-    out[i] = walkElem(ctx, field, kind, elems[i], errors, elemPath);
+    out[i] = walkElem(ctx, nested, elems[i], errors, elemPath);
   }
   return out;
 }
 
 function walkElem(
   ctx: Ctx,
-  field: FieldDef,
-  kind: RefKind,
-  elem: unknown,
+  nested: TypeDef | undefined,
+  value: unknown,
   errors: ValidationErrors,
   path: string
 ): unknown {
-  if (elem === null || elem === undefined) return null;
-  if (kind === 'type') {
-    const td = ctx.schema.types ? ctx.schema.types[field.typeRef.name] : undefined;
-    if (!td || !isObject(elem)) return elem;
-    const nestedErrs = newValidationErrors();
-    const result = walkTypeDef(ctx, td, elem, nestedErrs);
-    if (hasErrors(nestedErrs)) addNestedErrors(errors, path, nestedErrs);
-    return result;
-  }
-  if (kind === 'input') {
-    const td = ctx.schema.inputs ? ctx.schema.inputs[field.typeRef.name] : undefined;
-    if (!td || !isObject(elem)) return elem;
-    const nestedErrs = newValidationErrors();
-    const result = walkTypeDef(ctx, td, elem, nestedErrs);
-    if (hasErrors(nestedErrs)) addNestedErrors(errors, path, nestedErrs);
-    return result;
-  }
-  return elem;
+  if (value === null || value === undefined) return null;
+  if (!nested || !isObject(value)) return value;
+  const nestedErrors = newValidationErrors();
+  const result = walkTypeDef(ctx, nested, value, nestedErrors);
+  if (hasErrors(nestedErrors)) addNestedErrors(errors, path, nestedErrors);
+  return result;
 }
 
 // writeObject emits JSON with keys in TypeDef declaration order, then any
@@ -304,7 +268,7 @@ function writeFieldValue(ctx: Ctx, field: FieldDef, value: unknown): string {
   if (value === null || value === undefined) {
     return field.typeRef.isArray ? '[]' : 'null';
   }
-  const kind = resolveRefKind(ctx.schema, field.typeRef);
+  const nested = nestedType(ctx.schema, field.typeRef);
   if (field.typeRef.isArray) {
     if (!Array.isArray(value)) return JSON.stringify(value);
     if (field.typeRef.isArrayOfArrays) {
@@ -312,49 +276,19 @@ function writeFieldValue(ctx: Ctx, field: FieldDef, value: unknown): string {
       // null) is written as it is.
       const rows = value.map(inner => {
         if (!Array.isArray(inner)) return JSON.stringify(inner ?? null);
-        const parts = inner.map(elem => writeElemValue(ctx, field, kind, elem));
+        const parts = inner.map(elem => writeElemValue(ctx, nested, elem));
         return `[${parts.join(',')}]`;
       });
       return `[${rows.join(',')}]`;
     }
-    const parts = value.map(elem => writeElemValue(ctx, field, kind, elem));
+    const parts = value.map(elem => writeElemValue(ctx, nested, elem));
     return `[${parts.join(',')}]`;
   }
-  if (kind === 'type') {
-    const nested = ctx.schema.types ? ctx.schema.types[field.typeRef.name] : undefined;
-    if (nested && isObject(value)) return writeObject(ctx, nested, value);
-  } else if (kind === 'input') {
-    const nested = ctx.schema.inputs ? ctx.schema.inputs[field.typeRef.name] : undefined;
-    if (nested && isObject(value)) return writeObject(ctx, nested, value);
-  }
+  return writeElemValue(ctx, nested, value);
+}
+
+function writeElemValue(ctx: Ctx, nested: TypeDef | undefined, value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (nested && isObject(value)) return writeObject(ctx, nested, value);
   return JSON.stringify(value);
-}
-
-function writeElemValue(ctx: Ctx, field: FieldDef, kind: RefKind, elem: unknown): string {
-  if (elem === null || elem === undefined) return 'null';
-  if (kind === 'type') {
-    const td = ctx.schema.types ? ctx.schema.types[field.typeRef.name] : undefined;
-    if (td && isObject(elem)) return writeObject(ctx, td, elem);
-  } else if (kind === 'input') {
-    const td = ctx.schema.inputs ? ctx.schema.inputs[field.typeRef.name] : undefined;
-    if (td && isObject(elem)) return writeObject(ctx, td, elem);
-  }
-  return JSON.stringify(elem);
-}
-
-function resolveRefKind(schema: Schema, ref: TypeRef): RefKind {
-  if (schema.scalars && schema.scalars[ref.name]) return 'scalar';
-  if (schema.enums && schema.enums[ref.name]) return 'enum';
-  if (schema.types && schema.types[ref.name]) return 'type';
-  if (schema.inputs && schema.inputs[ref.name]) return 'input';
-  if (BUILTIN_SCALARS.has(ref.name)) return 'builtin';
-  return 'builtin';
-}
-
-function fieldKey(field: FieldDef): string {
-  return field.jsonKey || field.name;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

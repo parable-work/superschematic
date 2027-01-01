@@ -149,11 +149,10 @@ schema-file-types:
 schema-file-types-check:
 	go run ./internal/tools/schemafiletypes -check
 
-# packages/schema/src/behavior-config-schemas.ts, each engine behavior's
-# configSchema as a TypeScript type, is written from the core's behavior
-# declarations (registry/behaviors), and behavior-config.typecheck.ts
-# holds behavior.ts's config types to it. CI fails when the committed file
-# differs.
+# packages/schema/src/behavior-config-schemas.ts is written from every core
+# behavior declaration in registry/behaviors. The schema and db packages
+# check their authoring types against it in behavior-config.typecheck.ts.
+# CI fails when the committed file differs.
 behavior-config-types:
 	go run ./internal/tools/behaviorconfigtypes
 

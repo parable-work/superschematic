@@ -1,17 +1,15 @@
 // Rollups's class (D103): the build derives rollups.behavior.json from it
 // (make behaviors), which the behaviors' core and the engine read.
 import { declaresBehavior, volatile, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { LinkName, MemberName, Named, SchemaName } from "./refinements";
 
 interface RollupsConfig {
   /** The rollups, by name: camelCase, at most 64 characters. */
-  rollups: JsonSchema<Record<JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>, JsonSchema<{
+  rollups: JsonSchema<Record<MemberName, JsonSchema<{
     /** The schema whose instances point at this one; it composes Links. */
-    schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+    schema: SchemaName;
     /** The link of that schema's Links config that points at this schema. */
-    link: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+    link: LinkName;
     /**
      * count: how many instances point here. countBy: how many hold each value
      * of field. sum, min, max: of the numeric field. latest: field's value on

@@ -1,9 +1,7 @@
 // Reactions's class (D103): the build derives reactions.behavior.json from it
 // (make behaviors), which the behaviors' core and the engine read.
 import { declaresBehavior, type Hears, type JsonSchema, type Names } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { LinkName, MemberName, Named, SchemaName } from "./refinements";
 
 /**
  * What a then sets a field to: a string, a number or a boolean, null, which
@@ -96,12 +94,12 @@ interface ReactionsConfig {
          * The schema of the linking instances, which composes Links and
          * Workflow.
          */
-        schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+        schema: SchemaName;
         /**
          * The link of that schema's Links config that points at this type's
          * schema.
          */
-        link: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+        link: LinkName;
         /**
          * The outcomes a linking instance's terminal state must have; every
          * outcome when absent.
@@ -119,12 +117,12 @@ interface ReactionsConfig {
          * The schema of the linking instances, which composes Links and
          * Workflow.
          */
-        schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+        schema: SchemaName;
         /**
          * The link of that schema's Links config that points at this type's
          * schema.
          */
-        link: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+        link: LinkName;
         /** The outcomes of the terminal states that set the rule off. */
         outcomes: JsonSchema<("success" | "failure" | "neutral")[], { minItems: 1; uniqueItems: true }>;
       }>;
@@ -135,7 +133,7 @@ interface ReactionsConfig {
        * after it, and would not with that instance as it was before it, the
        * other linked instances as they are when the rule runs.
        */
-      holds?: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+      holds?: MemberName;
       /**
        * The rule fires on an instance when the instance its link points to
        * gains a new revision of Revisions, or, when its schema composes
@@ -145,7 +143,7 @@ interface ReactionsConfig {
        */
       revised?: {
         /** A link of the type's Links config. */
-        link: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+        link: LinkName;
       };
     }, { minProperties: 1; maxProperties: 1 }>;
     /**
@@ -168,7 +166,7 @@ interface ReactionsConfig {
        * A link of the type's Links config: the target is the instance it
        * points to. The instance itself when absent.
        */
-      link?: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+      link?: LinkName;
       /**
        * With a set and no link: the targets are the instances of schema that
        * link to this one through link, those whose status has no outcome when
@@ -178,9 +176,9 @@ interface ReactionsConfig {
        */
       each?: {
         /** The schema of the instances to set, which links to this one. */
-        schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+        schema: SchemaName;
         /** The link of that schema that points to this type's schema. */
-        link: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+        link: LinkName;
         /**
          * Only the instances whose status has no outcome: not in a terminal
          * state of their schema's Workflow, nor one its finished names.

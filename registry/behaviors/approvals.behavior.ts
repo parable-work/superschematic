@@ -2,12 +2,7 @@
 // it (make behaviors), which the behaviors' core and the engine read.
 import { Generic, Temporal } from "superscalar";
 import { computed, declaresBehavior, subTable, type Integer, type JsonSchema, type Names } from "@superschematic/db";
-
-/** A state's name, as a config writes it. */
-type StateName = JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]*$"; maxLength: 64 }>;
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named, PageLimit, SchemaName, StateName } from "./refinements";
 
 /** A kind of caller a requirement counts. */
 type CallerKind = JsonSchema<"person" | "acting-for-person" | "agent", { type: "string" }>;
@@ -166,7 +161,7 @@ interface ApprovalsGateMembers {
 /** Signed decision receipt configuration on an Approvals gate (#925). */
 interface ApprovalsReceiptsConfig {
   /** Append-only table storing signed decision receipts. */
-  table: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+  table: SchemaName;
   /** When true, also emit receipts when the gate refuses a transition. */
   recordRefusals?: boolean;
   /** Name of a Secret<string> field in @envVars holding the Ed25519 signing key. */
@@ -195,7 +190,7 @@ interface ApprovalsCondition {
 /** Where a gate reads its requirements from. */
 interface ApprovalsRequirementsFrom {
   /** The type whose rows are the requirements. */
-  schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+  schema: SchemaName;
   /** The to-one relation of schema's rows the rows are found by. */
   link: Named;
   /**
@@ -275,7 +270,7 @@ interface ListSignOffsParams {
   /** Only sign-offs for this state. */
   state?: Named;
   /** At most this many sign-offs; 50 when absent. */
-  limit?: JsonSchema<Integer, { minimum: 1; maximum: 500 }>;
+  limit?: PageLimit;
   /** The next of the previous page. */
   cursor?: string;
 }

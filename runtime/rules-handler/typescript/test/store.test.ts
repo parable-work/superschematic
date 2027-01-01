@@ -21,6 +21,7 @@ import {
   type Unit,
 } from '../dist/index.js';
 import { openDev } from '../dist/sqlite.js';
+import { byCodePoint } from '../dist/store.js';
 import { handler, scratch, sqlite } from './support.ts';
 
 const HOUR = 3_600_000;
@@ -29,6 +30,15 @@ const files = scratch('store');
 afterAll(files.remove);
 
 const read = (store: ReturnType<typeof sqlite>, request: StoreRead) => JSON.parse((store.read(request) as { text: string }).text) as Record<string, any>;
+
+test('text order agrees with SQLite BINARY for mixed case, prefixes and supplementary characters', () => {
+  const store = sqlite();
+  const ids = ['b', 'a😀y', 'a😀', 'a😀x', 'a\ue000', 'a', 'A'];
+  store.connection.exec('CREATE TABLE words (id TEXT COLLATE BINARY)');
+  for (const id of ids) store.connection.prepare('INSERT INTO words VALUES (?)').run(id);
+  const ordered = store.connection.prepare('SELECT id FROM words ORDER BY id').all();
+  expect(ordered).toEqual(ids.sort(byCodePoint).map(id => ({ id })));
+});
 
 test('a unit whose fence does not hold applies nothing', () => {
   const store = sqlite();

@@ -2,9 +2,7 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Generic, Temporal } from "superscalar";
 import { declaresBehavior, subTable, volatile, type Integer, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { LinkName, Named } from "./refinements";
 
 interface LeaseConfig {
   /**
@@ -105,7 +103,7 @@ interface LeaseConfig {
     /** The link whose target's move sends the directive. */
     revised: {
       /** A link of the type's Links config. */
-      link: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
+      link: LinkName;
     };
     /** The directive's name, as direct takes it. */
     name: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_.:-]{0,63}$" }>;

@@ -1,8 +1,8 @@
 // The compiler and core derive ExternalAction's declaration from this class.
 import { Generic } from "superscalar";
 import { declaresBehavior, subTable, type Integer, type JsonSchema } from "@superschematic/db";
+import type { Named } from "./refinements";
 
-type Named = JsonSchema<string, { minLength: 1 }>;
 type Reference = JsonSchema<string, { minLength: 1; maxLength: 256 }>;
 type Recovery = "idempotent" | "query" | "manual";
 

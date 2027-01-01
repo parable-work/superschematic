@@ -2,9 +2,7 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Generic, Temporal } from "superscalar";
 import { declaresBehavior, subTable, type Integer, type JsonSchema } from "@superschematic/db";
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named, RowId } from "./refinements";
 
 interface RecurrenceConfig {
   /**
@@ -173,13 +171,13 @@ interface CompleteParams {
     /** The row's table. */
     table: JsonSchema<string, { minLength: 1; maxLength: 128 }>;
     /** The row's key, as text. */
-    key: JsonSchema<string, { minLength: 1; maxLength: 256 }>;
+    key: RowId;
   };
   /** What to record of it. */
   note?: JsonSchema<string, { maxLength: 2000 }>;
 }
 
-interface CompleteResult {
+interface Occurrence {
   /** Its nominal wall date-time, its key. */
   key: string;
   /** The wall date-time it falls due at. */
@@ -219,6 +217,9 @@ interface CompleteResult {
   completedByPrincipal?: string;
   /** What complete or skip said of it. */
   note?: string;
+}
+
+interface OccurrenceResult extends Occurrence {
   /** True when nothing was written; absent otherwise. */
   unchanged?: boolean;
 }
@@ -230,99 +231,11 @@ interface SkipParams {
   note?: JsonSchema<string, { maxLength: 2000 }>;
 }
 
-interface SkipResult {
-  /** Its nominal wall date-time, its key. */
-  key: string;
-  /** The wall date-time it falls due at. */
-  due: Temporal.LocalDateTime;
-  /** When it falls due, in epoch milliseconds. */
-  dueAt: Integer;
-  /** When it opens, in epoch milliseconds. */
-  opensAt: Integer;
-  /** When it reminds, in epoch milliseconds. */
-  remindAt?: Integer;
-  /** When it is missed unless done, in epoch milliseconds. */
-  overdueAt: Integer;
-  /** upcoming, open, done, missed or skipped. */
-  state: "upcoming" | "open" | "done" | "missed" | "skipped";
-  /** The revision of the recurrence that planned it. */
-  revision: Integer;
-  /** weekend or holiday, when its due moved off its nominal date. */
-  shifted?: "weekend" | "holiday";
-  /** True once moveOne moved it. */
-  moved?: boolean;
-  /** When its state last changed, in epoch milliseconds. */
-  changedAt?: Integer;
-  /** When it reminded, in epoch milliseconds. */
-  remindedAt?: Integer;
-  /** When it fell due while not done or skipped, in epoch milliseconds. */
-  fellDueAt?: Integer;
-  /** When it was completed, in epoch milliseconds. */
-  completedAt?: Integer;
-  /** The row that completed it: its table and its key. */
-  completedBy?: {
-    /** The row's table. */
-    table: string;
-    /** The row's key, as text. */
-    key: string;
-  };
-  /** Who completed or skipped it. */
-  completedByPrincipal?: string;
-  /** What complete or skip said of it. */
-  note?: string;
-  /** True when nothing was written; absent otherwise. */
-  unchanged?: boolean;
-}
-
 interface MoveOneParams {
   /** The occurrence. */
   key: Named;
   /** The wall date or date-time it falls due at now. */
   due: JsonSchema<string, { minLength: 10; maxLength: 19 }>;
-}
-
-interface MoveOneResult {
-  /** Its nominal wall date-time, its key. */
-  key: string;
-  /** The wall date-time it falls due at. */
-  due: Temporal.LocalDateTime;
-  /** When it falls due, in epoch milliseconds. */
-  dueAt: Integer;
-  /** When it opens, in epoch milliseconds. */
-  opensAt: Integer;
-  /** When it reminds, in epoch milliseconds. */
-  remindAt?: Integer;
-  /** When it is missed unless done, in epoch milliseconds. */
-  overdueAt: Integer;
-  /** upcoming, open, done, missed or skipped. */
-  state: "upcoming" | "open" | "done" | "missed" | "skipped";
-  /** The revision of the recurrence that planned it. */
-  revision: Integer;
-  /** weekend or holiday, when its due moved off its nominal date. */
-  shifted?: "weekend" | "holiday";
-  /** True once moveOne moved it. */
-  moved?: boolean;
-  /** When its state last changed, in epoch milliseconds. */
-  changedAt?: Integer;
-  /** When it reminded, in epoch milliseconds. */
-  remindedAt?: Integer;
-  /** When it fell due while not done or skipped, in epoch milliseconds. */
-  fellDueAt?: Integer;
-  /** When it was completed, in epoch milliseconds. */
-  completedAt?: Integer;
-  /** The row that completed it: its table and its key. */
-  completedBy?: {
-    /** The row's table. */
-    table: string;
-    /** The row's key, as text. */
-    key: string;
-  };
-  /** Who completed or skipped it. */
-  completedByPrincipal?: string;
-  /** What complete or skip said of it. */
-  note?: string;
-  /** True when nothing was written; absent otherwise. */
-  unchanged?: boolean;
 }
 
 interface ListOccurrencesParams {
@@ -336,85 +249,12 @@ interface ListOccurrencesParams {
 
 interface ListOccurrencesResult {
   /** The occurrences, in due order. */
-  items: {
-    /** Its nominal wall date-time, its key. */
-    key: string;
-    /** The wall date-time it falls due at. */
-    due: Temporal.LocalDateTime;
-    /** When it falls due, in epoch milliseconds. */
-    dueAt: Integer;
-    /** When it opens, in epoch milliseconds. */
-    opensAt: Integer;
-    /** When it reminds, in epoch milliseconds. */
-    remindAt?: Integer;
-    /** When it is missed unless done, in epoch milliseconds. */
-    overdueAt: Integer;
-    /** upcoming, open, done, missed or skipped. */
-    state: "upcoming" | "open" | "done" | "missed" | "skipped";
-    /** The revision of the recurrence that planned it. */
-    revision: Integer;
-    /** weekend or holiday, when its due moved off its nominal date. */
-    shifted?: "weekend" | "holiday";
-    /** True once moveOne moved it. */
-    moved?: boolean;
-    /** When its state last changed, in epoch milliseconds. */
-    changedAt?: Integer;
-    /** When it reminded, in epoch milliseconds. */
-    remindedAt?: Integer;
-    /** When it fell due while not done or skipped, in epoch milliseconds. */
-    fellDueAt?: Integer;
-    /** When it was completed, in epoch milliseconds. */
-    completedAt?: Integer;
-    /** The row that completed it: its table and its key. */
-    completedBy?: {
-      /** The row's table. */
-      table: string;
-      /** The row's key, as text. */
-      key: string;
-    };
-    /** Who completed or skipped it. */
-    completedByPrincipal?: string;
-    /** What complete or skip said of it. */
-    note?: string;
-  }[];
+  items: Occurrence[];
   /** True when more lie in the window past 500. */
   more?: boolean;
 }
 
-interface RecurrenceOpenedEvent {
-  /** The occurrence's key: its nominal wall date-time, 2026-10-31T09:00. */
-  key: string;
-  /** The wall date-time it falls due at, after the adjustment. */
-  due: Temporal.LocalDateTime;
-  /** When it falls due, in epoch milliseconds. */
-  dueAt: Integer;
-  /** When it is missed if not done, in epoch milliseconds. */
-  overdueAt: Integer;
-}
-
-interface RecurrenceRemindedEvent {
-  /** The occurrence's key: its nominal wall date-time, 2026-10-31T09:00. */
-  key: string;
-  /** The wall date-time it falls due at, after the adjustment. */
-  due: Temporal.LocalDateTime;
-  /** When it falls due, in epoch milliseconds. */
-  dueAt: Integer;
-  /** When it is missed if not done, in epoch milliseconds. */
-  overdueAt: Integer;
-}
-
-interface RecurrenceDueEvent {
-  /** The occurrence's key: its nominal wall date-time, 2026-10-31T09:00. */
-  key: string;
-  /** The wall date-time it falls due at, after the adjustment. */
-  due: Temporal.LocalDateTime;
-  /** When it falls due, in epoch milliseconds. */
-  dueAt: Integer;
-  /** When it is missed if not done, in epoch milliseconds. */
-  overdueAt: Integer;
-}
-
-interface RecurrenceMissedEvent {
+interface OccurrenceEvent {
   /** The occurrence's key: its nominal wall date-time, 2026-10-31T09:00. */
   key: string;
   /** The wall date-time it falls due at, after the adjustment. */
@@ -509,7 +349,7 @@ export abstract class Recurrence<C extends RecurrenceConfig> {
    * @writes
    * @checks permission
    */
-  abstract complete(params: CompleteParams): CompleteResult;
+  abstract complete(params: CompleteParams): OccurrenceResult;
 
   /**
    * Skips an occurrence that is upcoming, open or missed: it is finished, and
@@ -517,7 +357,7 @@ export abstract class Recurrence<C extends RecurrenceConfig> {
    * @writes
    * @checks managePermission|permission
    */
-  abstract skip(params: SkipParams): SkipResult;
+  abstract skip(params: SkipParams): OccurrenceResult;
 
   /**
    * Moves one occurrence that is upcoming or open to another wall date-time,
@@ -528,7 +368,7 @@ export abstract class Recurrence<C extends RecurrenceConfig> {
    * @writes
    * @checks managePermission|permission
    */
-  abstract moveOne(params: MoveOneParams): MoveOneResult;
+  abstract moveOne(params: MoveOneParams): OccurrenceResult;
 
   /**
    * Lists the row's occurrences whose due lies in [from, to), in due order,
@@ -552,14 +392,14 @@ export abstract class Recurrence<C extends RecurrenceConfig> {
    * key.
    * @event
    */
-  abstract opened(payload: RecurrenceOpenedEvent): void;
+  abstract opened(payload: OccurrenceEvent): void;
 
   /**
    * An occurrence's reminder fell due while it was not done: its remindBefore
    * before its due.
    * @event
    */
-  abstract reminded(payload: RecurrenceRemindedEvent): void;
+  abstract reminded(payload: OccurrenceEvent): void;
 
   /**
    * An occurrence fell due while it was neither done nor skipped, which its
@@ -567,14 +407,14 @@ export abstract class Recurrence<C extends RecurrenceConfig> {
    * same time, and missed follows it.
    * @event
    */
-  abstract due(payload: RecurrenceDueEvent): void;
+  abstract due(payload: OccurrenceEvent): void;
 
   /**
    * An occurrence passed its overdue time open, which its overdue deadline
    * fires at, and is missed; it may still be completed late.
    * @event
    */
-  abstract missed(payload: RecurrenceMissedEvent): void;
+  abstract missed(payload: OccurrenceEvent): void;
 
   /**
    * One row per occurrence of the row's recurrence, keyed by its nominal wall

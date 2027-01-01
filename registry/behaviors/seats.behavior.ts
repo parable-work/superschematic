@@ -2,12 +2,7 @@
 // (make behaviors), which the behaviors' core and the engine read.
 import { Temporal } from "superscalar";
 import { declaresBehavior, subTable, type Integer, type JsonSchema } from "@superschematic/db";
-
-/** A state's name, as a config writes it. */
-type StateName = JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]*$"; maxLength: 64 }>;
-
-/** A string that is not empty. */
-type Named = JsonSchema<string, { minLength: 1 }>;
+import type { Named, StateName } from "./refinements";
 
 interface SeatsConfig {
   /** The seats, by name. */
