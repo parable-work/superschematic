@@ -304,4 +304,6 @@ An optional argument left as `None` is not sent, but for an optional
 so leaving it out sends nothing and passing `None` sends `null`. An input
 type's optional `Generic.JSON` field is sent as `null` when the model was
 given `None` for it, and left out when it was not
-([null in an optional Generic.JSON](/superschematic/reference/json-scalars/#null-in-an-optional-genericjson)).
+([null in an optional Generic.JSON](/superschematic/reference/json-scalars/#null-in-an-optional-genericjson)),
+and so is a member of an update whose null clears its column
+([Null and a member left out](/superschematic/guides/client-sdks/#null-and-a-member-left-out)).

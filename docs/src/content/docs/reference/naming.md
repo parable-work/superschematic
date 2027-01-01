@@ -1239,6 +1239,14 @@ reads and writes each column into the type's shape, the env loader
 assigns it, and the Go server's `@tableOperation` handlers copy it
 between the API's types and the rows. Any other value fails the load.
 
+A value left out when empty cannot be sent as `""` or `0`. In the body of a
+create or an upsert, over a column that needs a value, the server then reads a
+member left out, which is a 400 or the default
+([What a view holds](/superschematic/guides/api-routes/#what-a-view-holds)).
+`keep` lets a Go caller state a number's `0`. For an empty string without a
+default, and under `omit`, declare the member required, whose value is always
+written.
+
 ### `go.validate_json_scalars`
 
 Default: `on`

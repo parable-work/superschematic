@@ -1685,7 +1685,24 @@ Issues.createIssue: its body CreateIssueInput leaves out title, which Issue requ
 ```
 
 A member of a create's body that the request leaves out, or sends as
-null, is left unset, so its column takes the table's default, or null.
+null, is left unset, so its column takes the table's default, or null. When
+the column needs a value and has no default, the request is a 400 that names
+the member, and no row is stored. A key that the table does not generate is
+such a member. An upsert states the whole row, so the same 400 answers one
+of a row that is there, which stays as it was.
+
+A member may declare a default of its own, as
+`title: Nullable<Default<string, "Untitled">>` does. Over a column that needs a
+value, a Go and a TypeScript server write it before the table's. A Rust server
+takes the table's alone, and answers the 400 when there is none. So does a Go
+server for a default that it cannot write, such as a date and time, or a list
+that is not empty.
+
+The Go SDK leaves out an optional string or number that is empty
+([go.optional_zero](/superschematic/reference/naming/#gooptional_zero)), so
+through it `""` or `0` for such a member is a member left out: the 400, or the
+default. Declare the member required, as `title: string`, when a caller may
+give a new row an empty value.
 
 ### The state a row starts in
 
@@ -1773,6 +1790,9 @@ refuses a required one. The request's own JSON says what to write:
 | sends the member as null, and the column may be null | is set to null |
 | sends the member as null, and the column may not be null | is not written: a 400 at that member |
 | sets no member at all, `{}` | nothing is written, and neither `updatedAt` nor `updatedBy` moves; the answer is the row |
+
+Every SDK sends a null apart from a member left out
+([Null and a member left out](/superschematic/guides/client-sdks/#null-and-a-member-left-out)).
 
 On a table with `_version`, the TypeScript server fences updates and
 deletes when the request sends an expected version (such as via
@@ -2023,6 +2043,7 @@ back, and none carries a statement's or the driver's words:
 | a write that breaks a unique key | 409 `conflict` |
 | a delete of a row another table's row still references | 409 `conflict` |
 | a create, an update or a restore whose relation's key names no row | 400 `bad_request`, at the body's member |
+| a create or an upsert with no value for a member whose column needs one and has no default | 400 `bad_request`, at the body's member; a Rust server names it in the detail |
 | an update or a restore that sends null for a column that may not be null | 400 `bad_request`, at the body's member |
 | a create, an update or a restore that leaves a row a [`@check`](/superschematic/guides/modeling-types/#a-rule-over-several-fields) of the table does not allow | 400 `bad_request`, with the check's message at the members it requires something of; 409 `conflict` with the message for a delete |
 | an `add` that would grow an id-list column past `max` | 422 `unprocessable_entity` |
@@ -5289,12 +5310,8 @@ its states or null. The core tells a null member from an absent one: it
 names the members whose field holds no value, so
 `{ "match": { "owner": "...", "rank": null } }` keeps the owner's
 accounts that have no rank, and leaving `rank` out keeps them whatever
-their rank. A Go and a TypeScript server hand the core a body's null; a
-Rust server's input types hold a member of `match` as an `Option`, which
-reads a null as absent, so it answers as if the member were left out. A
-parameter of the operation itself that takes null, such as the `parent` of
-[Tree](/superschematic/guides/tree/#move-a-row)'s `moveTo`, reaches the
-core as null on every server.
+their rank. Every server hands the core a body's null, and every SDK sends
+it ([Null and a member left out](/superschematic/guides/client-sdks/#null-and-a-member-left-out)).
 `pick`'s `key` is the
 member's key as its routes take it, a UUID in base62. The SDK methods
 and MCP tools follow the use: `sdk.account.pool.pick({ match: { owner }

@@ -98,6 +98,26 @@ func formatGoPointerDefaultLiteral(raw string, kind codegen.DefaultLiteralKind, 
 	return "new(" + literal + ")", true
 }
 
+// formatGoInputFieldDefaultLiteral renders the default of a member of an
+// update's body, InputField[string]{Set: true, Value: string("b")}. applyDefaults
+// sets it before the decode, so an absent key keeps the default and an
+// explicit null decodes to null. A value Go has no literal of gets none
+// (formatGoPointerDefaultLiteral).
+func formatGoInputFieldDefaultLiteral(raw string, kind codegen.DefaultLiteralKind, field FieldInfo) (string, bool) {
+	valueType := strings.TrimSuffix(strings.TrimPrefix(field.GoType, "InputField["), "]")
+	valueField := field
+	valueField.UsesWrapper = false
+	valueField.GoType = "*" + strings.TrimPrefix(valueType, "*")
+	literal, ok := formatGoPointerDefaultLiteral(raw, kind, valueField)
+	if !ok {
+		return "", false
+	}
+	if !strings.HasPrefix(valueType, "*") {
+		literal = strings.TrimSuffix(strings.TrimPrefix(literal, "new("), ")")
+	}
+	return fmt.Sprintf("%s{Set: true, Value: %s}", field.GoType, literal), true
+}
+
 // scalarHoldsText reports whether a scalar's Go value is text, so a quoted
 // default converts to it.
 func scalarHoldsText(scalar *ScalarInfo) bool {

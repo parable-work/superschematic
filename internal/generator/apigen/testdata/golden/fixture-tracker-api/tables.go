@@ -708,7 +708,7 @@ func tableIssuesUpdateIssue(ctx context.Context, db orm.DatabaseInterface, Id ty
 			update.BodySetNull = true
 			changed = true
 		case members.set("body"):
-			value := input.Body
+			value := input.Body.Value
 			update.Body = &value
 			changed = true
 		}
@@ -731,7 +731,7 @@ func tableIssuesUpdateIssue(ctx context.Context, db orm.DatabaseInterface, Id ty
 			update.EstimateSetNull = true
 			changed = true
 		case members.set("estimate"):
-			value := input.Estimate
+			value := input.Estimate.Value
 			update.Estimate = &value
 			changed = true
 		}
@@ -740,10 +740,8 @@ func tableIssuesUpdateIssue(ctx context.Context, db orm.DatabaseInterface, Id ty
 			update.DueOnSetNull = true
 			changed = true
 		case members.set("dueOn"):
-			if input.DueOn != nil {
-				value := *input.DueOn
-				update.DueOn = &value
-			}
+			value := input.DueOn.Value
+			update.DueOn = &value
 			changed = true
 		}
 		switch {
@@ -751,10 +749,8 @@ func tableIssuesUpdateIssue(ctx context.Context, db orm.DatabaseInterface, Id ty
 			update.AssigneeIDSetNull = true
 			changed = true
 		case members.set("assigneeId"):
-			if input.AssigneeId != nil {
-				value := *input.AssigneeId
-				update.AssigneeID = &value
-			}
+			value := input.AssigneeId.Value
+			update.AssigneeID = &value
 			changed = true
 		}
 		if changed {
@@ -1325,10 +1321,8 @@ func tableNotesUpdateNote(ctx context.Context, db orm.DatabaseInterface, Id type
 			update.SharedWithSetNull = true
 			changed = true
 		case members.set("sharedWith"):
-			if input.SharedWith != nil {
-				value := *input.SharedWith
-				update.SharedWith = &value
-			}
+			value := input.SharedWith.Value
+			update.SharedWith = &value
 			changed = true
 		}
 		if changed {

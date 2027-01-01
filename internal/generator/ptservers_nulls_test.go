@@ -19,11 +19,21 @@ var ptServersNulls string
 //go:embed testdata/pt_servers_nulls_calendar.rs
 var ptServersNullsCalendar string
 
-// TestPtServersRustNullsStayApart compiles and runs the Rust types of two
-// APIs whose behavior operations take a parameter null is a value of
-// (#1360): Tree's parent, and Calendar's timeZone and hours, any JSON. Absent,
-// null and a value are written as they were read, by both parsers, and a
-// value is still held to its rules.
+//go:embed testdata/pt_servers_nulls_pool.rs
+var ptServersNullsPool string
+
+//go:embed testdata/pt_servers_nulls_webhook.rs
+var ptServersNullsWebhook string
+
+//go:embed testdata/pt_servers_nulls_update.rs
+var ptServersNullsUpdate string
+
+// TestPtServersRustNullsStayApart compiles and runs the Rust types of five
+// APIs whose bodies hold a member null is a value of (#1360, #1260): Tree's
+// parent, Calendar's timeZone and hours, any JSON, a member of Pool's match,
+// a webhook endpoint's description, and the columns an update clears, of
+// every kind. Absent, null and a value are written as they were read, by
+// both parsers, and a value is still held to its rules.
 func TestPtServersRustNullsStayApart(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the generated Rust types in -short mode")
@@ -32,13 +42,17 @@ func TestPtServersRustNullsStayApart(t *testing.T) {
 		t.Skip("cargo not found, skipping the generated Rust types")
 	}
 	for api, test := range map[string]struct{ db, source string }{
-		"fixture-pt-servers-api": {"fixture-pt-servers-db", ptServersNulls},
-		"fixture-calendar-api":   {"fixture-calendar-db", ptServersNullsCalendar},
+		"fixture-pt-servers-api":        {"fixture-pt-servers-db", ptServersNulls},
+		"fixture-calendar-api":          {"fixture-calendar-db", ptServersNullsCalendar},
+		"fixture-pool-api":              {"fixture-pool-db", ptServersNullsPool},
+		"fixture-webhook-endpoints-api": {"fixture-webhook-endpoints-db", ptServersNullsWebhook},
+		"fixture-nulls-api":             {"fixture-nulls-db", ptServersNullsUpdate},
 	} {
 		t.Run(api, func(t *testing.T) {
 			outputRoot := testpaths.TempDir(t)
 			runServed(t, outputRoot, test.db, api, func(_, config *schemaconfig.SchemaConfig) {
-				config.Outputs["api"] = map[string]any{"enabled": true, "language": APILanguageRust}
+				// Webhook endpoints are sent the API's MCP events.
+				config.Outputs["api"] = map[string]any{"enabled": true, "language": APILanguageRust, "mcp": api == "fixture-webhook-endpoints-api"}
 				config.Outputs["types"] = map[string]any{"rust": map[string]any{"enabled": true}}
 				delete(config.Outputs, "sdk")
 			})

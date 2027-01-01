@@ -1087,6 +1087,16 @@ type FieldDef struct {
 	// version-graph expansion sets it; no authoring form declares it.
 	DistinctNull bool `json:"distinctNull,omitempty" yaml:"distinctNull,omitempty" jsonschema:"-"`
 
+	// TakesNull marks an optional member of a request's body whose null is
+	// a value of its own, apart from absent (#1260): a parameter of a
+	// behavior operation whose schema admits null, and a member of an
+	// update's or a restore's body whose column may be null, which null
+	// clears and absent leaves as it is. The generated types hold the three
+	// apart, so an SDK sends a null it is given. A class that an operation
+	// also answers is not marked, since a reader of an answer has no use for
+	// three states. The loader sets it; the data forms have no key for it.
+	TakesNull bool `json:"takesNull,omitempty" yaml:"takesNull,omitempty" jsonschema:"-"`
+
 	// Extensions holds extension decorator data keyed by extension name; see
 	// [Schema.Extensions]. Operations are FieldDefs, so this is also the
 	// slot for operation-level extension decorators.

@@ -435,7 +435,7 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 	}
 	params, _ := narrowed.Params[op.Name].(map[string]any)
 	properties, _ := params["properties"].(map[string]any)
-	out.BehaviorOperation.Nulls = nullsOf(properties)
+	out.BehaviorOperation.Nulls = b.nullsOf(properties)
 	preconditioned := b.preconditioned != "" && !table
 	if len(properties) > 0 || preconditioned {
 		name := InputType(td.Name, use, op.Name)
@@ -854,6 +854,9 @@ func (b *builder) object(s, properties map[string]any, name, comment string, rol
 			Required: required[property] && !nullable,
 			Origin:   ir.OriginBehavior,
 		}
+		// A caller's null is a value here, not an argument left out, at any
+		// depth. A result's null says nothing its absence does not.
+		fd.TakesNull = role == ir.RoleAPIInput && !fd.Required && b.takesNull(node)
 		validations(fd, node)
 		td.Fields = append(td.Fields, fd)
 	}
@@ -908,19 +911,29 @@ func isObject(s map[string]any) bool {
 }
 
 // nullsOf is the properties whose schema admits null, sorted.
-func nullsOf(properties map[string]any) []string {
+func (b *builder) nullsOf(properties map[string]any) []string {
 	var out []string
 	for _, property := range behaviortypes.SortedKeys(properties) {
-		node, ok := properties[property].(map[string]any)
-		if !ok {
-			continue
-		}
-		nullable, _ := typesOf(node)
-		if _, union := behaviortypes.UnwrapNullableUnion(node); nullable || union {
+		if b.takesNull(properties[property]) {
 			out = append(out, property)
 		}
 	}
 	return out
+}
+
+// takesNull reports whether a property's schema admits null: its type, or
+// its alias's, says so, or it is a union of null and one other schema.
+func (b *builder) takesNull(node any) bool {
+	s, ok := node.(map[string]any)
+	if !ok {
+		return false
+	}
+	nullable, _ := typesOf(s)
+	if name, ok := s[behaviortypes.RefKey].(string); ok && !nullable {
+		return b.takesNull(b.aliases[name].Schema)
+	}
+	_, union := behaviortypes.UnwrapNullableUnion(s)
+	return nullable || union
 }
 
 // typesOf reads a schema node's type, a name or a list of names, and

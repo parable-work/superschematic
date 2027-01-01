@@ -131,6 +131,10 @@ func TestGrant(t *testing.T) {
 		{"it is for no one", func(g *Grant) { g.Member = nil }, []string{"member: personal: Choose whose access it is."}},
 		{"two of the last three", func(g *Grant) { g.CreatedFor = *at("2026-02-01T00:00:00Z"); g.Token = "x"; g.Tags = []string{} }, []string{
 			"extra: proof: Choose one: a token, more to say, or tags.", "tags: proof: Choose one: a token, more to say, or tags.", "token: proof: Choose one: a token, more to say, or tags."}},
+		{"tags and a null, which its column stores as no value", func(g *Grant) {
+			null := GenericJSON("null")
+			g.CreatedFor, g.Tags, g.Extra = *at("2026-02-01T00:00:00Z"), []string{}, &null
+		}, nil},
 	} {
 		grant := NewGrant()
 		grant.Requester, grant.Approver, grant.Member, grant.CreatedFor = ada, &ben, &ada, *at("2025-06-01T00:00:00Z")

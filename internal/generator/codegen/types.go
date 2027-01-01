@@ -171,6 +171,10 @@ type FieldInfo struct {
 	// type's zero value, so a Go field keeps its pointer.
 	DistinctNull bool
 
+	// TakesNull is ir.FieldDef.TakesNull: the field's null is a value of a
+	// request's body, apart from absent.
+	TakesNull bool
+
 	// WriteNull, OmitEmpty and OrderedKeys are the field's wire rules
 	// (ir.FieldDef): a writer writes null for no value, leaves an empty
 	// list or map out, and writes a map's keys in order. The Go and Rust

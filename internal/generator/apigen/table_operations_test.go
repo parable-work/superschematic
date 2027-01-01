@@ -10,6 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/verify"
 	ir "github.com/parable-work/superschematic/ir"
@@ -934,6 +935,109 @@ func TestTableOperationKindsCompleteness(t *testing.T) {
 			t.Errorf("apigen: table operation kind %q (from ir.TableOperationKinds) is neither served nor explicitly left to the implementation", kind)
 		}
 	}
+}
+
+// TestANewRowNeedsTheMembersWithNoDefault: a create and an upsert refuse a
+// body that holds no value for a member whose column needs one and has no
+// default (#1260). One the body declares is written before the table's, in the
+// column's type, and one that Go has no literal of is none. A column that is
+// filled without the body is left to its default. TestNullsEndToEnd in the
+// generator package asks a server.
+func TestANewRowNeedsTheMembersWithNoDefault(t *testing.T) {
+	api, db := loadFixturePair(t, trackerFixtures)
+	none, now := "none", "now"
+	filled := func(inBody bool) []*ir.FieldDef {
+		return []*ir.FieldDef{
+			{Name: "motto", TypeRef: ir.TypeRef{Name: "string"}, Required: !inBody, Default: map[bool]*string{false: &none}[inBody]},
+			{Name: "foundedAt", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}, Required: !inBody, Default: map[bool]*string{false: &now}[inBody]},
+		}
+	}
+	db.Types["Team"].Fields = append(append(db.Types["Team"].Fields, filled(false)...), &ir.FieldDef{Name: "deletedAt", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}})
+	// declared are columns with a default, the table's or the body's own.
+	declared := []struct {
+		field         ir.FieldDef
+		table, member string
+		literal       string
+	}{
+		{ir.FieldDef{Name: "slogan", TypeRef: ir.TypeRef{Name: "string"}}, "", "fb", `"fb"`},
+		{ir.FieldDef{Name: "shade", TypeRef: ir.TypeRef{Name: "string"}}, "light", "dark", `"dark"`},
+		{ir.FieldDef{Name: "rank", TypeRef: ir.TypeRef{Name: "Generic.Int64"}}, "", "3", "3"},
+		{ir.FieldDef{Name: "hue", TypeRef: ir.TypeRef{Name: "Generic.Int64"}}, "7", "", "7"},
+		{ir.FieldDef{Name: "words", TypeRef: ir.TypeRef{Name: "string", IsArray: true}}, "", "[]", "[]string{}"},
+		{ir.FieldDef{Name: "kinds", TypeRef: ir.TypeRef{Name: "string", IsArray: true}}, "[]", "", "[]string{}"},
+		{ir.FieldDef{Name: "since", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}}, "", "2026-01-02T03:04:05Z", ""},
+	}
+	for _, of := range declared {
+		column := of.field
+		if column.Required = true; of.table != "" {
+			column.Default = &of.table
+		}
+		db.Types["Team"].Fields = append(db.Types["Team"].Fields, &column)
+	}
+	for _, schema := range []*ir.Schema{api, db} {
+		if schema.Scalars["Generic.Int64"] == nil {
+			schema.Scalars["Generic.Int64"] = &ir.ScalarDef{Name: "Generic.Int64", LanguagePrimitive: "number", TypeMappings: map[string]string{"go": "int64", "sql": "BIGINT"}}
+		}
+	}
+	input := api.Types["CreateTeamInput"]
+	for _, field := range input.Fields {
+		field.Required = false
+	}
+	input.Fields = append(input.Fields, filled(true)...)
+	for _, of := range declared {
+		member := of.field
+		if of.member != "" {
+			member.Default = &of.member
+		}
+		input.Fields = append(input.Fields, &member)
+	}
+	for _, set := range api.OperationSets {
+		if set.Name == "Teams" {
+			set.Operations = append(set.Operations, &ir.FieldDef{
+				Name: "putTeam", HTTPMethod: "PUT", RestPath: "teams/{id}", Auth: true, Required: true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+					{Name: "input", Required: true, TypeRef: ir.TypeRef{Name: "CreateTeamInput"}},
+				},
+				TypeRef:        ir.TypeRef{Name: "TeamView"},
+				TableOperation: &ir.TableOperation{Kind: ir.TableOperationUpsert, Database: "fixture-tracker-db", Type: "Team", Key: "id", Input: "CreateTeamInput"},
+			})
+		}
+	}
+	dir := t.TempDir()
+	if err := apigen.WriteAPI(generatePairAPI(t, trackerFixtures, api, db), dir); err != nil {
+		t.Fatal(err)
+	}
+	tables, err := os.ReadFile(filepath.Join(dir, "tables.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(lacks string, names ...string) string {
+		return "\tfor _, name := range []string{" + strings.Join(names, ", ") + "} {\n\t\tif " + lacks + " {\n\t\t\trefusal.AddFieldError(name, \"required\", \"required field\")\n\t\t}\n\t}\n"
+	}
+	unset := "\trefusal := types.NewValidationErrors()\n" + refuse("!members.set(name)", `"key"`, `"name"`, `"since"`)
+	const refused = "\tif refusal.HasErrors() {\n\t\treturn nil, &tableRefusal{errors: refusal}\n\t}\n"
+	for _, of := range []struct{ operation, want string }{
+		{"tableTeamsCreateTeam", unset + refused},
+		{"tableTeamsPutTeam", unset + refuse("members.null(name)", `"motto"`, `"foundedAt"`, `"hue"`, `"kinds"`) + refused},
+	} {
+		_, body, _ := strings.Cut(string(tables), "func "+of.operation+"(")
+		body, _, _ = strings.Cut(body, "\nfunc ")
+		if !strings.Contains(body, of.want) {
+			t.Errorf("%s in tables.go holds no\n%s\n%s", of.operation, of.want, body)
+		}
+		for _, column := range declared {
+			assigned := "row." + codegen.ToPascalCase(column.field.Name) + " = "
+			if want := assigned + column.literal + "\n"; column.literal != "" && !strings.Contains(body, want) {
+				t.Errorf("%s in tables.go holds no %s\n%s", of.operation, want, body)
+			}
+		}
+	}
+	if testing.Short() {
+		return
+	}
+	apiDir, _ := writeFixtureModulesWith(t, trackerFixtures, api, db, nil)
+	buildGoModule(t, apiDir)
 }
 
 // TestTableOperationsFenceConflictAnswers409 verifies that tables.go carries

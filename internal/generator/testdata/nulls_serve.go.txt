@@ -1,0 +1,63 @@
+// Command serve serves fixture-nulls-api over the SQLite file it is given,
+// where it makes the tables of the DDL it is given, and writes the address
+// it listens on. Every request's caller is one user.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"go.uber.org/zap"
+	_ "modernc.org/sqlite"
+
+	api "example.com/schemas/api/fixture-nulls-api"
+	orm "example.com/schemas/orm/fixture-nulls-db"
+)
+
+func main() {
+	if err := serve(context.Background(), os.Args[1], os.Args[2]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func serve(ctx context.Context, ddl, path string) error {
+	create, err := os.ReadFile(ddl)
+	if err != nil {
+		return err
+	}
+	raw, err := sql.Open("sqlite", orm.SQLiteDSN(path))
+	if err != nil {
+		return err
+	}
+	if _, err := raw.ExecContext(ctx, string(create)); err != nil {
+		return err
+	}
+	db, err := orm.OpenSQLite(ctx, raw, orm.WithFieldKeys(os.Getenv("CARD_FIELD_KEYS")))
+	if err != nil {
+		return err
+	}
+	router := chi.NewRouter()
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			caller := session.Caller{Subject: "00000000-0000-4000-8000-000000000001", Kind: access.KindUser}
+			next.ServeHTTP(w, r.WithContext(session.ContextWithCaller(r.Context(), caller)))
+		})
+	})
+	if err := api.RegisterRoutes(router, api.Config{DB: db, Logger: zap.NewNop()}); err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	fmt.Println(listener.Addr())
+	return http.Serve(listener, router)
+}

@@ -83,8 +83,8 @@ type FieldInfo struct {
 	// through JSONFieldAdapter and a null is None.
 	KeepsJSONNull bool
 
-	// KeepsNull is true for a parameter of a behavior operation whose null
-	// is a value apart from absent (ir.BehaviorOperation.Nulls, #1360): an
+	// KeepsNull is true for an optional member of a request's body whose
+	// null is a value apart from absent (ir.FieldDef.TakesNull): an
 	// Option<Option<T>>, None when absent and Some(None) for null.
 	KeepsNull bool
 
@@ -594,9 +594,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		scalarTypes[scalar.CanonicalName] = scalar.RustType
 	}
 	output.Types = convertTypes(objectTypes, defaultEnums, enumLookup, discriminators, scalarTypes)
-	inputs := convertTypes(inputTypes, defaultEnums, enumLookup, discriminators, scalarTypes)
-	keepNulls(inputs, schema.BehaviorNulls())
-	output.Types = append(output.Types, inputs...)
+	output.Types = append(output.Types, convertTypes(inputTypes, defaultEnums, enumLookup, discriminators, scalarTypes)...)
 	if err := annotateVariantTypes(output.Types, schema, opts.Dependencies); err != nil {
 		return nil, err
 	}
@@ -1015,19 +1013,6 @@ func validateRenderedUnionDiscriminatorDefaults(types []TypeInfo, unions []Union
 	return nil
 }
 
-// keepNulls makes each field nulls names, by its type's name and its own, an
-// Option<Option<T>> that tells null from absent (FieldInfo.KeepsNull).
-func keepNulls(types []TypeInfo, nulls map[string]map[string]bool) {
-	for i := range types {
-		for j := range types[i].Fields {
-			if field := &types[i].Fields[j]; nulls[types[i].Name][field.Name] && !field.Required && !field.KeepsJSONNull {
-				field.KeepsNull = true
-				field.RustType = "Option<" + field.RustType + ">"
-			}
-		}
-	}
-}
-
 // convertTypes converts codegen.TypeInfo to rustgen.TypeInfo. scalarTypes
 // maps each scalar's schema name to the Rust type its alias stands for.
 func convertTypes(codegenTypes []codegen.TypeInfo, enums []codegen.EnumInfo, enumLookup codegen.EnumLookup, discriminators map[string]string, scalarTypes map[string]string) []TypeInfo {
@@ -1111,6 +1096,16 @@ func convertTypes(codegenTypes []codegen.TypeInfo, enums []codegen.EnumInfo, enu
 						field.DefaultFnName = rustDefaultFnName(t.Name, field)
 						hasDefaults = true
 					}
+				}
+			}
+
+			// The value alone is what a default gives, and what the types
+			// above read from the field's.
+			if f.TakesNull && !required && !field.KeepsJSONNull {
+				field.KeepsNull = true
+				field.RustType = "Option<" + field.RustType + ">"
+				if field.HasDefault {
+					field.DefaultLiteral = "Some(" + field.DefaultLiteral + ")"
 				}
 			}
 

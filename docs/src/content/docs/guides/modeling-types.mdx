@@ -455,6 +455,13 @@ are values, but for an optional field in Go whose type leaves an empty value
 out: there it has none
 ([go.optional_zero](/superschematic/reference/naming/#gooptional_zero)).
 
+A null is no value, a `RichText` field's and a `Generic.JSON` column's as any
+other's: the column stores it as SQL NULL, so a validator of the table, or of
+a view or a body made of it, answers as the database does. Only where no
+column holds the field, as in an input class with no `@source`, is the null of
+an optional `Generic.JSON`
+[a value](/superschematic/reference/json-scalars/#null-in-an-optional-genericjson).
+
 A field with no value equals nothing and comes neither before nor after
 anything, and it is `ne` a field that has a value. When such a comparison in
 `require` alone would decide about a value, the build stops and names the

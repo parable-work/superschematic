@@ -411,9 +411,15 @@ func writeFieldArm(b *strings.Builder, indent string, idx int, f serdeField) {
 	fmt.Fprintf(b, "%s    return Err(serde::de::Error::duplicate_field(%s));\n", indent, rustutil.Quote(f.WireName))
 	fmt.Fprintf(b, "%s}\n", indent)
 	if f.DeserializeWith != "" {
+		// The adapter reads the value or its null, and the outer Option says
+		// the key is there.
+		value, read := f.RustType, "map.next_value_seed(Seed%d)?"
+		if f.KeepsNull {
+			value, read = unwrapOption(f.RustType), "Some("+read+")"
+		}
 		fmt.Fprintf(b, "%sstruct Seed%d;\n", indent, idx)
 		fmt.Fprintf(b, "%simpl<'de> serde::de::DeserializeSeed<'de> for Seed%d {\n", indent, idx)
-		fmt.Fprintf(b, "%s    type Value = %s;\n", indent, f.RustType)
+		fmt.Fprintf(b, "%s    type Value = %s;\n", indent, value)
 		fmt.Fprintf(b, "%s    fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>\n", indent)
 		fmt.Fprintf(b, "%s    where\n", indent)
 		fmt.Fprintf(b, "%s        D2: serde::Deserializer<'de>,\n", indent)
@@ -421,7 +427,7 @@ func writeFieldArm(b *strings.Builder, indent string, idx int, f serdeField) {
 		fmt.Fprintf(b, "%s        %s(deserializer)\n", indent, f.DeserializeWith)
 		fmt.Fprintf(b, "%s    }\n", indent)
 		fmt.Fprintf(b, "%s}\n", indent)
-		fmt.Fprintf(b, "%sf_%d = Some(map.next_value_seed(Seed%d)?);\n", indent, idx, idx)
+		fmt.Fprintf(b, "%sf_%d = Some("+read+");\n", indent, idx, idx)
 	} else if f.KeepsNull {
 		fmt.Fprintf(b, "%sf_%d = Some(Some(map.next_value()?));\n", indent, idx)
 	} else {

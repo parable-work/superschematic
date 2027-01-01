@@ -956,7 +956,8 @@
           "typeRef": {
             "name": "string"
           },
-          "origin": "behavior"
+          "origin": "behavior",
+          "takesNull": true
         },
         {
           "name": "name",
@@ -964,7 +965,8 @@
           "typeRef": {
             "name": "string"
           },
-          "origin": "behavior"
+          "origin": "behavior",
+          "takesNull": true
         },
         {
           "name": "owner",
@@ -972,7 +974,8 @@
           "typeRef": {
             "name": "string"
           },
-          "origin": "behavior"
+          "origin": "behavior",
+          "takesNull": true
         },
         {
           "name": "rank",
@@ -980,7 +983,8 @@
           "typeRef": {
             "name": "Generic.Int64"
           },
-          "origin": "behavior"
+          "origin": "behavior",
+          "takesNull": true
         },
         {
           "name": "vendor",
@@ -988,7 +992,8 @@
           "typeRef": {
             "name": "string"
           },
-          "origin": "behavior"
+          "origin": "behavior",
+          "takesNull": true
         }
       ],
       "origin": "behavior"

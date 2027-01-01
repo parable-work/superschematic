@@ -195,7 +195,9 @@ type it is an `InputField[GenericJSON]`, which already does. In any other
 type it is a `*GenericJSON`: `nil` when the key is absent, and a pointer to
 `GenericJSON("null")` when it is null, which `encoding/json` alone would
 also leave `nil`. Encoding writes the pointer back as `null` and leaves out
-a `nil` one. `To<Type>` carries an input's null over as the pointer.
+a `nil` one. `To<Type>` carries an input's null over as the pointer. A
+member of an update whose null clears its column is an `InputField[T]` too
+([Null and a member left out](/superschematic/guides/client-sdks/#null-and-a-member-left-out)).
 
 A union field decodes through its `<Union>Wrapper`, which picks the member
 every language picks, by one structural predicate (`unionPickMember` in

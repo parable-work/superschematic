@@ -281,6 +281,7 @@ func ExtractFieldInfo(field *ir.FieldDef, scalarMap ScalarMap, schema *ir.Schema
 		Required:         required,
 		RequiredNull:     field.RequiredNull,
 		DistinctNull:     field.DistinctNull,
+		TakesNull:        field.TakesNull,
 		WriteNull:        field.WriteNull,
 		OmitEmpty:        field.OmitEmpty,
 		OrderedKeys:      field.OrderedKeys,

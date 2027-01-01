@@ -258,7 +258,8 @@ func TestPerOperationPermissionsOnRevisions(t *testing.T) {
 
 // A parameter whose null is a value of its own is named on its operation
 // (#1360): Tree's parent, whose null is the top. Its input's type makes it
-// optional, as one that takes no null, which a server leaves out when null.
+// optional, as one that takes no null, which a server leaves out when null,
+// and marks it, so the generated types hold its null apart from absent.
 func TestAParameterThatTakesNullIsNamedOnItsOperation(t *testing.T) {
 	reg := registry.New(naming.Default())
 	db := ir.NewSchema("pages-db", ir.SchemaKindDB)
@@ -286,6 +287,20 @@ func TestAParameterThatTakesNullIsNamedOnItsOperation(t *testing.T) {
 			t.Errorf("unexpected operation %s", op.Name)
 		} else if !slices.Equal(op.BehaviorOperation.Nulls, wanted) {
 			t.Errorf("%s's nulls = %v, want %v", op.Name, op.BehaviorOperation.Nulls, wanted)
+		}
+		for _, arg := range op.Arguments {
+			if arg.Name != ir.BehaviorInputArgument {
+				continue
+			}
+			var marked []string
+			for _, field := range api.Types[arg.TypeRef.Name].Fields {
+				if field.TakesNull {
+					marked = append(marked, field.Name)
+				}
+			}
+			if !slices.Equal(marked, wanted) {
+				t.Errorf("%s takes null at %v, want %v", arg.TypeRef.Name, marked, wanted)
+			}
 		}
 		delete(want, op.BehaviorOperation.Operation)
 	}

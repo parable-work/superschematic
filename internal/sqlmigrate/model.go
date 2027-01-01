@@ -422,7 +422,7 @@ func sameRowCheck(a, b *sqlutil.RowCheck) bool {
 		return a == b
 	}
 	for name, how := range a.Columns {
-		if other, both := b.Columns[name]; both && other.Kind != how.Kind {
+		if other, both := b.Columns[name]; both && !how.ComparesAs(other) {
 			return false // One text, and another comparison.
 		}
 	}

@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -128,6 +130,9 @@ var corpus = []roundtripFixture{
 	// (#1348): no form writes the blocks' descriptions the loader fills in.
 	{name: "fixture-rich-type-db", dir: tsFixtures + "/fixture-rich-type-db", native: FormatTS},
 	{name: "fixture-rich-type-api", dir: tsFixtures + "/fixture-rich-type-api", native: FormatTS},
+	// The bodies of updates, a batch of one and a restore, whose members
+	// null is a value of (#1260).
+	{name: "fixture-nulls-api", dir: tsFixtures + "/fixture-nulls-api", native: FormatTS},
 	{name: "fixture-db-json", dir: dataFixtures + "/fixture-db-json", native: FormatJSON},
 	{name: "fixture-db-yaml", dir: dataFixtures + "/fixture-db-yaml", native: FormatYAML},
 	{name: "fixture-general-json", dir: dataFixtures + "/fixture-general-json", native: FormatJSON},
@@ -168,7 +173,7 @@ func TestRoundTrip(t *testing.T) {
 					// imports block; expect that on the want side too.
 					wantSchema := schema
 					if target == FormatJSON || target == FormatYAML {
-						wantSchema = withSourceLineageImports(schema)
+						wantSchema = withoutTableChecks(withSourceLineageImports(schema))
 					}
 					want := normalizeIR(t, wantSchema)
 					deps := loader.WithDependencyLoader(func(name string) (*ir.Schema, error) {
@@ -601,6 +606,20 @@ func TestTSWriterEmitsMultiPinVersionedDecorator(t *testing.T) {
 	}
 }
 
+// withoutTableChecks is schema without the checks its views and inputs take
+// from a table of another service: a data form resolves no such class when
+// the loader hands the checks on (verify.InheritChecks).
+func withoutTableChecks(schema *ir.Schema) *ir.Schema {
+	cp := *schema
+	cp.Types = maps.Clone(schema.Types)
+	for name, td := range schema.Types {
+		own := *td
+		own.Checks = slices.DeleteFunc(slices.Clone(td.Checks), func(c *ir.CheckDef) bool { return strings.Contains(c.From, ".") })
+		cp.Types[name] = &own
+	}
+	return &cp
+}
+
 // writeAndReload writes a schema out in the target format into a temp
 // service directory and loads it back through the full reader pipeline.
 func writeAndReload(t *testing.T, schema *ir.Schema, target Format) *ir.Schema {
@@ -637,6 +656,7 @@ var fixtureDependencyKinds = map[string]ir.SchemaKind{
 	"fixture-db":           ir.SchemaKindDB,
 	"fixture-queue-db":     ir.SchemaKindDB,
 	"fixture-rich-type-db": ir.SchemaKindDB,
+	"fixture-nulls-db":     ir.SchemaKindDB,
 	"fixture-derived-db":   ir.SchemaKindDB,
 	"fixture-tracker-db":   ir.SchemaKindDB,
 	"web-db":               ir.SchemaKindDB,

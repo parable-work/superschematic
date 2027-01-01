@@ -490,6 +490,9 @@ func (o *loadOptions) finishService(servicePath string, schema *ir.Schema, cfg *
 	if vin.DependencySchemas, err = o.referenceDependenciesFor(servicePath, schema, vin.Dependencies, reg); err != nil {
 		return nil, nil, err
 	}
+	if err := o.readKeylessSources(servicePath, schema, &vin); err != nil {
+		return nil, nil, err
+	}
 	mergeDependencyExternalUnions(&vin)
 
 	var verified *ir.Schema
@@ -814,6 +817,47 @@ func (o *loadOptions) externalEnumsFor(servicePath string, schema *ir.Schema, de
 		return nil, nil
 	}
 	return out, nil
+}
+
+// readKeylessSources adds to vin the database of each @source class with no
+// key, when a check may read a field of any JSON through the class. The null
+// of such a field is no value in a column and one in a JSON shape, and the
+// class the compiler resolved does not say which holds it: a table may declare
+// no key, as a shape does (#1260). Only the loaded database tells them apart
+// (inferJSONShapes).
+func (o *loadOptions) readKeylessSources(servicePath string, schema *ir.Schema, vin *verify.Input) error {
+	checked := false
+	for _, td := range schema.Types {
+		checked = checked || td != nil && len(td.Checks) > 0
+	}
+	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
+		td := schema.Types[name]
+		if td == nil || td.Source == nil {
+			continue
+		}
+		source := vin.ExternalTypes[td.Source.Target]
+		if source == nil || (!checked && len(source.Checks) == 0) ||
+			slices.ContainsFunc(source.Fields, func(f *ir.FieldDef) bool { return f != nil && f.Key }) ||
+			!slices.ContainsFunc(td.Fields, func(f *ir.FieldDef) bool {
+				return f != nil && !f.Required && schema.Scalars[f.TypeRef.Name].IsAnyJSON()
+			}) {
+			continue
+		}
+		service := td.Source.Target[:strings.LastIndex(td.Source.Target, ".")]
+		_, declared := vin.Dependencies[service]
+		if !declared || vin.DependencySchemas[service] != nil || (vin.Database != nil && vin.Database.Name == service) {
+			continue
+		}
+		dep, err := o.sibling(servicePath, schema.Name, service, referencedTypes)
+		if err != nil {
+			return fmt.Errorf("%s: reading the dependency %s, whose class a check of %s reads: %w", schema.Name, service, name, err)
+		}
+		if vin.DependencySchemas == nil {
+			vin.DependencySchemas = map[string]*ir.Schema{}
+		}
+		vin.DependencySchemas[service] = dep
+	}
+	return nil
 }
 
 // referenceDependenciesFor reads the dependencies whose types the API's

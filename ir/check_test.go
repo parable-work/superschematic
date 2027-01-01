@@ -157,6 +157,40 @@ func TestCheckFromAnotherClassWaitsForEachField(t *testing.T) {
 	}
 }
 
+// jsonBytes are bytes that write themselves as the JSON they hold, as the
+// type a generated module gives a field of any JSON value does.
+type jsonBytes []byte
+
+func (b jsonBytes) MarshalJSON() ([]byte, error) { return b, nil }
+
+// A null a decoder keeps as the value of a field of any JSON value is a value
+// of CheckJSON, and none of CheckPresence, which a column that may be null is
+// of (#1260).
+func TestCheckReadsAKeptNullByItsKind(t *testing.T) {
+	check := CheckDef{Require: &CheckCondition{Fields: map[string]*CheckTest{"data": {IsNull: new(bool)}}}}
+	for _, tc := range []struct {
+		say      string
+		value    any
+		presence bool
+	}{
+		{"nil", nil, false},
+		{"a kept null", jsonBytes("null"), false},
+		{"a json.RawMessage of null", json.RawMessage("null"), false},
+		{"a kept object", jsonBytes(`{}`), true},
+		{"bytes that are no JSON", []byte("null"), true},
+	} {
+		values := func(string) (any, bool) { return tc.value, true }
+		check.Kinds = map[string]CheckKind{"data": CheckPresence}
+		if got := check.Holds(values); got != tc.presence {
+			t.Errorf("%s has a value: %v, want %v", tc.say, got, tc.presence)
+		}
+		check.Kinds = map[string]CheckKind{"data": CheckJSON}
+		if !check.Holds(values) {
+			t.Errorf("%s has no value in a field whose null is one", tc.say)
+		}
+	}
+}
+
 const windowCheck = `{
   "name": "window",
   "when": { "endsAt": { "isNull": false }, "kind": "planned" },

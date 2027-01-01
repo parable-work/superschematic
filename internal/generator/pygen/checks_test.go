@@ -104,5 +104,9 @@ same(verdicts(approver=None), {})
 same(verdicts(startsAt="2026-01-02T00:00:00Z", endsAt="2026-01-01T00:00:00Z"), {"ends_at": ["It has to end after it starts."]})
 same(verdicts(True, startsAt="2026-01-02T00:00:00Z", endsAt="2026-01-01T00:00:00Z"), {"endsAt": ["It has to end after it starts."]})
 same(verdicts(note={}), {"note.link": ["Write a note or link one."], "note.text": ["Write a note or link one."]})
+# The column of extra stores a null as no value.
+same(verdicts(createdFor="2026-02-01T00:00:00Z", tags=[], extra=None), {})
+proof = ["Choose one: a token, more to say, or tags."]
+same(verdicts(createdFor="2026-02-01T00:00:00Z", tags=[], extra=0), {"extra": proof, "tags": proof, "token": proof})
 `)
 }
