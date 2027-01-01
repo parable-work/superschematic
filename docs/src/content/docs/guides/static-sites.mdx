@@ -802,8 +802,10 @@ with no domain serves its origin over HTTP, where a browser keeps no
 `Secure` cookie: give the environment a domain for a cookie session. The
 load balancer rewrites no answer's header, so a redirect an API answers
 with a path of its own routes does not get the prefix back, as `stack
-dev`'s proxy and the Worker do; no route the runtimes generate
-redirects.
+dev`'s proxy and the Worker do. The runtimes' own redirects need none: the
+OAuth authorization route and the
+[OIDC sign-in routes](/superschematic/guides/oidc/#where-the-callback-sends-the-browser)
+answer full URLs.
 
 ### On Cloudflare
 

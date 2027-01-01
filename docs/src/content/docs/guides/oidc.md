@@ -457,13 +457,14 @@ the result's `refused` beside the counts, and takes no one out.
 ## 5. The BFF routes
 
 `createOidcAuthRoutes` and `oidc_router` serve the same five routes. Both
-refuse to build without a session secret and a redirect URI. The secret must
-be at least 16 characters; its SHA-256 is the AES-256-GCM key.
+refuse to build without a session secret and a redirect URI that is an
+`https` or `http` URL. The secret must be at least 16 characters; its SHA-256
+is the AES-256-GCM key.
 
 | Route | What it does |
 | --- | --- |
-| `GET /login` | makes a state, a nonce and a PKCE verifier, seals them in the `<cookie>_tx` cookie for ten minutes, and redirects 302 to the authorization endpoint with `code_challenge_method=S256`. A `return_to` (or `returnTo`) query parameter that is a path on this origin is where `/callback` sends the browser; any other is replaced by `/` |
-| `GET /callback` | checks the state against the transaction cookie, exchanges the code at the token endpoint, verifies the access token and the ID token's nonce, seals `{accessToken, refreshToken, idToken, expiresAt}` in the session cookie, and redirects to the `return_to`. An `error` from the issuer, or a missing or stale state, is a 400 JSON error |
+| `GET /login` | makes a state, a nonce and a PKCE verifier, seals them in the `<cookie>_tx` cookie for ten minutes, and redirects 302 to the authorization endpoint with `code_challenge_method=S256`. A `return_to` (or `returnTo`) query parameter that is a path, such as `/reports`, is where `/callback` sends the browser; any other, a URL among them, is replaced by `defaultReturnTo`, which is `/` unless you set it |
+| `GET /callback` | checks the state against the transaction cookie, exchanges the code at the token endpoint, verifies the access token and the ID token's nonce, seals `{accessToken, refreshToken, idToken, expiresAt}` in the session cookie, and redirects to the `return_to` [on the redirect URI's origin](#where-the-callback-sends-the-browser). An `error` from the issuer, or a missing or stale state, is a 400 JSON error |
 | `POST /refresh` | exchanges the session's refresh token and rewrites the cookie with the rotated tokens |
 | `POST /logout` | revokes the refresh token at the revocation endpoint, if there is one, ignoring a failure, and clears the cookie |
 | `GET /me` | `{authenticated: true, user}` from a Bearer token or the session, refreshing an expired session's access token once; else 401 `{authenticated: false}` |
@@ -475,6 +476,28 @@ They are `Secure` unless the redirect URI is `http://localhost` or
 `http://127.0.0.1`, which `cookieSecure` (`cookie_secure` in Rust)
 overrides. With `discovery`, a route that needs the document while it cannot
 be read answers 503 and leaves the session as it was.
+
+### Where the callback sends the browser
+
+`return_to`, `defaultReturnTo` and, in the sign-in routes of the next
+section, `refusalReturnTo` are paths on the origin of the redirect URI, which
+is where the issuer sent the browser. The callback answers the full URL: with
+the redirect URI `https://app.example.com/auth/callback`, a `return_to` of
+`/reports` is a redirect to `https://app.example.com/reports`. No header of
+the request decides the origin, and no `return_to` leaves it.
+
+An API on [a site's own origin](/superschematic/guides/static-sites/#one-origin)
+is reached under `/api/<service>`, so its redirect URI has that path, and a
+`return_to` is a path of the whole origin:
+
+| With the redirect URI `https://app.example.com/api/people-api/auth/callback` | The browser goes to |
+| --- | --- |
+| `return_to=/reports` | `https://app.example.com/reports`, a page of the site |
+| `return_to=/api/people-api/oauth/consent?request=7` | that route of the API |
+
+Start the login on the redirect URI's host. The cookie of a login in progress
+belongs to the host that set it, so a login begun at `http://127.0.0.1:5173`
+with a redirect URI on `http://localhost:5173` is refused at the callback.
 
 ## Sign in with Google and keep the built-in sessions
 
@@ -549,9 +572,15 @@ app.route('/', buildRouter(implementations, { identity }));
 one service, given to both. `sessionSecret` seals the cookie of a login in
 progress: make one with `openssl rand -base64 48`, and give every instance
 the same. The path is yours, as long as the redirect URI is the callback's
-public URL and no route of the API has it.
+public URL and no route of the API has it. For an API on
+[a site's own origin](/superschematic/guides/static-sites/#one-origin), that
+URL has the API's path on the site:
+`https://app.example.com/api/people-api/auth/google/callback`.
 
-Point your sign-in button at `/auth/google/login?return_to=/reports`.
+Point your sign-in button at `/auth/google/login?return_to=/reports`, with the
+API's path on the site before it if it has one. `return_to` is a path of the
+whole origin, so `/reports` is the site's page
+([more](#where-the-callback-sends-the-browser)).
 
 The server a stack generates mounts the API's own routes alone, so declare
 the two there and hand each to these:
@@ -578,8 +607,8 @@ is a whole project that does so, with its tests.
 
 | Route | What it does |
 | --- | --- |
-| `GET /login` | makes a state, a nonce and a PKCE verifier, seals them in the `oidc_session_tx` cookie for ten minutes, and redirects 302 to the issuer. A `return_to` that is a path on this origin is where `/callback` sends the browser; any other is replaced by `/` |
-| `GET /callback` | checks the state against the cookie, exchanges the code, verifies the ID token, decides the user, starts a session of the identity service, sets its session cookie, and redirects to the `return_to` |
+| `GET /login` | makes a state, a nonce and a PKCE verifier, seals them in the `oidc_session_tx` cookie for ten minutes, and redirects 302 to the issuer. A `return_to` that is a path, such as `/reports`, is where `/callback` sends the browser; any other, a URL among them, is replaced by `defaultReturnTo`, which is `/` unless you set it |
+| `GET /callback` | checks the state against the cookie, exchanges the code, verifies the ID token, decides the user, starts a session of the identity service, sets its session cookie, and redirects to the `return_to` [on the redirect URI's origin](#where-the-callback-sends-the-browser) |
 
 The ID token must have a signature of an accepted algorithm by a key of the
 issuer's, its `iss`, your client in `aud`, the login's nonce, `exp` and
@@ -649,7 +678,8 @@ A refusal is JSON, `{ error, error_description }`, and no session starts:
 
 The person is at the callback because the issuer sent their browser there,
 so give them a page instead: `refusalReturnTo` (Rust `refusal_return_to`),
-a path on this origin.
+a path on the redirect URI's origin. For an API on a site's own origin, that
+is a page of the site.
 
 ```ts
 createOidcSignInRoutes({
@@ -659,8 +689,8 @@ createOidcSignInRoutes({
 ```
 
 A refused callback then redirects 302 to
-`/sign-in?signin_error=access_denied&signin_reason=no_user`, clears the
-cookie of the login in progress, and starts no session. `signin_error` is
+`https://app.example.com/sign-in?signin_error=access_denied&signin_reason=no_user`,
+clears the cookie of the login in progress, and starts no session. `signin_error` is
 the `error` of the table. `signin_reason` comes with `access_denied`:
 
 | `signin_reason` | Why |

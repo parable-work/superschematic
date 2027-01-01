@@ -76,7 +76,7 @@ async function signIn(account: Account, returnTo = '/people'): Promise<Response>
 test('a person of the Workspace signs in, and is a member from the first time', async () => {
   const answer = await signIn(ada);
   expect(answer.status).toBe(302);
-  expect(answer.headers.get('location')).toBe('/people');
+  expect(answer.headers.get('location')).toBe('https://people.acme.test/people');
   const session = cookiesOf(answer);
 
   const me = await (await get('/api/auth/me', session)).json();

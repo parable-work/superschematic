@@ -49,7 +49,10 @@ first administrator, use
 
 - With a site, serve the API under the site's address (`origins` in the
   stack), leave `defaultReturnTo` out, and point the button at the login
-  route with `?return_to=` and the page to come back to.
+  route with `?return_to=` and the page to come back to. The redirect URI is
+  then the callback at the site's address,
+  `https://app.example.com/api/people-api/api/auth/google/callback`: a
+  `return_to` of `/reports` is a page on its origin.
   [`examples/support-desk`](../support-desk) has such a site: this replaces
   its `account.schema.ts` and `sign-in.tsx`.
 - To let in only the people an administrator added, leave `resolveUser` out.

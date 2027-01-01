@@ -39,6 +39,23 @@ fn http_url(value: &str) -> Option<Uri> {
     (web && host && !user).then_some(uri)
 }
 
+/// The origin of an https or http URL as a browser writes it: in lowercase,
+/// without the port the scheme has anyway. `None` for any other URL.
+pub(super) fn web_origin(uri: &Uri) -> Option<String> {
+    let scheme = uri.scheme_str()?;
+    let default_port = match scheme {
+        "https" => 443,
+        "http" => 80,
+        _ => return None,
+    };
+    let host = uri.host().filter(|host| !host.is_empty())?;
+    let port = uri
+        .port_u16()
+        .filter(|port| *port != default_port)
+        .map_or_else(String::new, |port| format!(":{port}"));
+    Some(format!("{scheme}://{}{port}", host.to_ascii_lowercase()))
+}
+
 /// Whether the URL is http to this machine, the one plain http an issuer or a
 /// redirect URI may use where https is asked for.
 fn is_loopback_http(uri: &Uri) -> bool {

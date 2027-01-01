@@ -1,0 +1,43 @@
+{
+  "comment": "Where the callback of the OIDC routes sends a browser: TypeScript's createOidcAuthRoutes and createOidcSignInRoutes, and Rust's oidc_router and oidc_sign_in_router. Build the routes with a case's redirectUri (https://app.example.com/auth/callback when it names none) and its defaultReturnTo, if any. For a case of returns, run a login with returnTo as return_to, or with none, and a callback that succeeds: want is its Location. For a case of refusals, which only the sign-in routes have, build them with refusalReturnTo and refuse the callback with invalid_state: want is its Location. Each want is a full URL on redirectUri's origin, since a proxy in front of an API on a site's origin puts the API's path before a bare one. A case's name is unique in its section. Written by hand.",
+  "returns": [
+    { "name": "a path with a query and a fragment", "returnTo": "/reports?tab=1#totals", "want": "https://app.example.com/reports?tab=1#totals" },
+    { "name": "no return_to", "want": "https://app.example.com/" },
+    { "name": "no return_to, with a default path", "defaultReturnTo": "/home", "want": "https://app.example.com/home" },
+    { "name": "no return_to, with a default on another origin", "defaultReturnTo": "https://docs.example.com/start", "want": "https://docs.example.com/start" },
+    { "name": "a page of the site, from an API on the site's origin", "redirectUri": "https://app.example.com/api/people-api/auth/callback", "returnTo": "/reports", "want": "https://app.example.com/reports" },
+    { "name": "a path of the API's own, from an API on a site's origin", "redirectUri": "https://app.example.com/api/people-api/auth/callback", "returnTo": "/api/people-api/oauth/consent?request=7", "want": "https://app.example.com/api/people-api/oauth/consent?request=7" },
+    { "name": "localhost with a port", "redirectUri": "http://localhost:5173/auth/callback", "returnTo": "/reports", "want": "http://localhost:5173/reports" },
+    { "name": "127.0.0.1 with a port", "redirectUri": "http://127.0.0.1:5173/auth/callback", "returnTo": "/reports", "want": "http://127.0.0.1:5173/reports" },
+    { "name": "an IPv6 address", "redirectUri": "http://[::1]:5173/auth/callback", "returnTo": "/reports", "want": "http://[::1]:5173/reports" },
+    { "name": "a host in capitals, with the default port", "redirectUri": "https://App.Example.com:443/auth/callback", "returnTo": "/reports", "want": "https://app.example.com/reports" },
+    { "name": "a redirect URI with a query", "redirectUri": "https://app.example.com/auth/callback?from=idp", "returnTo": "/reports", "want": "https://app.example.com/reports" },
+    { "name": "characters a header cannot hold", "returnTo": "/café/日本?q=a b", "want": "https://app.example.com/caf%C3%A9/%E6%97%A5%E6%9C%AC?q=a%20b" },
+    { "name": "a path that is percent-encoded already", "returnTo": "/caf%C3%A9?q=100%25", "want": "https://app.example.com/caf%C3%A9?q=100%25" },
+    { "name": "a path that would change the host without its slash", "returnTo": "/.evil.example", "want": "https://app.example.com/.evil.example" },
+    { "name": "a path that reads as user information", "returnTo": "/@evil.example", "want": "https://app.example.com/@evil.example" },
+    { "name": "two slashes after a dot segment", "returnTo": "/..//evil.example", "want": "https://app.example.com/..//evil.example" },
+    { "name": "a URL on another origin", "returnTo": "https://evil.example/reports", "want": "https://app.example.com/" },
+    { "name": "a URL on the same origin", "returnTo": "https://app.example.com/reports", "want": "https://app.example.com/" },
+    { "name": "another host without a scheme", "returnTo": "//evil.example", "want": "https://app.example.com/" },
+    { "name": "another host without a scheme, with a default path", "returnTo": "//evil.example", "defaultReturnTo": "/home", "want": "https://app.example.com/home" },
+    { "name": "a backslash", "returnTo": "/\\evil.example", "want": "https://app.example.com/" },
+    { "name": "a tab", "returnTo": "/\t/evil.example", "want": "https://app.example.com/" },
+    { "name": "a line feed", "returnTo": "/\n/evil.example", "want": "https://app.example.com/" },
+    { "name": "a script", "returnTo": "javascript:alert(1)", "want": "https://app.example.com/" },
+    { "name": "no leading slash", "returnTo": "reports", "want": "https://app.example.com/" },
+    { "name": "an empty return_to", "returnTo": "", "want": "https://app.example.com/" }
+  ],
+  "refusals": [
+    { "name": "a path", "refusalReturnTo": "/sign-in", "want": "https://app.example.com/sign-in?signin_error=invalid_state" },
+    { "name": "the root", "refusalReturnTo": "/", "want": "https://app.example.com/?signin_error=invalid_state" },
+    { "name": "a path with a query", "refusalReturnTo": "/app?lang=en", "want": "https://app.example.com/app?lang=en&signin_error=invalid_state" },
+    { "name": "a hash router's route", "refusalReturnTo": "/#/sign-in", "want": "https://app.example.com/#/sign-in?signin_error=invalid_state" },
+    { "name": "a hash router's route, each with a query", "refusalReturnTo": "/?lang=en#/sign-in?tab=1", "want": "https://app.example.com/?lang=en#/sign-in?tab=1&signin_error=invalid_state" },
+    { "name": "a hash-bang route", "refusalReturnTo": "/#!/sign-in", "want": "https://app.example.com/#!/sign-in?signin_error=invalid_state" },
+    { "name": "a fragment that is no route", "refusalReturnTo": "/app#sign-in", "want": "https://app.example.com/app?signin_error=invalid_state#sign-in" },
+    { "name": "characters a header cannot hold", "refusalReturnTo": "/entrée", "want": "https://app.example.com/entr%C3%A9e?signin_error=invalid_state" },
+    { "name": "a page of the site, from an API on the site's origin", "redirectUri": "https://app.example.com/api/people-api/auth/callback", "refusalReturnTo": "/sign-in", "want": "https://app.example.com/sign-in?signin_error=invalid_state" },
+    { "name": "localhost with a port", "redirectUri": "http://localhost:5173/auth/callback", "refusalReturnTo": "/sign-in", "want": "http://localhost:5173/sign-in?signin_error=invalid_state" }
+  ]
+}

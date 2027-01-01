@@ -39,10 +39,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod discovery;
+#[cfg(all(test, feature = "server"))]
+mod return_tests;
 mod sign_in;
 
-use discovery::Discovery;
 pub use discovery::OidcEndpoints;
+use discovery::{web_origin, Discovery};
 #[cfg(feature = "server")]
 pub use sign_in::oidc_sign_in_router;
 #[cfg(feature = "identity")]
@@ -111,7 +113,9 @@ pub struct OidcConfig {
     /// Explicit Secure flag override for session cookies. When `None`, defaults to `true`
     /// unless `redirect_uri` is `http://localhost` or `http://127.0.0.1`.
     pub cookie_secure: Option<bool>,
-    /// Default path redirected to after `/callback` when no `return_to` query param was given.
+    /// Default path redirected to after `/callback` when no `return_to` query
+    /// param was given. Like `return_to`, a path is one on the origin of
+    /// `redirect_uri`.
     pub default_return_to: String,
 }
 
@@ -420,8 +424,8 @@ pub fn pkce_challenge_s256(verifier: &str) -> String {
     jws::encode(hash.as_ref())
 }
 
-/// A post-login redirect path on this origin: one leading slash, and no
-/// backslash or control character.
+/// A post-login redirect path on the origin of `redirect_uri`: one leading
+/// slash, and no backslash or control character.
 pub fn sanitize_return_to(raw: Option<&str>, fallback: &str) -> String {
     match raw {
         Some(v)
@@ -433,6 +437,30 @@ pub fn sanitize_return_to(raw: Option<&str>, fallback: &str) -> String {
         }
         _ => fallback.to_string(),
     }
+}
+
+/// The `Location` that takes a browser at the callback to `target`. A path
+/// becomes a full URL on `origin`, `redirect_uri`'s: the proxy in front of an
+/// API on a site's origin takes a bare path for a route of the API's, and
+/// puts the API's own path (`/api/<service>`) before it.
+fn location_on(origin: &str, target: &str) -> String {
+    if sanitize_return_to(Some(target), "").is_empty() {
+        header_url(target)
+    } else {
+        header_url(&format!("{origin}{target}"))
+    }
+}
+
+/// The URL with the characters that a header cannot hold percent-encoded.
+fn header_url(url: &str) -> String {
+    url.bytes().fold(String::new(), |mut out, byte| {
+        if byte.is_ascii_graphic() {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+        out
+    })
 }
 
 #[cfg(not(feature = "http-client"))]
@@ -1370,6 +1398,8 @@ fn new_login(
 /// `/logout`, and `/me`.
 pub struct OidcBff {
     config: OidcConfig,
+    /// The origin of the config's `redirect_uri`.
+    origin: String,
     verifier: Arc<OidcVerifier>,
     cipher: Arc<OidcSessionCipher>,
     token_client: Arc<dyn OidcTokenClient>,
@@ -1397,18 +1427,21 @@ impl OidcBff {
             .session_secret
             .as_deref()
             .ok_or_else(|| "oidc: session_secret is required for BFF routes".to_string())?;
-        if config
+        let redirect_uri = config
             .redirect_uri
             .as_deref()
             .map(str::trim)
-            .unwrap_or("")
-            .is_empty()
-        {
-            return Err("oidc: redirect_uri is required for BFF routes".to_string());
-        }
+            .filter(|uri| !uri.is_empty())
+            .ok_or_else(|| "oidc: redirect_uri is required for BFF routes".to_string())?;
+        let origin = redirect_uri
+            .parse()
+            .ok()
+            .and_then(|uri| web_origin(&uri))
+            .ok_or_else(|| "oidc: redirect_uri must be an https or http URL".to_string())?;
         let cipher = Arc::new(OidcSessionCipher::new(secret)?);
         Ok(Self {
             config,
+            origin,
             verifier,
             cipher,
             token_client,
@@ -1546,7 +1579,9 @@ impl OidcBff {
 
     /// Completes the OAuth callback: verifies `state`, exchanges `code` + PKCE
     /// verifier, validates the access token and ID token `nonce`, and
-    /// returns `(return_to_path, set_session_cookie_header, clear_tx_cookie_header)`.
+    /// returns `(location, set_session_cookie_header, clear_tx_cookie_header)`:
+    /// `location` is the URL of the login's `return_to` on the origin of
+    /// `redirect_uri`, as the `Location` header holds it.
     /// A user the project refuses ([`OidcBff::with_users`]) is 403
     /// `access_denied`.
     pub async fn finish_callback(
@@ -1619,7 +1654,8 @@ impl OidcBff {
             SESSION_COOKIE_MAX_AGE_SECS,
         );
         let return_to = sanitize_return_to(Some(&tx.return_to), &self.config.default_return_to);
-        Ok((return_to, session_cookie, clear_tx))
+        let location = location_on(&self.origin, &return_to);
+        Ok((location, session_cookie, clear_tx))
     }
 
     /// Rotates the refresh token from the encrypted session cookie and returns
@@ -1871,9 +1907,9 @@ pub fn oidc_router(bff: Arc<OidcBff>) -> axum::Router {
                 .into_response();
         };
         match bff.finish_callback(&headers, code, state).await {
-            Ok((return_to, session_cookie, clear_tx)) => {
+            Ok((location, session_cookie, clear_tx)) => {
                 let mut res = (StatusCode::FOUND, ()).into_response();
-                if let Ok(loc) = http::HeaderValue::from_str(&return_to) {
+                if let Ok(loc) = http::HeaderValue::from_str(&location) {
                     res.headers_mut().insert(LOCATION, loc);
                 }
                 if let Ok(sc) = http::HeaderValue::from_str(&clear_tx) {
@@ -2347,11 +2383,11 @@ mod tests {
             COOKIE,
             http::HeaderValue::from_str(tx_set_cookie.split(';').next().unwrap()).unwrap(),
         );
-        let (return_to, session_set_cookie, _) = bff
+        let (location, session_set_cookie, _) = bff
             .finish_callback(&cb_headers, "code-xyz", &state)
             .await
             .unwrap();
-        assert_eq!(return_to, "/prospects");
+        assert_eq!(location, "https://app.acme.internal/prospects");
 
         // 3. Current user + Authenticator from cookie
         let mut ses_headers = HeaderMap::new();
