@@ -3310,7 +3310,7 @@ export abstract class SelfHosted {}
 | `kubernetes` | none | `{ namespace, imageRepository, replicas, cpu, memory, storage, storageClass, clusterDomain, serviceAccountAnnotations }`: lower to Kubernetes (below); `replicas` 1, `cpu` `500m`, `memory` `512Mi`, `storage` `10Gi`, `storageClass` the cluster's default and `clusterDomain` `cluster.local` unless set |
 
 A server's setting `routePrefix` mounts it under a path of the shared
-origin, and a Postgres database's `urlSecret` names the secret that holds
+origin ([below](#which-server-answers-on-workerd)), and a Postgres database's `urlSecret` names the secret that holds
 its connection string, `Database.<SERVICE>_URL` unless set. A deriver and
 an app are refused: a deriver goes on `kubernetes.deriver` or
 `gcp.cloudrun`, and an app on `kubernetes.deployment`, `gcp.cloudrun` or
@@ -3323,6 +3323,17 @@ Building the stack emits a composed bundle under `<output-root>/workerd/<stack>/
 - `wrangler.jsonc` — standalone `workerd` configuration with `d1_databases`, `r2_buckets`, `durable_objects`, `workflows`, `triggers.crons`, `assets`, `vars`, and `secrets_store_secrets` (no Cloudflare-only keys). An environment with a Postgres database has a `workerd.capnp` in its place, with the same bindings and the same data on disk ([below](#migrations-tls-observability-and-boundaries)).
 - `service-keys.js` — when a server of the bundle verifies which service calls it, the module that signs those calls ([below](#calls-between-servers-on-workerd)).
 - `Dockerfile` — minimal multi-arch (`linux/amd64`, `linux/arm64`) runtime image based on `docker.io/cloudflare/workerd` running `workerd serve --experimental /app/wrangler.jsonc --data-dir /data`, or `/app/workerd.capnp` with its data in `/app/data`.
+
+### Which server answers on workerd
+
+The bundle serves every server on one port. A request from outside reaches the servers your stack lists in `expose`, and no other: under `stack dev`, from the `Dockerfile` and on Kubernetes, in either `isolateMode`. A server you do not expose answers the [calls of the bundle's other servers](#calls-between-servers-on-workerd), and a site that has its API on [its own origin](/superschematic/guides/static-sites/). To `curl` one under `stack dev`, expose it.
+
+| Exposed server | Answers |
+| --- | --- |
+| with no `routePrefix` | its own paths, `/api/notes` |
+| with `routePrefix: "/shelf"` | its paths under the prefix, `/shelf/api/notes`, and nothing outside it |
+
+Servers without a prefix are asked in turn until one has a route for the request, so give a server a `routePrefix` when two of them have the same route. A site calls a server with a prefix at its address with the prefix, which the build puts in the site's config. When the environment has a site, its files come before the servers without a prefix, and its fallback page after them.
 
 ### Calls between servers on workerd
 
@@ -3369,7 +3380,7 @@ export abstract class ProdWorkerd {}
 When `workerd.kubernetes` is set, in either mode, resolution lowers to pinned Pulumi `kubernetes` resources. One image runs the whole environment, so its servers, jobs, workers and site share one of each, named `<stack>-<environment>-workerd`:
 - A `Deployment` of the image `<imageRepository>/<stack>/<environment>:latest`, with `/readyz` and `/healthz` probes and each secret a deployable reads, a Postgres database's connection string among them, from the `value` key of its Kubernetes `Secret`. The image's own command starts `workerd`. In cluster mode the pod adds `--cluster-addr` and `--cluster-advertise` at its own IP, `WORKERD_CLUSTER_BUCKET` and `WORKERD_CLUSTER_KEY`, which must hold at least 32 bytes (`openssl rand -hex 32`).
 - In single mode, when the environment has a D1 database, a bucket, a memory store, a job or a worker, a `PersistentVolumeClaim` of `storage` that holds their data. One pod uses it, so a rollout stops the old pod before it starts the new one, and `workerd-single-replica` refuses `replicas` above 1.
-- With a server or a site, an HTTP `Service` and `NetworkPolicy`. The `Service` is a `LoadBalancer` when a server is exposed or there is a site, and the bundle then answers by path for its exposed servers alone: the others are reached through the site's origin and by calls inside the bundle. A browser is given `https://<domain>` for the site and the APIs it calls, so an environment with a site needs a `domain`, with TLS terminated in front of the `Service`: without one the browser is given the `Service`'s name, which only the cluster resolves.
+- With a server or a site, an HTTP `Service` and `NetworkPolicy`. The `Service` is a `LoadBalancer` when a server is exposed or there is a site. The bundle answers [for its exposed servers alone](#which-server-answers-on-workerd). A browser is given `https://<domain>` for the site and the APIs it calls, so an environment with a site needs a `domain`, with TLS terminated in front of the `Service`: without one the browser is given the `Service`'s name, which only the cluster resolves.
 - In cluster mode, a headless `Service` (`clusterIP: "None"`) and strict pod-to-pod `NetworkPolicy` restricting port `7000` exclusively to replicas of the same `workerd` cluster.
 
 You build the image and apply the resources: `stack plan` and `stack deploy` refuse an environment with a server, job or worker on this target, which keeps no bundles. The resources are the `kubernetes:` nodes of `<output-root>/stack/<stack>/<environment>/environment.json`.

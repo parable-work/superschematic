@@ -455,6 +455,44 @@ func TestResolveKubernetesSingleLowering(t *testing.T) {
 		}
 	})
 
+	// Whoever calls an exposed server from outside the bundle goes through
+	// its routePrefix, and a server of the bundle does not.
+	t.Run("a route prefix is in the public address", func(t *testing.T) {
+		for prefix, path := range map[string]string{"/notes": "/notes", "/notes/v2/": "/notes/v2", "/": ""} {
+			prod := environment(workerd.IsolateModeComposed, nil)
+			prod.Domain = "acme.example"
+			for _, api := range []string{"notes-api", "pricing-api"} {
+				prod.Settings = append(prod.Settings, &ir.DeployableSettings{
+					Of:     ir.DeployableRef{Service: &ir.ServiceRef{Name: api, Kind: ir.SchemaKindAPI}},
+					Values: map[string]any{"routePrefix": prefix},
+				})
+			}
+			env, err := resolve(t, fullTSServices(), fullStack(prod))
+			if err != nil {
+				t.Fatal(err)
+			}
+			notes := env.Deployable("notes-api")
+			if want := "https://acme.example" + path; notes.PublicAddress != want {
+				t.Errorf("prefix %s: the public address is %v, want %s", prefix, notes.PublicAddress, want)
+			}
+			for _, name := range []string{"notes-api", "pricing-api"} {
+				if want := "http://acme-stack-prod-workerd.acme-prod.svc.cluster.local"; env.Deployable(name).Address != want {
+					t.Errorf("prefix %s: %s's address is %v, want %s", prefix, name, env.Deployable(name).Address, want)
+				}
+			}
+			if address := env.Deployable("pricing-api").PublicAddress; address != nil {
+				t.Errorf("prefix %s: pricing-api, which is not exposed, has the public address %v", prefix, address)
+			}
+			site, err := json.Marshal(env.Deployable("notes-web").Bindings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := `"url":"https://acme.example` + path + `"`; !strings.Contains(string(site), want) {
+				t.Errorf("prefix %s: the site is not given %s: %s", prefix, want, site)
+			}
+		}
+	})
+
 	t.Run("replicas do not share a disk", func(t *testing.T) {
 		_, err := resolve(t, fullTSServices(), fullStack(environment(workerd.IsolateModeComposed, map[string]any{"replicas": float64(2)})))
 		if err == nil || !strings.Contains(err.Error(), workerd.PolicySingleReplica) {

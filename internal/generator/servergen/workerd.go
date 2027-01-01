@@ -52,13 +52,6 @@ type WorkerdInput struct {
 	NodeCompat        bool
 	Naming            naming.Naming
 
-	// PublicPort reports that the bundle's one port takes traffic from
-	// outside, through a Service of Kubernetes, while a server of the
-	// bundle may not be exposed: the composed entrypoint then answers no
-	// request for such a server by its path. A multi-isolate router never
-	// does.
-	PublicPort bool
-
 	Servers      []WorkerdServerInput
 	Jobs         []WorkerdJobInput
 	Workers      []WorkerdWorkerInput
@@ -98,8 +91,11 @@ type WorkerdServiceCall struct {
 }
 
 type WorkerdServerInput struct {
-	Deployable   string
-	ModuleRel    string // relative path to server/<stack>/<deployable>/fetch.ts
+	Deployable string
+	ModuleRel  string // relative path to server/<stack>/<deployable>/fetch.ts
+	// RoutePrefix is the path a request from outside reaches the server
+	// under, and Exposed whether one reaches it at all
+	// (WorkerdInput.mounts).
 	RoutePrefix  string
 	Exposed      bool
 	Services     []string
@@ -322,15 +318,11 @@ func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
 		})
 	}
 	if in.Site != nil {
-		runFirst := []string{"/__superschematic/*", "/.well-known/*"}
-		for _, o := range in.Site.Origin {
-			runFirst = append(runFirst, o.Path, o.Path+"/*")
-		}
 		cfg.Assets = &workerdconfig.Assets{
 			Directory:      "./assets",
 			Binding:        "ASSETS",
 			HTMLHandling:   "none",
-			RunWorkerFirst: runFirst,
+			RunWorkerFirst: in.workerFirst(),
 		}
 		if cfg.Vars == nil {
 			cfg.Vars = map[string]string{}
@@ -480,26 +472,12 @@ interface ScheduledHandler {
   scheduled(controller: ScheduledController, env: Record<string, unknown>, ctx: ExecutionContext): void | Promise<void>;
 }
 
-const SERVERS: ReadonlyArray<{ readonly name: string; readonly prefix: string; readonly handler: WorkerHandler }> = [
+const SERVERS: ReadonlyArray<{ readonly name: string; readonly handler: WorkerHandler }> = [
 `)
 	for i, s := range in.Servers {
-		fmt.Fprintf(&b, "  { name: %s, prefix: %s, handler: server_%d as unknown as WorkerHandler },\n",
-			tsQuote(s.Deployable), tsQuote(s.RoutePrefix), i)
+		fmt.Fprintf(&b, "  { name: %s, handler: server_%d as unknown as WorkerHandler },\n", tsQuote(s.Deployable), i)
 	}
 	b.WriteString("];\n\n")
-	routed := "SERVERS"
-	if in.PublicPort {
-		var exposed []string
-		for _, s := range in.Servers {
-			if s.Exposed {
-				exposed = append(exposed, s.Deployable)
-			}
-		}
-		b.WriteString("// The port takes traffic from outside, so a request reaches the exposed servers\n// alone by its path.\n")
-		fmt.Fprintf(&b, "const ROUTED = SERVERS.filter(s => (%s as readonly string[]).includes(s.name));\n\n", workerdModulesTS(exposed))
-		routed = "ROUTED"
-	}
-
 	b.WriteString(renderWorkerdComposedCalls(in))
 
 	b.WriteString("const SCHEDULED: ReadonlyArray<{ readonly name: string; readonly cron: string; readonly handler: ScheduledHandler }> = [\n")
@@ -517,13 +495,7 @@ const SERVERS: ReadonlyArray<{ readonly name: string; readonly prefix: string; r
 	}
 	b.WriteString("];\n")
 
-	if in.Site != nil {
-		b.WriteString("\nconst SITE_ORIGINS: ReadonlyArray<{ readonly path: string; readonly serverName: string }> = [\n")
-		for _, o := range in.Site.Origin {
-			fmt.Fprintf(&b, "  { path: %s, serverName: %s },\n", tsQuote(o.Path), tsQuote(o.Deployable))
-		}
-		b.WriteString("];\n")
-	}
+	b.WriteString("\n" + renderWorkerdRoute(in))
 
 	b.WriteString(`
 async function checkReady(request: Request, env: Record<string, unknown>, ctx: ExecutionContext): Promise<Response> {
@@ -587,24 +559,6 @@ async function handleD1AdminMigrate(request: Request, env: Record<string, unknow
 }
 `)
 
-	if in.Site != nil {
-		b.WriteString(`
-async function forwardToServer(request: Request, url: URL, pathPrefix: string, serverName: string, env: Record<string, unknown>, ctx: ExecutionContext): Promise<Response> {
-  const target = SERVERS.find(s => s.name === serverName);
-  if (!target) return new Response('not found\n', { status: 404 });
-  const rewritten = new URL(url.toString());
-  rewritten.pathname = url.pathname.slice(pathPrefix.length) || '/';
-  const headers = new Headers(request.headers);
-  headers.set('x-forwarded-host', url.host);
-  headers.set('x-forwarded-proto', url.protocol.slice(0, -1));
-  headers.set('x-forwarded-prefix', pathPrefix);
-  const init: RequestInit = { method: request.method, headers };
-  if (request.method !== 'GET' && request.method !== 'HEAD') init.body = request.body;
-  return target.handler.fetch(new Request(rewritten, init), env, ctx);
-}
-`)
-	}
-
 	b.WriteString(`
 export default {
   async fetch(request: Request, env: Record<string, unknown>, ctx: ExecutionContext): Promise<Response> {
@@ -623,51 +577,12 @@ export default {
     }
 `)
 
+	siteEnv := ""
 	if in.Site != nil {
-		b.WriteString(`    for (const origin of SITE_ORIGINS) {
-      if (url.pathname === origin.path || url.pathname.startsWith(origin.path + '/')) {
-        return forwardToServer(request, url, origin.path, origin.serverName, env, ctx);
-      }
-    }
-    if (url.pathname === '/__superschematic/config.json' && (request.method === 'GET' || request.method === 'HEAD')) {
-      return new Response(request.method === 'HEAD' ? null : String(env.SITE_CONFIG ?? '{}'), {
-        headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-      });
-    }
-    const assets = env.ASSETS as { fetch(req: Request): Promise<Response> } | undefined;
-    if (assets && (request.method === 'GET' || request.method === 'HEAD')) {
-      const direct = await assets.fetch(request);
-      if (direct.status !== 404) return direct;
-      const idxUrl = new URL(request.url);
-      idxUrl.pathname = url.pathname.replace(/\/?$/u, '/index.html');
-      idxUrl.search = '';
-      const idx = await assets.fetch(new Request(idxUrl, { method: request.method, headers: request.headers }));
-      if (idx.status !== 404) return idx;
-      if (typeof env.SITE_FALLBACK === 'string' && env.SITE_FALLBACK !== '') {
-        const fbUrl = new URL(request.url);
-        fbUrl.pathname = '/' + env.SITE_FALLBACK.replace(/^\/+/u, '');
-        fbUrl.search = '';
-        const fb = await assets.fetch(new Request(fbUrl, { method: request.method, headers: request.headers }));
-        if (fb.status !== 404) return fb;
-      }
-    }
-`)
+		siteEnv = ", env"
 	}
-
-	b.WriteString(strings.ReplaceAll(`    if ($routed.length === 1) {
-      return $routed[0]!.handler.fetch(request, env, ctx);
-    }
-    for (const s of $routed) {
-      if (s.prefix && (url.pathname === s.prefix || url.pathname.startsWith(s.prefix + '/'))) {
-        return s.handler.fetch(request, env, ctx);
-      }
-    }
-    for (const s of $routed) {
-      const res = await s.handler.fetch(request, env, ctx);
-      if (res.status !== 404) return res;
-    }
-    return new Response('not found\n', { status: 404 });
-  },
+	fmt.Fprintf(&b, "    const server = (name: string): Fetch => forwarded => SERVERS.find(s => s.name === name)!.handler.fetch(forwarded, env, ctx);\n    return route(request, server%s);\n", siteEnv)
+	b.WriteString(`  },
 
   async scheduled(controller: ScheduledController, env: Record<string, unknown>, ctx: ExecutionContext): Promise<void> {
     for (const item of SCHEDULED) {
@@ -677,7 +592,7 @@ export default {
     }
   },
 };
-`, "$routed", routed))
+`)
 	return b.String()
 }
 

@@ -39,8 +39,8 @@ const defaultStorage = "10Gi"
 //     the new one, and PolicySingleReplica refuses a second replica
 //   - with a server or a site, an HTTP Service at the deployables' address
 //     (`ClusterIP`, or `LoadBalancer` when one of them is exposed), and an
-//     HTTP NetworkPolicy enforcing `public-only-if-exposed`. The bundle of an
-//     environment with a public Service answers for its exposed servers alone
+//     HTTP NetworkPolicy enforcing `public-only-if-exposed`. The bundle
+//     answers for its exposed servers alone
 //   - in cluster mode, a headless cluster Service (`clusterIP: "None"`, port
 //     7000) and a strict NetworkPolicy allowing port 7000 strictly between
 //     the cluster's pods
