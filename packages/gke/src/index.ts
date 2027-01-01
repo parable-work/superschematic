@@ -495,6 +495,27 @@ export interface GkeCloudSqlSettings {
   readonly deletionProtection?: boolean;
   readonly existingInstance?: string;
   readonly existingDatabase?: string;
+  /**
+   * When true, `stack plan` and `stack deploy` skip SQL migration planning and
+   * execution for this database, leaving schema migrations to an external tool
+   * or release Job (for example, an adopted shared database with its own
+   * migration pipeline).
+   */
+  readonly externalMigrations?: boolean;
+  /**
+   * Name of a pre-existing Kubernetes Secret in the environment namespace that
+   * holds the migration connection URL (paired with `migrationSecretKey`). When
+   * set, the GKE migration Job injects `DATABASE_URL` via `secretKeyRef` and
+   * connects directly over private IP instead of using Cloud SQL IAM auth.
+   */
+  readonly migrationSecretName?: string;
+  /** Key inside `migrationSecretName` containing the Postgres connection URL. */
+  readonly migrationSecretKey?: string;
+  /**
+   * Kubernetes ServiceAccount used by the ephemeral GKE migration Job pod.
+   * Defaults to the first connecting workload's ServiceAccount.
+   */
+  readonly migrationServiceAccountName?: string;
 }
 
 export interface GkeTarget {

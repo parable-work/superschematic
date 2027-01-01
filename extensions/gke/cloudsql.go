@@ -17,7 +17,11 @@ const cloudSQLSettings = `{
     "deletionProtection": {"type": "boolean"},
     "diskSize": {"type": "integer", "minimum": 10},
     "existingInstance": {"type": "string", "minLength": 1},
-    "existingDatabase": {"type": "string", "minLength": 1}
+    "existingDatabase": {"type": "string", "minLength": 1},
+    "externalMigrations": {"type": "boolean"},
+    "migrationSecretName": {"type": "string", "minLength": 1},
+    "migrationSecretKey": {"type": "string", "minLength": 1},
+    "migrationServiceAccountName": {"type": "string", "minLength": 1}
   },
   "additionalProperties": false
 }`

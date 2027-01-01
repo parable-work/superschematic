@@ -11,6 +11,7 @@
 package gke
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -744,6 +745,9 @@ const cronJobSettings = `{
 type Extension struct {
 	// GCP optionally supplies custom cloud/migration/job seams for gke deploys.
 	GCP gcp.Extension
+	// Kubectl optionally replaces exec.CommandContext(ctx, "kubectl", ...) for
+	// testing GKE Kubernetes Job execution without a live cluster.
+	Kubectl func(ctx context.Context, stdin []byte, args ...string) ([]byte, error)
 }
 
 func (Extension) Name() string { return Name }
@@ -887,10 +891,11 @@ func (e Extension) Register(r *registry.Registry) error {
 			{Name: PolicyProductionHA, Check: checkProductionHA},
 			{Name: PolicyConfigMapOwners, Check: checkConfigMapOwners},
 		},
-		Conflicts: conflicts,
-		State:     stateStore{ext: e},
-		Secrets:   secretStore{ext: e},
-		Builder:   imageBuilder{ext: e},
+		Conflicts:  conflicts,
+		State:      stateStore{ext: e},
+		Secrets:    secretStore{ext: e},
+		Builder:    imageBuilder{ext: e},
+		Migrations: migrationRunner{ext: e},
 	})
 }
 
