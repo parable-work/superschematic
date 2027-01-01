@@ -101,7 +101,13 @@ func TestCraneliftDataplaneCGOBridge(t *testing.T) {
 		t.Fatalf("ValidateJSON(valid) = (%v, %v), want (nil, nil)", errs, err)
 	}
 
-	invalid := []byte(`{"id":"bad","severity":"nope","latencyMs":-3,"actor":{"email":"bad-email"},"extra":1}`)
+	// A base62 UUID has no minimum padding.
+	short := []byte(`{"id":"0","severity":"info","latencyMs":15,"actor":{"id":"u1","email":"alice@example.com"}}`)
+	if errs, err := ct.ValidateJSON(short, true); err != nil || errs != nil {
+		t.Fatalf("ValidateJSON(short UUID) = (%v, %v), want (nil, nil)", errs, err)
+	}
+
+	invalid := []byte(`{"id":"bad-uuid","severity":"nope","latencyMs":-3,"actor":{"email":"bad-email"},"extra":1}`)
 	errs, err := ct.ValidateJSON(invalid, true)
 	if err != nil {
 		t.Fatalf("ValidateJSON(invalid) unexpected error: %v", err)

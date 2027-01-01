@@ -517,7 +517,9 @@ func fromColumn(value any, column Column, table *Table) (json.RawMessage, bool, 
 		}
 		return marshalled(string(v))
 	case json.RawMessage:
-		return append(json.RawMessage(nil), v...), true, nil
+		// Postgres adds spaces to jsonb. Keep the same compact payload
+		// as SQLite without interpreting the numbers.
+		return json.RawMessage(compactText(v)), true, nil
 	case json.Number:
 		return json.RawMessage(v.String()), true, nil
 	case map[string]any, []any:

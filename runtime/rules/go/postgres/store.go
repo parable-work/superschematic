@@ -5,6 +5,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,18 @@ func (*store) Dialect() rules.Dialect { return rules.DialectPostgres }
 
 func (*store) Locks() rules.LockMode { return rules.LocksHeld }
 
+// jsonCell implements pgtype.BytesScanner. pgx removes the binary jsonb
+// version byte before scanning. Keep the JSON past the next row without
+// decoding its numbers through float64 or conflating JSON null with SQL NULL.
+type jsonCell struct{ value *any }
+
+func (c jsonCell) ScanBytes(src []byte) error {
+	if src != nil {
+		*c.value = json.RawMessage(bytes.Clone(src))
+	}
+	return nil
+}
+
 func (s *store) Query(ctx context.Context, text string, values ...any) ([][]any, error) {
 	rows, err := s.tx.Query(ctx, text, values...)
 	if err != nil {
@@ -59,23 +72,19 @@ func (s *store) Query(ctx context.Context, text string, values ...any) ([][]any,
 	}
 	defer rows.Close()
 	fields := rows.FieldDescriptions()
+	targets := make([]any, len(fields))
 	var out [][]any
 	for rows.Next() {
-		row, err := rows.Values()
-		if err != nil {
-			return nil, failed(err)
+		row := make([]any, len(fields))
+		for i, field := range fields {
+			if field.DataTypeOID == pgtype.JSONOID || field.DataTypeOID == pgtype.JSONBOID {
+				targets[i] = jsonCell{&row[i]}
+			} else {
+				targets[i] = &row[i]
+			}
 		}
-		for i, value := range row {
-			// A json or jsonb column's value as the JSON it holds, which pgx
-			// decodes: a string it holds stays a string to the adapter.
-			if value == nil || i >= len(fields) || (fields[i].DataTypeOID != pgtype.JSONOID && fields[i].DataTypeOID != pgtype.JSONBOID) {
-				continue
-			}
-			text, err := json.Marshal(value)
-			if err != nil {
-				return nil, fmt.Errorf("rules: encode column %s's JSON: %w", fields[i].Name, err)
-			}
-			row[i] = json.RawMessage(text)
+		if err := rows.Scan(targets...); err != nil {
+			return nil, failed(err)
 		}
 		out = append(out, row)
 	}

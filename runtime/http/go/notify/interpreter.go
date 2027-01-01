@@ -73,7 +73,7 @@ func (n *Notifier) handToInterpreter(ctx context.Context, r *replying, notice No
 			"interpreter": "agent:" + n.opts.InterpretAgent,
 			"notice":      notice.ID,
 			"reference":   notice.Reference,
-			"outcome":     "interpreting",
+			"outcome":     ReplyInterpreting,
 		}))
 		if err != nil {
 			return err
@@ -95,7 +95,7 @@ func (n *Notifier) handToInterpreter(ctx context.Context, r *replying, notice No
 		return ReplyOutcome{}, err
 	}
 	recipient := r.recipient
-	return ReplyOutcome{Outcome: "interpreting", Reply: id, Notice: notice.ID, Principal: &recipient}, nil
+	return ReplyOutcome{Outcome: ReplyInterpreting, Reply: id, Notice: notice.ID, Principal: &recipient}, nil
 }
 
 func replyInputFromRow(r row) ReplyInput {
@@ -136,7 +136,7 @@ func (n *Notifier) ExecuteReplyTool(input ReplyToolInput) (any, error) {
 	if replyRow == nil {
 		return nil, &interpretError{status: 404, message: "the run interprets no reply"}
 	}
-	if replyRow.str("outcome") != "interpreting" {
+	if replyRow.str("outcome") != ReplyInterpreting {
 		return nil, &interpretError{status: 409, message: "the reply was answered already"}
 	}
 	// The run acts for the reply's sender and for no one else.
@@ -152,11 +152,11 @@ func (n *Notifier) ExecuteReplyTool(input ReplyToolInput) (any, error) {
 		n.echoOn(sys, h, replyInput, address, text, senderID)
 	}
 	refuseReply := func(detail string) (any, error) {
-		if err := n.update(sys, h, *n.reply, replyRow.str("id"), map[string]any{"outcome": "refused", "detail": detail}); err != nil {
+		if err := n.update(sys, h, *n.reply, replyRow.str("id"), map[string]any{"outcome": ReplyRefused, "detail": detail}); err != nil {
 			return nil, err
 		}
 		tell(detail)
-		return map[string]any{"outcome": "refused", "detail": detail}, nil
+		return map[string]any{"outcome": ReplyRefused, "detail": detail}, nil
 	}
 
 	noticeRow, err := n.byID(sys, h, n.inbox, replyRow.str("notice"))
@@ -204,7 +204,7 @@ func (n *Notifier) ExecuteReplyTool(input ReplyToolInput) (any, error) {
 		if err := n.acknowledgeIn(sys, h, notice, channel); err != nil {
 			return nil, err
 		}
-		if err := n.update(sys, h, *n.reply, replyRow.str("id"), map[string]any{"verb": "ack", "outcome": "done", "undo": map[string]any{"previous": notice.State}}); err != nil {
+		if err := n.update(sys, h, *n.reply, replyRow.str("id"), map[string]any{"verb": "ack", "outcome": ReplyDone, "undo": map[string]any{"previous": notice.State}}); err != nil {
 			return nil, err
 		}
 		said := fmt.Sprintf("Acknowledged %d: %s. Reply UNDO %d to undo.", notice.Reference, notice.Title, notice.Reference)
@@ -257,7 +257,7 @@ func (n *Notifier) ExecuteReplyTool(input ReplyToolInput) (any, error) {
 	if action.Undo != nil {
 		undo = map[string]any{"data": data, "previous": notice.State}
 	}
-	if err := n.update(sys, h, *n.reply, replyRow.str("id"), map[string]any{"verb": verb, "outcome": "done", "undo": undo}); err != nil {
+	if err := n.update(sys, h, *n.reply, replyRow.str("id"), map[string]any{"verb": verb, "outcome": ReplyDone, "undo": undo}); err != nil {
 		return nil, err
 	}
 	describe := action.Describe
@@ -283,7 +283,7 @@ func (n *Notifier) ReplyRunEnded(ctx context.Context, replyID, outcome, detail s
 	}
 	sys := n.system(ctx)
 	replyRow, err := n.byID(sys, n.host, *n.reply, replyID)
-	if err != nil || replyRow == nil || replyRow.str("outcome") != "interpreting" {
+	if err != nil || replyRow == nil || replyRow.str("outcome") != ReplyInterpreting {
 		return err
 	}
 	why := "the interpreter did not act on it"
@@ -293,7 +293,7 @@ func (n *Notifier) ReplyRunEnded(ctx context.Context, replyID, outcome, detail s
 			why += ": " + detail
 		}
 	}
-	if err := n.update(sys, n.host, *n.reply, replyRow.str("id"), map[string]any{"outcome": "refused", "detail": why}); err != nil {
+	if err := n.update(sys, n.host, *n.reply, replyRow.str("id"), map[string]any{"outcome": ReplyRefused, "detail": why}); err != nil {
 		return err
 	}
 	refPart := ""

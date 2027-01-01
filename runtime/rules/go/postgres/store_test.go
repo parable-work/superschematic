@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -207,6 +208,35 @@ func TestQueryReadsEachRowsValues(t *testing.T) {
 		}
 		if len(rows) != 2 || rows[0][0] != "a" || rows[0][1] != int64(0) || rows[0][2] != nil {
 			t.Errorf("rows = %v", rows)
+		}
+	})
+}
+
+func TestQueryKeepsJSONNumbersAndStringsInBothFormats(t *testing.T) {
+	db := setup(t)
+	withStore(t, db, func(ctx context.Context, store rules.Store, _ *recordingTx, _ *rulestest.Tx) {
+		for _, format := range []int16{pgx.TextFormatCode, pgx.BinaryFormatCode} {
+			rows, err := store.Query(ctx, `SELECT id, '{"token":9007199254740993}'::json,
+				'9007199254740993'::jsonb, to_jsonb(id), 'null'::json, NULL::jsonb
+				FROM t ORDER BY id`, pgx.QueryResultFormats{format})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 2 {
+				t.Fatalf("got %d rows, want 2", len(rows))
+			}
+			for i, id := range []string{"a", "b"} {
+				row := rows[i]
+				if row[0] != id || row[5] != nil {
+					t.Errorf("format %d: row %d = %v, want id %q and SQL NULL", format, i, row, id)
+				}
+				for j, want := range []string{`{"token":9007199254740993}`, "9007199254740993", `"` + id + `"`, "null"} {
+					got, ok := row[j+1].(json.RawMessage)
+					if !ok || string(got) != want {
+						t.Errorf("format %d: row %d column %d = %T %s, want JSON %s", format, i, j+1, row[j+1], got, want)
+					}
+				}
+			}
 		}
 	})
 }
