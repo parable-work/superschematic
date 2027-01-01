@@ -39,6 +39,8 @@ type fakeRunner struct {
 	// starts with answers it; a command no rule answers succeeds with no
 	// output.
 	rules []rule
+	// answer, when set, answers a command no rule does.
+	answer func(local.Command) ([]byte, error)
 	// missing are the executables LookPath does not find.
 	missing []string
 	// inUse are the ports something listens on.
@@ -61,7 +63,7 @@ type fakeRunner struct {
 	// runs until it is stopped.
 	exits map[string][]error
 	// listens, by the base name of a binary, are the processes that
-	// listen on the port in their PORT once they start, as an app does
+	// listen on the port in their PORT while they run, as an app does
 	// (D78).
 	listens map[string]bool
 }
@@ -101,6 +103,9 @@ func (f *fakeRunner) Run(_ context.Context, cmd local.Command) ([]byte, error) {
 		}
 		return []byte(r.out), nil
 	}
+	if f.answer != nil {
+		return f.answer(cmd)
+	}
 	return nil, nil
 }
 
@@ -114,9 +119,6 @@ func (f *fakeRunner) Start(cmd local.Command) (local.Process, error) {
 	_, _ = cmd.Stderr.Write([]byte("a line with no end"))
 	if f.exitOnStart {
 		p.exit(errors.New("exit status 2"))
-	}
-	if port, err := strconv.Atoi(envValue(cmd.Env, "PORT")); err == nil && f.listens[filepath.Base(cmd.Path)] {
-		f.inUse = append(f.inUse, port)
 	}
 	if exits := f.exits[filepath.Base(cmd.Path)]; len(exits) > 0 {
 		f.exits[filepath.Base(cmd.Path)] = exits[1:]
@@ -167,13 +169,29 @@ func (f *fakeRunner) PortInUse(port int) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.portChecks = append(f.portChecks, port)
-	return slices.Contains(f.inUse, port)
+	return f.answers(port)
 }
 
 func (f *fakeRunner) Listens(port int) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dials = append(f.dials, port)
+	return f.answers(port)
+}
+
+// answers reports whether port is in inUse, or a process of listens
+// listens on it.
+func (f *fakeRunner) answers(port int) bool {
+	for _, p := range f.started {
+		if !f.listens[filepath.Base(p.cmd.Path)] || envValue(p.cmd.Env, "PORT") != strconv.Itoa(port) {
+			continue
+		}
+		select {
+		case <-p.done:
+		default:
+			return true
+		}
+	}
 	return slices.Contains(f.inUse, port)
 }
 
@@ -392,6 +410,7 @@ func (f *fixture) applyAll(t *testing.T) error {
 const (
 	inspectPrefix = "/bin/docker container inspect --format"
 	migrateStatus = "/bin/superschematic-migrate status --service shop-db --model"
+	planStatus    = "/bin/superschematic-migrate status --service shop-db --json"
 )
 
 // inspectOf is the line that inspects the container named name.
@@ -1155,6 +1174,7 @@ func TestApplyAgain(t *testing.T) {
 	f.runner.rules = append(f.runningContainers("postgres:16-alpine"),
 		rule{prefix: "/bin/docker exec " + f.pgName + " psql", out: "1\n"},
 		rule{prefix: migrateStatus, out: string(model) + "\n"},
+		rule{prefix: planStatus, out: "{}\n"},
 	)
 	f.runner.buckets = []string{"shop-media"}
 	if err := f.applyAll(t); err != nil {
@@ -1215,6 +1235,7 @@ func TestContainersOfNoCheckout(t *testing.T) {
 		rule{prefix: f.listContainers(), out: others},
 		rule{prefix: "/bin/docker exec " + f.pgName + " psql", out: "1\n"},
 		rule{prefix: migrateStatus, out: string(model) + "\n"},
+		rule{prefix: planStatus, out: "{}\n"},
 	)
 	f.runner.buckets = []string{"shop-media"}
 	if err := f.applyAll(t); err != nil {

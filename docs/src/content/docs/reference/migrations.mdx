@@ -1703,6 +1703,15 @@ D1 names it. The plan stays in progress, and the next `apply` of the
 same plan resumes at that step, running a non-transactional step's recovery
 first. Running a finished plan again does nothing.
 
+A plan whose first step the existing rows refuse changed nothing, and
+another plan from the same model takes its place. A step in a transaction
+rolls back. One outside a transaction, such as the concurrent build of a
+unique index over duplicates, is taken back: the runner runs its recovery
+at once, which drops the invalid index, and forgets that the step started.
+It takes back only the first step of a phase, on its first statement, and
+none that failed for another reason, as when the connection was lost: that
+plan stays in progress until it is applied again.
+
 `--phase expand` runs the expand steps before a rollout and `--phase
 contract` the rest after it. `--phase contract` runs only the plan in
 progress, once its expand has finished: a plan that is not in progress, such
@@ -1772,8 +1781,9 @@ applied model has nothing for `status --model` to print: if it was built
 from `create.sql` or by hand, `adopt` the model it matches first
 ([Adopt a database built from create.sql](#adopt-a-database-built-from-createsql)),
 and if it is empty, plan from an empty database. A new plan is also
-refused while another plan is in progress, unless it supersedes that plan's
-pending contract ([A failed rollout](#a-failed-rollout)).
+refused while another plan is in progress, unless that plan changed nothing
+([`apply`](#apply)), or the new plan supersedes its pending contract
+([A failed rollout](#a-failed-rollout)).
 
 ### A failed rollout
 

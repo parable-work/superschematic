@@ -62,6 +62,11 @@ type Command struct {
 	// Env is the whole environment; nil inherits the provisioner's.
 	Env []string
 
+	// Group runs a command Run runs in a process group of its own, and
+	// stops the group when the run's context ends, so a build ends with
+	// the compilers it started.
+	Group bool
+
 	// Stdout and Stderr take a started process's output.
 	Stdout io.Writer
 	Stderr io.Writer
@@ -120,6 +125,16 @@ func (execRunner) Run(ctx context.Context, c Command) ([]byte, error) {
 	cmd.Dir = c.Dir
 	cmd.Env = environ(c)
 	cmd.Stdout, cmd.Stderr = c.Stdout, c.Stderr
+	if c.Group {
+		procexec.SetGroup(cmd)
+		cmd.Cancel = func() error { return procexec.TerminateGroup(cmd.Process.Pid) }
+		cmd.WaitDelay = 2 * time.Second
+		defer func() {
+			if ctx.Err() != nil && cmd.Process != nil {
+				_ = procexec.KillGroup(cmd.Process.Pid)
+			}
+		}()
+	}
 	out, err := procexec.Output(cmd)
 	if failed, ok := errors.AsType[*procexec.Error](err); ok {
 		return out, &RunError{Command: c.String(), Err: failed.Err, Stderr: failed.Stderr}

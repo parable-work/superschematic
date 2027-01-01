@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/parable-work/superschematic/internal/console"
@@ -103,21 +104,15 @@ func (l consoleLive) JobRuns(job string) []console.JobRun {
 const consoleShutdownTimeout = 5 * time.Second
 
 // serveConsole serves the console over env on 127.0.0.1:port until ctx is
-// done or the returned stop is called: the DB services of hosted describe
+// done or the console it returns is stopped: the DB services of hosted describe
 // its databases, live reads what they hold now and runs what the console
 // changes (consoleLive over a local environment, local.SQLiteFiles over one
 // binary's), and output holds each process's lines; nil keeps none.
-func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.ResolvedEnvironment, hosted map[string]console.Service, live console.Live, output *console.OutputLog) (func(), error) {
-	described, err := console.Describe(env, hosted)
+func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.ResolvedEnvironment, hosted map[string]console.Service, live console.Live, output *console.OutputLog) (*servedConsole, error) {
+	c := &servedConsole{}
+	described, err := c.show(ctx, env, hosted, live, output)
 	if err != nil {
 		return nil, err
-	}
-	// A console whose live source changes nothing, as over a workerd
-	// environment's D1 files, only reads, and its pages offer no write.
-	_, queues := live.(console.QueueRunner)
-	_, jobs := live.(console.JobRunner)
-	if !queues && !jobs {
-		described.Writes = false
 	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
@@ -125,13 +120,7 @@ func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.Resolved
 		return nil, fmt.Errorf("listen on %s: %w", addr, err)
 	}
 	server := &http.Server{
-		Handler: console.Serve(console.Config{
-			Environment: described,
-			Services:    hosted,
-			Live:        live,
-			Output:      output,
-			Context:     ctx,
-		}),
+		Handler:           c,
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
@@ -144,12 +133,49 @@ func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.Resolved
 	}()
 	writes := consoleWrites(described, live)
 	_, _ = fmt.Fprintf(out, "\nConsole: http://%s/ (its API under /api/; %s)\n", addr, writes)
-	return func() {
+	c.stop = func() {
 		sctx, cancel := context.WithTimeout(context.Background(), consoleShutdownTimeout)
 		defer cancel()
 		_ = server.Shutdown(sctx)
 		<-done
-	}, nil
+	}
+	return c, nil
+}
+
+// servedConsole is a console stack dev serves.
+type servedConsole struct {
+	handler atomic.Pointer[http.Handler]
+	stop    func()
+}
+
+// show has the console serve env from its next request on, in place of the
+// environment it serves, with serveConsole's hosted, live and output: what
+// stack dev --watch does once it reloaded the environment.
+func (c *servedConsole) show(ctx context.Context, env *ir.ResolvedEnvironment, hosted map[string]console.Service, live console.Live, output *console.OutputLog) (*console.Environment, error) {
+	described, err := console.Describe(env, hosted)
+	if err != nil {
+		return nil, err
+	}
+	// A console whose live source changes nothing, as over a workerd
+	// environment's D1 files, only reads, and its pages offer no write.
+	_, queues := live.(console.QueueRunner)
+	_, jobs := live.(console.JobRunner)
+	if !queues && !jobs {
+		described.Writes = false
+	}
+	handler := console.Serve(console.Config{
+		Environment: described,
+		Services:    hosted,
+		Live:        live,
+		Output:      output,
+		Context:     ctx,
+	})
+	c.handler.Store(&handler)
+	return described, nil
+}
+
+func (c *servedConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	(*c.handler.Load()).ServeHTTP(w, r)
 }
 
 // consoleWrites says what the console changes over the environment
@@ -179,12 +205,18 @@ func consoleWrites(described *console.Environment, live console.Live) string {
 // another process holds its port, stack dev says so and the environment
 // runs on without it (#700).
 func startConsole(ctx context.Context, out io.Writer, port int, env *ir.ResolvedEnvironment, hosted map[string]console.Service, live console.Live, output *console.OutputLog) func() {
-	stop, err := serveConsole(ctx, out, port, env, hosted, live, output)
+	return startWatchedConsole(ctx, out, port, env, hosted, live, output).stop
+}
+
+// startWatchedConsole is startConsole, returning the console, which show
+// has serve the environment's next version.
+func startWatchedConsole(ctx context.Context, out io.Writer, port int, env *ir.ResolvedEnvironment, hosted map[string]console.Service, live console.Live, output *console.OutputLog) *servedConsole {
+	served, err := serveConsole(ctx, out, port, env, hosted, live, output)
 	if err != nil {
 		_, _ = fmt.Fprintf(out, "\nConsole: not served (%v); the environment runs without it. --console-port <port> serves it on another port, and --console-port 0 serves none\n", err)
-		return func() {}
+		return &servedConsole{stop: func() {}}
 	}
-	return stop
+	return served
 }
 
 // consolePort returns the port stack dev serves the console on: the

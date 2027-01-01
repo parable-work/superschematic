@@ -437,3 +437,14 @@ func (c *change) addHazard(class HazardClass, reader, reason string) {
 		Reason:  reason,
 	})
 }
+
+// mayFail adds the data-dependent hazard of a step that a row of table, as
+// the previous version names it, may fail.
+func (c *change) mayFail(table, reason string) {
+	c.addHazard(HazardDataDependent, "", reason)
+	for _, h := range c.hazards {
+		if h.Class == HazardDataDependent {
+			h.Rows = table
+		}
+	}
+}

@@ -88,6 +88,9 @@ pub struct Started {
 /// - at a model a carried plan starts from, or with a carried plan in
 ///   progress: every plan from that one on is applied, each step in a
 ///   transaction, as [`Runner::apply`] runs [`Phase::All`];
+/// - with a plan in progress that is not carried, none of whose steps ran:
+///   as if none were. At the last plan's `to` it stays in progress, and
+///   otherwise the first plan applied replaces it;
 /// - no state and no tables: the same, from the first plan;
 /// - no state, tables, and an adoption whose check answers one row holding
 ///   1: the adoption's model is recorded as applied, once, and the chain
@@ -260,14 +263,21 @@ fn decide<'a>(
         // The last of two equal plans is the shortest way forward. Once a
         // contract step of it has run, the file is no longer what a copy
         // is for.
-        let at = chain
-            .iter()
-            .rposition(|plan| plan.hash == *in_progress)
-            .ok_or_else(unknown)?;
-        return Ok(Decision {
-            copy: !contract_started(status),
-            ..from(Forward::From(at))
-        });
+        if let Some(at) = chain.iter().rposition(|plan| plan.hash == *in_progress) {
+            return Ok(Decision {
+                copy: !contract_started(status),
+                ..from(Forward::From(at))
+            });
+        }
+        // One that is none of the carried plans and never began left the
+        // file at its `from`. That is the last plan's `to` when the change
+        // that plan was for is undone (#1256), and nothing is to do. From
+        // any other model a carried plan takes its place (`Runner::apply`).
+        let unstarted = status.plan_phase.is_none() && status.steps.is_empty();
+        return match forward(chain, &status.model_hash) {
+            Some(forward) if unstarted => Ok(from(forward)),
+            _ => Err(unknown()),
+        };
     }
     if !status.model_hash.is_empty() {
         let forward = forward(chain, &status.model_hash).ok_or_else(unknown)?;

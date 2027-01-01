@@ -455,6 +455,90 @@ fn a_failed_step_stops_the_start_and_the_next_start_resumes() {
     );
 }
 
+/// A plan in progress that is none of the carried plans, and none of whose
+/// steps ran, left the file at its from: a build that carries another plan
+/// from there takes the file forward, and one whose plans end there has
+/// nothing to do (#1256). One a step of which ran is another build's still.
+#[test]
+fn a_start_replaces_a_plan_that_never_began() {
+    let dir = TempDir::new();
+    let evolve = plan("02-evolve");
+    // 02 with a step the customers refuse, first or after its own.
+    let refused_at = |at: usize| {
+        seal(
+            &fixture("02-evolve"),
+            |p| {
+                steps(p).insert(
+                    at - 1,
+                    json!({
+                        "phase": "expand", "op": "addColumn", "subject": "table/customer/column/weight",
+                        "statements": ["ALTER TABLE customer ADD COLUMN weight INTEGER NOT NULL"],
+                        "transactional": true,
+                    }),
+                );
+                for (i, step) in steps(p).iter_mut().enumerate() {
+                    step["index"] = json!(i + 1);
+                }
+            },
+            true,
+        )
+    };
+    let failed = |name: &str, at: usize| {
+        let file = dir.file(name);
+        started(&file, &carried(1));
+        seed(&file);
+        match start(
+            &file,
+            &[fixture("01-create"), refused_at(at)],
+            StartOptions::default(),
+        ) {
+            Err(Error::ChainStep { index, .. }) if index == at => {}
+            other => panic!("start = {other:?}, want step {at} to fail"),
+        }
+        file
+    };
+
+    let file = failed("shop.sqlite", 1);
+    let outcome = started(&file, &carried(2));
+    assert_eq!(outcome.plans, in_full(std::slice::from_ref(&evolve)));
+    assert_eq!(
+        state(&file),
+        [format!("shop|sqlite|{}|NULL|NULL", evolve.to)]
+    );
+    assert_eq!(count(&file, "customer"), "2");
+
+    // The change undone: the file is at the model the plans end at. The
+    // change that comes next takes the plan's place then too.
+    let file = failed("undone.sqlite", 1);
+    let bytes = read(&file);
+    for _ in 0..2 {
+        let undone = started(&file, &carried(1));
+        assert_eq!((undone.plans, undone.backup), (Vec::new(), None));
+        assert_eq!(undone.model, plan("01-create").to);
+        assert_eq!(
+            read(&file),
+            bytes,
+            "a start with nothing to do changed the file"
+        );
+    }
+    assert_eq!(
+        started(&file, &carried(2)).plans,
+        in_full(std::slice::from_ref(&evolve))
+    );
+
+    let file = failed("partial.sqlite", 2);
+    let bytes = read(&file);
+    for plans in [carried(1), carried(2)] {
+        match start(&file, &plans, StartOptions::default()) {
+            Err(Error::UnknownModel { in_progress, .. }) => {
+                assert_eq!(in_progress, Some(must_read(&refused_at(2)).hash))
+            }
+            other => panic!("start = {other:?}, want an unknown model"),
+        }
+        assert_eq!(read(&file), bytes, "a refused start changed the file");
+    }
+}
+
 /// A start that stops in a plan's expand steps leaves the plan in
 /// progress, and the next start copies the file before it goes on: no
 /// contract step has run, so the copy still holds everything.

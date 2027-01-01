@@ -556,7 +556,7 @@ func (d *differ) audienceHazards(c *change, ft, tt *Trigger) {
 			"Servers built from the previous version show the rows of %s that are for everyone to nobody but their owners and whom they name, until the rollout replaces them.", tt.Origin))
 	}
 	if was.Public && !is.Public {
-		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+		c.mayFail(d.renames.prevTable(tt.Table), fmt.Sprintf(
 			"Taking public off %s fails while a row is public. The rows: %s.", tt.Origin, rows("audience = 'public'")))
 		c.addHazard(HazardCompat, "", fmt.Sprintf(
 			"Servers built from the previous version cannot make a row of %s public once the step is done.", tt.Origin))

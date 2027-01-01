@@ -33,7 +33,8 @@ import (
 // server of its own on loopback: each file as it is, the site's config at
 // ir.SiteConfigPath, and the single-page fallback for a path that names no
 // file. The config and every HTML file are served uncached, so a reload
-// sees a rebuilt site.
+// sees a rebuilt site. With Watch it serves a copy of the directory
+// (servedDir).
 //
 // A site whose node names a dev server (D82) is not built: the provisioner
 // runs the dev server's command in the package, with its port in PORT,
@@ -210,6 +211,14 @@ type runningSite struct {
 	// built site (D82).
 	proc   Process
 	output []*prefixWriter
+
+	// root is the directory a built site serves.
+	root string
+
+	// fingerprint is what the site serves, and stopping whether the
+	// provisioner stops it, as a runningServer's are (reload.go).
+	fingerprint string
+	stopping    bool
 }
 
 // startSites builds each site once, after one install of the Bun
@@ -228,93 +237,140 @@ func (p *Provisioner) startSites(ctx context.Context, req registry.ProvisionRequ
 	if err != nil {
 		return err
 	}
-	k := key(req.Environment)
 	for _, s := range sites {
-		dir, err := tsgen.SiteDir(req.OutputRoot, req.RepositoryRoot, s.Deployable, s.Dir)
+		dir, err := siteDir(req, s)
 		if err != nil {
-			return fmt.Errorf("local: %w", err)
-		}
-		if info, err := os.Stat(filepath.Join(dir, "package.json")); err != nil || info.IsDir() {
-			return fmt.Errorf("local: site %s: no package at %s; the site's build scaffolds it (docs/stack-model.md, section 8.10)", s.Deployable, dir)
+			return err
 		}
 		if err := p.InstallWorkspace(ctx, req.OutputRoot, bun); err != nil {
 			return err
 		}
-		if s.Dev != nil && !p.BuildSites {
-			if err := p.startDevSite(ctx, k, s, dir, bun); err != nil {
+		fingerprint := ""
+		if p.Watch {
+			if fingerprint, err = p.siteFingerprint(req, s, dir); err != nil {
+				return err
+			}
+		}
+		if p.runsDevServer(s) {
+			if err := p.startDevSite(ctx, req, s, dir, bun, fingerprint); err != nil {
 				return err
 			}
 			continue
 		}
-		p.printf("build site %s: bun run %s in %s", s.Deployable, s.Build, dir)
-		if _, err := p.runner().Run(ctx, Command{Path: bun, Args: []string{"run", s.Build}, Dir: dir, Env: os.Environ()}); err != nil {
-			return fmt.Errorf("local: build site %s: %w", s.Deployable, err)
+		root, err := p.buildSite(ctx, s, dir, bun)
+		if err != nil {
+			return err
 		}
-		root := filepath.Join(dir, filepath.FromSlash(s.Output))
-		if info, err := os.Stat(root); err != nil || !info.IsDir() {
-			return fmt.Errorf("local: site %s: its build wrote no directory %s", s.Deployable, root)
-		}
-		if rt == RuntimeWorkerd {
-			prog, err := ProgramOf(req.Environment)
-			if err != nil {
+		if p.Watch {
+			if root, err = copySite(req, s, root, fingerprint); err != nil {
 				return err
 			}
-			if err := p.stopSite(k, s.ID); err != nil {
-				return err
-			}
-			if err := p.registerWorkerdSite(ctx, req, prog, s, root); err != nil {
-				return err
-			}
-			p.printf("serve site %s at %s from %s (workerd)", s.Deployable, s.URL, root)
-			continue
 		}
-		config, err := json.Marshal(s.Config)
+		if err := p.serveSite(ctx, req, rt, s, root, fingerprint); err != nil {
+			return err
+		}
+	}
+	p.pruneSites(req)
+	return nil
+}
+
+// siteDir is the directory of the site's package, or its mirror's in an
+// output root other than the default one.
+func siteDir(req registry.ProvisionRequest, s *Site) (string, error) {
+	dir, err := tsgen.SiteDir(req.OutputRoot, req.RepositoryRoot, s.Deployable, s.Dir)
+	if err != nil {
+		return "", fmt.Errorf("local: %w", err)
+	}
+	if info, err := os.Stat(filepath.Join(dir, "package.json")); err != nil || info.IsDir() {
+		return "", fmt.Errorf("local: site %s: no package at %s; the site's build scaffolds it (docs/stack-model.md, section 8.10)", s.Deployable, dir)
+	}
+	return dir, nil
+}
+
+// runsDevServer reports whether the site runs its dev server in place of
+// its build (D82).
+func (p *Provisioner) runsDevServer(s *Site) bool { return s.Dev != nil && !p.BuildSites }
+
+// buildSite builds the site's package at dir with its build script, and
+// returns the directory the build wrote.
+func (p *Provisioner) buildSite(ctx context.Context, s *Site, dir, bun string) (string, error) {
+	p.printf("build site %s: bun run %s in %s", s.Deployable, s.Build, dir)
+	if _, err := p.runner().Run(ctx, Command{Path: bun, Args: []string{"run", s.Build}, Dir: dir, Env: os.Environ(), Group: p.Watch}); err != nil {
+		return "", fmt.Errorf("local: build site %s: %w", s.Deployable, err)
+	}
+	root := filepath.Join(dir, filepath.FromSlash(s.Output))
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("local: site %s: its build wrote no directory %s", s.Deployable, root)
+	}
+	return root, nil
+}
+
+// serveSite serves a built site's files from root on its port, in place of
+// the file server this provisioner runs for it.
+func (p *Provisioner) serveSite(ctx context.Context, req registry.ProvisionRequest, rt string, s *Site, root, fingerprint string) error {
+	k := key(req.Environment)
+	if rt == RuntimeWorkerd {
+		prog, err := ProgramOf(req.Environment)
 		if err != nil {
 			return err
 		}
 		if err := p.stopSite(k, s.ID); err != nil {
 			return err
 		}
-		if p.runner().PortInUse(s.Port) {
-			return fmt.Errorf("local: site %s: port %d is in use, by another program or a site an earlier run left behind; stop it, or give %s another port with its port setting", s.Deployable, s.Port, s.Deployable)
+		if err := p.registerWorkerdSite(ctx, req, prog, s, root); err != nil {
+			return err
 		}
-		handler := SiteHandler(root, s.Fallback, config)
-		var served []string
-		if len(s.Origin) > 0 {
-			// The build behind the proxy that serves the site's origin
-			// (D91), as a deploy serves it.
-			proxied, direct, err := s.routes()
-			if err != nil {
-				return fmt.Errorf("local: %w", err)
-			}
-			handler = OriginProxy(s.Deployable, handler, proxied, direct)
-			served = sortedServices(proxied)
-		}
-		listener, err := net.Listen("tcp", net.JoinHostPort(Loopback, strconv.Itoa(s.Port)))
-		if err != nil {
-			return fmt.Errorf("local: site %s: listen on %s: %w", s.Deployable, s.URL, err)
-		}
-		rs := &runningSite{
-			site:   s,
-			server: &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second},
-			done:   make(chan struct{}),
-		}
-		go func() {
-			defer close(rs.done)
-			_ = rs.server.Serve(listener)
-		}()
-		p.mu.Lock()
-		if p.sites == nil {
-			p.sites = map[string][]*runningSite{}
-		}
-		p.sites[k] = append(p.sites[k], rs)
-		p.mu.Unlock()
-		if len(served) > 0 {
-			p.printf("serve site %s at %s from %s, and %s under %s<service>", s.Deployable, s.URL, root, strings.Join(served, ", "), ir.SiteDevAPIPrefix)
-			continue
-		}
-		p.printf("serve site %s at %s from %s", s.Deployable, s.URL, root)
+		p.printf("serve site %s at %s from %s (workerd)", s.Deployable, s.URL, root)
+		return nil
 	}
+	config, err := json.Marshal(s.Config)
+	if err != nil {
+		return err
+	}
+	if err := p.stopSite(k, s.ID); err != nil {
+		return err
+	}
+	if p.runner().PortInUse(s.Port) {
+		return fmt.Errorf("local: site %s: port %d is in use, by another program or a site an earlier run left behind; stop it, or give %s another port with its port setting", s.Deployable, s.Port, s.Deployable)
+	}
+	handler := SiteHandler(root, s.Fallback, config)
+	var served []string
+	if len(s.Origin) > 0 {
+		// The build behind the proxy that serves the site's origin
+		// (D91), as a deploy serves it.
+		proxied, direct, err := s.routes()
+		if err != nil {
+			return fmt.Errorf("local: %w", err)
+		}
+		handler = OriginProxy(s.Deployable, handler, proxied, direct)
+		served = sortedServices(proxied)
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort(Loopback, strconv.Itoa(s.Port)))
+	if err != nil {
+		return fmt.Errorf("local: site %s: listen on %s: %w", s.Deployable, s.URL, err)
+	}
+	rs := &runningSite{
+		site:        s,
+		server:      &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second},
+		done:        make(chan struct{}),
+		root:        root,
+		fingerprint: fingerprint,
+	}
+	go func() {
+		defer close(rs.done)
+		_ = rs.server.Serve(listener)
+	}()
+	p.mu.Lock()
+	if p.sites == nil {
+		p.sites = map[string][]*runningSite{}
+	}
+	p.sites[k] = append(p.sites[k], rs)
+	p.mu.Unlock()
+	if len(served) > 0 {
+		p.printf("serve site %s at %s from %s, and %s under %s<service>", s.Deployable, s.URL, root, strings.Join(served, ", "), ir.SiteDevAPIPrefix)
+		return nil
+	}
+	p.printf("serve site %s at %s from %s", s.Deployable, s.URL, root)
 	return nil
 }
 
@@ -336,7 +392,8 @@ func sortedServices(apis map[string]*url.URL) []string {
 // with PORT its port, SUPERSCHEMATIC_SITE_URL the site's origin, and, for
 // each API the site calls, <API>_URL the API's own loopback URL, for a dev
 // server that proxies an API itself.
-func (p *Provisioner) startDevSite(ctx context.Context, k string, s *Site, dir, bun string) error {
+func (p *Provisioner) startDevSite(ctx context.Context, req registry.ProvisionRequest, s *Site, dir, bun, fingerprint string) error {
+	k := key(req.Environment)
 	apis, direct, err := s.routes()
 	if err != nil {
 		return fmt.Errorf("local: %w", err)
@@ -375,7 +432,7 @@ func (p *Provisioner) startDevSite(ctx context.Context, k string, s *Site, dir, 
 	if err != nil {
 		return fmt.Errorf("local: start site %s's dev server: %w", s.Deployable, err)
 	}
-	rs := &runningSite{site: s, proc: proc, output: []*prefixWriter{stdout, stderr}}
+	rs := &runningSite{site: s, proc: proc, output: []*prefixWriter{stdout, stderr}, fingerprint: fingerprint}
 	stopDev := func(cause error) error {
 		err := proc.Stop(p.stopTimeout())
 		stdout.Flush()
@@ -401,6 +458,7 @@ func (p *Provisioner) startDevSite(ctx context.Context, k string, s *Site, dir, 
 	}
 	p.sites[k] = append(p.sites[k], rs)
 	p.mu.Unlock()
+	p.devServerAnswers(rs)
 	p.printf("serve site %s at %s: its dev server, and %s under %s<service>", s.Deployable, s.URL, strings.Join(services, ", "), ir.SiteDevAPIPrefix)
 	return nil
 }
@@ -467,6 +525,9 @@ func (p *Provisioner) stopSites(k string) error {
 
 // stopFileServer stops a site's file server or proxy, and its dev server.
 func (p *Provisioner) stopFileServer(rs *runningSite) error {
+	p.mu.Lock()
+	rs.stopping = true
+	p.mu.Unlock()
 	p.printf("stop site %s", rs.site.Deployable)
 	ctx, cancel := context.WithTimeout(context.Background(), p.stopTimeout())
 	defer cancel()

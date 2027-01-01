@@ -308,6 +308,53 @@ func checkHazardClasses(t *testing.T, cases []planCase, tests []hazardTest) {
 	}
 }
 
+// TestHazardRows checks the table a hazard names whose rows may fail its
+// step: every data-dependent hazard's, by its name in the previous version,
+// but for a step that changes who may read its rows, or that fails on what
+// a server writes as it runs (#1256).
+func TestHazardRows(t *testing.T) {
+	for _, tc := range []struct{ plan, id, rows string }{
+		{"add-required-column", "", "order"},
+		{"make-column-required", "data-dependent:table/order/column/note", "order"},
+		{"retype-text-to-jsonb", "data-dependent:table/order/column/ship_to", "order"},
+		{"add-unique", "data-dependent:table/order/constraint/order_code_key", "order"},
+		{"rename-a-table-that-links-to-itself-and-change-its-pair", "data-dependent:table/client/constraint/fk_client_referrer_id", "customer"},
+		{"rename-a-table-whose-declared-check-narrows", "data-dependent:table/item/constraint/ck_item_no_more_than_sent", "order_line"},
+		{"add-queue-key", "data-dependent:table/order_shipped_queue/index/uq_order_shipped_queue_claimed_key", "order_shipped_queue"},
+		{"add-queue-key", "data-dependent:table/order_shipped_queue/index/uq_order_shipped_queue_ready_key", ""},
+		{"open-audience", "", ""},
+		{"remove-audience-parent", "", ""},
+	} {
+		for _, cases := range [][]planCase{planCases, sqlitePlanCases()} {
+			i := slices.IndexFunc(cases, func(pc planCase) bool {
+				return pc.name == tc.plan || pc.name == tc.plan+"-sqlite"
+			})
+			if i < 0 {
+				t.Fatalf("no plan case %s", tc.plan)
+			}
+			t.Run(cases[i].golden()+"/"+tc.rows, func(t *testing.T) {
+				matched := 0
+				for _, h := range cases[i].plan(t).Hazards() {
+					switch {
+					case h.Class != HazardDataDependent:
+						if h.Rows != "" {
+							t.Errorf("%s names the rows of %s", h.ID, h.Rows)
+						}
+					case tc.id == "" || h.ID == tc.id:
+						matched++
+						if h.Rows != tc.rows {
+							t.Errorf("%s names the rows of %q, want %q", h.ID, h.Rows, tc.rows)
+						}
+					}
+				}
+				if matched == 0 {
+					t.Error("no such hazard")
+				}
+			})
+		}
+	}
+}
+
 // TestPhases checks that no expand step follows a contract step and that
 // steps are numbered from 1, in every plan case.
 func TestPhases(t *testing.T) {

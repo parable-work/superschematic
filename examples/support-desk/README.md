@@ -25,13 +25,14 @@ scripts/build.sh
 mkdir -p schemas/.superschematic/local/desk-stack/Dev
 echo "DeskApiConfig.MCP_CONFIRMATION_KEY=$(openssl rand -hex 32)" \
   > schemas/.superschematic/local/desk-stack/Dev/secrets.env
-superschematic stack dev schemas/services/desk-stack
+superschematic stack dev --watch schemas/services/desk-stack
 ```
 
 Open the site's address, which `stack dev` prints. The first person to make
 an account is the administrator; anyone after waits until an administrator
 approves them under People. An edit to the site shows at once, by Vite's
-hot reload; after one to a schema or to the API, start `stack dev` again.
+hot reload, and `--watch` applies one to a schema or to the API: it migrates
+the database, and restarts what the edit changed.
 
 To fill the desk, serve the old helpdesk's export and run the import:
 

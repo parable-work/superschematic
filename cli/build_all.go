@@ -19,6 +19,7 @@ import (
 	"github.com/parable-work/superschematic/internal/buildplan"
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/sitegen"
@@ -530,6 +531,10 @@ func (ctx *buildAllTaskContext) needsBuild(service buildplan.Service, services [
 // Each API server builds after the SDKs of the APIs it calls.
 func executeBuildSteps(cmd *cobra.Command, steps []buildplan.Step, tasks map[string]buildAllTask, ctx buildAllTaskContext) error {
 	for _, step := range steps {
+		// stack dev --watch ends its command's context on Ctrl-C.
+		if ctx := cmd.Context(); ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		postTree, err := executeBuildAllStep(cmd.OutOrStdout(), cmd.ErrOrStderr(), tasks[step.Service.Name], step.Stage, ctx)
 		if err != nil {
 			return err
@@ -643,6 +648,9 @@ type buildAllTaskContext struct {
 
 	// forceWorkersBundles is generator.Options.ForceWorkersBundles.
 	forceWorkersBundles bool
+
+	// clock is generator.Options.Clock.
+	clock codegen.Clock
 
 	// loaded hands each split service's base stage result to its server
 	// stage.
@@ -882,6 +890,7 @@ func executeBuildAllStep(out, errOut io.Writer, task buildAllTask, stage buildpl
 		Loaded:              loaded,
 		ImplementationRoot:  ctx.scaffoldRoot,
 		ForceWorkersBundles: task.forceWorkersBundles,
+		Clock:               ctx.clock,
 	})
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", service.Name, err)

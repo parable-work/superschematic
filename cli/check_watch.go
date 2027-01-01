@@ -115,8 +115,8 @@ type fileStamp struct {
 // schemas root's naming file and base tsconfig, the naming file --naming
 // names, and the TypeScript, JSON, YAML and TOML files of each service and
 // its queries.lock (D86), outside node_modules, dist, target and hidden
-// directories. A service's
-// sentinel is left out, since every check may write it.
+// directories. A service's sentinel and its generated tables are left out,
+// since every check may write them.
 func (c *checker) snapshot() map[string]fileStamp {
 	files := map[string]fileStamp{}
 	stamp := func(path string) {
@@ -147,7 +147,7 @@ func (c *checker) snapshot() map[string]fileStamp {
 			}
 			return nil
 		}
-		if name == sentinel.GeneratedFile || strings.HasPrefix(name, ".") {
+		if strings.HasPrefix(name, ".") || writtenByCheck(path) {
 			return nil
 		}
 		switch filepath.Ext(name) {
@@ -164,6 +164,13 @@ func (c *checker) snapshot() map[string]fileStamp {
 	})
 	c.stampScaffoldManifests(files)
 	return files
+}
+
+// writtenByCheck reports whether path is a service's sentinel or its
+// generated tables, which a check writes.
+func writtenByCheck(path string) bool {
+	slashed := filepath.ToSlash(path)
+	return strings.HasSuffix(slashed, "/"+sentinel.GeneratedFile) || strings.HasSuffix(slashed, "/"+sentinel.TablesFile)
 }
 
 // stampScaffoldManifests records stamps for existing scaffold manifests

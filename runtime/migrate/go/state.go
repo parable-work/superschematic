@@ -232,8 +232,22 @@ WHERE service = $4 AND plan_hash = $5`,
 // row: once one has started, the database no longer holds the plan's
 // expanded model.
 func contractStarted(ctx context.Context, conn Conn, planHash string) (bool, error) {
+	return logged(ctx, conn, planHash, ` AND phase = 'contract'`)
+}
+
+// stepStarted reports whether any step of a plan has a log row. A
+// transactional step commits with its row, and any other writes it first and
+// loses it only once it is taken back, so a plan with none has changed
+// nothing.
+func stepStarted(ctx context.Context, conn Conn, planHash string) (bool, error) {
+	return logged(ctx, conn, planHash, "")
+}
+
+// logged reports whether a plan has a log row that and, more of the WHERE
+// clause, holds for.
+func logged(ctx context.Context, conn Conn, planHash, and string) (bool, error) {
 	var rows int64
-	err := conn.Query(ctx, `SELECT count(*) FROM `+table(conn, logTable)+` WHERE plan_hash = $1 AND phase = 'contract'`, []any{planHash},
+	err := conn.Query(ctx, `SELECT count(*) FROM `+table(conn, logTable)+` WHERE plan_hash = $1`+and, []any{planHash},
 		func(scan func(dest ...any) error) error { return scan(&rows) })
 	if err != nil {
 		return false, fmt.Errorf("read the log of plan %s: %w", planHash, err)
@@ -326,6 +340,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 	}
 	if err != nil {
 		return fmt.Errorf("write the log row of step %d: %w", step.Index, err)
+	}
+	return nil
+}
+
+// deleteLog takes away the log row of a step that was taken back.
+func deleteLog(ctx context.Context, conn Conn, plan *Plan, step *Step) error {
+	if err := conn.Exec(ctx, `DELETE FROM `+table(conn, logTable)+` WHERE plan_hash = $1 AND step = $2`, plan.Hash, int64(step.Index)); err != nil {
+		return fmt.Errorf("take away the log row of step %d: %w", step.Index, err)
 	}
 	return nil
 }

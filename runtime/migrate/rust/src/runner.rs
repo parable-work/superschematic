@@ -66,6 +66,9 @@ pub struct Applied {
     /// The plan whose pending contract this plan superseded, if it
     /// superseded one.
     pub superseded: Option<String>,
+    /// The plan in progress this plan took the place of, none of whose
+    /// steps had run, if it took one's place.
+    pub replaced: Option<String>,
 }
 
 /// A service's row of the state table and the log of the plan in progress.
@@ -198,14 +201,15 @@ impl<'c> Runner<'c> {
         self.create_tables()?;
 
         let publish = self.publish.clone();
-        let (decision, superseded) = self.write(|conn| {
+        let (decision, other) = self.write(|conn| {
             let st = state::read_state(conn, &plan.service)?;
             let mut started = false;
-            if !st.plan_hash.is_empty()
-                && st.plan_hash != plan.hash
-                && st.plan_phase == PLAN_PHASE_EXPANDED
-            {
-                started = state::contract_started(conn, &st.plan_hash)?;
+            if !st.plan_hash.is_empty() && st.plan_hash != plan.hash {
+                if st.plan_phase == PLAN_PHASE_EXPANDED {
+                    started = state::contract_started(conn, &st.plan_hash)?;
+                } else if st.plan_phase.is_empty() {
+                    started = state::step_started(conn, &st.plan_hash)?;
+                }
             }
             let decision = decide(&st, plan, started)?;
             if decision == Decision::AlreadyApplied {
@@ -236,14 +240,15 @@ impl<'c> Runner<'c> {
             if !resume {
                 state::start_plan(conn, plan)?;
             }
-            let superseded = (decision == Decision::Supersede).then_some(st.plan_hash);
-            Ok((decision, superseded))
+            Ok((decision, Some(st.plan_hash)))
         })?;
 
-        let mut result = Applied {
-            superseded,
-            ..Applied::default()
-        };
+        let mut result = Applied::default();
+        match decision {
+            Decision::Supersede => result.superseded = other,
+            Decision::Replace => result.replaced = other,
+            _ => {}
+        }
         if decision == Decision::AlreadyApplied {
             self.logf(format_args!(
                 "plan {} is already applied: service {} is at model {}",
@@ -258,6 +263,14 @@ impl<'c> Runner<'c> {
             self.logf(format_args!(
                 "plan {} supersedes plan {old}, whose contract was pending: service {} is at that plan's expanded model {}, and its contract will not run",
                 plan.hash, plan.service, plan.from
+            ));
+        }
+        if let Some(old) = &result.replaced {
+            self.logf(format_args!(
+                "plan {} replaces plan {old}, none of whose steps ran: service {} is still at the start of both, {}",
+                plan.hash,
+                plan.service,
+                describe_model(&plan.from)
             ));
         }
         if decision == Decision::Resume {
@@ -505,22 +518,29 @@ enum Decision {
     /// started, and the database is at that plan's expanded model, the
     /// plan's `from`.
     Supersede,
+    /// Another plan is in progress, none of its steps has started, and the
+    /// database is at the plan's `from`.
+    Replace,
 }
 
 /// Step 4 of apply: resume the plan, report it applied, start it, start it
-/// in place of a pending contract, or refuse. `contract_started` is whether
-/// a contract step of the plan in progress has started; `decide` reads it
-/// only when that plan recorded its expanded model.
-fn decide(st: &State, plan: &Plan, contract_started: bool) -> Result<Decision, Error> {
+/// in place of a pending contract or of a plan that never began, or refuse.
+/// `started` is whether the plan in progress has started a step: of its
+/// contract once it recorded its expanded model, of any phase while it has
+/// recorded none. A step commits with its log row, so a plan with no row
+/// left the database at its `from`.
+fn decide(st: &State, plan: &Plan, started: bool) -> Result<Decision, Error> {
     let in_progress = !st.plan_hash.is_empty();
     let pending = in_progress && st.plan_phase == PLAN_PHASE_EXPANDED && st.model_hash == plan.from;
+    let unstarted =
+        in_progress && st.plan_phase.is_empty() && !started && st.model_hash == plan.from;
     if st.plan_hash == plan.hash {
         return Ok(Decision::Resume);
     }
     if !in_progress && st.model_hash == plan.to && plan.to != plan.from {
         return Ok(Decision::AlreadyApplied);
     }
-    if pending && contract_started {
+    if pending && started {
         return Err(refuse!(
             "service {} has plan {} in progress, and its contract has started; finish it before applying plan {}",
             plan.service,
@@ -528,7 +548,7 @@ fn decide(st: &State, plan: &Plan, contract_started: bool) -> Result<Decision, E
             plan.hash
         ));
     }
-    if in_progress && !pending {
+    if in_progress && !pending && !unstarted {
         return Err(refuse!(
             "service {} has plan {} in progress ({}); finish it before applying plan {}",
             plan.service,
@@ -564,6 +584,9 @@ fn decide(st: &State, plan: &Plan, contract_started: bool) -> Result<Decision, E
     }
     if pending {
         return Ok(Decision::Supersede);
+    }
+    if unstarted {
+        return Ok(Decision::Replace);
     }
     Ok(Decision::Start)
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,10 +70,12 @@ else the working directory as a services root.
 A service whose load fails only because a service it reads failed is
 reported as blocked by that service, not with its errors again.
 
---json writes one JSON document: ok, the services checked, each service's
-status (ok, error or blocked) and every diagnostic with its service, file,
-line, column, severity and message. The command exits 1 when any
-diagnostic is an error.
+--json writes one JSON document: its version, ok, the services checked,
+each service's status (ok, error or blocked) and every diagnostic with its
+service, file, line, column, severity and message. json-schema
+--check-report prints its JSON Schema. A version gains fields and loses
+none. The command exits 1 when any diagnostic is an error, and also, with a
+message and no document, when it cannot check at all.
 
 --strict exits 1 on a warning too, but for one the project has accepted:
 accepted-warnings.json at the schemas root names each by its service and a
@@ -386,8 +389,17 @@ func newChecker(a *app, namingPath, path string) (*checker, error) {
 	}, nil
 }
 
+// checkReportVersion is the version of the document --json writes. A
+// version gains fields; taking one away, or changing what one means, raises
+// it. check-report.schema.json describes it.
+const checkReportVersion = 1
+
+//go:embed check-report.schema.json
+var checkReportSchema []byte
+
 // checkReport is one check's result, as --json writes it.
 type checkReport struct {
+	Version      int    `json:"version"`
 	OK           bool   `json:"ok"`
 	ServicesRoot string `json:"servicesRoot"`
 	// Changed lists the files whose edit started a watch's re-check.
@@ -424,7 +436,7 @@ func (c *checker) run(changed []string) checkReport {
 	start := time.Now()
 	c.general = nil
 	c.rewrote = nil
-	report := checkReport{ServicesRoot: diagnosticPath(c.servicesRoot), Checked: []string{}, Services: []checkServiceReport{}, Diagnostics: []checkDiagnostic{}}
+	report := checkReport{Version: checkReportVersion, ServicesRoot: diagnosticPath(c.servicesRoot), Checked: []string{}, Services: []checkServiceReport{}, Diagnostics: []checkDiagnostic{}}
 	finish := func(scope []buildplan.Service) checkReport {
 		report.DurationMS = time.Since(start).Milliseconds()
 		c.fill(&report, scope)
@@ -504,7 +516,7 @@ func (c *checker) run(changed []string) checkReport {
 	for _, service := range toCheck {
 		load.check(service)
 	}
-	report.Checked = load.checked
+	report.Checked = append(report.Checked, load.checked...)
 	return finish(scope)
 }
 
@@ -702,7 +714,7 @@ func (l *checkLoad) check(service buildplan.Service) {
 		if hasServiceSentinel(service.Dir, cfg, c.reg) {
 			changed, err := sentinel.EmitHandle(service.Dir, cfg, c.reg, sentinel.HandleTypesOf(schema))
 			if err != nil {
-				findings = append(findings, checkDiagnostic{File: filepath.Join(service.Dir, "src", sentinel.GeneratedFile), Severity: string(verify.SeverityError), Message: "writing the service sentinel: " + err.Error()})
+				findings = append(findings, checkDiagnostic{File: filepath.Join(service.Dir, filepath.FromSlash(sentinel.GeneratedFile)), Severity: string(verify.SeverityError), Message: "writing the service sentinel: " + err.Error()})
 			} else if changed {
 				c.rewrote = append(c.rewrote, service.Name)
 			}

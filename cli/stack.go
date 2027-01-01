@@ -16,6 +16,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/buildplan"
 	"github.com/parable-work/superschematic/internal/console"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/stackgen"
 	"github.com/parable-work/superschematic/internal/imports"
@@ -78,6 +79,10 @@ type stackProject struct {
 	services []buildplan.Service
 	// stack is the stack service; its name is the stack's.
 	stack buildplan.Service
+
+	// clock stamps what the build writes, when a caller sets it
+	// (closureBuild.clock).
+	clock codegen.Clock
 }
 
 // stackFlagUsage is the --stack flag's usage text, shared by every stack
@@ -250,6 +255,16 @@ func (p *stackProject) build(cmd *cobra.Command, version *schemaVersion, forceWo
 	if err != nil {
 		return err
 	}
+	closure, err := p.closure(schema)
+	if err != nil {
+		return err
+	}
+	return p.buildServices(cmd, version, closure, forceWorkersBundles)
+}
+
+// closure returns the stack service, whose schema is schema, after every
+// service it reaches.
+func (p *stackProject) closure(schema *ir.Schema) ([]buildplan.Service, error) {
 	roots := []string{p.stack.Name}
 	for _, ref := range ir.StackReferences(schema) {
 		if !slices.Contains(roots, ref.Name) {
@@ -260,7 +275,7 @@ func (p *stackProject) build(cmd *cobra.Command, version *schemaVersion, forceWo
 	for _, root := range roots {
 		closure, err := buildplan.Closure(p.services, root)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, service := range closure {
 			reached[service.Name] = true
@@ -272,7 +287,12 @@ func (p *stackProject) build(cmd *cobra.Command, version *schemaVersion, forceWo
 			closure = append(closure, service)
 		}
 	}
-	closure = append(closure, p.stack)
+	return append(closure, p.stack), nil
+}
+
+// buildServices builds services, some of the stack's closure in its order,
+// with what version loaded of them.
+func (p *stackProject) buildServices(cmd *cobra.Command, version *schemaVersion, closure []buildplan.Service, forceWorkersBundles bool) error {
 	return buildClosure(cmd, p.reg, p.names, p.services, closure, p.stack.Name, closureBuild{
 		outputRoot:          p.outputRoot,
 		schemasRoot:         p.schemasRoot,
@@ -280,6 +300,7 @@ func (p *stackProject) build(cmd *cobra.Command, version *schemaVersion, forceWo
 		version:             version,
 		importCatalog:       p.imports,
 		forceWorkersBundles: forceWorkersBundles,
+		clock:               p.clock,
 	})
 }
 
@@ -332,6 +353,12 @@ type stackDevFlags struct {
 	buildSites  bool
 	rustCodegen string
 	runtime     string
+
+	// watch is --watch, interval --interval, and intervalSet whether it
+	// was given (cli/stack_dev_watch.go).
+	watch       bool
+	interval    time.Duration
+	intervalSet bool
 
 	// consolePort is --console-port, and consoleSet whether it was given:
 	// without it, the console is served on a port derived for the
@@ -404,6 +431,19 @@ checkout's alone. A container an older superschematic created for the
 environment, which names no checkout, stays with its data: dev prints the
 docker rm that removes it.
 
+With --watch, dev looks for edits every --interval and applies each to the
+environment while it runs: it checks the services the edit touched,
+generates them, the ones that depend on them and the stack again, builds
+every process, migrates the databases whose schemas changed and restarts
+the processes whose code or config changed, printing one line for the
+edit. An edit that does not check or build is printed and changes nothing.
+One whose migration deletes data, or may fail on the rows a table holds,
+is held: change or undo it, or start stack dev again, which applies it, or
+does not start when a row refuses it. A process that exits is printed and
+starts again with the next edit, where without --watch it ends the
+environment. --watch is refused for an environment that runs as one
+process: a binary, or one on workerd.
+
 The environment is --environment, or the stack's one environment on the local
 target. A secret a server reads comes from
 <schemas-root>/.superschematic/local/<stack>/<environment>/secrets.env, a line
@@ -429,6 +469,7 @@ directory holds superschematic.toml, else under ./schemas/services.
 
 Examples:
   superschematic stack dev ./schemas/services/shop-stack
+  superschematic stack dev --watch
   superschematic stack dev --environment Dev --remove-data`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -437,6 +478,7 @@ Examples:
 				dir = args[0]
 			}
 			flags.consoleSet = cmd.Flags().Changed("console-port")
+			flags.intervalSet = cmd.Flags().Changed("interval")
 			return runStackDev(cmd, a, flags, dir)
 		},
 	}
@@ -448,6 +490,8 @@ Examples:
 	cmd.Flags().IntVar(&flags.consolePort, "console-port", 0, "serve the console, its pages and their API, over the environment on 127.0.0.1 at this port; 0 serves none (default a port shifted by the checkout)")
 	cmd.Flags().StringVar(&flags.rustCodegen, "rust-codegen", "", "Rust codegen backend for local dev builds: llvm (default) or cranelift (opt-in nightly cg_clif dev profile; overrides SUPERSCHEMATIC_RUST_CODEGEN and [rust] dev_codegen_backend)")
 	cmd.Flags().StringVar(&flags.runtime, "runtime", "", "TypeScript runtime for local dev: bun (default) or workerd (overrides SUPERSCHEMATIC_LOCAL_RUNTIME and local.runtime)")
+	cmd.Flags().BoolVar(&flags.watch, "watch", false, "apply each edit to a schema or to the code the environment runs: check, generate and build what it changes, migrate the databases, and restart the processes it changed")
+	cmd.Flags().DurationVar(&flags.interval, "interval", defaultWatchInterval, "with --watch, how often to look for edits")
 	// The flag's name before the storage emulator's container joined
 	// Postgres's (D54): it removes both.
 	cmd.Flags().BoolVar(&flags.removeData, "remove-database", false, "")
@@ -621,6 +665,9 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 			return err
 		}
 	}
+	if err := checkWatchFlags(flags, overrideRuntime); err != nil {
+		return err
+	}
 	p, err := openStackProject(cmd, a, dir, flags.out, flags.namingPath)
 	if err != nil {
 		return err
@@ -628,6 +675,12 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	rustCodegen, err := resolveStackDevRustCodegen(flags.rustCodegen, os.Getenv(local.RustCodegenEnv), p.names.Rust)
 	if err != nil {
 		return err
+	}
+	var watch *stackWatch
+	if flags.watch {
+		if watch, err = newStackWatch(cmd, a, p, flags); err != nil {
+			return err
+		}
 	}
 	version, err := p.openVersion()
 	if err != nil {
@@ -644,6 +697,11 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	tsRuntime, err := resolveStackDevRuntime(flags.runtime, os.Getenv(local.RuntimeEnv), env)
 	if err != nil {
 		return err
+	}
+	if flags.watch {
+		if err := checkWatchEnvironment(env, tsRuntime); err != nil {
+			return err
+		}
 	}
 	// An environment that builds as one binary runs as the one process it
 	// is (D116).
@@ -710,6 +768,11 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 		Backend:        local.StateBackend(stateDir),
 		BuildEnv:       buildEnv,
 	}
+	if watch != nil {
+		if err := watch.start(prov, req, hosted, out); err != nil {
+			return err
+		}
+	}
 	if err := prov.Render(env, program); err != nil {
 		return err
 	}
@@ -734,11 +797,22 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	}
 	printLocalSummary(out, env, stateDir, devSites)
 	if port > 0 {
-		defer startConsole(ctx, out, port, env, hosted, consoleLive{prov: prov, req: req}, output)()
+		served := startWatchedConsole(ctx, out, port, env, hosted, consoleLive{prov: prov, req: req}, output)
+		defer served.stop()
+		if watch != nil {
+			watch.shown = func() {
+				if _, err := served.show(ctx, watch.req.Environment, watch.hosted, consoleLive{prov: prov, req: watch.req}, output); err != nil {
+					_, _ = fmt.Fprintf(out, "Console: it shows the environment as it was: %v\n", err)
+				}
+			}
+		}
 	}
 
 	var runErr error
-	if w, ok := prov.(waiter); ok {
+	if watch != nil {
+		watch.run(ctx)
+		req = watch.req
+	} else if w, ok := prov.(waiter); ok {
 		runErr = w.Wait(ctx, req)
 	} else {
 		<-ctx.Done()

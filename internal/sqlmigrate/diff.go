@@ -441,7 +441,7 @@ func (d *differ) diffColumns(ft, tt *Table) error {
 				prevTable: ft.Name, retype: &retype{table: tt.Name, before: fc, after: tc, conv: conv},
 			})
 		}
-		d.diffNullability(tt, fc, tc)
+		d.diffNullability(ft, tt, fc, tc)
 	}
 
 	// A generated column is dropped and added again when its expression
@@ -501,7 +501,7 @@ func (d *differ) addColumn(ft, tt *Table, tc *Column) {
 	if !tc.Nullable && tc.Default == "" && tc.Generated == "" {
 		c.addHazard(HazardCompat, "", fmt.Sprintf(
 			"%s is required and has no default: servers built from the previous version insert rows without it.", fieldOf(tt, tc)))
-		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+		c.mayFail(ft.Name, fmt.Sprintf(
 			"%s is required and has no default: adding it fails when %s has rows.", fieldOf(tt, tc), tt.Name))
 	}
 	d.graphContent(c, ft, nil, tt, tc)
@@ -535,7 +535,7 @@ func (d *differ) dropColumn(ft, tt *Table, fc *Column, hint string) {
 }
 
 // diffNullability loosens a column in expand and tightens it in contract.
-func (d *differ) diffNullability(tt *Table, fc, tc *Column) {
+func (d *differ) diffNullability(ft, tt *Table, fc, tc *Column) {
 	switch {
 	case !fc.Nullable && tc.Nullable:
 		d.add(&change{
@@ -547,7 +547,7 @@ func (d *differ) diffNullability(tt *Table, fc, tc *Column) {
 			op: opSetNotNull, phase: Contract, subject: columnSubject(tt.Name, tc.Name),
 			table: tt.Name, column: tc, tableDef: tt,
 		})
-		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+		c.mayFail(ft.Name, fmt.Sprintf(
 			"%s becomes required: the step fails when %s has a row where %s is null.", fieldOf(tt, tc), tt.Name, tc.Name))
 	}
 }
@@ -605,7 +605,7 @@ func (d *differ) diffUniques(ft, tt *Table, mapColumns func([]string) []string) 
 		what := uniqueWhat(tt, u.Columns)
 		c.addHazard(HazardCompat, "", fmt.Sprintf(
 			"%s becomes unique: servers built from the previous version may write duplicates.", what))
-		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+		c.mayFail(ft.Name, fmt.Sprintf(
 			"Building the unique index fails when %s holds duplicate values of %s.", tt.Name, what))
 	}
 	for _, fu := range sortedConstraints(from) {
@@ -701,7 +701,7 @@ func (d *differ) diffForeignKeys(ft, tt *Table, mapColumns func([]string) []stri
 				op: opReplaceFK, phase: Contract, subject: constraintSubject(tt.Name, fk.Name),
 				table: tt.Name, foreignKey: fk, oldFK: fromFK,
 			})
-			c.addHazard(HazardDataDependent, "", fkReason(tt, fk))
+			c.mayFail(ft.Name, fkReason(tt, fk))
 			continue
 		}
 		c := d.add(&change{
@@ -709,7 +709,7 @@ func (d *differ) diffForeignKeys(ft, tt *Table, mapColumns func([]string) []stri
 			table: tt.Name, foreignKey: fk,
 		})
 		if preexisting {
-			c.addHazard(HazardDataDependent, "", fkReason(tt, fk))
+			c.mayFail(ft.Name, fkReason(tt, fk))
 		}
 	}
 	names := slices.Sorted(maps.Keys(fromByName))
@@ -800,7 +800,7 @@ func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) 
 		d.add(c)
 		switch {
 		case idx.Unique && tt.Queue != nil && slices.Equal(idx.Columns, tt.Queue.Columns()):
-			queueKeyHazards(c, tt, idx)
+			queueKeyHazards(c, ft, tt, idx)
 		case idx.Unique && idx.leavesOutDeleted(ft, tt, fromIdx, mapColumns):
 			c.addHazard(HazardCompat, "", fmt.Sprintf(
 				"%s becomes unique among live rows alone: an upsert by it fails in servers built from the previous version, whose ON CONFLICT names the whole index.", idx.uniqueOver(tt)))
@@ -811,7 +811,7 @@ func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) 
 			if idx.countsDeleted(ft, tt, fromIdx) {
 				what += ", deleted rows among them"
 			}
-			c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+			c.mayFail(ft.Name, fmt.Sprintf(
 				"Building the unique index fails when %s holds duplicate values of %s.", tt.Name, what))
 		}
 	}
@@ -984,7 +984,7 @@ func vectorRetyped(ft, tt *Table, fromColumns, toColumns []string) bool {
 // once the index is built it fails on a key a ready message holds, and
 // the write that enqueued it with it. The index of its claimed messages
 // holds a key to one claim, and its build fails while two hold one.
-func queueKeyHazards(c *change, tt *Table, idx *Index) {
+func queueKeyHazards(c *change, ft, tt *Table, idx *Index) {
 	q := tt.Queue
 	origin := tt.Origin
 	if strings.Contains(idx.Where, "'"+ir.QueueStateReady+"'") && q.dedupes() {
@@ -1001,7 +1001,7 @@ func queueKeyHazards(c *change, tt *Table, idx *Index) {
 			"Building the index fails when such a server enqueues a duplicate %s between the step's two statements; run the plan again.", q.describe()))
 		return
 	}
-	c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+	c.mayFail(ft.Name, fmt.Sprintf(
 		"Building the index fails while two claims hold one %s of %s: let them finish or expire, and run the plan again.", q.describe(), origin))
 }
 

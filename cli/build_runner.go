@@ -10,6 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/buildcache"
 	"github.com/parable-work/superschematic/internal/generator"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/profile"
@@ -72,6 +73,8 @@ type buildServiceOptions struct {
 
 	// ForceWorkersBundles is generator.Options.ForceWorkersBundles.
 	ForceWorkersBundles bool
+	// Clock is generator.Options.Clock.
+	Clock codegen.Clock
 }
 
 type buildServiceResult struct {
@@ -256,6 +259,7 @@ func generateService(opts buildServiceOptions, schema *ir.Schema, cfg *schemacon
 			Stage:                opts.Stage,
 			ImplementationRoot:   opts.ImplementationRoot,
 			ForceWorkersBundles:  opts.ForceWorkersBundles,
+			Clock:                opts.Clock,
 			RewriteMigrations:    opts.RewriteMigrations,
 			RepositoryRoot:       repositoryRoot,
 			SchemasRoot:          opts.SchemasRoot,

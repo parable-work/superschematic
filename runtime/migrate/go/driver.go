@@ -69,6 +69,17 @@ type StepChecker interface {
 	CheckStep(step *Step) error
 }
 
+// RowsRefuser is a Driver that runs steps outside a transaction and can
+// tell that one failed on the rows there are. The runner takes such a step
+// back when nothing of its phase ran before it.
+type RowsRefuser interface {
+	// RefusedByRows reports whether err, or an error it wraps, is the
+	// database refusing a value the rows hold, such as a duplicate. It does
+	// not hold for a statement that failed before it read a row, as one
+	// that makes an index whose name is taken.
+	RefusedByRows(err error) bool
+}
+
 // URLDialect returns the dialect of the plans a database URL's database
 // runs: a postgres:// or postgresql:// URL selects Postgres; a d1:// URL
 // selects a D1 database, which runs SQLite plans; a sqlite: URL, a file:

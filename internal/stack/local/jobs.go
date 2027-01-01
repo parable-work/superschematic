@@ -51,6 +51,11 @@ type builtJob struct {
 	workerd bool
 	req     registry.ProvisionRequest
 	prog    *Program
+
+	// fingerprint is what the job runs, and pinned the copy of its binary
+	// it runs from, which Watch keeps (reload.go).
+	fingerprint string
+	pinned      string
 }
 
 // What started a job's run (JobRun.Trigger).
@@ -214,6 +219,17 @@ func (p *Provisioner) buildJob(ctx context.Context, req registry.ProvisionReques
 	if err != nil {
 		return nil, err
 	}
+	b, err := p.compileJob(ctx, req, prog, j, module)
+	if err != nil {
+		return nil, err
+	}
+	b.env = env
+	return b, nil
+}
+
+// compileJob is buildJob's build of the job whose entrypoint module is at
+// module, its environment left out.
+func (p *Provisioner) compileJob(ctx context.Context, req registry.ProvisionRequest, prog *Program, j *Job, module string) (*builtJob, error) {
 	if j.Language == LanguageTypeScript {
 		rt, err := p.effectiveRuntime(req.Environment)
 		if err != nil {
@@ -232,7 +248,7 @@ func (p *Provisioner) buildJob(ctx context.Context, req registry.ProvisionReques
 		if err := p.InstallWorkspace(ctx, req.OutputRoot, bun); err != nil {
 			return nil, err
 		}
-		return &builtJob{job: j, binary: bun, args: []string{TypeScriptEntrypoint}, module: module, env: env}, nil
+		return &builtJob{job: j, binary: bun, args: []string{TypeScriptEntrypoint}, module: module}, nil
 	}
 	if j.Language == LanguageRust {
 		cargo, err := p.lookPath("cargo")
@@ -247,7 +263,7 @@ func (p *Provisioner) buildJob(ctx context.Context, req registry.ProvisionReques
 		if err != nil {
 			return nil, err
 		}
-		return &builtJob{job: j, binary: binary, module: module, env: env}, nil
+		return &builtJob{job: j, binary: binary, module: module}, nil
 	}
 	binary, err := filepath.Abs(filepath.Join(req.Dir, filepath.FromSlash(j.Binary)))
 	if err != nil {
@@ -258,10 +274,10 @@ func (p *Provisioner) buildJob(ctx context.Context, req registry.ProvisionReques
 		return nil, err
 	}
 	p.printf("build %s: go build %s", j.Deployable, j.Module)
-	if err := p.runBuild(ctx, Command{Path: goTool, Args: []string{"build", "-o", binary, "."}, Dir: module}, goBuildEnv(req)); err != nil {
+	if err := p.runBuild(ctx, Command{Path: goTool, Args: []string{"build", "-o", binary, "."}, Dir: module}, p.goBuildEnv(req)); err != nil {
 		return nil, fmt.Errorf("local: build job %s: %w", j.Deployable, err)
 	}
-	return &builtJob{job: j, binary: binary, module: module, env: env}, nil
+	return &builtJob{job: j, binary: binary, module: module}, nil
 }
 
 // buildJobs builds each job a rollout step rolls out, and keeps them for
@@ -274,13 +290,20 @@ func (p *Provisioner) buildJobs(ctx context.Context, req registry.ProvisionReque
 		if err != nil {
 			return err
 		}
-		p.mu.Lock()
-		if p.jobs == nil {
-			p.jobs = map[string][]*builtJob{}
+		if p.Watch {
+			if b.fingerprint, err = p.jobFingerprint(req, b); err != nil {
+				return err
+			}
+			// Those of an earlier run of the environment.
+			if err := os.RemoveAll(filepath.Join(req.Dir, pinnedDir, j.Deployable)); err != nil {
+				return err
+			}
+			if err := p.pinJob(req, b); err != nil {
+				return err
+			}
 		}
-		p.jobs[k] = append(slices.DeleteFunc(p.jobs[k], func(other *builtJob) bool { return other.job.ID == j.ID }), b)
-		p.mu.Unlock()
-		if d := req.Environment.Deployable(j.Deployable); d != nil && d.Job != nil && d.Job.OnDeploy {
+		p.keepJob(k, b)
+		if runsOnDeploy(req.Environment, j) {
 			p.printf("job %s runs once the environment is up, as on every deploy", j.Deployable)
 		}
 		if j.Schedule == "" {
@@ -290,6 +313,24 @@ func (p *Provisioner) buildJobs(ctx context.Context, req registry.ProvisionReque
 		p.printf("job %s runs on %s (%s)", j.Deployable, j.Schedule, j.TimeZone)
 	}
 	return nil
+}
+
+// keepJob keeps b as the build of its job in the environment k names, in
+// place of an earlier one.
+func (p *Provisioner) keepJob(k string, b *builtJob) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.jobs == nil {
+		p.jobs = map[string][]*builtJob{}
+	}
+	p.jobs[k] = append(slices.DeleteFunc(slices.Clone(p.jobs[k]), func(other *builtJob) bool { return other.job.ID == b.job.ID }), b)
+}
+
+// runsOnDeploy reports whether the job runs once on every deploy (D52,
+// amended).
+func runsOnDeploy(env *ir.ResolvedEnvironment, j *Job) bool {
+	d := env.Deployable(j.Deployable)
+	return d != nil && d.Job != nil && d.Job.OnDeploy
 }
 
 // scheduleJobs runs each built job of the environment with a schedule on
@@ -490,24 +531,33 @@ func (p *Provisioner) runDeployJobs(ctx context.Context, req registry.ProvisionR
 		if b == nil {
 			return fmt.Errorf("local: job %s runs on each start of the environment, but no rollout step built it", name)
 		}
-		lock, held, err := p.lockJob(req, b.job)
-		if err != nil {
+		if err := p.runDeployJob(ctx, req, b); err != nil {
 			return err
 		}
-		if held {
-			p.printf("job %s: skipped the run after the rollout: a run of it goes on, from stack run", name)
-			continue
-		}
-		run := p.startRun(req, name, JobTriggerStart)
-		err = p.runJob(ctx, b, "the run after the rollout", run)
-		p.endRun(run, err)
-		unlock(lock)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			p.printf("job %s: the run after the rollout failed; the environment runs on: %v", name, err)
-		}
+	}
+	return nil
+}
+
+// runDeployJob is runDeployJobs's run of one job.
+func (p *Provisioner) runDeployJob(ctx context.Context, req registry.ProvisionRequest, b *builtJob) error {
+	name := b.job.Deployable
+	lock, held, err := p.lockJob(req, b.job)
+	if err != nil {
+		return err
+	}
+	if held {
+		p.printf("job %s: skipped the run after the rollout: a run of it goes on, from stack run", name)
+		return nil
+	}
+	run := p.startRun(req, name, JobTriggerStart)
+	err = p.runJob(ctx, b, "the run after the rollout", run)
+	p.endRun(run, err)
+	unlock(lock)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		p.printf("job %s: the run after the rollout failed; the environment runs on: %v", name, err)
 	}
 	return nil
 }
@@ -584,7 +634,7 @@ func (p *Provisioner) runOnDemand(ctx context.Context, req registry.ProvisionReq
 		b = &builtJob{job: j, workerd: true, req: req, prog: prog}
 	} else {
 		var err error
-		b, err = p.buildJob(ctx, req, prog, j)
+		b, err = p.buildOnDemand(ctx, req, prog, j)
 		if err != nil {
 			return err
 		}
@@ -593,6 +643,16 @@ func (p *Provisioner) runOnDemand(ctx context.Context, req registry.ProvisionReq
 		return fmt.Errorf("local: job %s failed: %w", j.Deployable, err)
 	}
 	return nil
+}
+
+// buildOnDemand is buildJob for a run asked for. With Watch it waits for
+// the build a Reload runs, which writes the same files.
+func (p *Provisioner) buildOnDemand(ctx context.Context, req registry.ProvisionRequest, prog *Program, j *Job) (*builtJob, error) {
+	if p.Watch {
+		p.building.Lock()
+		defer p.building.Unlock()
+	}
+	return p.buildJob(ctx, req, prog, j)
 }
 
 // checkRunning reports what of the program does not answer: a container,

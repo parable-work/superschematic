@@ -243,6 +243,18 @@ pub(crate) fn contract_started(conn: &Connection, plan_hash: &str) -> Result<boo
     .map_err(Error::database(format!("read the log of plan {plan_hash}")))
 }
 
+/// Reports whether any step of a plan has a log row. A step commits with its
+/// row, so a plan with none has changed nothing.
+pub(crate) fn step_started(conn: &Connection, plan_hash: &str) -> Result<bool, Error> {
+    conn.query_row(
+        "SELECT count(*) FROM superschematic_migrations WHERE plan_hash = ?1",
+        params![plan_hash],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|rows| rows > 0)
+    .map_err(Error::database(format!("read the log of plan {plan_hash}")))
+}
+
 /// Returns the indexes of the plan's steps whose log row has `finished_at`.
 pub(crate) fn finished_steps(conn: &Connection, plan_hash: &str) -> Result<BTreeSet<usize>, Error> {
     let read = || -> rusqlite::Result<BTreeSet<usize>> {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/buildcache"
 	"github.com/parable-work/superschematic/internal/buildplan"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
@@ -399,6 +400,10 @@ type closureBuild struct {
 	forceWorkersBundles bool
 	// importCatalog resolves imported services from [imports.<alias>].
 	importCatalog *importedCatalog
+	// clock is generator.Options.Clock. Some generated files name it, so a
+	// build that is given one reuses no output of an earlier build, which
+	// names another: stack dev --watch gives each of its builds the same.
+	clock codegen.Clock
 }
 
 // buildClosure builds closure, a slice of the discovered services in
@@ -432,10 +437,11 @@ func buildClosure(cmd *cobra.Command, reg *registry.Registry, names naming.Namin
 		loaded:              newLoadedServices(),
 		scaffoldRoot:        opts.scaffoldRoot,
 		forceWorkersBundles: opts.forceWorkersBundles,
+		clock:               opts.clock,
 		imports:             opts.importCatalog,
 	}
 	cfg := buildcache.Config{SchemasRoot: opts.schemasRoot, OutputRoot: opts.outputRoot, ToolDigest: opts.toolDigest}
-	plan, err := ctx.plan(cmd, services, closure, cfg, opts.apiLanguage, true)
+	plan, err := ctx.plan(cmd, services, closure, cfg, opts.apiLanguage, opts.clock == nil)
 	if err != nil {
 		return err
 	}

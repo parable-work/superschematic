@@ -2389,10 +2389,61 @@ on one port (`local-distinct-ports`), which names each container by its
 name. The platforms run Go, TypeScript and Rust servers, jobs and
 workers (D57, D65).
 
+With `--watch`, `stack dev` applies each edit to the environment it runs
+(#1256). It polls what the environment is built from, as `check --watch`
+polls the schema tree (D72): that tree, and the directories outside the
+output root the entrypoint modules reach, which the provisioner reads from
+the manifests the build wrote (a `go.mod`'s `replace`, a `Cargo.toml`'s
+`path`, a `package.json`'s dependencies). An edit to a schema is checked,
+then generates the services it touched, their dependents and the stack; an
+edit to an implementation generates nothing, unless the output root builds
+from a mirror of it (D65), which the stack's build, or for a site its own,
+brings up to date.
+Then the provisioner reloads (`local.Provisioner.Reload`):
+
+- It builds every server, worker, job and site, each tool's own cache
+  making an unchanged one cheap, and plans every migration, before it
+  stops anything. An error returns there, with the environment as it was.
+- A migration with a destructive hazard is held: nothing of the edit is
+  applied, and the command says to undo it or to start again, which applies
+  it as every start does. The databases an engineer fills by hand are not
+  lost to an edit that was saved half done. One with a data-dependent
+  hazard is held too, when the table whose rows may fail the step has any;
+  a start tries it, and fails when they do.
+- A migration that fails restarts nothing. The plan it left in progress
+  gives way to the next edit's when it changed nothing, or added all it adds
+  and began to remove nothing, and the undone edit's plan, which has no
+  step, ends one that changed nothing. A plan that stopped part way is
+  finished before another to that schema runs: by the edit that made it,
+  brought back, from the plan as it was written. It is not held then, since
+  nothing but it can run. With that edit undone, the database's recorded
+  model is the one the schema gives, and the environment runs on and takes
+  every edit that leaves the schema alone, as a start does. The command says
+  which it is.
+- A built site is served from a copy of its build, under the program
+  directory by its fingerprint, as a job runs a pinned binary: the next
+  build writes over the package's output directory before the edit is
+  known to apply. The copy of a held edit waits for the reload that
+  applies it, and one nothing serves is removed.
+- It restarts a process when its fingerprint changed: its command, its
+  environment, and its binary's bytes or the files of the TypeScript
+  packages it runs. So no table of which edit touches which process is
+  kept, and an edit that generates the same code restarts nothing. For
+  that, every build of one watch stamps the time of its first one on the
+  files that carry a time, and that first build writes each service again,
+  one whose build stamp matches too.
+- A process that exits is reported and left down until the next edit; the
+  rest of the environment runs on. Without `--watch` its exit ends the
+  environment.
+
+It applies to processes alone: an environment that runs as one, a binary,
+a workerd bundle or the workerd runtime's, is refused.
+
 Not built:
 
 - Restarting a server or a worker that exits: `stack dev` stops the
-  environment.
+  environment, or with `--watch` waits for the next edit.
+- `--watch` over an environment that runs as one process.
 - More than one process of a worker, whatever its `instances`.
 
 The resolver is the same, so local and cloud differ only in their platforms

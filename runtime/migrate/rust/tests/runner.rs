@@ -725,6 +725,134 @@ fn a_superseded_plan_whose_expand_had_nothing_to_do() {
     assert_eq!((st.model_hash, st.plan_hash), (create.to.clone(), None));
 }
 
+/// 03-audit edited to start from `from`'s model, with a step before its own,
+/// at index `at`, that the rows `seed` writes refuse: a required column with
+/// no default.
+fn refused_by_rows(from: &Plan, at: usize) -> Plan {
+    edited("03-audit", |p| {
+        p.insert("from".to_string(), json!(from.to));
+        steps(p).insert(
+            at - 1,
+            json!({
+                "phase": "expand", "op": "addColumn", "subject": "table/customer/column/weight",
+                "statements": ["ALTER TABLE customer ADD COLUMN weight INTEGER NOT NULL"],
+                "transactional": true,
+            }),
+        );
+        for (i, step) in steps(p).iter_mut().enumerate() {
+            step["index"] = json!(i + 1);
+        }
+    })
+}
+
+/// A plan in progress none of whose steps ran left the file at its from
+/// (#1256), so a plan from there takes its place, and so does the plan that
+/// changes nothing. One a step of which ran is still to be finished first,
+/// and so is one whose phase is recorded as done.
+#[test]
+fn a_plan_that_never_began_is_replaced() {
+    let create = plan("01-create");
+    let other = edited("03-audit", |p| {
+        p.insert("from".to_string(), json!(create.to));
+    });
+    let nothing = edited("01-create", |p| {
+        p.insert("from".to_string(), json!(create.to));
+        steps(p).clear();
+    });
+    let fails_at = |r: &mut Runner<'_>, plan: &Plan, at: usize| {
+        match r.apply(plan, Phase::All) {
+            Err(Error::Step(err)) if err.index == at => {}
+            done => panic!("apply = {done:?}, want step {at} to fail"),
+        }
+        let st = status(r, "shop");
+        assert_eq!(st.plan_hash.as_deref(), Some(plan.hash.as_str()));
+        assert_eq!((st.plan_phase, st.model_hash), (None, create.to.clone()));
+    };
+
+    for (next, ran) in [(&other, other.steps.len()), (&nothing, 0)] {
+        let dir = TempDir::new();
+        let path = dir.file("shop.db");
+        let conn = open(&path);
+        let lines = Lines::default();
+        let mut r = runner(&conn, &lines);
+        apply(&mut r, &create, Phase::All);
+        seed(&path);
+        let failing = refused_by_rows(&create, 1);
+        fails_at(&mut r, &failing, 1);
+        refused(
+            &mut r,
+            next,
+            Phase::Contract,
+            &[&format!("plan {} is not in progress", next.hash)],
+        );
+        refused(
+            &mut r,
+            &plan("04-drop-audit"),
+            Phase::All,
+            &[
+                &format!("has plan {} in progress", failing.hash),
+                "expand steps are not all done",
+            ],
+        );
+        let result = apply(&mut r, next, Phase::All);
+        assert_eq!(result.replaced.as_deref(), Some(failing.hash.as_str()));
+        assert!(result.finished && result.superseded.is_none(), "{result:?}");
+        assert_eq!(result.ran, ints(1, ran));
+        assert!(lines.contains(&format!(
+            "plan {} replaces plan {}",
+            next.hash, failing.hash
+        )));
+        let st = status(&mut r, "shop");
+        assert_eq!((st.model_hash, st.plan_hash), (next.to.clone(), None));
+        assert_eq!(count(&path, "customer"), "2");
+    }
+
+    let dir = TempDir::new();
+    let path = dir.file("shop.db");
+    let conn = open(&path);
+    let mut r = quiet(&conn);
+    apply(&mut r, &create, Phase::All);
+    seed(&path);
+    let partial = refused_by_rows(&create, 2);
+    fails_at(&mut r, &partial, 2);
+    for next in [&other, &nothing] {
+        refused(
+            &mut r,
+            next,
+            Phase::All,
+            &[
+                &format!("has plan {} in progress", partial.hash),
+                "expand steps are not all done",
+            ],
+        );
+    }
+    assert_eq!(status(&mut r, "shop").plan_hash, Some(partial.hash));
+
+    // Written before plans carried their expanded model, and with no expand
+    // step to log.
+    let old = edited("02-evolve", |p| {
+        steps(p).retain(|step| step["phase"] == "contract");
+        for (i, step) in steps(p).iter_mut().enumerate() {
+            step["index"] = json!(i + 1);
+        }
+        p.remove("expanded");
+        p.remove("expandedModel");
+    });
+    let conn = open(&dir.file("old.db"));
+    let mut r = quiet(&conn);
+    apply(&mut r, &create, Phase::All);
+    apply(&mut r, &old, Phase::Expand);
+    refused(
+        &mut r,
+        &other,
+        Phase::All,
+        &[
+            &format!("has plan {} in progress", old.hash),
+            "expand steps are done",
+        ],
+    );
+}
+
 /// A contract that has started is not superseded: 02 with a last contract
 /// step that fails. Its other contract steps run, the plan stays in
 /// progress, and a plan from its expanded model is refused.

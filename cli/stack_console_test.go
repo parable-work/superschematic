@@ -96,7 +96,7 @@ func TestServeConsole(t *testing.T) {
 	req := registry.ProvisionRequest{Environment: env, Dir: "program"}
 	var out bytes.Buffer
 	output := console.NewOutputLog(0)
-	stop, err := serveConsole(context.Background(), output.Tee(&out), port, env, nil, consoleLive{prov: prov, req: req}, output)
+	served, err := serveConsole(context.Background(), output.Tee(&out), port, env, nil, consoleLive{prov: prov, req: req}, output)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestServeConsole(t *testing.T) {
 	if got := notServed.String(); !strings.Contains(got, "Console: not served (listen on 127.0.0.1:"+strconv.Itoa(port)) || !strings.Contains(got, "the environment runs without it") {
 		t.Errorf("a console that cannot start printed %q", got)
 	}
-	stop()
+	served.stop()
 	if _, err := http.Get(base + "/api/jobs"); err == nil {
 		t.Error("the console answered after it stopped")
 	}
@@ -297,11 +297,11 @@ func TestServeConsoleOverOneBinary(t *testing.T) {
 	if _, err := io.WriteString(output.TeeProcess(io.Discard, console.BinaryProcess), "{\"msg\":\"worker started\"}\n"); err != nil {
 		t.Fatal(err)
 	}
-	stop, err := serveConsole(context.Background(), output.Tee(&out), port, env, hosted, live, output)
+	served, err := serveConsole(context.Background(), output.Tee(&out), port, env, hosted, live, output)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stop()
+	defer served.stop()
 	base := "http://" + listener.Addr().String()
 	if !strings.Contains(out.String(), "Console: "+base+"/ (its API under /api/; it retries and drops a queue's dead messages, and runs no job)") {
 		t.Errorf("stack dev printed %q", out.String())

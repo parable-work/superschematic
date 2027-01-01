@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "superschematic://cli/check-report.schema.json",
+  "title": "Check report",
+  "description": "What `check --json` prints: one document, or one per line with --watch. A version gains fields and loses none, so a reader passes over a field it does not know; a change to what a field means, or its removal, raises the version.",
+  "type": "object",
+  "required": ["version", "ok", "servicesRoot", "checked", "errors", "warnings", "durationMs", "services", "diagnostics"],
+  "properties": {
+    "version": {
+      "description": "The document's version.",
+      "const": 1
+    },
+    "ok": {
+      "description": "Whether the check passes: no error and, with --strict, no warning the project has not accepted.",
+      "type": "boolean"
+    },
+    "servicesRoot": {
+      "description": "The services root the services are under.",
+      "$ref": "#/$defs/path"
+    },
+    "changed": {
+      "description": "With --watch, the files whose edit started this check. The first check has none.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/path" }
+    },
+    "checked": {
+      "description": "The services this check loaded. With --watch, the others keep what their last check found.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "errors": {
+      "description": "How many of the diagnostics are errors.",
+      "$ref": "#/$defs/count"
+    },
+    "warnings": {
+      "description": "How many of the diagnostics are warnings, accepted or not.",
+      "$ref": "#/$defs/count"
+    },
+    "accepted": {
+      "description": "How many of the warnings accepted-warnings.json accepts. Absent when it accepts none.",
+      "$ref": "#/$defs/count"
+    },
+    "durationMs": {
+      "description": "How long the check took, in milliseconds.",
+      "$ref": "#/$defs/count"
+    },
+    "services": {
+      "description": "Every service in scope, a service after the ones it depends on.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/service" }
+    },
+    "diagnostics": {
+      "description": "Every finding: the ones no service owns, then each service's.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/diagnostic" }
+    }
+  },
+  "$defs": {
+    "path": {
+      "description": "A path: relative to the working directory when it is under it, else absolute.",
+      "type": "string"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "service": {
+      "type": "object",
+      "required": ["name", "kind", "dir", "status"],
+      "properties": {
+        "name": { "type": "string" },
+        "kind": {
+          "description": "The service's schema kind: one of the core's, or one an extension registers.",
+          "type": "string"
+        },
+        "dir": { "$ref": "#/$defs/path" },
+        "status": {
+          "description": "ok: no error. error: at least one of the diagnostics. blocked: not loaded, only because a service it reads was not.",
+          "enum": ["ok", "error", "blocked"]
+        },
+        "blockedBy": {
+          "description": "The services that block a blocked one.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": ["severity", "message"],
+      "properties": {
+        "service": {
+          "description": "The service the finding is about. Absent for one of the naming file or of the services root.",
+          "type": "string"
+        },
+        "file": {
+          "description": "The file the finding is in, when it names one.",
+          "$ref": "#/$defs/path"
+        },
+        "line": {
+          "description": "The line in file, from 1. Absent, as column is, when the finding names a file and no position.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "description": "The column in line, from 1.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "severity": { "enum": ["error", "warning"] },
+        "message": {
+          "description": "What was found, for a person to read. Its words are no part of the contract.",
+          "type": "string"
+        },
+        "accepted": {
+          "description": "The reason accepted-warnings.json gives for a warning the project keeps.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}
