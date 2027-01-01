@@ -684,13 +684,22 @@ func (r *AccountSQLiteRepository) FindOne(ctx context.Context, filter *AccountFi
 // FindMany retrieves multiple Account records matching the filter, and how
 // many it matches in all, -1 when the options skip the count
 func (r *AccountSQLiteRepository) FindMany(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, int, error) {
+	return r.findMany(ctx, "", filter, opts)
+}
+
+// findMany applies the same filters to standalone reads and relation reads.
+// With partitionBy set, Limit applies separately to each parent's children.
+func (r *AccountSQLiteRepository) findMany(ctx context.Context, partitionBy string, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, int, error) {
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, 0, fmt.Errorf("fields must be specified in FindOptions for performance")
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
-	records, total, err := accountSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
+	if partitionBy != "" && orderByClause == "" {
+		orderByClause = " ORDER BY " + `account.id` + " ASC"
+	}
+	records, total, err := accountSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -701,12 +710,11 @@ func (r *AccountSQLiteRepository) FindMany(ctx context.Context, filter *AccountF
 	return rows, total, nil
 }
 
-// findRelated reads the rows filter finds as FindMany reads them, with no
-// count: the read that loads a relation's rows for another table's read.
-func (r *AccountSQLiteRepository) findRelated(ctx context.Context, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, error) {
-	skip := *opts
-	skip.SkipCount = true
-	rows, _, err := r.FindMany(ctx, filter, &skip)
+// findRelated reads a relation's rows with no count. Its callers set a Limit.
+func (r *AccountSQLiteRepository) findRelated(ctx context.Context, partitionBy string, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, error) {
+	related := *opts
+	related.SkipCount = true
+	rows, _, err := r.findMany(ctx, partitionBy, filter, &related)
 	return rows, err
 }
 

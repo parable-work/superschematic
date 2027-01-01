@@ -4409,6 +4409,22 @@ func (r *{{ .Name }}) QueryRows(ctx context.Context, query string, args ...any) 
 {{- if not .Released }}
 
 {{- if not .OmitUpserts }}
+{{- if and (not .NoUpsert) .HasUpdatableIDLists }}
+
+// Both dialects compare and assign whole list values on upsert. Reject
+// incremental changes before deciding whether to insert or update.
+func refuse{{ .TypeName }}UpsertListOps(update *{{ .TypeName }}Update) error {
+	if update == nil {
+		return nil
+	}
+	{{- range .UpdatableIDListFields }}
+	if len(update.{{ toGoName .Name }}Add) > 0 || len(update.{{ toGoName .Name }}Remove) > 0 {
+		return fmt.Errorf("UpsertOne does not support Add/Remove list operations on {{ .Name }}; use UpdateOne")
+	}
+	{{- end }}
+	return nil
+}
+{{- end }}
 {{- if .HasBehaviors }}
 {{- if not .NoUpsert }}
 {{ template "behaviorUpsertOne" . }}
@@ -4466,6 +4482,11 @@ func (r *{{ .Name }}) UpsertOneResult(ctx context.Context, input *types.{{ .Type
 	if _, ok := {{ lowerFirst .TypeName }}UniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: {{ .TypeName }} has no unique key %q", string(on))
 	}
+	{{- if .HasUpdatableIDLists }}
+	if err := refuse{{ .TypeName }}UpsertListOps(update); err != nil {
+		return none, err
+	}
+	{{- end }}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}
@@ -4516,7 +4537,7 @@ func {{ lowerFirst .TypeName }}UpdateSetsField(update *{{ .TypeName }}Update) bo
 	}
 	{{- range .Fields }}
 	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) (not .IsOwned) }}
-	if update.{{ toGoName .Name }} != nil{{ if not .IsRequired }} || update.{{ toGoName .Name }}SetNull{{ end }}{{ if .IsIDList }} || len(update.{{ toGoName .Name }}Add) > 0 || len(update.{{ toGoName .Name }}Remove) > 0{{ end }} {
+	if update.{{ toGoName .Name }} != nil{{ if not .IsRequired }} || update.{{ toGoName .Name }}SetNull{{ end }} {
 		return true
 	}
 	{{- end }}
@@ -9174,6 +9195,11 @@ func (r *{{ .Name }}) UpsertOneResult(ctx context.Context, input *{{ .TypeName }
 	if _, ok := {{ lowerFirst .TypeName }}UniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: {{ .TypeName }} has no unique key %q", string(on))
 	}
+	{{- if .HasUpdatableIDLists }}
+	if err := refuse{{ .TypeName }}UpsertListOps(update); err != nil {
+		return none, err
+	}
+	{{- end }}
 	if opts == nil {
 		opts = &UpsertOptions{}
 	}

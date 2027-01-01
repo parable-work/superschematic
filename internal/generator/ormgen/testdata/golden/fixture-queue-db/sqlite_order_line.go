@@ -414,7 +414,7 @@ func (r *OrderLineSQLiteRepository) hydrate(ctx context.Context, rows []*types.O
 			related := map[types.IdentityUUID]*types.Order{}
 			if ctx, allowed := enterRelationHydration(ctx, "OrderLine", "order", "Order", childDefault); allowed && readsTarget {
 				target := &OrderSQLiteRepository{db: r.db, tx: r.tx}
-				found, err := target.findRelated(ctx, &OrderFilter{Id: &UUIDFilter{In: ids}}, &OrderFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.OrderIncludeDeleted})
+				found, err := target.findRelated(ctx, "", &OrderFilter{Id: &UUIDFilter{In: ids}}, &OrderFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.OrderIncludeDeleted})
 				if err != nil {
 					return fmt.Errorf("failed to fetch order: %w", err)
 				}
@@ -457,7 +457,7 @@ func (r *OrderLineSQLiteRepository) hydrate(ctx context.Context, rows []*types.O
 			related := map[types.IdentityUUID]*types.Product{}
 			if ctx, allowed := enterRelationHydration(ctx, "OrderLine", "product", "Product", childDefault); allowed && readsTarget {
 				target := &ProductSQLiteRepository{db: r.db, tx: r.tx}
-				found, err := target.findRelated(ctx, &ProductFilter{Id: &UUIDFilter{In: ids}}, &ProductFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.ProductIncludeDeleted})
+				found, err := target.findRelated(ctx, "", &ProductFilter{Id: &UUIDFilter{In: ids}}, &ProductFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.ProductIncludeDeleted})
 				if err != nil {
 					return fmt.Errorf("failed to fetch product: %w", err)
 				}
@@ -584,13 +584,22 @@ func (r *OrderLineSQLiteRepository) FindOne(ctx context.Context, filter *OrderLi
 // FindMany retrieves multiple OrderLine records matching the filter, and how
 // many it matches in all, -1 when the options skip the count
 func (r *OrderLineSQLiteRepository) FindMany(ctx context.Context, filter *OrderLineFilter, opts *OrderLineFindOptions) ([]*types.OrderLine, int, error) {
+	return r.findMany(ctx, "", filter, opts)
+}
+
+// findMany applies the same filters to standalone reads and relation reads.
+// With partitionBy set, Limit applies separately to each parent's children.
+func (r *OrderLineSQLiteRepository) findMany(ctx context.Context, partitionBy string, filter *OrderLineFilter, opts *OrderLineFindOptions) ([]*types.OrderLine, int, error) {
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, 0, fmt.Errorf("fields must be specified in FindOptions for performance")
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
-	records, total, err := orderLineSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
+	if partitionBy != "" && orderByClause == "" {
+		orderByClause = " ORDER BY " + `order_line.id` + " ASC"
+	}
+	records, total, err := orderLineSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -601,12 +610,11 @@ func (r *OrderLineSQLiteRepository) FindMany(ctx context.Context, filter *OrderL
 	return rows, total, nil
 }
 
-// findRelated reads the rows filter finds as FindMany reads them, with no
-// count: the read that loads a relation's rows for another table's read.
-func (r *OrderLineSQLiteRepository) findRelated(ctx context.Context, filter *OrderLineFilter, opts *OrderLineFindOptions) ([]*types.OrderLine, error) {
-	skip := *opts
-	skip.SkipCount = true
-	rows, _, err := r.FindMany(ctx, filter, &skip)
+// findRelated reads a relation's rows with no count. Its callers set a Limit.
+func (r *OrderLineSQLiteRepository) findRelated(ctx context.Context, partitionBy string, filter *OrderLineFilter, opts *OrderLineFindOptions) ([]*types.OrderLine, error) {
+	related := *opts
+	related.SkipCount = true
+	rows, _, err := r.findMany(ctx, partitionBy, filter, &related)
 	return rows, err
 }
 

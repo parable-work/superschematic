@@ -2,6 +2,7 @@ package ormgen
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -16,7 +17,8 @@ import (
 // wins), idempotent no-op preserving _version and updatedAt, WatchersMax
 // returning ErrListLimit / *ListLimitError while re-adding an existing member
 // at max succeeds, replacement conflict refusal, UpdateOneIfVersion, and two
-// concurrent adds where both stay.
+// concurrent adds where both stay. Also checks the upsert refusal on SQLite
+// and, when configured, Postgres.
 func TestListOpsPlainOptimisticSQLite(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping SQLite list-ops compile and run check in -short mode")
@@ -87,12 +89,13 @@ func TestListOpsFencedSQLite(t *testing.T) {
 	runSQLiteTestIn(t, ormDir, schema, fencedFixture, listOpsFencedSQLiteTest, "TestListOpsFenced")
 }
 
-const listOpsPlainOptimisticSQLiteTest = `package orm
+var listOpsPlainOptimisticSQLiteTest = `package orm
 
 import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -101,10 +104,46 @@ import (
 	"time"
 
 	types "example.com/schemas/types/go/fixture-optimistic-db"
+	"github.com/jackc/pgx/v5/pgxpool"
 	_ "modernc.org/sqlite"
 )
 
+func checkShelfUpsert(t *testing.T, repo ShelfRepositoryInterface) {
+	ctx := WithUserID(context.Background(), types.NewUUID())
+	id := types.NewUUID()
+	input := &types.Shelf{Id: &id, Label: "Original"}
+	watchers := []types.IdentityUUID{types.NewUUID()}
+	const refusal = "UpsertOne does not support Add/Remove list operations on watchers; use UpdateOne"
+	add := &ShelfUpdate{WatchersAdd: watchers}
+	if _, err := repo.UpsertOne(ctx, input, ShelfUniqueById, add); err == nil || err.Error() != refusal {
+		t.Fatalf("add on a new key: %v", err)
+	}
+	created, err := repo.UpsertOneResult(ctx, input, ShelfUniqueById, nil, nil)
+	if err != nil || created.Status != UpsertInserted {
+		t.Fatalf("insert after refusal: %+v, %v", created, err)
+	}
+	if _, err := repo.UpsertOne(ctx, input, ShelfUniqueById, add); err == nil || err.Error() != refusal {
+		t.Fatalf("add on an existing key: %v", err)
+	}
+	replaced, err := repo.UpsertOne(ctx, input, ShelfUniqueById, &ShelfUpdate{Watchers: &watchers})
+	if err != nil || !slices.Equal(replaced.Watchers, watchers) {
+		t.Fatalf("replace watchers: %+v, %v", replaced, err)
+	}
+	label := "Changed"
+	remove := &ShelfUpdate{WatchersRemove: watchers, Label: &label}
+	if _, err := repo.UpsertOneResult(ctx, input, ShelfUniqueById, remove, &UpsertOptions{OnlyIfChanged: true}); err == nil || err.Error() != refusal {
+		t.Fatalf("remove alongside a label update: %v", err)
+	}
+	got, err := repo.GetOne(ctx, id, nil)
+	if err != nil || got.Label != "Original" || got.Version != replaced.Version || !slices.Equal(got.Watchers, watchers) {
+		t.Fatalf("shelf after refusal: %+v, %v", got, err)
+	}
+}
+
 func TestListOpsPlainOptimistic(t *testing.T) {
+	t.Run("upsert-postgres", func(t *testing.T) {` + strings.Replace(pageTestSetup, "PREFIX", "shelf_upsert", 1) + `
+		checkShelfUpsert(t, db.Shelf)
+	})
 	raw, err := sql.Open("sqlite", SQLiteDSN(filepath.Join(t.TempDir(), "optimistic.sqlite")))
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -124,6 +163,7 @@ func TestListOpsPlainOptimistic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite orm: %v", err)
 	}
+	t.Run("upsert-sqlite", func(t *testing.T) { checkShelfUpsert(t, db.Shelf) })
 
 	u1, u2, u3, u4 := types.NewUUID(), types.NewUUID(), types.NewUUID(), types.NewUUID()
 	created, err := db.Shelf.CreateOne(ctx, &types.Shelf{Label: "Top"})
@@ -264,23 +304,42 @@ func TestListOpsPlainOptimistic(t *testing.T) {
 }
 `
 
-const listOpsBehaviorComposedSQLiteTest = `package orm
+var listOpsBehaviorComposedSQLiteTest = `package orm
 
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	types "example.com/schemas/types/go/fixture-workflow-db"
+	"github.com/jackc/pgx/v5/pgxpool"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
 	_ "modernc.org/sqlite"
 )
 
+func checkOrderUpsert(t *testing.T, repo OrderRepositoryInterface) {
+	ctx := WithUserID(context.Background(), types.NewUUID())
+	row, err := repo.CreateOne(ctx, &OrderCreate{Title: "Original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := &OrderUpdate{WatchersAdd: []types.IdentityUUID{types.NewUUID()}}
+	_, err = repo.UpsertOne(ctx, &OrderCreate{Id: row.Id, Title: row.Title}, OrderUniqueById, update)
+	if err == nil || err.Error() != "UpsertOne does not support Add/Remove list operations on watchers; use UpdateOne" {
+		t.Fatalf("add on a behavior-composed order: %v", err)
+	}
+}
+
 func TestListOpsBehaviorComposed(t *testing.T) {
+	t.Run("upsert-postgres", func(t *testing.T) {` + strings.Replace(pageTestSetup, "PREFIX", "order_upsert", 1) + `
+		checkOrderUpsert(t, db.Order)
+	})
 	raw, err := sql.Open("sqlite", SQLiteDSN(filepath.Join(t.TempDir(), "workflow.sqlite")))
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -300,6 +359,7 @@ func TestListOpsBehaviorComposed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite orm: %v", err)
 	}
+	t.Run("upsert-sqlite", func(t *testing.T) { checkOrderUpsert(t, db.Order) })
 
 	u1, u2, u3, u4 := types.NewUUID(), types.NewUUID(), types.NewUUID(), types.NewUUID()
 	created, err := db.Order.CreateOne(ctx, &OrderCreate{Title: "Desk"})

@@ -2606,6 +2606,18 @@ func (r *TastingRepository) QueryRows(ctx context.Context, query string, args ..
 	return results, nil
 }
 
+// Both dialects compare and assign whole list values on upsert. Reject
+// incremental changes before deciding whether to insert or update.
+func refuseTastingUpsertListOps(update *TastingUpdate) error {
+	if update == nil {
+		return nil
+	}
+	if len(update.HelpersAdd) > 0 || len(update.HelpersRemove) > 0 {
+		return fmt.Errorf("UpsertOne does not support Add/Remove list operations on helpers; use UpdateOne")
+	}
+	return nil
+}
+
 // UpsertOne inserts input, or, when a row already holds its value of the
 // unique key on, applies update to that row instead, and returns the row
 // (D79). The insert writes what CreateOne writes and the update what
@@ -2631,6 +2643,9 @@ func (r *TastingRepository) UpsertOneResult(ctx context.Context, input *types.Ta
 	var none UpsertResult[*types.Tasting]
 	if _, ok := tastingUniqueKeys[on]; !ok {
 		return none, fmt.Errorf("orm: Tasting has no unique key %q", string(on))
+	}
+	if err := refuseTastingUpsertListOps(update); err != nil {
+		return none, err
 	}
 	if opts == nil {
 		opts = &UpsertOptions{}
@@ -2693,7 +2708,7 @@ func tastingUpdateSetsField(update *TastingUpdate) bool {
 	if update.Tags != nil {
 		return true
 	}
-	if update.Helpers != nil || len(update.HelpersAdd) > 0 || len(update.HelpersRemove) > 0 {
+	if update.Helpers != nil {
 		return true
 	}
 	if update.Bites != nil {

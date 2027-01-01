@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,7 @@ func generateKeepNullORM(t *testing.T, schemaName, schemaJSON string, n naming.N
 		ModulePath:  "example.com/schemas/orm/" + schemaName,
 		TypesModule: "example.com/schemas/types/go/" + schemaName,
 		Naming:      n,
+		SQLite:      true,
 	})
 	if err != nil {
 		t.Fatalf("ormgen: %v", err)
@@ -172,6 +174,13 @@ func TestGenericJSONListNullElementsFollowTheNamingKey(t *testing.T) {
 	}
 
 	keepOut, keepDir := generateKeepNullORM(t, "keep-null-json-lists-db", keepNullJSONListSchema, keepNullJSONLists)
+	refuseSQLite := readGeneratedFile(t, refuseDir, "sqlite_sample.go")
+	keepSQLite := readGeneratedFile(t, keepDir, "sqlite_sample.go")
+	for _, check := range []string{"refuseNullSampleGenericJSONElements(input)", "refuseNullSampleUpdateGenericJSONElements(update)"} {
+		if !strings.Contains(refuseSQLite, check) || strings.Contains(keepSQLite, check) {
+			t.Errorf("sqlite_sample.go must call %s only under refuse", check)
+		}
+	}
 	keepRepo := keepOut.Repositories[0]
 	keepParams := fieldByName(t, keepRepo, "parameters")
 	keepPayloads := fieldByName(t, keepRepo, "payloads")
@@ -260,11 +269,10 @@ func hasField(fields []Field, name string) bool {
 	return false
 }
 
-// TestGenericJSONListNullElementsHistoryDecode generates Go types and ORM for a
-// versioned table holding all three Generic.JSON list shapes and a string[],
-// builds them under both "refuse" and "keep", and runs decodeSampleHistoryData on
-// payloads containing null elements.
-func TestGenericJSONListNullElementsHistoryDecode(t *testing.T) {
+// TestGenericJSONListNullElementsHistoryAndSQLiteWrites generates Go types and
+// ORM for a versioned table holding all three Generic.JSON list shapes, and
+// checks history reads and SQLite writes under both "refuse" and "keep".
+func TestGenericJSONListNullElementsHistoryAndSQLiteWrites(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping generated ORM module test in -short mode")
 	}
@@ -345,6 +353,7 @@ func TestGenericJSONListNullElementsHistoryDecode(t *testing.T) {
 				TypesModule: typesModule,
 				Naming:      tc.naming,
 				Clock:       clock,
+				SQLite:      tc.schemaName == "keep-null-json-lists-db",
 			})
 			if err != nil {
 				t.Fatalf("ormgen: %v", err)
@@ -371,9 +380,105 @@ func TestGenericJSONListNullElementsHistoryDecode(t *testing.T) {
 					t.Fatalf("go %s failed: %v\n%s", strings.Join(args, " "), err, out)
 				}
 			}
+			if ormOut.SQLite {
+				if err := os.MkdirAll(filepath.Join(ormDir, "testdata"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				source := strings.Replace(generatedJSONListSQLiteWrites, "KEEP_NULL", strconv.FormatBool(tc.naming.Go.KeepsNullJSONListElements()), 1)
+				runSQLiteTestIn(t, ormDir, schema, tc.schemaName, source, "TestJSONListSQLiteWrites")
+			}
 		})
 	}
 }
+
+const generatedJSONListSQLiteWrites = `package orm
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	types "example.com/schemas/types/go/keep-null-json-lists-db"
+	_ "modernc.org/sqlite"
+)
+
+func TestJSONListSQLiteWrites(t *testing.T) {
+	const keep = KEEP_NULL
+	ctx := context.Background()
+	raw, err := sql.Open("sqlite", SQLiteDSN(filepath.Join(t.TempDir(), "lists.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	ddl, err := os.ReadFile("testdata/sqlite.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(string(ddl)); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenSQLite(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := db.Sample.CreateOne(ctx, &types.Sample{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(call, index string, err error) {
+		t.Helper()
+		if keep && err != nil {
+			t.Errorf("%s: %v", call, err)
+		}
+		if !keep && (err == nil || !strings.Contains(err.Error(), index+": null element")) {
+			t.Errorf("%s: got %v, want a null element error at %s", call, err, index)
+		}
+	}
+	list := []types.GenericJSON{types.GenericJSON("1"), nil}
+	payloads := []types.GenericJSON{types.GenericJSON(" null ")}
+	grid := [][]types.GenericJSON{{types.GenericJSON("null")}}
+	_, err = db.Sample.CreateOne(ctx, &types.Sample{Parameters: list})
+	check("CreateOne", "parameters[1]", err)
+	_, err = db.Sample.CreateMany(ctx, []*types.Sample{{}, {Payloads: payloads}})
+	check("CreateMany", "payloads[0]", err)
+	id := types.NewUUID()
+	_, err = db.Sample.UpsertOne(ctx, &types.Sample{Id: &id, Grid: grid}, SampleUniqueById, nil)
+	check("UpsertOne insert", "grid[0][0]", err)
+	_, err = db.Sample.UpsertOne(ctx, &types.Sample{Id: seed.Id}, SampleUniqueById, &SampleUpdate{Payloads: &payloads})
+	check("UpsertOne update", "payloads[0]", err)
+	other := types.NewUUID()
+	_, err = db.Sample.UpsertMany(ctx, []*types.Sample{{Id: &other, Parameters: list}}, SampleUniqueById, SampleFields{Parameters: true}, nil)
+	check("UpsertMany", "parameters[1]", err)
+	_, err = db.Sample.UpdateOne(ctx, *seed.Id, &SampleUpdate{Grid: &grid})
+	check("UpdateOne", "grid[0][0]", err)
+	_, err = db.Sample.UpdateMany(ctx, nil, &SampleUpdate{Parameters: &list})
+	check("UpdateMany", "parameters[1]", err)
+
+	// A decode error after the statement would still leave a bad row.
+	var count, changed int
+	if err := raw.QueryRow("SELECT count(*), count(coalesce(parameters, payloads, grid)) FROM sample").Scan(&count, &changed); err != nil {
+		t.Fatal(err)
+	}
+	if !keep {
+		if count != 1 || changed != 0 {
+			t.Errorf("refused write persisted: %d rows, %d with lists", count, changed)
+		}
+		return
+	}
+	row, err := db.Sample.GetOne(ctx, *seed.Id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 6 || len(row.Parameters) != 2 || string(row.Parameters[1]) != "null" ||
+		len(row.Payloads) != 1 || string(row.Payloads[0]) != "null" ||
+		len(row.Grid) != 1 || len(row.Grid[0]) != 1 || string(row.Grid[0][0]) != "null" {
+		t.Errorf("null elements not retained: %d rows, seed %+v", count, row)
+	}
+}
+`
 
 const generatedHistoryDecodeRefuseTest = `package orm
 
