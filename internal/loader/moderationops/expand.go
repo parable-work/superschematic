@@ -40,19 +40,12 @@ const (
 	ActionHiddenMCPReason = "Moderation enforcement actions require explicit human moderator judgment and stay HTTP routes (#931)."
 )
 
-// Added is a type or enum the expansion adds.
-type Added struct {
-	Kind string
-	Name string
-}
-
 // Plan holds everything the expansion adds for one @moderationOperations set.
 type Plan struct {
 	Table      string
 	Operations []*ir.FieldDef
 	Types      []*ir.TypeDef
 	Enums      []*ir.EnumDef
-	Added      []Added
 	Scalars    []string
 }
 
@@ -197,7 +190,6 @@ func (b *builder) addType(td *ir.TypeDef) ir.TypeRef {
 			}
 		}
 		b.plan.Types = append(b.plan.Types, td)
-		b.plan.Added = append(b.plan.Added, Added{Kind: "type", Name: td.Name})
 	}
 	return ir.TypeRef{Name: td.Name}
 }
@@ -207,7 +199,6 @@ func (b *builder) addEnum(ed *ir.EnumDef) ir.TypeRef {
 		b.named[ed.Name] = true
 		ed.Origin = ir.OriginModeration
 		b.plan.Enums = append(b.plan.Enums, ed)
-		b.plan.Added = append(b.plan.Added, Added{Kind: "enum", Name: ed.Name})
 	}
 	return ir.TypeRef{Name: ed.Name}
 }

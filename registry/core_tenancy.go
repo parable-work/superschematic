@@ -15,7 +15,7 @@ import (
 func tenancyDecorators() []DecoratorSpec {
 	return []DecoratorSpec{
 		{
-			Name: "tenant", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "tenant", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if n.Type.Tenant != nil {
@@ -30,7 +30,7 @@ func tenancyDecorators() []DecoratorSpec {
 			},
 		},
 		{
-			Name: "tenantMembers", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "tenantMembers", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				def, err := tenantMembersOf(n.Type.Name, args)

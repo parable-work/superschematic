@@ -44,7 +44,7 @@ func TestTypeScriptPackageJSONQuotesItsStrings(t *testing.T) {
 	}
 }
 
-// TestWorkerdRouterQuotesItsPaths: the multi-isolate workerd router and
+// TestWorkerdRouterQuotesItsPaths: the workerd routers and the multi-isolate
 // bundle script write a site origin's path, a server's route prefix and a
 // module path as string literals that read back to them, whatever they
 // hold (#1223).
@@ -54,19 +54,19 @@ func TestWorkerdRouterQuotesItsPaths(t *testing.T) {
 		Servers: []WorkerdServerInput{{Deployable: "api", ModuleRel: "server/" + hostile + "/fetch.ts", RoutePrefix: "/" + hostile, Exposed: true}},
 		Site:    &WorkerdSiteInput{Origin: []WorkerdSiteOrigin{{Path: "/o" + hostile, Deployable: "api"}}},
 	}
-	router := renderWorkerdCapnpRouter(in, nil)
-	for _, want := range []string{
-		"url.pathname === " + tsutil.QuoteDouble("/"+hostile) + " || url.pathname.startsWith(" + tsutil.QuoteDouble("/"+hostile+"/") + ")",
-		"stripPrefix(request, " + tsutil.QuoteDouble("/"+hostile) + ")",
-		"stripPrefix(request, " + tsutil.QuoteDouble("/o"+hostile) + ")",
-	} {
-		if !strings.Contains(router, want) {
-			t.Errorf("router.ts lacks %s:\n%s", want, router)
+	for file, code := range map[string]string{"router.ts": renderWorkerdCapnpRouter(in, nil), "entrypoint.ts": renderWorkerdEntrypoint(in)} {
+		for _, want := range []string{
+			"{ prefix: " + tsutil.Quote("/"+hostile) + ", servers: ['api'] }",
+			"{ path: " + tsutil.Quote("/o"+hostile) + ", server: 'api' }",
+		} {
+			if !strings.Contains(code, want) {
+				t.Errorf("%s lacks %s:\n%s", file, want, code)
+			}
 		}
-	}
-	for _, raw := range []string{"\r", "\u2028", "\u2029", "\t"} {
-		if strings.Contains(router, raw) {
-			t.Errorf("router.ts holds a raw %q", raw)
+		for _, raw := range []string{"\r", "\u2028", "\u2029", "\t"} {
+			if strings.Contains(code, raw) {
+				t.Errorf("%s holds a raw %q", file, raw)
+			}
 		}
 	}
 	if bundle, err := renderWorkerdCapnpBundleTS(in); err != nil || !strings.Contains(bundle, "{ name: \"api\", entry: resolve(\"./isolates/api.ts\"), modules: [] }") {

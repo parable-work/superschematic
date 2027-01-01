@@ -1646,28 +1646,6 @@ func applyValidateConfig(cfg map[string]any, fd *ir.FieldDef) {
 	}
 }
 
-// externalFieldDecorators are the decorators of a cross-service @source
-// target that add fields its own load adds, which applySource applies to
-// the external type so the loader's ExpandExternal passes add them too.
-var externalFieldDecorators = map[string]bool{
-	"audience":     true,
-	"accessGrants": true,
-	"accessLog":    true,
-	"shareLinks":   true,
-	"invitations":  true,
-	"team":         true,
-	"teamMembers":  true,
-	// The tenant and its memberships (#1123): tenancy.ExpandExternal
-	// fills the API's copy of a @tenantMembers class as the database's
-	// load fills its own.
-	"tenant":            true,
-	"tenantMembers":     true,
-	"notifier":          true,
-	"channelIdentities": true,
-	"mcpTasks":          true,
-	"mcpEvents":         true,
-}
-
 // applySource resolves @source(Target): the cross-layer projection linkage.
 // The walk records the SourceRef and the resolved (flattened) source type;
 // the structural verification -- assignability, the @virtual requirement,
@@ -1720,14 +1698,11 @@ func (w *walker) applySource(td *ir.TypeDef, src *decoratorRef) {
 			uses = append(uses, use.parts...)
 		}
 		ext := &ir.TypeDef{Name: id.name, Fields: sourceFields, Behaviors: uses}
-		// A table's @audience adds columns a view may read, and the
-		// @accessGrants and @accessLog classes all their fields (D156), and
-		// a notifier class or the channel identities theirs (D153), which
-		// the loader adds to the external type as the table's own load
-		// does.
+		// Keep the declarations the loader's ExpandExternal passes use
+		// to add the fields a view may read (#1482).
 		w.suppressRecording, w.foreignClass = true, true
 		for _, d := range w.decoratorsOf(id.decl) {
-			if externalFieldDecorators[d.id.name] {
+			if spec, ok := w.reg.Decorator(d.id.name, registry.TargetType); ok && spec.AppliesToExternalSource() {
 				if serr := w.applyDecorator(d, registry.TargetType, registry.Node{Type: ext}); serr != nil {
 					w.addErr(serr)
 				}

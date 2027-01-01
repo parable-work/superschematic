@@ -20,7 +20,7 @@ import (
 func accessDecorators() []DecoratorSpec {
 	return []DecoratorSpec{
 		{
-			Name: "audience", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "audience", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if n.Type.Audience != nil {
@@ -35,7 +35,7 @@ func accessDecorators() []DecoratorSpec {
 			},
 		},
 		{
-			Name: "accessGrants", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "accessGrants", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if len(args) != 0 {
@@ -46,7 +46,7 @@ func accessDecorators() []DecoratorSpec {
 			},
 		},
 		{
-			Name: "accessLog", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "accessLog", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if n.Type.AccessLog != nil {
@@ -61,7 +61,7 @@ func accessDecorators() []DecoratorSpec {
 			},
 		},
 		{
-			Name: "auditChain", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "auditChain", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if n.Type.AuditChain != nil {
@@ -76,7 +76,7 @@ func accessDecorators() []DecoratorSpec {
 			},
 		},
 		{
-			Name: "team", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "team", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if len(args) != 0 {
@@ -87,7 +87,7 @@ func accessDecorators() []DecoratorSpec {
 			},
 		},
 		{
-			Name: "teamMembers", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "teamMembers", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if len(args) != 0 {

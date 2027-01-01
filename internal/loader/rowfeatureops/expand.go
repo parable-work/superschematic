@@ -497,26 +497,11 @@ func Expand(api, db *ir.Schema, reg *registry.Registry) ([]string, error) {
 		}
 		def := &ir.ScalarDef{Name: name}
 		if declared := db.Scalars[name]; declared != nil {
-			def = cloneScalar(declared)
+			def = declared.Clone()
 		}
 		api.Scalars[name] = def
 	}
 	return scalars, nil
-}
-
-// cloneScalar is a copy of def that shares no map or slice with it.
-func cloneScalar(def *ir.ScalarDef) *ir.ScalarDef {
-	copied := *def
-	if def.TypeMappings != nil {
-		copied.TypeMappings = make(map[string]string, len(def.TypeMappings))
-		for k, v := range def.TypeMappings {
-			copied.TypeMappings[k] = v
-		}
-	}
-	if def.ReservedWords != nil {
-		copied.ReservedWords = append([]string(nil), def.ReservedWords...)
-	}
-	return &copied
 }
 
 // builder adds the types and enums of one set's operations to its plan,

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/loader/rowfeatureops"
 	"github.com/parable-work/superschematic/internal/loader/shareops"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -57,13 +56,8 @@ func CheckShareOperations(schema *ir.Schema, in Input) *Result {
 	return r
 }
 
-type plannedShareSet struct {
-	set  *ir.OperationSet
-	plan *shareops.Plan
-}
-
 func checkShareOperations(schema *ir.Schema, in Input, r *Result) {
-	var planned []plannedShareSet
+	var planned []operationPlan
 	served := map[string]string{}
 	for _, set := range schema.OperationSets {
 		if !shareops.Is(set) {
@@ -100,9 +94,12 @@ func checkShareOperations(schema *ir.Schema, in Input, r *Result) {
 			r.errorf("", "%s: %s: %v", set.Name, decorator, err)
 			continue
 		}
-		planned = append(planned, plannedShareSet{set: set, plan: plan})
+		planned = append(planned, operationPlan{
+			set: set, decorator: decorator,
+			types: plan.Types, enums: plan.Enums, operations: plan.Operations,
+		})
 	}
-	checkShareNames(schema, planned, r)
+	checkAddedOperations(schema, planned, "move that route, or give the set another path (#1360)", r)
 }
 
 // checkShareForm refuses what the class itself cannot say. Its routes
@@ -192,88 +189,6 @@ func checkShareTable(set *ir.OperationSet, decorator, typeName string, db *ir.Sc
 		return false
 	}
 	return true
-}
-
-// checkShareNames refuses a type, an operation, an MCP handle and a route
-// the expansion adds that the API already has. What the expansion added is
-// its own.
-func checkShareNames(schema *ir.Schema, planned []plannedShareSet, r *Result) {
-	if len(planned) == 0 {
-		return
-	}
-	type route struct{ owner, method, path string }
-	operations, handles := map[string]string{}, map[string]string{}
-	var routes []route
-	for _, set := range schema.OperationSets {
-		if set == nil || shareops.Is(set) {
-			continue
-		}
-		namespace := setNamespace(set.Name)
-		for _, op := range set.Operations {
-			if op == nil {
-				continue
-			}
-			owner := set.Name + "." + op.Name
-			operations[namespace+"."+op.Name] = owner
-			if op.MCP != nil && !op.MCP.Hidden && op.MCP.Handle != "" {
-				handles[op.MCP.Handle] = owner
-			}
-			if method, path, ok := operationRoute(schema, namespace, op); ok {
-				routes = append(routes, route{owner, method, path})
-			}
-		}
-	}
-	imported := map[string]bool{}
-	for _, imp := range schema.Imports {
-		for _, name := range imp.Types {
-			imported[name] = true
-		}
-	}
-	declared := func(name string) bool {
-		if imported[name] {
-			return true
-		}
-		if td := schema.Types[name]; td != nil {
-			return !shareops.IsOrigin(td.Origin)
-		}
-		if ed := schema.Enums[name]; ed != nil {
-			// The levels are a @rowFeatureOperations set's too (#1400).
-			return !shareops.IsOrigin(ed.Origin) && !rowfeatureops.IsShareLevels(ed)
-		}
-		return schema.Unions[name] != nil || schema.Scalars[name] != nil || schema.Inputs[name] != nil
-	}
-	reported := map[string]bool{}
-	for _, p := range planned {
-		decorator, namespace := shareDecorator(p.set), setNamespace(p.set.Name)
-		for _, a := range p.plan.Added {
-			if declared(a.Name) && !reported[a.Name] {
-				reported[a.Name] = true
-				r.errorf("", "%s: %s adds the %s %s, and %s already declares or imports one of that name; rename it", p.set.Name, decorator, a.Kind, a.Name, schema.Name)
-			}
-		}
-		for _, op := range p.plan.Operations {
-			owner, path := p.set.Name+"."+op.Name, "/api/"+op.RestPath
-			if other, taken := operations[namespace+"."+op.Name]; taken {
-				r.errorf("", "%s: %s adds the operation %s to the namespace %s, where %s takes that name; rename that operation, or name the set for another namespace", p.set.Name, decorator, op.Name, namespace, other)
-			}
-			operations[namespace+"."+op.Name] = owner
-			if op.MCP != nil && !op.MCP.Hidden {
-				if len(op.MCP.Handle) > ir.MCPHandleMaxLength {
-					r.errorf("", "%s: the MCP handle of %s, %q, is longer than %d characters (D11)", p.set.Name, op.Name, op.MCP.Handle, ir.MCPHandleMaxLength)
-				}
-				if other, taken := handles[op.MCP.Handle]; taken {
-					r.errorf("", "%s: %s adds the MCP tool %q, and %s's @mcp takes that handle; rename that handle (D11)", p.set.Name, decorator, op.MCP.Handle, other)
-				}
-				handles[op.MCP.Handle] = owner
-			}
-			for _, other := range routes {
-				if other.method == op.HTTPMethod && routesMatch(path, other.path) {
-					r.errorf("", "%s: the operation %s it adds is routed at %s %s, which %s's %s %s also matches: move that route, or give the set another path (#1360)", p.set.Name, op.Name, op.HTTPMethod, path, other.owner, other.method, other.path)
-				}
-			}
-			routes = append(routes, route{owner, op.HTTPMethod, path})
-		}
-	}
 }
 
 // checkLinkAccess holds @linkAccess() to a hand-written operation a link

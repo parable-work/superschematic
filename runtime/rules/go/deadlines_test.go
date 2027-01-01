@@ -983,7 +983,7 @@ func TestADeadlineCommandWithoutAClaimRunsOnlyWhileArmed(t *testing.T) {
 		}
 		p := db.P
 		wantStatements(t, "the arming's read", rec.queries[:1], []rules.Statement{{
-			Text:   fmt.Sprintf(`SELECT "at", CAST("payload" AS TEXT), CAST("id" AS TEXT) FROM "ticket_deadline_queue" WHERE "row_key" = %s AND "use_id" = %s AND "name" = %s AND "state" IN ('ready', 'claimed')`, p(1), p(2), p(3)),
+			Text:   fmt.Sprintf(`SELECT "at", "payload", CAST("id" AS TEXT) FROM "ticket_deadline_queue" WHERE "row_key" = %s AND "use_id" = %s AND "name" = %s AND "state" IN ('ready', 'claimed')`, p(1), p(2), p(3)),
 			Values: []any{uuidColumn, "Timers", "respond"},
 		}})
 		id := p(1)

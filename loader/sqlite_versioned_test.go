@@ -52,3 +52,36 @@ export abstract class Page {
 		})
 	}
 }
+
+func TestVersionedOnSQLiteDataForms(t *testing.T) {
+	for _, tc := range []struct{ file, schema string }{
+		{"src/pages.schema.json", `{"types":{"Page":{"name":"Page","role":"DBTable","versioned":true,"fields":[
+			{"name":"id","typeRef":{"name":"string"},"key":true,"required":true}
+		]}}}`},
+		{"src/pages.schema.yaml", `types:
+  Page:
+    name: Page
+    role: DBTable
+    versioned: true
+    fields:
+      - { name: id, typeRef: { name: string }, key: true, required: true }
+`},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			for _, language := range []string{"go", "python"} {
+				dir := writeService(t, map[string]string{
+					"schema.config.json": `{"name":"pages-db","kind":"DB","outputs":{"types":{"` + language + `":{"enabled":true}},"sql":{"dialects":["sqlite"]}}}`,
+					tc.file:              tc.schema,
+				})
+				_, err := LoadService(dir)
+				if language == "go" {
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "@versioned on Page: pages-db lists the sqlite dialect and enables the Python types") {
+					t.Errorf("LoadService = %v, want the SQLite reader refusal for Python", err)
+				}
+			}
+		})
+	}
+}

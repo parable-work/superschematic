@@ -16,7 +16,7 @@ import (
 func agentDecorators() []DecoratorSpec {
 	return []DecoratorSpec{
 		{
-			Name: "agents", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "agents", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if n.Type.Agents != nil {

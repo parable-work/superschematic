@@ -105,7 +105,11 @@ func checkWebhookEndpointOperations(schema *ir.Schema, in Input, r *Result) {
 		r.errorf("", "%s: %s names %s, whose table has no column for an endpoint: declare it %s in %s", set.Name, webhookEndpointDecorator, table, declaration, in.Database.Name)
 		return
 	}
-	checkWebhookEndpointNames(schema, set, webhookops.PlanSet(set, in.Database), r)
+	plan := webhookops.PlanSet(set, in.Database)
+	checkAddedOperations(schema, []operationPlan{{
+		set: set, decorator: webhookEndpointDecorator,
+		types: plan.Types, enums: plan.Enums, operations: plan.Operations,
+	}}, "move that route (#821)", r)
 }
 
 // checkWebhookEndpointForm refuses what the class itself cannot say.
@@ -140,61 +144,6 @@ func checkWebhookEndpointEvents(schema *ir.Schema, set *ir.OperationSet, r *Resu
 		for _, op := range other.Operations {
 			if op != nil && op.MCPEvent != nil && op.MCPEvent.Name == ir.WebhookTestEvent {
 				r.errorf("", "%s.%s: @mcpEvent takes the name %q, which is the event %s sends to test an endpoint; rename it", other.Name, op.Name, ir.WebhookTestEvent, set.Name)
-			}
-		}
-	}
-}
-
-// checkWebhookEndpointNames refuses a type, an operation and a route the
-// expansion adds that the API already has. What the expansion added is its
-// own.
-func checkWebhookEndpointNames(schema *ir.Schema, set *ir.OperationSet, plan *webhookops.Plan, r *Result) {
-	imported := map[string]bool{}
-	for _, imp := range schema.Imports {
-		for _, name := range imp.Types {
-			imported[name] = true
-		}
-	}
-	declared := func(name string) bool {
-		if imported[name] {
-			return true
-		}
-		if td := schema.Types[name]; td != nil {
-			return td.Origin != ir.OriginWebhookEndpoints
-		}
-		if ed := schema.Enums[name]; ed != nil {
-			return ed.Origin != ir.OriginWebhookEndpoints
-		}
-		return schema.Unions[name] != nil || schema.Scalars[name] != nil || schema.Inputs[name] != nil
-	}
-	for _, added := range plan.Added {
-		if declared(added.Name) {
-			r.errorf("", "%s: %s adds the %s %s, and %s already declares or imports one of that name; rename it", set.Name, webhookEndpointDecorator, added.Kind, added.Name, schema.Name)
-		}
-	}
-	namespace := setNamespace(set.Name)
-	for _, other := range schema.OperationSets {
-		if other == nil || other.IsWebhookEndpointOperations() {
-			continue
-		}
-		otherNamespace := setNamespace(other.Name)
-		for _, authored := range other.Operations {
-			if authored == nil {
-				continue
-			}
-			owner := other.Name + "." + authored.Name
-			method, path, routed := "", "", false
-			if !other.IsMCPEvents() {
-				// An @mcpEvent method is an event and no route.
-				method, path, routed = operationRoute(schema, otherNamespace, authored)
-			}
-			for _, op := range plan.Operations {
-				if otherNamespace == namespace && authored.Name == op.Name {
-					r.errorf("", "%s: %s adds the operation %s to the namespace %s, where %s takes that name; rename that operation, or name the set for another namespace", set.Name, webhookEndpointDecorator, op.Name, namespace, owner)
-				}
-				if added := "/api/" + op.RestPath; routed && method == op.HTTPMethod && routesMatch(added, path) {
-					r.errorf("", "%s: the operation %s it adds is routed at %s %s, which %s's %s %s also matches: move that route (#821)", set.Name, op.Name, op.HTTPMethod, added, owner, method, path)
-				}
 			}
 		}
 	}

@@ -576,7 +576,8 @@ func fieldsOf(td *ir.TypeDef) string {
 // identity origin and the role its use gives it.
 func TestExpandRoutesTypes(t *testing.T) {
 	api := routesAPI(&ir.UserSessionsConfig{Register: true}, &ir.UserAdministrationConfig{})
-	scalars := ExpandRoutes(api, routesDB(), ir.DefaultIdentityPermissionPrefix)
+	db := routesDB()
+	scalars := ExpandRoutes(api, db, ir.DefaultIdentityPermissionPrefix)
 	want := map[string]string{
 		"LoginInput":          "login:Contact.Email!,password:Auth.Password!*,session:SessionTransport",
 		"RegisterInput":       "login:Contact.Email!,name:Identity.Name,password:Auth.Password!*,session:SessionTransport",
@@ -634,7 +635,7 @@ func TestExpandRoutesTypes(t *testing.T) {
 		t.Errorf("Contact.Email = %+v, want the authDb's declaration", email)
 	}
 	email.TypeMappings["sql"] = "TEXT"
-	if routesDB().Scalars["Contact.Email"].TypeMappings["sql"] != "CITEXT" {
+	if db.Scalars["Contact.Email"].TypeMappings["sql"] != "CITEXT" {
 		t.Error("the copy shares the authDb's mappings")
 	}
 	if api.Scalars["Auth.Password"].Description != "" {

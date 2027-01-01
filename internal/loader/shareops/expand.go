@@ -95,17 +95,12 @@ const RouteOnlyReason = "Who may see a row is a person's decision, so a link and
 // opens.
 const OpenedRouteReason = "What a link opens is asked once, by the page the link leads to, so it is a route (#1401)."
 
-// Added is a type or an enum the expansion adds: its kind ("type" or
-// "enum") and its name.
-type Added = rowfeatureops.Added
-
 // Plan is what the expansion adds for one set.
 type Plan struct {
 	Operations []*ir.FieldDef
 	Types      []*ir.TypeDef
 	Enums      []*ir.EnumDef
-	// Added lists every type and enum, in the order they are first named.
-	Added []Added
+
 	// Scalars are the scalar names the operations and types name.
 	Scalars []string
 }
@@ -124,12 +119,6 @@ func TypeOf(set *ir.OperationSet) string {
 // Is reports whether set is one the expansion fills.
 func Is(set *ir.OperationSet) bool {
 	return set.IsShareLinkOperations() || set.IsInvitationOperations()
-}
-
-// IsOrigin reports whether origin is one the expansion marks what it adds
-// with.
-func IsOrigin(origin string) bool {
-	return origin == ir.OriginShareLinkOperations || origin == ir.OriginInvitationOperations
 }
 
 type builder struct {
@@ -285,7 +274,7 @@ func (b *builder) input(op *ir.FieldDef, ref ir.TypeRef) {
 }
 
 func (b *builder) level() ir.TypeRef {
-	if b.claim("enum", LevelEnum) {
+	if b.claim(LevelEnum) {
 		b.plan.Enums = append(b.plan.Enums, rowfeatureops.ShareLevels(b.origin))
 	}
 	return ir.TypeRef{Name: LevelEnum}
@@ -320,12 +309,11 @@ func (b *builder) rowInvitation() ir.TypeRef {
 	)
 }
 
-func (b *builder) claim(kind, name string) bool {
+func (b *builder) claim(name string) bool {
 	if b.named[name] {
 		return false
 	}
 	b.named[name] = true
-	b.plan.Added = append(b.plan.Added, Added{Kind: kind, Name: name})
 	return true
 }
 
@@ -349,7 +337,7 @@ func (b *builder) fieldOf(name string, ref ir.TypeRef, required bool, comment st
 }
 
 func (b *builder) addType(name, comment string, role ir.Role, fields ...*ir.FieldDef) ir.TypeRef {
-	if b.claim("type", name) {
+	if b.claim(name) {
 		b.plan.Types = append(b.plan.Types, &ir.TypeDef{Name: name, Comment: comment, Role: role, Origin: b.origin, Fields: fields})
 	}
 	return ir.TypeRef{Name: name}
@@ -411,8 +399,7 @@ func Expand(api, db *ir.Schema, reg *registry.Registry) ([]string, error) {
 		}
 		def := &ir.ScalarDef{Name: name}
 		if declared := db.Scalars[name]; declared != nil {
-			copied := *declared
-			def = &copied
+			def = declared.Clone()
 		}
 		api.Scalars[name] = def
 	}

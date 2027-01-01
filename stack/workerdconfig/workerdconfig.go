@@ -128,6 +128,10 @@ func ComposedDisks(cluster bool) []Disk {
 // data/, beside data/ itself: as with IsolateDataDirs, workerd makes none.
 func ComposedDataDirs() []string { return []string{"cache", "cron", "d1", "do", "workflows"} }
 
+// RoutePrefix is the path a server's routePrefix setting mounts it at in its
+// bundle, with no slash at its end: "" for a server at the root.
+func RoutePrefix(setting string) string { return strings.TrimRight(setting, "/") }
+
 var compatDateRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
 // Config is a wrangler.json / wrangler.jsonc configuration consumed natively

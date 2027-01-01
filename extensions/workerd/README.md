@@ -25,8 +25,9 @@ installed `superschematic` binary links it.
 
 The bundle itself is written by the core's stack build
 (`internal/generator/servergen/workerd.go`, `workerd_capnp.go` for a
-multi-isolate one and `workerd_composed_capnp.go` for a composed one that
-reaches Postgres), and `stack dev` runs it (`cli/stack_workerd_dev.go`).
+multi-isolate one, `workerd_composed_capnp.go` for a composed one that
+reaches Postgres, and `workerd_routes.go` for which server takes a request,
+in both), and `stack dev` runs it (`cli/stack_workerd_dev.go`).
 
 A bundle's process reads each secret from its own variable,
 `WORKERD_SECRET_<NAME>`. A Postgres database's connection string is one,

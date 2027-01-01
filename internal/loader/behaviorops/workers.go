@@ -146,7 +146,7 @@ func ExpandWorkers(api, db *ir.Schema, reg *registry.Registry) ([]string, error)
 		}
 		def := &ir.ScalarDef{Name: name}
 		if declared := db.Scalars[name]; declared != nil {
-			def = cloneScalar(declared)
+			def = declared.Clone()
 		}
 		api.Scalars[name] = def
 	}

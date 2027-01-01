@@ -334,69 +334,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 		}); err != nil {
 			return nil, nil, err
 		}
-		if err := refuseEngineOutputs(cfg); err != nil {
-			return nil, nil, err
-		}
 		vin = *tsInput
-		vin.Naming = o.naming
-		vin.Registry = reg
-		vin.Dialects = sqlDialects(cfg)
-		vin.SearchFoldsDiacritics = searchFoldsDiacritics(cfg)
-		vin.SQLEncryption = sqlEncryption(cfg)
-		vin.SearchEnvironment = searchEnvironment(cfg)
-		vin.SearchEnvironmentIndex = searchEnvironmentIndex(cfg)
-		vin.GoServer = goServer(cfg)
-		vin.TypeScriptServer = typeScriptServer(cfg)
-		vin.MCPServer = mcpServer(cfg)
-		vin.MCPInstructions = mcpInstructions(cfg)
-		vin.TypesLanguages = typesLanguages(cfg)
-		vin.RustOutput = rustOutput(cfg)
-
-		if len(dataFiles) == 0 {
-			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-				return nil, nil, err
-			}
-			if err := validateHydrated(schema); err != nil {
-				return nil, nil, err
-			}
-			if err := o.profile.Measure("loader.composite-defaults", func() error {
-				return loadCompositeDefaults(servicePath, schema, vin.ExternalEnums)
-			}); err != nil {
-				return nil, nil, err
-			}
-			if err := o.profile.Measure("loader.default-values", func() error {
-				return validateDefaultValues(schema, vin.ExternalEnums)
-			}); err != nil {
-				return nil, nil, err
-			}
-			if err := loadDocuments(servicePath, schema, cfg, &o, reg); err != nil {
-				return nil, nil, err
-			}
-			authDB, err := o.authDBFor(servicePath, schema, reg)
-			if err != nil {
-				return nil, nil, err
-			}
-			vin.AuthDB = authDB
-			if vin.Database, err = o.databaseFor(servicePath, schema, authDB, reg); err != nil {
-				return nil, nil, err
-			}
-			vin.DatabaseDialects = databaseDialects(servicePath, schema, vin.Database, vin.TypeScriptServer, reg)
-			vin.DatabaseQueryTables = databaseQueryTables(servicePath, schema, vin.Database)
-			if vin.DependencySchemas, err = o.referenceDependenciesFor(servicePath, schema, vin.Dependencies, reg); err != nil {
-				return nil, nil, err
-			}
-			mergeDependencyExternalUnions(&vin)
-			var verified *ir.Schema
-			err = o.profile.Measure("loader.verify", func() error {
-				var err error
-				verified, err = o.runVerify(schema, vin)
-				return err
-			})
-			if err == nil {
-				err = loadProviders(servicePath, verified, cfg)
-			}
-			return verified, cfg, err
-		}
 	} else {
 		if err := o.profile.Measure("loader.read-config", func() error {
 			var err error
@@ -405,26 +343,47 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 		}); err != nil {
 			return nil, nil, err
 		}
-		if err := refuseEngineOutputs(cfg); err != nil {
-			return nil, nil, err
-		}
+	}
+	if err := refuseEngineOutputs(cfg); err != nil {
+		return nil, nil, err
+	}
+	if !ts {
 		schema = cfg.NewSchema()
 		vin.Dependencies = make(map[string]ir.SchemaKind, len(cfg.Dependencies))
 		for _, dep := range cfg.Dependencies {
 			vin.Dependencies[dep.Name] = dep.Kind
 		}
-		vin.Naming = o.naming
-		vin.Registry = reg
-		vin.Dialects = sqlDialects(cfg)
-		vin.SearchFoldsDiacritics = searchFoldsDiacritics(cfg)
-		vin.SQLEncryption = sqlEncryption(cfg)
-		vin.SearchEnvironment = searchEnvironment(cfg)
-		vin.SearchEnvironmentIndex = searchEnvironmentIndex(cfg)
-		vin.GoServer = goServer(cfg)
-		vin.TypeScriptServer = typeScriptServer(cfg)
-		vin.MCPServer = mcpServer(cfg)
-		vin.MCPInstructions = mcpInstructions(cfg)
-		vin.RustOutput = rustOutput(cfg)
+	}
+
+	// Keep the frontend's import and source information. Output checks
+	// use the same service configuration in all three forms.
+	vin.Naming = o.naming
+	vin.Registry = reg
+	vin.Dialects = sqlDialects(cfg)
+	vin.SearchFoldsDiacritics = searchFoldsDiacritics(cfg)
+	vin.SQLEncryption = sqlEncryption(cfg)
+	vin.SearchEnvironment = searchEnvironment(cfg)
+	vin.SearchEnvironmentIndex = searchEnvironmentIndex(cfg)
+	vin.GoServer = goServer(cfg)
+	vin.TypeScriptServer = typeScriptServer(cfg)
+	vin.MCPServer = mcpServer(cfg)
+	vin.MCPInstructions = mcpInstructions(cfg)
+	vin.TypesLanguages = typesLanguages(cfg)
+	vin.RustOutput = rustOutput(cfg)
+
+	if ts && len(dataFiles) == 0 {
+		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+			return nil, nil, err
+		}
+		if err := validateHydrated(schema); err != nil {
+			return nil, nil, err
+		}
+		if err := o.profile.Measure("loader.composite-defaults", func() error {
+			return loadCompositeDefaults(servicePath, schema, vin.ExternalEnums)
+		}); err != nil {
+			return nil, nil, err
+		}
+		return o.finishService(servicePath, schema, cfg, vin)
 	}
 
 	var errs []error
@@ -514,6 +473,12 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 	if len(errs) > 0 {
 		return nil, nil, errors.Join(errs...)
 	}
+	return o.finishService(servicePath, schema, cfg, vin)
+}
+
+// finishService checks the merged schema and loads its providers.
+func (o *loadOptions) finishService(servicePath string, schema *ir.Schema, cfg *schemaconfig.SchemaConfig, vin verify.Input) (*ir.Schema, *schemaconfig.SchemaConfig, error) {
+	reg := vin.Registry
 	// After the IR checks, so a default of a type the schema does not
 	// resolve is reported as that, not as a bad default.
 	if err := o.profile.Measure("loader.default-values", func() error {
@@ -522,7 +487,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 		return nil, nil, err
 	}
 
-	if err := loadDocuments(servicePath, schema, cfg, &o, reg); err != nil {
+	if err := loadDocuments(servicePath, schema, cfg, o, reg); err != nil {
 		return nil, nil, err
 	}
 	authDB, err := o.authDBFor(servicePath, schema, reg)
@@ -538,6 +503,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 	if vin.DependencySchemas, err = o.referenceDependenciesFor(servicePath, schema, vin.Dependencies, reg); err != nil {
 		return nil, nil, err
 	}
+	mergeDependencyExternalUnions(&vin)
 
 	var verified *ir.Schema
 	err = o.profile.Measure("loader.verify", func() error {

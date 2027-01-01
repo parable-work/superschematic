@@ -56,6 +56,7 @@ func checkModerationOperations(schema *ir.Schema, in Input, r *Result) {
 		return
 	}
 
+	var planned []operationPlan
 	seenTables := map[string]string{}
 	db, _, hasDB := schema.Database()
 	for i, set := range sets {
@@ -96,8 +97,12 @@ func checkModerationOperations(schema *ir.Schema, in Input, r *Result) {
 			r.errorf("", "%s: @moderationOperations(%s): %v", set.Name, table, strings.TrimPrefix(err.Error(), "moderationops: "+set.Name+": "))
 			continue
 		}
-		_ = plan
+		planned = append(planned, operationPlan{
+			set: set, decorator: "@moderationOperations",
+			types: plan.Types, enums: plan.Enums, operations: plan.Operations,
+		})
 	}
+	checkAddedOperations(schema, planned, "move that route (#931)", r)
 }
 
 func moderationTableImportedFrom(schema *ir.Schema, set *ir.OperationSet, db string, r *Result) bool {

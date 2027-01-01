@@ -266,7 +266,7 @@ func readDeadlineSpend(ctx context.Context, store Store, table *Table, command C
 	if err != nil {
 		return Statement{}, err
 	}
-	rows, err := store.Query(ctx, fmt.Sprintf(`SELECT %s, CAST(%s AS TEXT), CAST("id" AS TEXT) FROM %s WHERE %s = %s AND %s = %s AND %s = %s AND "state" IN ('ready', 'claimed')`,
+	rows, err := store.Query(ctx, fmt.Sprintf(`SELECT %s, %s, CAST("id" AS TEXT) FROM %s WHERE %s = %s AND %s = %s AND %s = %s AND "state" IN ('ready', 'claimed')`,
 		quote(queue.At), quote(queue.Payload), quote(queue.Table), quote(queue.RowKey), placeholder(dialect, 1),
 		quote(queue.Use), placeholder(dialect, 2), quote(queue.Name), placeholder(dialect, 3)), key, action.UseID, action.Name)
 	if err != nil {
@@ -298,7 +298,10 @@ func matchesPayload(stored any, expected json.RawMessage) bool {
 	if stored == nil {
 		return isNull(expected)
 	}
-	actual := json.RawMessage(textOf(stored))
+	actual, ok := stored.(json.RawMessage)
+	if !ok {
+		actual = json.RawMessage(textOf(stored))
+	}
 	if isNull(expected) {
 		return isNull(actual)
 	}

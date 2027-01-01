@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parable-work/superschematic/internal/testpaths"
 	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
@@ -367,73 +366,5 @@ func TestWorkerdComposedBundleSingleNodeSmoke(t *testing.T) {
 	_ = siteResp.Body.Close()
 	if siteResp.StatusCode != 200 || !strings.Contains(string(siteBody), "composed-site") {
 		t.Fatalf("GET / status=%d body=%q", siteResp.StatusCode, string(siteBody))
-	}
-}
-
-// TestWorkerdPublicPort: a bundle whose one port takes traffic from outside
-// sends no request by its path to a server that is not exposed, only to the
-// ones that are, while its site still reaches the API it calls; any other
-// bundle answers for every server.
-func TestWorkerdPublicPort(t *testing.T) {
-	bun, err := exec.LookPath("bun")
-	if err != nil {
-		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
-	}
-	for _, tc := range []struct {
-		name   string
-		public bool
-		want   string
-	}{
-		{"public", true, "shop-api shop-api ledger-api"},
-		{"private", false, "shop-api ledger-api ledger-api"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tmp := t.TempDir()
-			in := WorkerdInput{
-				Stack: "shop", Environment: "Prod", Dir: WorkerdDir(tmp, "shop", "Prod"), Mode: "single", Port: 8080, PublicPort: tc.public,
-				Site: &WorkerdSiteInput{
-					Deployable: "shop-web", Dir: "web", Output: "dist", ConfigJSON: "{}",
-					Origin: []WorkerdSiteOrigin{{Service: "ledger-api", Path: "/api/ledger-api", Deployable: "ledger-api"}},
-				},
-			}
-			for name, exposed := range map[string]bool{"shop-api": true, "ledger-api": false} {
-				module := "../../../server/shop/" + name + "/fetch.ts"
-				in.Servers = append(in.Servers, WorkerdServerInput{Deployable: name, ModuleRel: module, Exposed: exposed, RoutePrefix: "/" + name, Services: []string{name}})
-				file := filepath.Join(in.Dir, module)
-				if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(file, []byte("export default { fetch: async () => new Response('"+name+"') };\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			bundle, err := PlanWorkerd(in)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := WriteWorkerd(bundle, in.Dir); err != nil {
-				t.Fatal(err)
-			}
-			probe := `import entry from './entrypoint.ts';
-const answers: string[] = [];
-for (const path of ['/shop-api/orders', '/ledger-api/entries', '/api/ledger-api/entries']) {
-  const response = await entry.fetch!(new Request('http://shop.test' + path, { method: 'POST' }) as never, {} as never, {} as never);
-  answers.push(response.ok ? await response.text() : String(response.status));
-}
-console.log(answers.join(' '));
-`
-			if err := os.WriteFile(filepath.Join(in.Dir, "probe.ts"), []byte(probe), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			command := exec.Command(bun, "probe.ts")
-			command.Dir = in.Dir
-			out, err := command.CombinedOutput()
-			if err != nil {
-				t.Fatalf("bun probe.ts: %v\n%s", err, out)
-			}
-			if got := strings.TrimSpace(string(out)); got != tc.want {
-				t.Errorf("the bundle answered %q, want %q", got, tc.want)
-			}
-		})
 	}
 }

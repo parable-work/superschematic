@@ -53,11 +53,7 @@ func checkOperationRoutes(schema *ir.Schema, r *Result) {
 			} else {
 				handlers[handler] = owner
 			}
-			routed := *op
-			if routed.HTTPMethod == "" {
-				routed.HTTPMethod = defaultSetMethod(set.Name)
-			}
-			method, path, ok := operationRoute(schema, namespace, &routed)
+			method, path, ok := setOperationRoute(schema, set, namespace, op)
 			if !ok {
 				continue
 			}
@@ -74,6 +70,20 @@ func checkOperationRoutes(schema *ir.Schema, r *Result) {
 			r.errorf("", "%s is routed at %s %s, and so is %s%s: a route serves one operation, and a request would reach only one of the two; give one another method or path", held.owner, method, held.path, owner, at)
 		}
 	}
+}
+
+// setOperationRoute applies the same method default to authored routes
+// when checking them against each other and against generated routes.
+func setOperationRoute(schema *ir.Schema, set *ir.OperationSet, namespace string, op *ir.FieldDef) (string, string, bool) {
+	if set.IsMCPEvents() {
+		return "", "", false
+	}
+	if op.HTTPMethod == "" {
+		routed := *op
+		routed.HTTPMethod = defaultSetMethod(set.Name)
+		op = &routed
+	}
+	return operationRoute(schema, namespace, op)
 }
 
 // defaultSetMethod is the HTTP method of an operation of the set that
