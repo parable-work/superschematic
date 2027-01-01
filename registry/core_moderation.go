@@ -16,7 +16,7 @@ import (
 func moderationDecorators() []DecoratorSpec {
 	return []DecoratorSpec{
 		{
-			Name: "moderation", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "moderation", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if n.Type.Moderation != nil {

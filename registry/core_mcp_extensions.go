@@ -20,7 +20,7 @@ import (
 func mcpExtensionDecorators() []DecoratorSpec {
 	return []DecoratorSpec{
 		{
-			Name: "mcpTasks", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "mcpTasks", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if n.Type.MCPTasks != nil {
@@ -39,7 +39,7 @@ func mcpExtensionDecorators() []DecoratorSpec {
 			},
 		},
 		{
-			Name: "mcpEvents", Packages: []string{pkgDB}, Target: TargetType,
+			Name: "mcpEvents", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
 				if n.Type.MCPEvents != nil {

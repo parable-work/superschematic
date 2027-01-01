@@ -205,6 +205,11 @@ type DecoratorSpec struct {
 	// walker has always treated that way; extensions cannot set it.
 	recordsErrors bool
 
+	// externalSource marks a core type decorator the loader needs to
+	// expand a cross-service @source target, including role markers
+	// such as @queue that determine which fields the loader adds.
+	externalSource bool
+
 	// typeArgs is the number of type arguments the decorator takes
 	// (@projection<Source>). The TypeScript frontend resolves each to the
 	// name of the schema class it references and passes the names to Apply
@@ -232,6 +237,12 @@ type DecoratorSpec struct {
 // every other field and operation decorator.
 func (s DecoratorSpec) RecordsErrors() bool {
 	return s.recordsErrors
+}
+
+// AppliesToExternalSource reports whether the reader applies the decorator
+// when flattening a @source target declared in another service.
+func (s DecoratorSpec) AppliesToExternalSource() bool {
+	return s.externalSource
 }
 
 // TypeArgs returns the number of class type arguments the frontend resolves

@@ -18,7 +18,7 @@ import (
 // language's types declare, and sqlgen writes the queue's table.
 func queueDecorator() DecoratorSpec {
 	return DecoratorSpec{
-		Name: "queue", Packages: []string{pkgDB}, Target: TargetType,
+		Name: "queue", Packages: []string{pkgDB}, Target: TargetType, externalSource: true,
 		Kinds: []string{string(ir.SchemaKindDB)},
 		Apply: func(n Node, args []any, _ Site) error {
 			def, err := queueOf(n.Type, args)

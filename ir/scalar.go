@@ -2,6 +2,8 @@ package ir
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -106,6 +108,35 @@ type ScalarDef struct {
 
 	// HasCustomParse indicates the scalar library has a custom parse implementation.
 	HasCustomParse bool `json:"hasCustomParse,omitempty" yaml:"hasCustomParse,omitempty"`
+}
+
+// Clone returns an independent copy of s. An API can hydrate its copy
+// while other APIs read the same cached database schema.
+func (s *ScalarDef) Clone() *ScalarDef {
+	if s == nil {
+		return nil
+	}
+	c := *s
+	c.TypeMappings = maps.Clone(s.TypeMappings)
+	c.ReservedWords = slices.Clone(s.ReservedWords)
+	c.Minimum = clonePtr(s.Minimum)
+	c.Maximum = clonePtr(s.Maximum)
+	if c.FileUpload = clonePtr(s.FileUpload); c.FileUpload != nil {
+		c.FileUpload.AllowedTypes = slices.Clone(s.FileUpload.AllowedTypes)
+		c.FileUpload.AllowedExtensions = slices.Clone(s.FileUpload.AllowedExtensions)
+	}
+	if c.ImageConstraints = clonePtr(s.ImageConstraints); c.ImageConstraints != nil {
+		c.ImageConstraints.MinAspectRatio = clonePtr(s.ImageConstraints.MinAspectRatio)
+		c.ImageConstraints.MaxAspectRatio = clonePtr(s.ImageConstraints.MaxAspectRatio)
+	}
+	return &c
+}
+
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	return new(*p)
 }
 
 // JSONSchemaAnyType is the json_schema type mapping of a scalar whose value
