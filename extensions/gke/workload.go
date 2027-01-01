@@ -552,7 +552,7 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	if wi, ok := d.Settings["workloadIdentity"].(bool); ok {
 		workloadIdentityEnabled = wi
 	}
-	existingGsaEmail, _ := d.Settings["existingGsaEmail"].(string)
+	existingGsaEmail := adoptedAccount(d)
 	existingWI, _ := d.Settings["existingWorkloadIdentity"].(bool)
 	existingSA, _ := d.Settings["existingServiceAccount"].(bool)
 	if !workloadIdentityEnabled {
@@ -560,14 +560,22 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any, nativeSidecar bool) (
 	} else if existingGsaEmail != "" {
 		gsaEmailVal = existingGsaEmail
 		if !existingWI {
-			// A member that runs as its parent's Kubernetes account has
-			// the parent's binding to the adopted one.
+			// Workloads that run as one Kubernetes account share its
+			// binding to the adopted one, and a member that runs as its
+			// parent's has the parent's. An account named with a
+			// parameter is the workload's own in each member, and so is
+			// its binding.
 			bindingID := d.Name + ".workload-identity"
+			name, whole := ksaName.(string)
+			if whole {
+				bindingID = existingGsaEmail + ".workload-identity." + name
+			}
 			out.MayInherit = append(out.MayInherit, bindingID)
 			add(&ir.Resource{
-				ID:    bindingID,
-				Type:  gcp.TypeServiceAccountIAMMember,
-				Phase: ir.PhaseInfrastructure,
+				ID:           bindingID,
+				Type:         gcp.TypeServiceAccountIAMMember,
+				ByProperties: whole,
+				Phase:        ir.PhaseInfrastructure,
 				Properties: map[string]any{
 					"serviceAccountId": fmt.Sprintf("projects/%s/serviceAccounts/%s", v.project, existingGsaEmail),
 					"role":             "roles/iam.workloadIdentityUser",

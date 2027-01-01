@@ -2246,6 +2246,11 @@ own. An account an environment names in `existingGsaEmail` and an instance it
 names in `existingInstance` are not its own to make, so two environments may
 share either one without a warning.
 
+Workloads of one environment that name one account in `existingGsaEmail`
+share each grant to it. The environment has one node per account, role and
+resource, with the account's email in its ID, and the grant goes when the
+last workload that needs it does.
+
 A third warning is of IAM grants. Google Cloud holds two equal grants as one,
 so where two environments make the same grants to an account both adopt, as
 they do when they share an `existingInstance` too, destroying one takes them
@@ -2264,9 +2269,12 @@ one the workload has in the parent.
 On an environment that is already deployed, each of these changes has the next
 deploy delete grants that the others use. Take them out of its Pulumi state
 first, with `pulumi state delete <urn>` for each, and the deploy leaves them in
-place. They are the nodes `<workload>.cloudsql-client.<database>`,
-`<workload>.cloudsql-login.<database>`, `<workload>.memorystore.<store>` and
-`<workload>.workload-identity`.
+place. They are the nodes `<account>.cloudsql-client.<instance>`,
+`<account>.cloudsql-login.<instance>`, `<account>.memorystore.<store>` and
+`<account>.workload-identity.<Kubernetes account>`, where `<account>` is the
+email. In the state of an environment whose last deploy was before its
+workloads shared them, each is a workload's: `<workload>.cloudsql-client.<database>`,
+and the others alike. `pulumi stack --show-urns` lists them.
 
 A value `stack secrets set` stores in Secret Manager is one for every
 environment of the stack in the project, and no warning says so.
@@ -3860,6 +3868,15 @@ takes the node out of the member's state and leaves the resource, where the
 parent's stack holds the same one, by its ID. `stack plan` lists no change
 for it. A resource of another ID is the member's own: the plan lists it as a
 delete, and the deploy deletes it.
+
+A grant may also move between the nodes of one stack. On gke, two workloads on
+one `existingGsaEmail` once had a node each for a grant they now share. The
+next deploy has the state hold the grant as the shared node, and neither makes
+nor deletes one. `stack plan` prints a line that names the nodes and lists no
+change for them. A member's plan asks for its parent to be deployed first.
+Keep to this release or a later one after that deploy: an earlier one makes
+the grants under the workloads' nodes again, and then deletes the shared node
+and the grant with it.
 
 The release pins the `pulumi` CLI at the Go SDK's version,
 `PULUMI_VERSION` in `tools.env`.

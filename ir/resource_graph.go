@@ -145,6 +145,14 @@ type Resource struct {
 	// before it applies the graph, so the apply recreates an expired one.
 	Expires bool `json:"expires,omitempty"`
 
+	// ByProperties marks a node its provider knows by its type and
+	// properties alone, such as an IAM grant that adds one member to one
+	// role: two such nodes of equal properties are one resource, whatever
+	// their IDs, and deleting either deletes it. A provisioner whose state
+	// holds the resource under another ID keeps it as this node, and
+	// neither makes it anew nor deletes it.
+	ByProperties bool `json:"byProperties,omitempty"`
+
 	// Owners name what produced the node: a deployable's name, an edge's
 	// ID, a network's ID, or "dns". Two producers that return the same node
 	// share it. Resolution sets it. Sorted.

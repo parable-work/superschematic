@@ -1154,6 +1154,12 @@ by dots with list indexes in brackets: the gcp target reads a certificate
 authorization's record as `dnsResourceRecords[0].data`. Two producers that return the same node share it, and two that
 return different nodes under one id fail. A node's `dependsOn` holds the
 dependencies its producer named and every node its properties reference.
+A node is `byProperties` when its provider knows the resource by its type
+and properties alone: an IAM grant that adds one member to one role is the
+same grant whichever node makes it, and deleting it under either deletes it.
+A producer gives equal ones one id, so their owners share the node. The gke
+target names the grants to an account made elsewhere by the account's email,
+the role's part and the resource, not by the workload.
 
 Resource types and properties use Pulumi package schemas as their
 vocabulary (`gcp:cloudrunv2/service:Service`,
@@ -1312,6 +1318,16 @@ error when the `pulumi` CLI is not on PATH.
   member's own, and is deleted, as is one the parent's stack does not hold
   when the member is destroyed. `Plan` writes no state and lists no change for
   a node the deploy takes out.
+- A provider knows some resources by their properties alone, and their nodes
+  say so (`ir.Resource.ByProperties`, section 6.4). Before an `up`, the
+  provisioner compares each resource of the state with those nodes, by type
+  and by the properties it was last given, with parameters and outputs
+  resolved. One that is a node under another ID becomes that node in the
+  state, and any other equal one leaves it, so the `up` neither makes nor
+  deletes the resource. That includes one whose own node is now another
+  resource, such as a grant of a workload that moved to another account, since
+  replacing it would delete the first. One that is no node's is deleted. A
+  member gives up one whose ID its parent's stack exports, under any node.
 - `Destroy` deletes the resources and removes the stack.
 - `Outputs` leaves out secret outputs, and the unknowns of a step not yet
   applied.

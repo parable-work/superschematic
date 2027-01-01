@@ -210,6 +210,7 @@ func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 			SecretOutputs:  slices.Clone(src.SecretOutputs),
 			IgnoreChanges:  slices.Clone(src.IgnoreChanges),
 			Expires:        src.Expires,
+			ByProperties:   src.ByProperties,
 			Owners:         []string{p.owner},
 		}
 		slices.Sort(res.SecretOutputs)
@@ -311,7 +312,7 @@ func sameResource(a, b *ir.Resource) bool {
 	if a.Type != b.Type || a.Phase != b.Phase || a.Inherited != b.Inherited || a.ExternalStack != b.ExternalStack || a.ExternalOutput != b.ExternalOutput || a.Provider != b.Provider || !slices.Equal(a.SecretOutputs, b.SecretOutputs) || !slices.Equal(a.DependsOn, b.DependsOn) {
 		return false
 	}
-	if a.Expires != b.Expires || !slices.Equal(a.IgnoreChanges, b.IgnoreChanges) || (a.ReplacedBy == nil) != (b.ReplacedBy == nil) || (a.ReplacedBy != nil && *a.ReplacedBy != *b.ReplacedBy) {
+	if a.Expires != b.Expires || a.ByProperties != b.ByProperties || !slices.Equal(a.IgnoreChanges, b.IgnoreChanges) || (a.ReplacedBy == nil) != (b.ReplacedBy == nil) || (a.ReplacedBy != nil && *a.ReplacedBy != *b.ReplacedBy) {
 		return false
 	}
 	return sameProperties(a, b)
