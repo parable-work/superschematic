@@ -10,15 +10,38 @@ import (
 	"github.com/parable-work/superschematic/stack/resname"
 )
 
+// adoptedAccount is the email of the Google service account a workload's
+// existingGsaEmail setting names, or empty where the stack makes its account.
+func adoptedAccount(d ir.ResolvedDeployable) string {
+	return settingString(d.Settings, "existingGsaEmail", "")
+}
+
 // workloadIdentityOf returns the IAM member expression, Cloud SQL IAM username,
 // and optional stack-managed GSA node ID for a GKE workload.
 func workloadIdentityOf(env registry.StackEnvironment, from ir.ResolvedDeployable) (member any, iamUser any, gsaNode string) {
 	v := valuesOf(env)
-	if email, ok := from.Settings["existingGsaEmail"].(string); ok && email != "" {
+	if email := adoptedAccount(from); email != "" {
 		return "serviceAccount:" + email, strings.TrimSuffix(email, ".gserviceaccount.com"), ""
 	}
 	gsaNode = from.Name + ".gsa"
 	return ir.Output{Resource: gsaNode, Name: "member"}, resname.Join(gsaID(env, from), "@", v.project, ".iam"), gsaNode
+}
+
+// accessNode returns res as the node that gives a workload's Google service
+// account one kind of access to one resource. An account the stack makes for
+// the workload has nodes of the workload's. Two workloads may adopt one
+// account, and Google holds what both grant it as one grant, so an adopted
+// account's nodes have its email in their IDs in place of the workload's
+// name: the edges that need one grant share its node, and it goes with the
+// last of them.
+func accessNode(from ir.ResolvedDeployable, part, resource string, res *ir.Resource) *ir.Resource {
+	owner := from.Name
+	if email := adoptedAccount(from); email != "" {
+		owner = email
+		res.ByProperties = true
+	}
+	res.ID = owner + "." + part + "." + resource
+	return res
 }
 
 // connectSQL binds a GKE workload's GSA (Workload Identity) to a Cloud SQL
@@ -65,9 +88,14 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 			v.project, "/instances/", to.ResourceName, `"`,
 		),
 	}
+	// Two databases may be in one instance, which both of their edges grant
+	// an adopted account access to.
+	granted := to.Name
+	if instance, ok := to.ResourceName.(string); ok && adoptedAccount(from) != "" {
+		granted = instance
+	}
 	grant := func(part, role string) *ir.Resource {
-		return &ir.Resource{
-			ID:   from.Name + "." + part + "." + to.Name,
+		return accessNode(from, part, granted, &ir.Resource{
 			Type: gcp.TypeProjectIAMMember,
 			Properties: map[string]any{
 				"project":   v.project,
@@ -75,14 +103,13 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 				"member":    member,
 				"condition": condition,
 			},
-		}
+		})
 	}
 	var instanceRef any = ir.Output{Resource: to.Name + ".instance", Name: "name"}
 	if existingInstance != "" {
 		instanceRef = to.ResourceName
 	}
-	dbUser := &ir.Resource{
-		ID:   from.Name + ".database-user." + to.Name,
+	dbUser := accessNode(from, "database-user", to.Name, &ir.Resource{
 		Type: gcp.TypeUser,
 		Properties: map[string]any{
 			"project":        v.project,
@@ -91,7 +118,7 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 			"type":           "CLOUD_IAM_SERVICE_ACCOUNT",
 			"deletionPolicy": "ABANDON",
 		},
-	}
+	})
 	if gsaNode != "" {
 		dbUser.DependsOn = []string{gsaNode}
 	}
@@ -114,15 +141,14 @@ func connectStorage(ctx registry.ConnectorContext) (registry.Connected, error) {
 	}
 	member, _, _ := workloadIdentityOf(ctx.Environment, from)
 	return registry.Connected{
-		Resources: []*ir.Resource{{
-			ID:   from.Name + ".storage." + to.Name,
+		Resources: []*ir.Resource{accessNode(from, "storage", to.Name, &ir.Resource{
 			Type: gcp.TypeBucketIAMMember,
 			Properties: map[string]any{
 				"bucket": ir.Output{Resource: to.Name + ".bucket", Name: "name"},
 				"role":   "roles/storage.objectUser",
 				"member": member,
 			},
-		}},
+		})},
 		Value: ir.BucketConnection{
 			Name: to.Address,
 		},
@@ -145,26 +171,25 @@ func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, erro
 		return registry.Connected{Value: val}, nil
 	}
 	member, _, _ := workloadIdentityOf(ctx.Environment, from)
-	grantID := from.Name + ".memorystore." + to.Name
-	return registry.Connected{
-		MayInherit: []string{grantID},
-		Resources: []*ir.Resource{{
-			ID:   grantID,
-			Type: gcp.TypeProjectIAMMember,
-			Properties: map[string]any{
-				"project": v.project,
-				"role":    "roles/memorystore.dbConnectionUser",
-				"member":  member,
-				"condition": map[string]any{
-					"title": resname.Join("Memorystore instance ", to.ResourceName),
-					"expression": resname.Join(
-						`resource.type == "memorystore.googleapis.com/Instance" && resource.name == "projects/`,
-						v.project, "/locations/", v.region, "/instances/", to.ResourceName, `"`,
-					),
-				},
+	grant := accessNode(from, "memorystore", to.Name, &ir.Resource{
+		Type: gcp.TypeProjectIAMMember,
+		Properties: map[string]any{
+			"project": v.project,
+			"role":    "roles/memorystore.dbConnectionUser",
+			"member":  member,
+			"condition": map[string]any{
+				"title": resname.Join("Memorystore instance ", to.ResourceName),
+				"expression": resname.Join(
+					`resource.type == "memorystore.googleapis.com/Instance" && resource.name == "projects/`,
+					v.project, "/locations/", v.region, "/instances/", to.ResourceName, `"`,
+				),
 			},
-		}},
-		Value: val,
+		},
+	})
+	return registry.Connected{
+		MayInherit: []string{grant.ID},
+		Resources:  []*ir.Resource{grant},
+		Value:      val,
 	}, nil
 }
 

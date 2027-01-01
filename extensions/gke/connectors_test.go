@@ -126,7 +126,11 @@ func TestCallsToAnotherStack(t *testing.T) {
 				// The pod runs as a Kubernetes service account that may act as
 				// the Google one, which the metadata server's token names.
 				identity := mustJSON(t, properties(t, name+".account")["metadata"].(map[string]any)["annotations"])
-				binding := properties(t, name+".workload-identity")
+				bound := name + ".workload-identity"
+				if adopts {
+					bound = adopted + ".workload-identity." + name
+				}
+				binding := properties(t, bound)
 				if binding["role"] != "roles/iam.workloadIdentityUser" || binding["member"] != "serviceAccount:acme-crm.svc.id.goog[crm/"+name+"]" {
 					t.Errorf("the Workload Identity binding is %s", mustJSON(t, binding))
 				}

@@ -40,8 +40,11 @@ const PassphraseProvider = "passphrase"
 // Plan previews the whole program and returns the change of every node it
 // would create, update, replace or delete, sorted by node ID. It writes no
 // state, so the preview still deletes a node that Apply hands over to the
-// parent environment (handOver). Plan leaves that node out, since Apply
-// changes no resource for it.
+// parent environment or to another node (handOver), and creates that other
+// node. Plan leaves both out, since handing over changes no resource. The
+// preview does not know the other node is one the state holds, so Plan
+// lists no update its provider makes to it in the same deploy, and lists a
+// node that reads one of its outputs as one whose input is unknown.
 func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) ([]registry.PlannedChange, error) {
 	r, err := p.open(ctx, req, true)
 	if err != nil {
@@ -50,7 +53,7 @@ func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) (
 	if err := r.checkParent(ctx); err != nil {
 		return nil, err
 	}
-	_, inherited, err := r.withoutInherited(ctx)
+	_, handed, err := r.handOvers(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +67,10 @@ func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) (
 			}
 			md := e.ResourcePreEvent.Metadata
 			action, ok := plannedAction(md.Op)
-			if !ok || strings.HasPrefix(md.Type, "pulumi:") || handsOver(md, inherited) {
+			if !ok || strings.HasPrefix(md.Type, "pulumi:") {
+				continue
+			}
+			if action, ok = handed.planned(md, action); !ok {
 				continue
 			}
 			changes[urnName(md.URN)] = action
@@ -82,8 +88,12 @@ func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) (
 		return nil, fmt.Errorf("pulumi: preview %s: %w", r.name, err)
 	}
 	changes := <-collected
+	inherited, moved := handed.split()
 	if len(inherited) > 0 {
 		p.progressf("%s holds %s, which stack %s holds too; the deploy takes each out of the state and deletes none\n", r.name, nodeList(inherited), r.prog.parent)
+	}
+	for _, to := range moved.nodes() {
+		p.progressf("%s holds %s; the deploy keeps the resource as %s and deletes none\n", r.name, nodeList(moved.of(to)), to)
 	}
 	out := make([]registry.PlannedChange, 0, len(changes))
 	for id, action := range changes {
@@ -124,7 +134,8 @@ func urnName(urn string) string {
 // longer has. A node the graph no longer has goes earlier only when it
 // depends on a node of the step, since an update of a node deletes the
 // dependents the program dropped. A node the member now inherits is first
-// taken out of its state, so no `up` deletes it from the parent (handOver).
+// taken out of its state, so no `up` deletes it from the parent, and one
+// the state holds under another ID becomes its node (handOver).
 // A step without nodes, such as a migrate step, runs nothing.
 func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, step ir.DeployStep) error {
 	if len(step.Resources) == 0 {
@@ -137,7 +148,7 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 	if err := r.checkParent(ctx); err != nil {
 		return err
 	}
-	if err := p.handOver(ctx, r); err != nil {
+	if err := p.handOver(ctx, r, false); err != nil {
 		return err
 	}
 	if err := p.refreshExpiring(ctx, r, req.Environment, step); err != nil {
@@ -628,7 +639,7 @@ func (p *Provisioner) Destroy(ctx context.Context, req registry.ProvisionRequest
 	if err != nil {
 		return err
 	}
-	if err := p.handOver(ctx, r); err != nil {
+	if err := p.handOver(ctx, r, true); err != nil {
 		return err
 	}
 	opts := []optdestroy.Option{optdestroy.Color("never"), optdestroy.Remove()}
@@ -767,6 +778,9 @@ type run struct {
 	name  string
 	prog  *program
 
+	// parameters are the values of the environment's parameters.
+	parameters map[string]string
+
 	// parentOut is what parentOutputs read, once per run.
 	parentOut auto.OutputMap
 }
@@ -776,7 +790,7 @@ type run struct {
 // stack that does not exist yet; without, it returns errNoStack, with
 // r.name set.
 func (p *Provisioner) open(ctx context.Context, req registry.ProvisionRequest, create bool) (*run, error) {
-	r := &run{}
+	r := &run{parameters: req.Parameters}
 	env := req.Environment
 	if env == nil {
 		return r, fmt.Errorf("pulumi: the request has no environment")

@@ -129,7 +129,12 @@ once a time it holds has passed, which the Pulumi provisioner refreshes
 before each step's apply. A scaled worker pool ignores its instance
 count the same way, so a deploy leaves the scaler's count alone. The ID must be stable across runs, since a
 provisioner keys state on it. Two producers that return the same node
-share it, and two that return different nodes under one ID fail. A node
+share it, and two that return different nodes under one ID fail. Set
+`ByProperties` on a node its provider knows by its type and properties alone,
+such as an IAM grant that adds one member to one role, and give equal ones one
+ID, built from what the grant is and not from who needs it. Where a state
+still holds the resource under another ID, the Pulumi provisioner keeps it as
+this node and neither makes it anew nor deletes it. A node
 left without a phase gets its producer's default: rollout for a server's
 own resources, exposure for DNS records, infrastructure otherwise. Mark a
 node `Inherited` when a member of a parameterized environment reads it

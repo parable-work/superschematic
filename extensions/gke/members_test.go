@@ -650,6 +650,9 @@ type holder struct {
 	// Staging, and previewOrders and previewDB Preview's over them.
 	orders, db, previewOrders, previewDB map[string]any
 
+	// desk are the settings of Desk in both, in place of the API's.
+	desk map[string]any
+
 	// deskOff has Staging turn Desk off, and Preview turn it on.
 	deskOff bool
 }
@@ -661,9 +664,13 @@ func (h holder) mustResolve(t *testing.T, environment string) *ir.ResolvedEnviro
 	files := ir.ServiceRef{Name: "orders-files", Kind: ir.SchemaKindBucket}
 	cache := ir.ServiceRef{Name: "orders-cache", Kind: ir.SchemaKindMemoryStore}
 	settings := func(orderValues, dbValues map[string]any, desk bool) []*ir.DeployableSettings {
+		deskValues := orderValues
+		if h.desk != nil {
+			deskValues = h.desk
+		}
 		return []*ir.DeployableSettings{
 			{Of: ir.DeployableRef{Service: &orders}, Values: orderValues},
-			{Of: ir.DeployableRef{Service: &orders, App: "Desk"}, Values: orderValues, Enabled: &desk},
+			{Of: ir.DeployableRef{Service: &orders, App: "Desk"}, Values: deskValues, Enabled: &desk},
 			{Of: ir.DeployableRef{Service: &db}, Values: dbValues},
 		}
 	}
@@ -697,8 +704,9 @@ func (h holder) mustResolve(t *testing.T, environment string) *ir.ResolvedEnviro
 	return env
 }
 
-// The nodes that give orders access: the binding of its Kubernetes account
-// to its Google one, and what each connector grants the Google one.
+// The nodes that give orders access, as they are named for an account the
+// stack makes: the binding of its Kubernetes account to its Google one, and
+// what each connector grants the Google one.
 const (
 	identityGrant = "orders.workload-identity"
 	clientGrant   = "orders.cloudsql-client.orders-db"
@@ -707,6 +715,47 @@ const (
 	cacheGrant    = "orders.memorystore.orders-cache"
 	filesGrant    = "orders.storage.orders-files"
 )
+
+// accessIDs are the IDs in an environment of the nodes that give orders
+// access, by the constants above. An account the workload adopts has nodes
+// of its own, named by its email, the instance a grant is on and the
+// Kubernetes account it is bound to, unless that one has a parameter in its
+// name.
+func (h holder) accessIDs(environment string) map[string]string {
+	settings, db := map[string]any{}, map[string]any{}
+	maps.Copy(settings, h.orders)
+	maps.Copy(db, h.db)
+	if environment == "Preview" {
+		maps.Copy(settings, h.previewOrders)
+		maps.Copy(db, h.previewDB)
+	}
+	ids := map[string]string{}
+	for _, id := range []string{identityGrant, clientGrant, loginGrant, databaseUser, cacheGrant, filesGrant} {
+		ids[id] = id
+	}
+	email, ok := settings["existingGsaEmail"].(string)
+	if !ok {
+		return ids
+	}
+	for id := range ids {
+		ids[id] = email + strings.TrimPrefix(id, "orders")
+	}
+	if adopted, ok := db["existingInstance"].(string); ok {
+		instance := adopted[strings.LastIndex(adopted, ":")+1:]
+		ids[clientGrant] = email + ".cloudsql-client." + instance
+		ids[loginGrant] = email + ".cloudsql-login." + instance
+	}
+	account, named := settings["serviceAccountName"].(string)
+	if !named {
+		account = "orders"
+	}
+	if existing, _ := settings["existingServiceAccount"].(bool); existing || environment != "Preview" {
+		ids[identityGrant] += "." + account
+	} else {
+		ids[identityGrant] = identityGrant
+	}
+	return ids
+}
 
 // TestMembersInheritTheGrantsTheirParentMakes: a grant to an account made
 // elsewhere has one owner. The member inherits each one its parent makes, so
@@ -795,18 +844,19 @@ func TestMembersInheritTheGrantsTheirParentMakes(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			staging, preview := c.holder.mustResolve(t, "Staging"), c.holder.mustResolve(t, "Preview")
+			inStaging, inPreview := c.holder.accessIDs("Staging"), c.holder.accessIDs("Preview")
 			for _, id := range all {
-				theirs, ours := staging.Resources.Resource(id), preview.Resources.Resource(id)
-				if made := theirs != nil && !theirs.Inherited && applied(staging, id); made == slices.Contains(c.absent, id) {
-					t.Errorf("Staging makes %s: %v", id, made)
+				theirs, ours := staging.Resources.Resource(inStaging[id]), preview.Resources.Resource(inPreview[id])
+				if made := theirs != nil && !theirs.Inherited && applied(staging, theirs.ID); made == slices.Contains(c.absent, id) {
+					t.Errorf("Staging makes %s: %v", inStaging[id], made)
 				}
 				if ours == nil {
-					t.Errorf("Preview has no %s", id)
+					t.Errorf("Preview has no %s", inPreview[id])
 					continue
 				}
 				inherits := slices.Contains(c.inherited, id)
-				if ours.Inherited != inherits || applied(preview, id) == inherits {
-					t.Errorf("Preview inherits %s: %v, and a step makes it: %v; want inherited %v", id, ours.Inherited, applied(preview, id), inherits)
+				if ours.Inherited != inherits || applied(preview, ours.ID) == inherits {
+					t.Errorf("Preview inherits %s: %v, and a step makes it: %v; want inherited %v", ours.ID, ours.Inherited, applied(preview, ours.ID), inherits)
 				}
 				if inherits && theirs != nil && mustJSON(t, ours.Properties) != mustJSON(t, theirs.Properties) {
 					t.Errorf("Preview inherits %s as\n%s\nand Staging makes\n%s", id, mustJSON(t, ours.Properties), mustJSON(t, theirs.Properties))
@@ -822,17 +872,35 @@ func TestMembersInheritTheGrantsTheirParentMakes(t *testing.T) {
 
 // TestMembersMakeTheGrantsOfAnAppTheirParentTurnsOff: the parent's graph
 // says what the parent makes, so a member's app has its own binding when
-// the parent runs no such app, and what the parent grants the app's account
-// all the same is the parent's.
+// the parent runs no such app, and what the parent makes all the same is the
+// parent's: what the app's account is granted, and the binding of a
+// Kubernetes account another workload runs as too.
 func TestMembersMakeTheGrantsOfAnAppTheirParentTurnsOff(t *testing.T) {
-	h := holder{deskOff: true, orders: map[string]any{
-		"existingGsaEmail": "orders@acme-shop.iam.gserviceaccount.com", "serviceAccountName": "runner", "existingServiceAccount": true,
-	}}
-	staging, preview := h.mustResolve(t, "Staging"), h.mustResolve(t, "Preview")
-	for id, inherits := range map[string]bool{
-		"orders-desk.workload-identity":         false,
-		"orders-desk.cloudsql-client.orders-db": true,
+	const email = "orders@acme-shop.iam.gserviceaccount.com"
+	for _, c := range []struct {
+		name   string
+		orders map[string]any
+		want   map[string]bool
+	}{
+		{
+			"a Kubernetes account of each workload's own", map[string]any{"existingGsaEmail": email},
+			map[string]bool{"orders-desk.workload-identity": false, email + ".cloudsql-client.orders-db": true},
+		},
+		{
+			"one Kubernetes account", map[string]any{"existingGsaEmail": email, "serviceAccountName": "runner", "existingServiceAccount": true},
+			map[string]bool{email + ".workload-identity.runner": true, email + ".cloudsql-client.orders-db": true},
+		},
 	} {
+		t.Run(c.name, func(t *testing.T) {
+			checkAppTurnedOff(t, holder{deskOff: true, orders: c.orders}, c.want)
+		})
+	}
+}
+
+func checkAppTurnedOff(t *testing.T, h holder, want map[string]bool) {
+	t.Helper()
+	staging, preview := h.mustResolve(t, "Staging"), h.mustResolve(t, "Preview")
+	for id, inherits := range want {
 		if makes := applied(staging, id); makes != inherits {
 			t.Errorf("Staging makes %s: %v, want %v", id, makes, inherits)
 		}

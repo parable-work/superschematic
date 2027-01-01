@@ -356,6 +356,125 @@ func TestProvisionHandOver(t *testing.T) {
 	})
 }
 
+// TestProvisionSharedNodes covers an environment that was deployed with a
+// node for each workload that makes a grant, and whose workloads now share
+// one node for each grant. The next deploy moves the grants in the state:
+// it deletes none that a node still makes, which would take it from the
+// node's workloads, and makes none anew.
+func TestProvisionSharedNodes(t *testing.T) {
+	requirePulumi(t)
+	t.Parallel()
+	const shared = "app@acme.grant"
+	// The environment has three steps, and its parent's stack.
+	environment := func(grants ...*ir.Resource) *ir.ResolvedEnvironment {
+		return withGrants(previewEnvironment(8, true), grants...)
+	}
+	deployed := func(t *testing.T) (*handOver, map[string]map[string]any) {
+		h := newHandOver(t)
+		h.apply(sharedEnvironment())
+		before := environment(grant("api.grant", "app"), grant("desk.grant", "app"))
+		h.apply(before)
+		out := outputs(t, h.p, h.request(before))
+		if id := out["api.grant"]["id"]; id == nil || id != out["desk.grant"]["id"] {
+			t.Fatalf("the two nodes hold %v and %v, want one resource", id, out["desk.grant"]["id"])
+		}
+		return h, out
+	}
+
+	t.Run("two workloads on one account", func(t *testing.T) {
+		t.Parallel()
+		h, before := deployed(t)
+		after := environment(grant(shared, "app"))
+		expectPlan(t, h.p, h.request(after))
+		if got := h.changed(func() { h.apply(after) }); len(got) > 0 {
+			t.Errorf("the deploy changed %v", got)
+		}
+		if line := "preview.pr-7 holds api.grant, desk.grant as " + shared + " now"; strings.Count(h.progress.String(), line) != 1 {
+			t.Errorf("the progress does not say once that %q", line)
+		}
+		h.expectHeld(after, shared, before["api.grant"]["id"])
+		for _, id := range []string{"api.suffix", "api.id", "api.name"} {
+			if got, want := outputs(t, h.p, h.request(after))[id]["id"], before[id]["id"]; got != want {
+				t.Errorf("the deploy replaced %s: %v, was %v", id, got, want)
+			}
+		}
+		// The last workload that needs the grant takes it along.
+		h.expectDestroy(after, "api.id", "api.name", "api.suffix", shared)
+	})
+
+	t.Run("a workload on an account of its own", func(t *testing.T) {
+		t.Parallel()
+		h, before := deployed(t)
+		after := environment(grant(shared, "app"), grant("desk.grant", "desk"))
+		expectPlan(t, h.p, h.request(after), "desk.grant:create")
+		if got := h.changed(func() { h.apply(after) }); !slices.Equal(got, []string{"desk.grant created"}) {
+			t.Errorf("the deploy changed %v, want desk.grant created alone", got)
+		}
+		h.expectHeld(after, shared, before["api.grant"]["id"])
+	})
+
+	t.Run("another account", func(t *testing.T) {
+		t.Parallel()
+		h, before := deployed(t)
+		after := environment(grant("pods@acme.grant", "pods"))
+		expectPlan(t, h.p, h.request(after), "api.grant:delete", "desk.grant:delete", "pods@acme.grant:create")
+		if got, want := h.changed(func() { h.apply(after) }), []string{"api.grant deleted", "desk.grant deleted", "pods@acme.grant created"}; !slices.Equal(got, want) {
+			t.Errorf("the deploy changed %v, want %v", got, want)
+		}
+		if got := outputs(t, h.p, h.request(after))["pods@acme.grant"]["id"]; got == nil || got == before["api.grant"]["id"] {
+			t.Errorf("the grant to the new account is %v", got)
+		}
+		expectPlan(t, h.p, h.request(after))
+	})
+}
+
+// TestProvisionSharedNodesOfAParent covers a member and its parent that were
+// both deployed with a node for each workload that makes a grant. Neither
+// the member's deploy nor its destroy deletes the grant the parent's stack
+// holds, whichever ID it holds it under.
+func TestProvisionSharedNodesOfAParent(t *testing.T) {
+	requirePulumi(t)
+	t.Parallel()
+	const shared = "app@acme.grant"
+	oldParent := func() *ir.ResolvedEnvironment { return withGrants(sharedEnvironment(), grant("api.grant", "app")) }
+	parent := func() *ir.ResolvedEnvironment { return withGrants(sharedEnvironment(), grant(shared, "app")) }
+	oldMember := func() *ir.ResolvedEnvironment {
+		return withGrants(previewEnvironment(8, false), grant("api.grant", "app"), grant("desk.grant", "app"))
+	}
+	member := func() *ir.ResolvedEnvironment {
+		inherited := grant(shared, "app")
+		inherited.Inherited = true
+		return withGrants(previewEnvironment(8, false), inherited)
+	}
+	deployed := func(t *testing.T) (*handOver, any) {
+		h := newHandOver(t)
+		h.apply(oldParent())
+		h.apply(oldMember())
+		return h, outputs(t, h.p, h.request(oldParent()))["api.grant"]["id"]
+	}
+
+	t.Run("a destroy before the parent's next deploy", func(t *testing.T) {
+		t.Parallel()
+		h, id := deployed(t)
+		h.expectDestroy(member(), "api.id", "api.suffix")
+		h.expectHeld(oldParent(), "api.grant", id)
+	})
+
+	t.Run("a deploy after the parent's", func(t *testing.T) {
+		t.Parallel()
+		h, id := deployed(t)
+		if _, err := h.p.Plan(h.ctx, h.request(member())); err == nil || !strings.Contains(err.Error(), "apply Shared first") {
+			t.Errorf("plan before the parent's deploy: got %v", err)
+		}
+		if got := h.changed(func() { h.apply(parent()); h.apply(member()) }); len(got) > 0 {
+			t.Errorf("the deploys changed %v", got)
+		}
+		expectPlan(t, h.p, h.request(member()))
+		h.expectDestroy(member(), "api.id", "api.suffix")
+		h.expectHeld(parent(), shared, id)
+	})
+}
+
 // handOver runs a parent and its member 7 in a backend of their own, and
 // reads what the CLI says it deletes.
 type handOver struct {
@@ -416,6 +535,22 @@ func (h *handOver) deleted(f func()) []string {
 	}
 	slices.Sort(nodes)
 	return nodes
+}
+
+// changedLine is the CLI's progress line of a resource it has changed.
+var changedLine = regexp.MustCompile(`(?m)^ *[-+~]+ +random:\S+ (\S+) (created|updated|replaced|deleted)`)
+
+// changed runs f and returns what it did to each node it changed, sorted.
+func (h *handOver) changed(f func()) []string {
+	h.t.Helper()
+	from := len(h.progress.String())
+	f()
+	var out []string
+	for _, match := range changedLine.FindAllStringSubmatch(h.progress.String()[from:], -1) {
+		out = append(out, match[1]+" "+match[2])
+	}
+	slices.Sort(out)
+	return out
 }
 
 // expectDestroy destroys env and checks the nodes that deletes.

@@ -260,6 +260,20 @@ func TestTakeOutOfState(t *testing.T) {
 		"api.grant": {typ: typeGrant, id: "acme/role/api"},
 		"api.route": {typ: typeGroup},
 	}
+	inherited := func(t *testing.T, state string) map[int]handOver {
+		t.Helper()
+		resources, err := stateResources([]byte(state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		decided := map[int]handOver{}
+		for i, res := range resources {
+			if node, ok := nodes[urnName(res.URN)]; ok && node.holds(res) {
+				decided[i] = handOver{leaves: true}
+			}
+		}
+		return decided
+	}
 	stack := `{"urn": "` + stackURN + `", "custom": false, "type": "pulumi:pulumi:Stack"}`
 	grant := `{"urn": "` + grantURN + `", "custom": true, "id": "acme/role/api", "type": "` + typeGrant + `", "parent": "` + stackURN + `"}`
 	oldGrant := func(id string) string {
@@ -352,7 +366,7 @@ func TestTakeOutOfState(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			in := wrap(tc.resources)
-			out, taken, err := takeOutOfState([]byte(in), nodes)
+			out, taken, err := takeOutOfState([]byte(in), inherited(t, in))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -372,19 +386,23 @@ func TestTakeOutOfState(t *testing.T) {
 			if got, want := compact(string(out)), compact(wrap(tc.want)); got != want {
 				t.Errorf("state:\n%s\nwant:\n%s", got, want)
 			}
-			if _, again, err := takeOutOfState(out, nodes); err != nil || len(again) > 0 {
+			if _, again, err := takeOutOfState(out, inherited(t, string(out))); err != nil || len(again) > 0 {
 				t.Errorf("a second edit took out %v, error %v", again, err)
 			}
 		})
 	}
 
 	for _, empty := range []string{"", `{}`, `{"resources": null}`} {
-		if out, taken, err := takeOutOfState([]byte(empty), nodes); err != nil || len(taken) > 0 || string(out) != empty {
+		if out, taken, err := takeOutOfState([]byte(empty), map[int]handOver{0: {leaves: true}}); err != nil || len(taken) > 0 || string(out) != empty {
 			t.Errorf("state %q became %q, took out %v, error %v", empty, out, taken, err)
 		}
 	}
-	if _, _, err := takeOutOfState([]byte(`{"resources": [{"urn": 1}]}`), nodes); err == nil {
+	const broken = `{"resources": [{"urn": 1}]}`
+	if _, _, err := takeOutOfState([]byte(broken), map[int]handOver{0: {leaves: true}}); err == nil {
 		t.Error("a state that does not parse was edited")
+	}
+	if _, err := stateResources([]byte(broken)); err == nil {
+		t.Error("a state that does not parse was read")
 	}
 }
 

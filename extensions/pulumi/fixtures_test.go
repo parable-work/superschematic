@@ -297,6 +297,42 @@ func withGrant(env *ir.ResolvedEnvironment, inherited bool) *ir.ResolvedEnvironm
 	}, inherited)
 }
 
+// grant is a node for an integer of a seed, which two nodes of one seed
+// both are, as two that make one IAM grant are one grant. One with an
+// account in its ID is known by its properties (ir.Resource.ByProperties).
+func grant(id, seed string) *ir.Resource {
+	return &ir.Resource{
+		ID:           id,
+		Type:         typeInteger,
+		Properties:   map[string]any{"min": float64(1), "max": float64(1e9), "seed": seed},
+		ByProperties: strings.Contains(id, "@"),
+		Phase:        ir.PhaseInfrastructure,
+		Owners:       []string{"shared"},
+	}
+}
+
+// withGrants adds grants to the first step of env. In a member, its
+// api.suffix, which is in that step, and api.id, which is in the next,
+// depend on the first of them, so the state holds references to it.
+func withGrants(env *ir.ResolvedEnvironment, grants ...*ir.Resource) *ir.ResolvedEnvironment {
+	graph := env.Resources
+	graph.Resources = append(graph.Resources, grants...)
+	sort.Slice(graph.Resources, func(i, j int) bool { return graph.Resources[i].ID < graph.Resources[j].ID })
+	for _, id := range []string{"api.suffix", "api.id"} {
+		if node := graph.Resource(id); node != nil {
+			node.DependsOn = append(node.DependsOn, grants[0].ID)
+		}
+	}
+	step := env.DeployOrder[0]
+	for _, grant := range grants {
+		if !grant.Inherited {
+			step.Resources = append(step.Resources, grant.ID)
+		}
+	}
+	sort.Strings(step.Resources)
+	return env
+}
+
 // withOwnPet makes the member own shared.pet, which previewEnvironment
 // inherits. A pet's ID is random, so the member's is not the parent's.
 func withOwnPet(env *ir.ResolvedEnvironment) *ir.ResolvedEnvironment {
