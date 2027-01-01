@@ -1,9 +1,24 @@
 package verify
 
 import (
+	"fmt"
+
 	"github.com/parable-work/superschematic/internal/loader/erasureops"
 	ir "github.com/parable-work/superschematic/ir"
 )
+
+// ErasureOperationsMessage words a refusal of set's own form.
+func ErasureOperationsMessage(set *ir.OperationSet, problem OperationsProblem) string {
+	switch problem {
+	case OperationsMember:
+		return fmt.Sprintf("%s: an @erasureOperations class has no members: the loader adds the erasure routes; leave the class empty", set.Name)
+	case OperationsAuthenticated:
+		return fmt.Sprintf("%s: an @erasureOperations class does not extend Authenticated: its routes require authentication already", set.Name)
+	case OperationsEncrypted:
+		return fmt.Sprintf("%s: an @erasureOperations class cannot be Encrypted", set.Name)
+	}
+	return ""
+}
 
 // CheckErasureOperations runs the @erasureOperations checks alone so the
 // loader can verify before erasureops.Expand adds the operations and types.
@@ -30,15 +45,9 @@ func checkErasureOperations(schema *ir.Schema, in Input, r *Result) {
 		if set.Public {
 			r.errorf("", "%s: @publicRoute on an @erasureOperations class would expose cross-store erasure routes without authentication", set.Name)
 		}
-		if set.Encrypted {
-			r.errorf("", "%s: an @erasureOperations class cannot be Encrypted", set.Name)
-		}
-		for _, op := range set.Operations {
-			if op != nil && op.Origin != ir.OriginErasure {
-				r.errorf("", "%s: an @erasureOperations class has no members: the loader adds the erasure routes; leave the class empty", set.Name)
-				break
-			}
-		}
+		checkOperationClass(set, ErasureOperationsMessage, func(op *ir.FieldDef) bool {
+			return op.Origin == ir.OriginErasure
+		}, r)
 		rootName := set.ErasureOperations.Root
 		if prev, dup := seenRoots[rootName]; dup {
 			r.errorf("", "%s: @erasureOperations(%s) is already declared on %s", set.Name, rootName, prev)
@@ -71,8 +80,7 @@ func checkErasureOperations(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		planned = append(planned, operationPlan{
-			set: set, decorator: "@erasureOperations",
-			types: plan.Types, operations: plan.Operations,
+			set: set, decorator: "@erasureOperations", Plan: plan.Expansion(),
 		})
 	}
 	checkAddedOperations(schema, planned, "move that route (#926)", r)

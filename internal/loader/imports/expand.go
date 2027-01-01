@@ -24,89 +24,41 @@ const (
 // class does not declare itself. It returns the scalar names used, so the
 // loader can hydrate them.
 func Expand(schema *ir.Schema) []string {
-	used := false
-	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
-		if expand(schema.Types, name) {
-			used = true
-		}
-	}
-	if !used {
+	if !expand(schema.Types) {
 		return nil
 	}
-	if schema.Scalars == nil {
-		schema.Scalars = map[string]*ir.ScalarDef{}
-	}
-	scalars := []string{uuidScalar, dateTimeScalar, jsonScalar}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return fielddef.EnsureScalars(schema, []string{uuidScalar, dateTimeScalar, jsonScalar})
 }
 
 // ExpandExternal fills the @imports classes of another service's types map,
 // whose names are qualified with their service.
 func ExpandExternal(types map[string]*ir.TypeDef) {
-	for _, name := range slices.Sorted(maps.Keys(types)) {
-		expand(types, name)
-	}
+	expand(types)
 }
 
-func expand(types map[string]*ir.TypeDef, name string) bool {
-	td := types[name]
-	if td == nil || td.Imports == nil {
-		return false
-	}
-	service := name[:strings.LastIndex(name, ".")+1]
-	runs := ""
-	for _, other := range slices.Sorted(maps.Keys(types)) {
-		if held := types[other]; runs == "" && strings.HasPrefix(other, service) && held != nil && held.Imports != nil && held.Imports.Part == ir.ImportsPartRuns {
-			runs = held.Name
-		}
-	}
-	fields, indexes := PartFields(td.Imports.Part, runs)
-	if fields == nil {
-		return false
-	}
-	fill(td, fields, indexes)
-	return true
-}
-
-func fill(td *ir.TypeDef, fields []*ir.FieldDef, indexes []ir.IndexDef) {
-	declared := map[string]bool{}
-	hasKey := false
-	for _, fd := range td.Fields {
-		if fd == nil {
+// Imports resolve the runs table by the service prefix in the map key.
+func expand(types map[string]*ir.TypeDef) bool {
+	names := slices.Sorted(maps.Keys(types))
+	used := false
+	for _, name := range names {
+		td := types[name]
+		if td == nil || td.Imports == nil {
 			continue
 		}
-		declared[fd.Name] = true
-		hasKey = hasKey || fd.Key
-	}
-	var added []*ir.FieldDef
-	for _, fd := range fields {
-		if declared[fd.Name] || (fd.Key && hasKey) {
-			continue
+		service := name[:strings.LastIndex(name, ".")+1]
+		runs := ""
+		for _, other := range names {
+			if held := types[other]; strings.HasPrefix(other, service) && held != nil && held.Imports != nil && held.Imports.Part == ir.ImportsPartRuns && held.Name != "" {
+				runs = held.Name
+				break
+			}
 		}
-		fd.Origin = ir.OriginImports
-		added = append(added, fd)
-	}
-	if len(added) > 0 && added[0].Key {
-		td.Fields = append([]*ir.FieldDef{added[0]}, append(td.Fields, added[1:]...)...)
-	} else {
-		td.Fields = append(td.Fields, added...)
-	}
-	names := map[string]bool{}
-	for _, idx := range td.Indexes {
-		names[idx.Name] = true
-	}
-	for _, idx := range indexes {
-		if names[idx.Name] {
-			continue
+		fields, indexes := PartFields(td.Imports.Part, runs)
+		if fielddef.Fill(td, ir.OriginImports, fields, indexes, fielddef.MergeDeclared) {
+			used = true
 		}
-		idx.Origin = ir.OriginImports
-		td.Indexes = append(td.Indexes, idx)
 	}
+	return used
 }
 
 // PartFields returns the fields and indexes of a part. runs is the name of

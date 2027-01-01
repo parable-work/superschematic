@@ -25,8 +25,8 @@ import (
 //
 // Two paths that only overlap, a {parameter} where the other has text
 // (orders/{id} and orders/latest), are two routes and stay allowed here.
-// The checks of the operations an expansion adds (checkTableRoutes,
-// checkGraphRoutes) refuse the overlaps with those.
+// The checks of the operations an expansion adds (checkAddedRoutes)
+// refuse the overlaps with those.
 //
 // Also mirrors apigen's validateHandlerNameCollisions: no two operations in
 // an API may generate the same handler factory name

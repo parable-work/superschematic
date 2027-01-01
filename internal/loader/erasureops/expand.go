@@ -17,6 +17,7 @@ import (
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -29,11 +30,7 @@ const (
 )
 
 // Plan is what the expansion adds for one @erasureOperations set.
-type Plan struct {
-	Operations []*ir.FieldDef
-	Types      []*ir.TypeDef
-	Scalars    []string
-}
+type Plan = opsexpand.Plan
 
 // PlanSet computes the operations and types for an @erasureOperations set.
 func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan, error) {
@@ -52,12 +49,6 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan
 		perms = []string{ir.ErasureDefaultPermission}
 	}
 	policy := reg.ToolInvocationPolicy()
-	hiddenMCP := false
-	hiddenReason := ""
-	if callers := set.ServiceCallers; callers != nil && callers.Mode == ir.ServiceCallersRequire {
-		hiddenMCP = true
-		hiddenReason = "Only the services that @requireService on " + set.Name + " admits call it (D37)."
-	}
 
 	makeOp := func(name, method, path, title, desc, capability string, replay ir.DocsReplayMode, idempotencyPtrs []string, mcpHandle string, args []*ir.ArgumentDef, retType string) *ir.FieldDef {
 		op := &ir.FieldDef{
@@ -87,8 +78,8 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan
 			Arguments: args,
 			TypeRef:   ir.TypeRef{Name: retType},
 		}
-		if hiddenMCP {
-			op.MCP = &ir.OperationMCP{Hidden: true, HiddenReason: hiddenReason}
+		if callers := set.ServiceCallers; callers != nil && callers.Mode == ir.ServiceCallersRequire {
+			op.MCP = opsexpand.HideForServiceCallers(set.Name)
 		} else {
 			op.MCP = &ir.OperationMCP{Handle: mcpHandle, Invocation: ir.MCPInvocation{Key: policy.Key, Value: policy.Default}}
 		}
@@ -297,31 +288,11 @@ func Expand(api, db *ir.Schema, reg *registry.Registry) ([]string, error) {
 		}
 		set.Operations = plan.Operations
 		if !addedTypes {
-			if api.Types == nil {
-				api.Types = map[string]*ir.TypeDef{}
-			}
-			for _, td := range plan.Types {
-				td.Owner = api.Name
-				api.Types[td.Name] = td
-			}
+			opsexpand.MergeTypes(api, plan.Types)
 			addedTypes = true
 		}
-		if api.Scalars == nil {
-			api.Scalars = map[string]*ir.ScalarDef{}
-		}
-		for _, name := range plan.Scalars {
-			if !slices.Contains(allScalars, name) {
-				allScalars = append(allScalars, name)
-			}
-			if api.Scalars[name] != nil {
-				continue
-			}
-			def := &ir.ScalarDef{Name: name}
-			if declared := db.Scalars[name]; declared != nil {
-				def = declared.Clone()
-			}
-			api.Scalars[name] = def
-		}
+		opsexpand.MergeScalars(api, db, plan.Scalars)
+		allScalars = opsexpand.AppendScalars(allScalars, plan.Scalars...)
 	}
 	return allScalars, nil
 }

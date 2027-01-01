@@ -30,6 +30,7 @@ import (
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	"github.com/parable-work/superschematic/internal/loader/rowfeatureops"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -96,14 +97,7 @@ const RouteOnlyReason = "Who may see a row is a person's decision, so a link and
 const OpenedRouteReason = "What a link opens is asked once, by the page the link leads to, so it is a route (#1401)."
 
 // Plan is what the expansion adds for one set.
-type Plan struct {
-	Operations []*ir.FieldDef
-	Types      []*ir.TypeDef
-	Enums      []*ir.EnumDef
-
-	// Scalars are the scalar names the operations and types name.
-	Scalars []string
-}
+type Plan = opsexpand.Plan
 
 // TypeOf is the table the set serves, or "" for a set that is neither.
 func TypeOf(set *ir.OperationSet) string {
@@ -122,9 +116,7 @@ func Is(set *ir.OperationSet) bool {
 }
 
 type builder struct {
-	plan   *Plan
-	origin string
-	named  map[string]bool
+	opsexpand.Builder
 }
 
 // PlanSet works out what the expansion adds for set, whose table db, the
@@ -145,18 +137,18 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan
 	if key == nil {
 		return nil, fmt.Errorf("shareops: %s: %s has no @key field", set.Name, typeName)
 	}
-	b := &builder{plan: &Plan{}, named: map[string]bool{}, origin: ir.OriginInvitationOperations}
+	b := &builder{Builder: opsexpand.NewBuilder(&Plan{}, ir.OriginInvitationOperations)}
 	names, specs, segment := ir.InvitationOperationNames, invitationSpecs, set.InvitationOperations.Segment()
 	table := db.InvitationsTable()
 	if set.IsShareLinkOperations() {
-		b.origin = ir.OriginShareLinkOperations
+		b.Origin = ir.OriginShareLinkOperations
 		names, specs, segment = ir.ShareLinkOperationNames, linkSpecs, set.ShareLinkOperations.Segment()
 		table = db.ShareLinksTable()
 	}
 	if table == nil {
 		return nil, fmt.Errorf("shareops: %s: %s declares no table for it", set.Name, db.Name)
 	}
-	b.useScalar(key.TypeRef.Name)
+	b.UseScalar(key.TypeRef.Name)
 	policy := reg.ToolInvocationPolicy()
 	for _, name := range names {
 		s := specs[name]
@@ -166,7 +158,7 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan
 		}
 		op := &ir.FieldDef{
 			Name: name, Comment: s.description, Required: true, HTTPMethod: s.method, RestPath: path,
-			Auth: set.Auth, Permissions: slices.Clone(set.Permissions), Origin: b.origin,
+			Auth: set.Auth, Permissions: slices.Clone(set.Permissions), Origin: b.Origin,
 			Docs: &ir.OperationDocs{
 				Title: td.Name + ": " + s.title, Description: s.description,
 				Capability: codegen.ToKebabCase(td.Name) + "." + segment + "." + name,
@@ -193,9 +185,9 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan
 			op.InvitationOperation = &ir.InvitationOperation{Database: db.Name, Type: td.Name, Key: key.Name, Invitations: table.Name, Levels: slices.Clone(td.Audience.Levels), Operation: name}
 			b.invitation(op, name)
 		}
-		b.plan.Operations = append(b.plan.Operations, op)
+		b.Plan.Operations = append(b.Plan.Operations, op)
 	}
-	return b.plan, nil
+	return b.Plan, nil
 }
 
 // segmentName is what a list's tool is named for (page_list_links), whatever
@@ -212,13 +204,13 @@ func segmentName(set *ir.OperationSet) string {
 func (b *builder) link(op *ir.FieldDef, name string) {
 	switch name {
 	case ir.ShareLinkOpCreate:
-		b.input(op, b.addType(LinkInputType, "The link to make.", ir.RoleAPIInput,
-			b.fieldOf("level", b.level(), true, "What the link lets its bearer do with the row: one of the levels the table lists."),
-			b.field("endsAt", dateTimeScalar, false, "When the link ends; no date unless given."),
+		b.input(op, b.AddType(LinkInputType, "The link to make.", ir.RoleAPIInput,
+			b.FieldOf("level", b.level(), true, "What the link lets its bearer do with the row: one of the levels the table lists."),
+			b.Field("endsAt", dateTimeScalar, false, "When the link ends; no date unless given."),
 		))
-		op.TypeRef = b.addType(LinkCreatedType, "A new link and its token.", ir.RoleEmbeddedStruct,
-			b.fieldOf("link", b.shareLink(), true, "The link."),
-			b.field("token", "string", true, "The link's token, which a request sends in the "+ir.ShareLinkHeader+" header. It is answered once; the database keeps its hash alone."),
+		op.TypeRef = b.AddType(LinkCreatedType, "A new link and its token.", ir.RoleEmbeddedStruct,
+			b.FieldOf("link", b.shareLink(), true, "The link."),
+			b.Field("token", "string", true, "The link's token, which a request sends in the "+ir.ShareLinkHeader+" header. It is answered once; the database keeps its hash alone."),
 		)
 	case ir.ShareLinkOpList:
 		op.TypeRef = b.shareLink()
@@ -227,19 +219,19 @@ func (b *builder) link(op *ir.FieldDef, name string) {
 		b.argument(op, ir.ShareLinkParam, uuidScalar, "The id of the link, one of the row's.")
 		op.TypeRef = b.shareLink()
 	case ir.ShareLinkOpAccept:
-		b.input(op, b.addType(LinkAcceptInputType, "The link to accept.", ir.RoleAPIInput,
-			b.field("token", "string", true, "The link's token."),
+		b.input(op, b.AddType(LinkAcceptInputType, "The link to accept.", ir.RoleAPIInput,
+			b.Field("token", "string", true, "The link's token."),
 		))
-		op.TypeRef = b.addType(LinkAcceptedType, "The row a link the caller accepted opens.", ir.RoleEmbeddedStruct,
-			b.field("targetType", "string", true, "The row's table, by its type's name."),
-			b.field("targetId", uuidScalar, true, "The row's key."),
-			b.fieldOf("level", b.level(), true, "What the caller may now do with the row."),
+		op.TypeRef = b.AddType(LinkAcceptedType, "The row a link the caller accepted opens.", ir.RoleEmbeddedStruct,
+			b.Field("targetType", "string", true, "The row's table, by its type's name."),
+			b.Field("targetId", uuidScalar, true, "The row's key."),
+			b.FieldOf("level", b.level(), true, "What the caller may now do with the row."),
 		)
 	case ir.ShareLinkOpOpened:
-		op.TypeRef = b.addType(LinkOpenedType, "The row a request's link opens.", ir.RoleEmbeddedStruct,
-			b.field("targetType", "string", true, "The row's table, by its type's name."),
-			b.field("targetId", uuidScalar, true, "The row's key."),
-			b.fieldOf("level", b.level(), true, "What the link lets its bearer do with the row. A link of the level edit does so once a signed-in person accepts it."),
+		op.TypeRef = b.AddType(LinkOpenedType, "The row a request's link opens.", ir.RoleEmbeddedStruct,
+			b.Field("targetType", "string", true, "The row's table, by its type's name."),
+			b.Field("targetId", uuidScalar, true, "The row's key."),
+			b.FieldOf("level", b.level(), true, "What the link lets its bearer do with the row. A link of the level edit does so once a signed-in person accepts it."),
 		)
 	}
 }
@@ -249,10 +241,10 @@ func (b *builder) link(op *ir.FieldDef, name string) {
 func (b *builder) invitation(op *ir.FieldDef, name string) {
 	switch name {
 	case ir.InvitationOpInvite:
-		b.input(op, b.addType(InvitationInputType, "The address to invite, and what the person may do.", ir.RoleAPIInput,
-			b.field("email", ir.EmailScalar, true, "The address."),
-			b.fieldOf("level", b.level(), true, "What the person may do with the row: one of the levels the table lists."),
-			b.field("endsAt", dateTimeScalar, false, "When the invitation can no longer be claimed; no date unless given."),
+		b.input(op, b.AddType(InvitationInputType, "The address to invite, and what the person may do.", ir.RoleAPIInput,
+			b.Field("email", ir.EmailScalar, true, "The address."),
+			b.FieldOf("level", b.level(), true, "What the person may do with the row: one of the levels the table lists."),
+			b.Field("endsAt", dateTimeScalar, false, "When the invitation can no longer be claimed; no date unless given."),
 		))
 		op.TypeRef = b.rowInvitation()
 	case ir.InvitationOpList:
@@ -265,7 +257,7 @@ func (b *builder) invitation(op *ir.FieldDef, name string) {
 }
 
 func (b *builder) argument(op *ir.FieldDef, name, typeName, comment string) {
-	b.useScalar(typeName)
+	b.UseScalar(typeName)
 	op.Arguments = append(op.Arguments, &ir.ArgumentDef{Name: name, Comment: comment, TypeRef: ir.TypeRef{Name: typeName}, Required: true})
 }
 
@@ -274,73 +266,36 @@ func (b *builder) input(op *ir.FieldDef, ref ir.TypeRef) {
 }
 
 func (b *builder) level() ir.TypeRef {
-	if b.claim(LevelEnum) {
-		b.plan.Enums = append(b.plan.Enums, rowfeatureops.ShareLevels(b.origin))
-	}
-	return ir.TypeRef{Name: LevelEnum}
+	return b.DefineEnum(rowfeatureops.ShareLevels(b.Origin))
 }
 
 func (b *builder) shareLink() ir.TypeRef {
-	return b.addType(LinkType, "A link that opens a row to whoever holds its token.", ir.RoleEmbeddedStruct,
-		b.field("id", uuidScalar, true, "The link's id."),
-		b.field("targetType", "string", true, "The table of the row it opens, by its type's name."),
-		b.field("targetId", uuidScalar, true, "The row's key."),
-		b.fieldOf("level", b.level(), true, "What it lets its bearer do."),
-		b.field("endsAt", dateTimeScalar, false, "When it ends; absent for no date."),
-		b.field("revokedAt", dateTimeScalar, false, "When it was revoked."),
-		b.field("createdBy", uuidScalar, true, "Who made it."),
-		b.field("createdAt", dateTimeScalar, true, "When it was made."),
+	return b.AddType(LinkType, "A link that opens a row to whoever holds its token.", ir.RoleEmbeddedStruct,
+		b.Field("id", uuidScalar, true, "The link's id."),
+		b.Field("targetType", "string", true, "The table of the row it opens, by its type's name."),
+		b.Field("targetId", uuidScalar, true, "The row's key."),
+		b.FieldOf("level", b.level(), true, "What it lets its bearer do."),
+		b.Field("endsAt", dateTimeScalar, false, "When it ends; absent for no date."),
+		b.Field("revokedAt", dateTimeScalar, false, "When it was revoked."),
+		b.Field("createdBy", uuidScalar, true, "Who made it."),
+		b.Field("createdAt", dateTimeScalar, true, "When it was made."),
 	)
 }
 
 func (b *builder) rowInvitation() ir.TypeRef {
-	return b.addType(InvitationType, "An address invited to a row.", ir.RoleEmbeddedStruct,
-		b.field("id", uuidScalar, true, "The invitation's id."),
-		b.field("email", ir.EmailScalar, true, "The invited address."),
-		b.field("targetType", "string", true, "The table of the row shared, by its type's name."),
-		b.field("targetId", uuidScalar, true, "The row's key."),
-		b.fieldOf("level", b.level(), true, "What the person may do."),
-		b.field("invitedBy", uuidScalar, true, "Who invited them."),
-		b.field("createdAt", dateTimeScalar, true, "When they were invited."),
-		b.field("endsAt", dateTimeScalar, false, "When it can no longer be claimed; absent for no date."),
-		b.field("acceptedAt", dateTimeScalar, false, "When it was claimed."),
-		b.field("acceptedBy", uuidScalar, false, "The user who claimed it."),
-		b.field("revokedAt", dateTimeScalar, false, "When it was revoked."),
+	return b.AddType(InvitationType, "An address invited to a row.", ir.RoleEmbeddedStruct,
+		b.Field("id", uuidScalar, true, "The invitation's id."),
+		b.Field("email", ir.EmailScalar, true, "The invited address."),
+		b.Field("targetType", "string", true, "The table of the row shared, by its type's name."),
+		b.Field("targetId", uuidScalar, true, "The row's key."),
+		b.FieldOf("level", b.level(), true, "What the person may do."),
+		b.Field("invitedBy", uuidScalar, true, "Who invited them."),
+		b.Field("createdAt", dateTimeScalar, true, "When they were invited."),
+		b.Field("endsAt", dateTimeScalar, false, "When it can no longer be claimed; absent for no date."),
+		b.Field("acceptedAt", dateTimeScalar, false, "When it was claimed."),
+		b.Field("acceptedBy", uuidScalar, false, "The user who claimed it."),
+		b.Field("revokedAt", dateTimeScalar, false, "When it was revoked."),
 	)
-}
-
-func (b *builder) claim(name string) bool {
-	if b.named[name] {
-		return false
-	}
-	b.named[name] = true
-	return true
-}
-
-func (b *builder) useScalar(name string) {
-	switch name {
-	case "string", "number", "boolean":
-		return
-	}
-	if !slices.Contains(b.plan.Scalars, name) {
-		b.plan.Scalars = append(b.plan.Scalars, name)
-	}
-}
-
-func (b *builder) field(name, typeName string, required bool, comment string) *ir.FieldDef {
-	b.useScalar(typeName)
-	return b.fieldOf(name, ir.TypeRef{Name: typeName}, required, comment)
-}
-
-func (b *builder) fieldOf(name string, ref ir.TypeRef, required bool, comment string) *ir.FieldDef {
-	return &ir.FieldDef{Name: name, Comment: comment, TypeRef: ref, Required: required, Origin: b.origin}
-}
-
-func (b *builder) addType(name, comment string, role ir.Role, fields ...*ir.FieldDef) ir.TypeRef {
-	if b.claim(name) {
-		b.plan.Types = append(b.plan.Types, &ir.TypeDef{Name: name, Comment: comment, Role: role, Origin: b.origin, Fields: fields})
-	}
-	return ir.TypeRef{Name: name}
 }
 
 // Expand fills each set of api with its operations, read from db, the API's
@@ -350,58 +305,13 @@ func (b *builder) addType(name, comment string, role ir.Role, fields ...*ir.Fiel
 // hydrate any api did not hold; one only db declares is copied from it. It
 // may run again on its own output.
 func Expand(api, db *ir.Schema, reg *registry.Registry) ([]string, error) {
-	if db == nil {
-		return nil, nil
-	}
-	var scalars []string
-	for _, set := range api.OperationSets {
-		if !Is(set) {
-			continue
-		}
+	return opsexpand.Expand(api, db, Is, func(set *ir.OperationSet) (*Plan, error) {
 		plan, err := PlanSet(set, db, reg)
 		if err != nil {
 			return nil, err
 		}
-		set.Operations = plan.Operations
-		if api.Types == nil {
-			api.Types = map[string]*ir.TypeDef{}
-		}
-		if api.Enums == nil {
-			api.Enums = map[string]*ir.EnumDef{}
-		}
-		for _, td := range plan.Types {
-			td.Owner = api.Name
-			api.Types[td.Name] = td
-		}
-		for _, ed := range plan.Enums {
-			ed.Owner = api.Name
-			// Both sets name the enum, and a table's row features may
-			// too; the first to add it keeps it.
-			if api.Enums[ed.Name] == nil {
-				api.Enums[ed.Name] = ed
-			}
-		}
-		for _, name := range plan.Scalars {
-			if !slices.Contains(scalars, name) {
-				scalars = append(scalars, name)
-			}
-		}
-	}
-	if len(scalars) == 0 {
-		return nil, nil
-	}
-	if api.Scalars == nil {
-		api.Scalars = map[string]*ir.ScalarDef{}
-	}
-	for _, name := range scalars {
-		if api.Scalars[name] != nil {
-			continue
-		}
-		def := &ir.ScalarDef{Name: name}
-		if declared := db.Scalars[name]; declared != nil {
-			def = declared.Clone()
-		}
-		api.Scalars[name] = def
-	}
-	return scalars, nil
+		// Both sets and row features may name the same level enum.
+		plan.Enums = slices.DeleteFunc(plan.Enums, func(ed *ir.EnumDef) bool { return api.Enums[ed.Name] != nil })
+		return plan, nil
+	})
 }

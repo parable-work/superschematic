@@ -28,41 +28,32 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/access"
-	"github.com/parable-work/superschematic/internal/loader/accessgrantsops"
 	"github.com/parable-work/superschematic/internal/loader/agents"
 	"github.com/parable-work/superschematic/internal/loader/audit"
-	"github.com/parable-work/superschematic/internal/loader/batchops"
 	"github.com/parable-work/superschematic/internal/loader/behaviorfields"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	"github.com/parable-work/superschematic/internal/loader/bundles"
 	"github.com/parable-work/superschematic/internal/loader/conversations"
 	"github.com/parable-work/superschematic/internal/loader/erasure"
-	"github.com/parable-work/superschematic/internal/loader/erasureops"
-	"github.com/parable-work/superschematic/internal/loader/graphops"
 	"github.com/parable-work/superschematic/internal/loader/idempotency"
 	"github.com/parable-work/superschematic/internal/loader/identity"
-	"github.com/parable-work/superschematic/internal/loader/importops"
 	"github.com/parable-work/superschematic/internal/loader/imports"
 	"github.com/parable-work/superschematic/internal/loader/jsonreader"
 	"github.com/parable-work/superschematic/internal/loader/linkaccess"
 	"github.com/parable-work/superschematic/internal/loader/mcpevents"
 	"github.com/parable-work/superschematic/internal/loader/mcptasks"
 	"github.com/parable-work/superschematic/internal/loader/moderation"
-	"github.com/parable-work/superschematic/internal/loader/moderationops"
 	"github.com/parable-work/superschematic/internal/loader/notifications"
+	"github.com/parable-work/superschematic/internal/loader/opfamily"
 	"github.com/parable-work/superschematic/internal/loader/richtext"
-	"github.com/parable-work/superschematic/internal/loader/rowfeatureops"
 	"github.com/parable-work/superschematic/internal/loader/rowrefs"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
 	"github.com/parable-work/superschematic/internal/loader/search"
-	"github.com/parable-work/superschematic/internal/loader/shareops"
 	"github.com/parable-work/superschematic/internal/loader/tenancy"
-	"github.com/parable-work/superschematic/internal/loader/triageops"
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
 	"github.com/parable-work/superschematic/internal/loader/verify"
 	"github.com/parable-work/superschematic/internal/loader/versiongraph"
-	"github.com/parable-work/superschematic/internal/loader/webhookops"
 	"github.com/parable-work/superschematic/internal/loader/yamlreader"
 	"github.com/parable-work/superschematic/internal/profile"
 	ir "github.com/parable-work/superschematic/ir"
@@ -106,10 +97,10 @@ type loadOptions struct {
 	// sets, which reads no authDb of its own: an authDb is a DB schema,
 	// and one that is not fails its reader without a chain of loads.
 	authDBRead bool
-	// reading names the services whose loads are reading this one as a
-	// dependency whose type a RefersTo names, outermost first, so a cycle
-	// of such reads is refused instead of read again without end.
-	reading []string
+	// Ancestors on the current path, and completed reads shared with
+	// nested loads only until the outer LoadService call returns.
+	reading  []string
+	siblings map[string]*ir.Schema
 	// runModule runs a sidecar document's module (registry.LoadContext's
 	// RunModule); nil runs it with the document harness.
 	runModule ModuleRunner
@@ -250,13 +241,9 @@ func (o *loadOptions) registryOrCore() *registry.Registry {
 	return o.registry
 }
 
-// WithDependencyLoader supplies how the load reads another service by
-// name: the schema its config's authDb names, which an API's user model
-// route sets (@userSessions, @userAdministration) read their users from
-// (D50). The build commands pass the loader their generators use, so a
-// build reads each service once. Without the option the loader reads the
-// service of that name beside this one, the layout every build command
-// reads, and only for an API with a route set.
+// WithDependencyLoader supplies how to read another service by name.
+// All consumers within a load share successful reads. Without this option
+// the loader looks in the sibling directory of each dependency.
 func WithDependencyLoader(load func(name string) (*ir.Schema, error)) Option {
 	return func(o *loadOptions) {
 		o.loadDependency = load
@@ -490,12 +477,12 @@ func (o *loadOptions) finishService(servicePath string, schema *ir.Schema, cfg *
 	if err := loadDocuments(servicePath, schema, cfg, o, reg); err != nil {
 		return nil, nil, err
 	}
-	authDB, err := o.authDBFor(servicePath, schema, reg)
+	authDB, err := o.authDBFor(servicePath, schema)
 	if err != nil {
 		return nil, nil, err
 	}
 	vin.AuthDB = authDB
-	if vin.Database, err = o.databaseFor(servicePath, schema, authDB, reg); err != nil {
+	if vin.Database, err = o.databaseFor(servicePath, schema, authDB); err != nil {
 		return nil, nil, err
 	}
 	vin.DatabaseDialects = databaseDialects(servicePath, schema, vin.Database, vin.TypeScriptServer, reg)
@@ -526,7 +513,7 @@ func (o *loadOptions) finishService(servicePath string, schema *ir.Schema, cfg *
 // nothing for any other schema, one that is not an API, one whose config
 // names no authDb, or the load of an authDb itself; the verification pass
 // refuses the ones that need it.
-func (o *loadOptions) authDBFor(servicePath string, schema *ir.Schema, reg *registry.Registry) (*ir.Schema, error) {
+func (o *loadOptions) authDBFor(servicePath string, schema *ir.Schema) (*ir.Schema, error) {
 	if o.authDBRead || schema.Kind != ir.SchemaKindAPI || schema.AuthDB == "" || schema.AuthDB == schema.Name {
 		return nil, nil
 	}
@@ -541,17 +528,7 @@ func (o *loadOptions) authDBFor(servicePath string, schema *ir.Schema, reg *regi
 		}
 		reads = "whose User table decides whether an @envVars field collides with " + ir.IdentityConfigField(schema.Name) + ", the identity config field"
 	}
-	load := o.loadDependency
-	if load == nil {
-		load = func(name string) (*ir.Schema, error) {
-			return LoadService(filepath.Join(servicePath, "..", name),
-				WithRegistry(reg), WithNaming(o.naming), WithProfiler(o.profile),
-				WithSchemaCatalog(o.schemaCatalog), WithTSProgramCache(o.tsProgramCache), WithModuleRunner(o.runModule),
-				WithUncheckedFormulas(),
-				func(nested *loadOptions) { nested.authDBRead = true })
-		}
-	}
-	authDB, err := load(schema.AuthDB)
+	authDB, err := o.sibling(servicePath, schema.Name, schema.AuthDB, requiredDatabase)
 	if err != nil {
 		return nil, fmt.Errorf("%s: reading the authDb %s, %s: %w", schema.Name, schema.AuthDB, reads, err)
 	}
@@ -572,7 +549,7 @@ func (o *loadOptions) authDBFor(servicePath string, schema *ir.Schema, reg *regi
 // set, worker, deriver or operation, one that is not an API, one that
 // connects to no one database, or the load of a database itself; the
 // verification pass refuses the ones that need it.
-func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema, reg *registry.Registry) (*ir.Schema, error) {
+func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema) (*ir.Schema, error) {
 	if o.authDBRead || schema.Kind != ir.SchemaKindAPI {
 		return nil, nil
 	}
@@ -600,50 +577,8 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 		why = "whose @event and @mcpEvents tables its MCP events read from"
 		required = true
 	}
-	for _, set := range schema.OperationSets {
-		if set.IsBehaviorOperations() {
-			why = "whose tables its @behaviorOperations sets name"
-			required = true
-		}
-		if set.IsGraphOperations() {
-			why = "whose version graphs its @graphOperations sets serve"
-			required = true
-		}
-		if set.IsRowFeatureOperations() {
-			why = "whose tables' references and files its @rowFeatureOperations sets serve"
-			required = true
-		}
-		if set.IsTriageOperations() {
-			why = "whose inbound path's triage its @triageOperations set serves"
-			required = true
-		}
-		if set.IsAccessGrantsOperations() {
-			why = "whose active grants its @accessGrantsOperations set lists"
-			required = true
-		}
-		if set.IsShareLinkOperations() {
-			why = "whose tables' share links its @shareLinkOperations sets serve"
-			required = true
-		}
-		if set.IsInvitationOperations() {
-			why = "whose tables' invitations its @invitationOperations sets serve"
-			required = true
-		}
-		if set.IsErasureOperations() {
-			why = "whose @erasureRoot tables its @erasureOperations sets erase"
-			required = true
-		}
-		if set.IsModerationOperations() {
-			why = "whose reportable tables and moderation tables its @moderationOperations set serves"
-			required = true
-		}
-		if set.IsWebhookEndpointOperations() {
-			why = "whose webhook subscriptions keep the endpoints its @webhookEndpointOperations set serves"
-			required = true
-		}
-	}
-	if len(schema.Importers()) > 0 {
-		why = "whose tables its @importer classes write"
+	if reason := opfamily.DatabaseReason(schema.OperationSets); reason != "" {
+		why = reason
 		required = true
 	}
 	if schema.HasTableOperations() {
@@ -672,23 +607,11 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 	if db == schema.AuthDB && authDB != nil {
 		return authDB, nil
 	}
-	load := o.loadDependency
-	if load == nil {
-		if !required {
-			sibling := filepath.Join(servicePath, "..", db)
-			if info, err := os.Stat(sibling); err != nil || !info.IsDir() {
-				return nil, nil
-			}
-		}
-		load = func(name string) (*ir.Schema, error) {
-			return LoadService(filepath.Join(servicePath, "..", name),
-				WithRegistry(reg), WithNaming(o.naming), WithProfiler(o.profile),
-				WithSchemaCatalog(o.schemaCatalog), WithTSProgramCache(o.tsProgramCache), WithModuleRunner(o.runModule),
-				WithUncheckedFormulas(),
-				func(nested *loadOptions) { nested.authDBRead = true })
-		}
+	use := optionalDatabase
+	if required {
+		use = requiredDatabase
 	}
-	database, err := load(db)
+	database, err := o.sibling(servicePath, schema.Name, db, use)
 	if err != nil {
 		return nil, fmt.Errorf("%s: reading the database %s, %s: %w", schema.Name, db, why, err)
 	}
@@ -857,54 +780,13 @@ func (o *loadOptions) externalEnumsFor(servicePath string, schema *ir.Schema, de
 	}
 	sort.Strings(names)
 
-	reading := append(slices.Clone(o.reading), schema.Name)
-	var load func(name string) (*ir.Schema, bool, error)
-	if o.loadDependency != nil {
-		load = func(name string) (*ir.Schema, bool, error) {
-			dep, err := o.loadDependency(name)
-			if err != nil {
-				return nil, false, err
-			}
-			return dep, dep != nil, nil
-		}
-	} else {
-		load = func(name string) (*ir.Schema, bool, error) {
-			depDir := filepath.Join(servicePath, "..", name)
-			info, err := os.Stat(depDir)
-			if err != nil {
-				if os.IsNotExist(err) {
-					return nil, false, nil
-				}
-				return nil, false, err
-			}
-			if !info.IsDir() {
-				return nil, false, nil
-			}
-			dep, err := LoadService(depDir,
-				WithRegistry(reg), WithNaming(o.naming), WithProfiler(o.profile),
-				WithSchemaCatalog(o.schemaCatalog), WithTSProgramCache(o.tsProgramCache), WithModuleRunner(o.runModule),
-				WithUncheckedFormulas(),
-				func(nested *loadOptions) {
-					nested.authDBRead = true
-					nested.reading = reading
-				})
-			if err != nil {
-				return nil, false, err
-			}
-			return dep, dep != nil, nil
-		}
-	}
-
 	out := map[string]*ir.EnumDef{}
 	for _, name := range names {
-		if slices.Contains(reading, name) {
-			return nil, fmt.Errorf("%s: reading the dependency %s for imported enums: %s is already being read (%s), a cycle", schema.Name, name, name, strings.Join(append(reading, name), " -> "))
-		}
-		dep, ok, err := load(name)
+		dep, err := o.sibling(servicePath, schema.Name, name, importedEnums)
 		if err != nil {
 			return nil, fmt.Errorf("%s: reading the dependency %s for imported enums: %w", schema.Name, name, err)
 		}
-		if !ok {
+		if dep == nil {
 			continue
 		}
 		entry := byName[name]
@@ -1045,27 +927,10 @@ func (o *loadOptions) referenceDependenciesFor(servicePath string, schema *ir.Sc
 	if len(names) == 0 {
 		return nil, nil
 	}
-	reading := append(slices.Clone(o.reading), schema.Name)
-	load := o.loadDependency
-	if load == nil {
-		load = func(name string) (*ir.Schema, error) {
-			return LoadService(filepath.Join(servicePath, "..", name),
-				WithRegistry(reg), WithNaming(o.naming), WithProfiler(o.profile),
-				WithSchemaCatalog(o.schemaCatalog), WithTSProgramCache(o.tsProgramCache), WithModuleRunner(o.runModule),
-				WithUncheckedFormulas(),
-				func(nested *loadOptions) {
-					nested.authDBRead = true
-					nested.reading = reading
-				})
-		}
-	}
 	sort.Strings(names)
 	deps := make(map[string]*ir.Schema, len(names))
 	for _, name := range names {
-		if slices.Contains(reading, name) {
-			return nil, fmt.Errorf("%s: reading the dependency %s, %s: %s is already being read for its references (%s), a cycle", schema.Name, name, why[name], name, strings.Join(append(reading, name), " -> "))
-		}
-		dep, err := load(name)
+		dep, err := o.sibling(servicePath, schema.Name, name, referencedTypes)
 		if err != nil {
 			return nil, fmt.Errorf("%s: reading the dependency %s, %s: %w", schema.Name, name, why[name], err)
 		}
@@ -1202,199 +1067,15 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			}
 		}
 	}
-	// The operations of a table's behaviors join their @behaviorOperations
-	// sets before the pass (D103), once those sets' checks hold what the
-	// expansion relies on, so each meets every check an authored
-	// operation meets.
-	if err := verify.CheckBehaviorOperations(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else {
-		added, err := behaviorops.Expand(schema, vin.Database, reg)
-		if err != nil {
-			return nil, err
-		}
-		if len(added) > 0 {
-			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-				return nil, err
-			}
-		}
+	// Each generated operation joins the set before the full pass so
+	// that it meets every check an authored operation meets.
+	skipped, err := opfamily.Expand(schema, &vin, reg, func() error {
+		return hydrateScalarsFromRegistry(schema, reg.Scalars())
+	})
+	if err != nil {
+		return nil, err
 	}
-	// A POST @tableOperation that creates a row of a table whose behaviors
-	// declare create parameters (Recurrence, Dependencies, #729) gets an
-	// optional behaviors member on its body view, typed by
-	// <Type>CreateBehaviors, before the pass, so every check, OpenAPI, the
-	// SDKs and the servers read it as any other input member.
-	if err := verify.CheckTableCreateBehaviors(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else {
-		added, err := behaviorops.ExpandCreateBehaviors(schema, vin.Database, reg)
-		if err != nil {
-			return nil, err
-		}
-		if len(added) > 0 {
-			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	// The operations of a version graph join their @graphOperations sets
-	// the same way (D138), with the types they take and return.
-	if err := verify.CheckGraphOperations(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else {
-		added, err := graphops.Expand(schema, vin.Database, reg)
-		if err != nil {
-			return nil, err
-		}
-		if len(added) > 0 {
-			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	// A table's references and files join their @rowFeatureOperations
-	// sets the same way (#723), with the types they take and return.
-	if err := verify.CheckRowFeatureOperations(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else {
-		added, err := rowfeatureops.Expand(schema, vin.Database, reg)
-		if err != nil {
-			return nil, err
-		}
-		if len(added) > 0 {
-			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	// The inbound path's triage joins its @triageOperations set the same
-	// way (#746), with the types it takes and returns.
-	if err := verify.CheckTriageOperations(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else {
-		added, err := triageops.Expand(schema, vin.Database, reg)
-		if err != nil {
-			return nil, err
-		}
-		if len(added) > 0 {
-			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	// The active grants join their @accessGrantsOperations set the same
-	// way (#735), with the type they list.
-	if err := verify.CheckAccessGrantsOperations(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else {
-		added, err := accessgrantsops.Expand(schema, vin.Database, reg)
-		if err != nil {
-			return nil, err
-		}
-		if len(added) > 0 {
-			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	// A table's share links and its invitations join their
-	// @shareLinkOperations and @invitationOperations sets the same way
-	// (#1360), with the types they take and return.
-	if err := verify.CheckShareOperations(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else {
-		added, err := shareops.Expand(schema, vin.Database, reg)
-		if err != nil {
-			return nil, err
-		}
-		if len(added) > 0 {
-			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	// Cross-store erasure routes join their @erasureOperations sets (#926).
-	if err := verify.CheckErasureOperations(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else {
-		added, err := erasureops.Expand(schema, vin.Database, reg)
-		if err != nil {
-			return nil, err
-		}
-		if len(added) > 0 {
-			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	// Moderation routes (@moderationOperations, #931) expand before the pass
-	// so OpenAPI and every SDK see them as ordinary operations.
-	if err := verify.CheckModerationOperations(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else {
-		added, err := moderationops.Expand(schema, vin.Database, reg)
-		if err != nil {
-			return nil, err
-		}
-		if len(added) > 0 {
-			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	// The routes of the webhook endpoints join their
-	// @webhookEndpointOperations set the same way (#821), with the types they
-	// take and answer.
-	if err := verify.CheckWebhookEndpointOperations(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else if added := webhookops.Expand(schema, vin.Database); len(added) > 0 {
-		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-			return nil, err
-		}
-	}
-	// The routes of an @importer class (#820) join it with the types they take
-	// and answer with, before the export its lines' list declares. The data
-	// formats have no types of another service, and the views the routes
-	// answer with are of tables their document need not import.
-	if vin.ExternalTypes == nil && len(schema.Importers()) > 0 {
-		vin.ExternalTypes = map[string]*ir.TypeDef{}
-	}
-	if err := verify.CheckImporters(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else if added := importops.Expand(schema, vin.Database, vin.ExternalTypes, reg); len(added) > 0 {
-		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-			return nil, err
-		}
-	}
-	// A batch of an update, a delete or a behavior's operation (#819) and
-	// an export of a list (#820) join the set that declares them, once the
-	// behavior sets hold theirs, so each meets every check an authored
-	// operation meets.
-	if err := verify.CheckBatchOperations(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else if added := batchops.Expand(schema, vin.Database); len(added) > 0 {
-		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-			return nil, err
-		}
-	}
-	// A @behaviorWorker runs its table's behavior queues, which the
-	// database's load added (D103): it becomes an ordinary worker of those
-	// queues before the pass, once its checks hold that they are there,
-	// and the API gains the types of the events it hands to the project's
-	// Workers methods (D104).
-	if err := verify.CheckBehaviorWorkers(schema, vin).Err(); err != nil {
-		refused = append(refused, err)
-	} else {
-		added, err := behaviorops.ExpandWorkers(schema, vin.Database, reg)
-		if err != nil {
-			return nil, err
-		}
-		if len(added) > 0 {
-			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
-				return nil, err
-			}
-		}
-	}
+	refused = append(refused, skipped...)
 	// Per-record access (D156): an @audience table's columns and the access
 	// tables' fields join the schema before the pass, so it reads them as
 	// the table's own.

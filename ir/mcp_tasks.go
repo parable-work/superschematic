@@ -2,7 +2,6 @@ package ir
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 )
 
@@ -136,9 +135,8 @@ func (s *Schema) UsesMCPTasks() bool {
 	if s == nil {
 		return false
 	}
-	names := slices.Sorted(maps.Keys(s.Types))
-	for _, name := range names {
-		if td := s.Types[name]; td != nil && td.MCPTasks != nil {
+	for _, td := range s.Types {
+		if td != nil && td.MCPTasks != nil {
 			return true
 		}
 	}
@@ -147,16 +145,9 @@ func (s *Schema) UsesMCPTasks() bool {
 
 // MCPTasksPart returns the DB class declaring @mcpTasks(part), or nil.
 func (s *Schema) MCPTasksPart(part string) *TypeDef {
-	if s == nil {
-		return nil
-	}
-	names := slices.Sorted(maps.Keys(s.Types))
-	for _, name := range names {
-		if td := s.Types[name]; td != nil && td.MCPTasks != nil && td.MCPTasks.Part == part {
-			return td
-		}
-	}
-	return nil
+	return s.partTable(func(td *TypeDef) bool {
+		return td.MCPTasks != nil && td.MCPTasks.Part == part
+	})
 }
 
 // HasMCPTaskOperations reports whether an API schema has at least one visible

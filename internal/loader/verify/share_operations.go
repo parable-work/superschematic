@@ -2,26 +2,9 @@ package verify
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/parable-work/superschematic/internal/loader/shareops"
 	ir "github.com/parable-work/superschematic/ir"
-)
-
-// ShareOperationsProblem is a refusal of a @shareLinkOperations or an
-// @invitationOperations set's own form (#1360) that the TypeScript reader
-// reports at its node and the pass for every form.
-type ShareOperationsProblem int
-
-const (
-	// ShareOperationsMember is a member of the class, or an authored
-	// operation in the set: the loader adds the set's operations.
-	ShareOperationsMember ShareOperationsProblem = iota
-	// ShareOperationsAuthenticated is an Authenticated base, which the IR
-	// keeps only on the operations, so only the TypeScript reader sees it.
-	ShareOperationsAuthenticated
-	// ShareOperationsEncrypted is an Encrypted base.
-	ShareOperationsEncrypted
 )
 
 // shareDecorator is the decorator that marks set.
@@ -33,14 +16,14 @@ func shareDecorator(set *ir.OperationSet) string {
 }
 
 // ShareOperationsMessage words a refusal of set's own form.
-func ShareOperationsMessage(set *ir.OperationSet, problem ShareOperationsProblem) string {
+func ShareOperationsMessage(set *ir.OperationSet, problem OperationsProblem) string {
 	decorator := shareDecorator(set)
 	switch problem {
-	case ShareOperationsMember:
+	case OperationsMember:
 		return fmt.Sprintf("%s: a %s class has no members: the loader adds its operations, and the generated server runs them", set.Name, decorator)
-	case ShareOperationsAuthenticated:
+	case OperationsAuthenticated:
 		return fmt.Sprintf("%s: a %s class does not extend Authenticated: write @auth on the class", set.Name, decorator)
-	case ShareOperationsEncrypted:
+	case OperationsEncrypted:
 		return fmt.Sprintf("%s: a %s class is not Encrypted: the generated handlers read its routes' bodies as plain JSON", set.Name, decorator)
 	}
 	return ""
@@ -81,7 +64,7 @@ func checkShareOperations(schema *ir.Schema, in Input, r *Result) {
 			r.errorf("", "%s: %s(%s) reads the API's database, and %s connects to none, or to several and names no authDb: set its authDb to the DB service that declares %s", set.Name, decorator, typeName, schema.Name, typeName)
 			continue
 		}
-		if !shareTableImportedFrom(schema, set, decorator, typeName, db, r) || in.Database == nil {
+		if !importedFromDatabase(schema, db, set.Name, decorator, typeName, shareImport, r) || in.Database == nil {
 			// Without the database, which the loader reads for an API with
 			// such a set, the table cannot be checked.
 			continue
@@ -95,8 +78,7 @@ func checkShareOperations(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		planned = append(planned, operationPlan{
-			set: set, decorator: decorator,
-			types: plan.Types, enums: plan.Enums, operations: plan.Operations,
+			set: set, decorator: decorator, Plan: plan.Expansion(),
 		})
 	}
 	checkAddedOperations(schema, planned, "move that route, or give the set another path (#1360)", r)
@@ -107,15 +89,9 @@ func checkShareOperations(schema *ir.Schema, in Input, r *Result) {
 // clause, a public one and one for calling services alone are refused.
 func checkShareForm(set *ir.OperationSet, decorator string, r *Result) bool {
 	failed := len(r.Errors)
-	if set.Encrypted {
-		r.errorf("", "%s", ShareOperationsMessage(set, ShareOperationsEncrypted))
-	}
-	for _, op := range set.Operations {
-		if op.ShareLinkOperation == nil && op.InvitationOperation == nil {
-			r.errorf("", "%s", ShareOperationsMessage(set, ShareOperationsMember))
-			break
-		}
-	}
+	checkOperationClass(set, ShareOperationsMessage, func(op *ir.FieldDef) bool {
+		return op.ShareLinkOperation != nil || op.InvitationOperation != nil
+	}, r)
 	switch {
 	case set.Public:
 		r.errorf("", "%s: @publicRoute on a %s class would let anyone decide who may see a row: its routes need a caller; write @auth", set.Name, decorator)
@@ -126,29 +102,6 @@ func checkShareForm(set *ir.OperationSet, decorator string, r *Result) bool {
 		r.errorf("", "%s: @requireService on a %s class would admit no person, and a person decides whom a row is shared with; write @allowService to admit services beside people", set.Name, decorator)
 	}
 	return len(r.Errors) == failed
-}
-
-// shareTableImportedFrom reports whether the API imports the set's table
-// from db, its database, refusing the set when it does not.
-func shareTableImportedFrom(schema *ir.Schema, set *ir.OperationSet, decorator, typeName, db string, r *Result) bool {
-	from := ""
-	for _, imp := range schema.Imports {
-		for _, name := range imp.Types {
-			if name != typeName {
-				continue
-			}
-			from = imp.Package[strings.LastIndex(imp.Package, "/")+1:]
-			if from == db {
-				return true
-			}
-		}
-	}
-	if from == "" {
-		r.errorf("", "%s: %s names %s, which %s does not import; import it from %s, its database", set.Name, decorator, typeName, schema.Name, db)
-	} else {
-		r.errorf("", "%s: %s names %s, which %s imports from %s, not from %s, its database", set.Name, decorator, typeName, schema.Name, from, db)
-	}
-	return false
 }
 
 // checkShareTable refuses a table the set cannot share the rows of.

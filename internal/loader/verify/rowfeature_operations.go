@@ -10,35 +10,18 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-// RowFeatureOperationsProblem is a refusal of a @rowFeatureOperations
-// set's own form (#723) that the TypeScript reader reports at its node and
-// the pass for every form.
-type RowFeatureOperationsProblem int
-
-const (
-	// RowFeatureOperationsMember is a member of the class, or an authored
-	// operation in the set: the loader adds the set's operations.
-	RowFeatureOperationsMember RowFeatureOperationsProblem = iota
-	// RowFeatureOperationsAuthenticated is an Authenticated base, which
-	// the IR keeps only on the operations, so only the TypeScript reader
-	// sees it.
-	RowFeatureOperationsAuthenticated
-	// RowFeatureOperationsEncrypted is an Encrypted base.
-	RowFeatureOperationsEncrypted
-)
-
 // RowFeatureOperationsMessage words a refusal of set's own form.
-func RowFeatureOperationsMessage(set *ir.OperationSet, problem RowFeatureOperationsProblem) string {
+func RowFeatureOperationsMessage(set *ir.OperationSet, problem OperationsProblem) string {
 	switch problem {
-	case RowFeatureOperationsMember:
+	case OperationsMember:
 		typeName := ""
 		if set.RowFeatureOperations != nil {
 			typeName = set.RowFeatureOperations.Type
 		}
 		return fmt.Sprintf("%s: a @rowFeatureOperations class has no members: the loader adds one operation for each operation of %s's references and files the set serves, and the generated server runs it; an operation that needs code of the project's own is a method of another class, which calls the database's references and attachments", set.Name, typeName)
-	case RowFeatureOperationsAuthenticated:
+	case OperationsAuthenticated:
 		return fmt.Sprintf("%s: a @rowFeatureOperations class does not extend Authenticated: write @auth on the class", set.Name)
-	case RowFeatureOperationsEncrypted:
+	case OperationsEncrypted:
 		return fmt.Sprintf("%s: a @rowFeatureOperations class is not Encrypted: its routes' bodies are references and files, which the generated handlers read as plain JSON", set.Name)
 	}
 	return ""
@@ -53,13 +36,6 @@ func CheckRowFeatureOperations(schema *ir.Schema, in Input) *Result {
 	r := &Result{}
 	checkRowFeatureOperations(schema, in, r)
 	return r
-}
-
-// plannedRowSet is a set whose table passed its checks, and what the
-// expansion adds for it.
-type plannedRowSet struct {
-	set  *ir.OperationSet
-	plan *rowfeatureops.Plan
 }
 
 // checkRowFeatureOperations validates the API's @rowFeatureOperations sets
@@ -89,25 +65,10 @@ func checkRowFeatureOperations(schema *ir.Schema, in Input, r *Result) {
 	var formed []*ir.OperationSet
 	for _, set := range sets {
 		failed := len(r.Errors)
-		if set.Encrypted {
-			r.errorf("", "%s", RowFeatureOperationsMessage(set, RowFeatureOperationsEncrypted))
-		}
-		for _, op := range set.Operations {
-			if op.RowFeatureOperation == nil {
-				r.errorf("", "%s", RowFeatureOperationsMessage(set, RowFeatureOperationsMember))
-				break
-			}
-		}
-		if set.Public {
-			switch {
-			case set.Auth:
-				r.errorf("", "%s: @publicRoute contradicts @auth on the class: a public route needs no caller", set.Name)
-			case len(set.Permissions) > 0:
-				r.errorf("", "%s: @publicRoute contradicts @requirePermission on the class: a public route needs no caller", set.Name)
-			case set.ServiceCallers != nil:
-				r.errorf("", "%s: @publicRoute contradicts @%s on the class: a public route needs no caller", set.Name, serviceClauseDecorator(set.ServiceCallers.Mode))
-			}
-		}
+		checkOperationClass(set, RowFeatureOperationsMessage, func(op *ir.FieldDef) bool {
+			return op.RowFeatureOperation != nil
+		}, r)
+		checkPublicOperationSet(set, r)
 		checkRowFeatureOptions(set, r)
 		if len(r.Errors) == failed {
 			formed = append(formed, set)
@@ -116,16 +77,18 @@ func checkRowFeatureOperations(schema *ir.Schema, in Input, r *Result) {
 	if len(formed) == 0 {
 		return
 	}
-	db, ok := rowFeatureDatabase(schema, formed, r)
+	db, ok := apiDatabase(schema, formed, "@rowFeatureOperations", "references and files", func(set *ir.OperationSet) (string, string) {
+		return set.Name, set.RowFeatureOperations.Type
+	}, r)
 	if !ok {
 		return
 	}
 	reg := in.registry()
 	served := map[string]*ir.OperationSet{}
-	var planned []plannedRowSet
+	var planned []operationPlan
 	for _, set := range formed {
 		typeName := set.RowFeatureOperations.Type
-		if !rowFeatureTableImportedFrom(schema, set, db, r) {
+		if !importedFromDatabase(schema, db, set.Name, "@rowFeatureOperations", typeName, tableImport, r) {
 			continue
 		}
 		if in.Database == nil {
@@ -149,10 +112,9 @@ func checkRowFeatureOperations(schema *ir.Schema, in Input, r *Result) {
 			r.errorf("", "%s: @rowFeatureOperations(%s): %v", set.Name, typeName, strings.TrimPrefix(err.Error(), "rowfeatureops: "+set.Name+": "))
 			continue
 		}
-		planned = append(planned, plannedRowSet{set: set, plan: plan})
+		planned = append(planned, operationPlan{set: set, decorator: "@rowFeatureOperations(" + typeName + ")", Plan: plan.Expansion()})
 	}
-	checkRowFeatureNames(schema, planned, r)
-	checkRowFeatureRoutes(schema, planned, r)
+	checkOrderedOperations(schema, planned, ir.OriginRowFeatures, (*ir.OperationSet).IsRowFeatureOperations, r)
 }
 
 // checkRowFeatureOptions refuses what a set's options cannot say: an
@@ -185,61 +147,6 @@ func checkRowFeatureOptions(set *ir.OperationSet, r *Result) {
 			r.errorf("", "%s: @rowFeatureOperations names permissions for %s, and @publicRoute on the class opens every route it serves: a public route needs no caller", set.Name, name)
 		}
 	}
-}
-
-// rowFeatureDatabase returns the API's database (ir.Schema.Database),
-// refusing each set when the API connects to none, or to several DB
-// dependencies and names no authDb.
-func rowFeatureDatabase(schema *ir.Schema, sets []*ir.OperationSet, r *Result) (string, bool) {
-	db, _, ok := schema.Database()
-	if ok {
-		return db, true
-	}
-	var deps int
-	for _, dep := range schema.Dependencies {
-		if dep.Kind == ir.SchemaKindDB {
-			deps++
-		}
-	}
-	for _, set := range sets {
-		typeName := set.RowFeatureOperations.Type
-		if deps > 1 {
-			r.errorf("", "%s: @rowFeatureOperations(%s) runs %s's references and files on the API's database, and %s names %d DB dependencies and no authDb: set its authDb to the one that declares %s", set.Name, typeName, typeName, schema.Name, deps, typeName)
-			continue
-		}
-		r.errorf("", "%s: @rowFeatureOperations(%s) runs %s's references and files on the API's database, and %s connects to none: set its authDb, or give it one DB dependency, the DB service that declares %s", set.Name, typeName, typeName, schema.Name, typeName)
-	}
-	return "", false
-}
-
-// rowFeatureTableImportedFrom reports whether the API imports set's table
-// from db, its database, refusing the set when it does not.
-func rowFeatureTableImportedFrom(schema *ir.Schema, set *ir.OperationSet, db string, r *Result) bool {
-	typeName := set.RowFeatureOperations.Type
-	from := ""
-	for _, imp := range schema.Imports {
-		for _, name := range imp.Types {
-			if name != typeName {
-				continue
-			}
-			service := imp.Package
-			if i := strings.LastIndex(service, "/"); i >= 0 {
-				service = service[i+1:]
-			}
-			if service == db {
-				return true
-			}
-			if from == "" {
-				from = service
-			}
-		}
-	}
-	if from == "" {
-		r.errorf("", "%s: @rowFeatureOperations names %s, which %s does not import; import it from %s, its database", set.Name, typeName, schema.Name, db)
-		return false
-	}
-	r.errorf("", "%s: @rowFeatureOperations names %s, which %s imports from %s, not from %s, its database (its authDb, or its one DB dependency)", set.Name, typeName, schema.Name, from, db)
-	return false
 }
 
 // rowFeatureTable reports whether the type set names is a table of db
@@ -338,113 +245,4 @@ func rowFeatureBucket(schema *ir.Schema, set *ir.OperationSet, db *ir.Schema, r 
 		return false
 	}
 	return true
-}
-
-// checkRowFeatureNames refuses a type or an enum the expansion adds whose
-// name the API already declares or imports, an operation it adds whose
-// name another operation of its namespace takes, and an MCP handle longer
-// than @mcp accepts or one another tool takes. A definition or an
-// operation the expansion added is its own, and every set adds the same
-// types.
-func checkRowFeatureNames(schema *ir.Schema, planned []plannedRowSet, r *Result) {
-	operations, handles := map[string]string{}, map[string]string{}
-	for _, set := range schema.OperationSets {
-		if set == nil || set.IsRowFeatureOperations() {
-			continue
-		}
-		namespace := setNamespace(set.Name)
-		for _, op := range set.Operations {
-			if op == nil {
-				continue
-			}
-			operations[namespace+"."+op.Name] = set.Name + "." + op.Name
-			if op.MCP != nil && !op.MCP.Hidden && op.MCP.Handle != "" {
-				handles[op.MCP.Handle] = set.Name + "." + op.Name
-			}
-		}
-	}
-	imported := map[string]bool{}
-	for _, imp := range schema.Imports {
-		for _, name := range imp.Types {
-			imported[name] = true
-		}
-	}
-	declared := func(name string) bool {
-		if imported[name] {
-			return true
-		}
-		if td := schema.Types[name]; td != nil {
-			return td.Origin != ir.OriginRowFeatures
-		}
-		if ed := schema.Enums[name]; ed != nil {
-			// The levels are the share sets' too (#1400).
-			return ed.Origin != ir.OriginRowFeatures && !rowfeatureops.IsShareLevels(ed)
-		}
-		return schema.Unions[name] != nil || schema.Scalars[name] != nil || schema.Inputs[name] != nil
-	}
-	reported := map[string]bool{}
-	for _, p := range planned {
-		typeName := p.set.RowFeatureOperations.Type
-		for _, a := range p.plan.Added {
-			if declared(a.Name) && !reported[a.Name] {
-				reported[a.Name] = true
-				r.errorf("", "%s: @rowFeatureOperations(%s) adds the %s %s, and %s already declares or imports one of that name; rename it", p.set.Name, typeName, a.Kind, a.Name, schema.Name)
-			}
-		}
-		namespace := setNamespace(p.set.Name)
-		for _, op := range p.plan.Operations {
-			owner := p.set.Name + "." + op.Name
-			if other, taken := operations[namespace+"."+op.Name]; taken {
-				r.errorf("", "%s: @rowFeatureOperations(%s) adds the operation %s to the namespace %s, where %s takes that name; rename that operation, or name the set for another namespace", p.set.Name, typeName, op.Name, namespace, other)
-			}
-			operations[namespace+"."+op.Name] = owner
-			if op.MCP == nil || op.MCP.Hidden || op.MCP.Handle == "" {
-				continue
-			}
-			handle := op.MCP.Handle
-			if len(handle) > ir.MCPHandleMaxLength {
-				r.errorf("", "%s: the MCP handle of %s's %s, %q, is longer than %d characters (D11)", p.set.Name, typeName, op.Name, handle, ir.MCPHandleMaxLength)
-			}
-			if other, taken := handles[handle]; taken {
-				r.errorf("", "%s: @rowFeatureOperations(%s) adds the MCP tool %q, for %s's %s, and %s's @mcp takes that handle; rename that handle (D11)", p.set.Name, typeName, handle, typeName, op.Name, other)
-			}
-			handles[handle] = owner
-		}
-	}
-}
-
-// checkRowFeatureRoutes refuses an operation the expansion adds whose
-// method another operation of the API shares and whose path that
-// operation's matches, as checkGraphRoutes does.
-func checkRowFeatureRoutes(schema *ir.Schema, planned []plannedRowSet, r *Result) {
-	type route struct {
-		owner, method, path string
-	}
-	var routes []route
-	for _, set := range schema.OperationSets {
-		if set == nil || set.IsRowFeatureOperations() {
-			continue
-		}
-		namespace := setNamespace(set.Name)
-		for _, op := range set.Operations {
-			if op == nil {
-				continue
-			}
-			if method, path, ok := operationRoute(schema, namespace, op); ok {
-				routes = append(routes, route{owner: set.Name + "." + op.Name, method: method, path: path})
-			}
-		}
-	}
-	for _, p := range planned {
-		for _, op := range p.plan.Operations {
-			owner, path := p.set.Name+"."+op.Name, "/api/"+op.RestPath
-			for _, other := range routes {
-				if other.method != op.HTTPMethod || !routesMatch(path, other.path) {
-					continue
-				}
-				r.errorf("", "%s: the operation %s it adds is routed at %s %s, which %s's %s %s also matches: move that route, or leave %s out of the set's operations (#723)", p.set.Name, op.Name, op.HTTPMethod, path, other.owner, other.method, other.path, op.Name)
-			}
-			routes = append(routes, route{owner: owner, method: op.HTTPMethod, path: path})
-		}
-	}
 }

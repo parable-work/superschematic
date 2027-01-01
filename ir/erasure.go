@@ -494,15 +494,9 @@ func (s *Schema) ErasureRoots() []*TypeDef {
 
 // ErasurePart is the schema's class of the erasure part part, or nil.
 func (s *Schema) ErasurePart(part string) *TypeDef {
-	if s == nil {
-		return nil
-	}
-	for _, name := range s.typeNames() {
-		if td := s.Types[name]; td != nil && td.Erasure != nil && td.Erasure.Part == part {
-			return td
-		}
-	}
-	return nil
+	return s.partTable(func(td *TypeDef) bool {
+		return td.Erasure != nil && td.Erasure.Part == part
+	})
 }
 
 // validateErasure checks what an @erasureRoot or @erasure declaration

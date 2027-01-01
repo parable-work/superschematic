@@ -8,24 +8,14 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-// ModerationOperationsProblem is a refusal of a @moderationOperations set's own
-// form (#931).
-type ModerationOperationsProblem int
-
-const (
-	ModerationOperationsMember ModerationOperationsProblem = iota
-	ModerationOperationsAuthenticated
-	ModerationOperationsEncrypted
-)
-
 // ModerationOperationsMessage words a refusal of set's own form.
-func ModerationOperationsMessage(set *ir.OperationSet, problem ModerationOperationsProblem) string {
+func ModerationOperationsMessage(set *ir.OperationSet, problem OperationsProblem) string {
 	switch problem {
-	case ModerationOperationsMember:
+	case OperationsMember:
 		return fmt.Sprintf("%s: a @moderationOperations class has no members: the loader adds the moderation report, queue, and act routes, and the generated server runs them (#931)", set.Name)
-	case ModerationOperationsAuthenticated:
+	case OperationsAuthenticated:
 		return fmt.Sprintf("%s: a @moderationOperations class does not extend Authenticated: write @auth on the class (#931)", set.Name)
-	case ModerationOperationsEncrypted:
+	case OperationsEncrypted:
 		return fmt.Sprintf("%s: a @moderationOperations class is not Encrypted: its routes read plain JSON (#931)", set.Name)
 	}
 	return ""
@@ -61,15 +51,9 @@ func checkModerationOperations(schema *ir.Schema, in Input, r *Result) {
 	db, _, hasDB := schema.Database()
 	for i, set := range sets {
 		failed := len(r.Errors)
-		if set.Encrypted {
-			r.errorf("", "%s", ModerationOperationsMessage(set, ModerationOperationsEncrypted))
-		}
-		for _, op := range set.Operations {
-			if op.ModerationOperation == nil {
-				r.errorf("", "%s", ModerationOperationsMessage(set, ModerationOperationsMember))
-				break
-			}
-		}
+		checkOperationClass(set, ModerationOperationsMessage, func(op *ir.FieldDef) bool {
+			return op.ModerationOperation != nil
+		}, r)
 		if set.Public {
 			r.errorf("", "%s: @publicRoute on a @moderationOperations class would open moderation routes to anonymous callers (#931)", set.Name)
 		}
@@ -86,7 +70,7 @@ func checkModerationOperations(schema *ir.Schema, in Input, r *Result) {
 			r.errorf("", "%s: @moderationOperations(%s) requires a DB dependency declaring %s and @moderation tables (#931)", set.Name, table, table)
 			continue
 		}
-		if !moderationTableImportedFrom(schema, set, db, r) || in.Database == nil {
+		if !importedFromDatabase(schema, db, set.Name, "@moderationOperations", table, moderationImport, r) || in.Database == nil {
 			continue
 		}
 		if !moderationTablesPresent(set, in.Database, r) {
@@ -98,39 +82,10 @@ func checkModerationOperations(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		planned = append(planned, operationPlan{
-			set: set, decorator: "@moderationOperations",
-			types: plan.Types, enums: plan.Enums, operations: plan.Operations,
+			set: set, decorator: "@moderationOperations", Plan: plan.Expansion(),
 		})
 	}
 	checkAddedOperations(schema, planned, "move that route (#931)", r)
-}
-
-func moderationTableImportedFrom(schema *ir.Schema, set *ir.OperationSet, db string, r *Result) bool {
-	table := set.ModerationOperations.Table
-	from := ""
-	for _, imp := range schema.Imports {
-		for _, name := range imp.Types {
-			if name != table {
-				continue
-			}
-			service := imp.Package
-			if i := strings.LastIndex(service, "/"); i >= 0 {
-				service = service[i+1:]
-			}
-			if service == db {
-				return true
-			}
-			if from == "" {
-				from = service
-			}
-		}
-	}
-	if from == "" {
-		r.errorf("", "%s: @moderationOperations names %s, which %s does not import; import it from %s, its database (#931)", set.Name, table, schema.Name, db)
-		return false
-	}
-	r.errorf("", "%s: @moderationOperations names %s, which %s imports from %s, not from %s, its database (#931)", set.Name, table, schema.Name, from, db)
-	return false
 }
 
 func moderationTablesPresent(set *ir.OperationSet, db *ir.Schema, r *Result) bool {

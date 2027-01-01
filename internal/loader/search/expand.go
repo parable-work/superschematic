@@ -16,6 +16,7 @@ import (
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -83,12 +84,7 @@ func Expand(schema *ir.Schema, opts Options) []string {
 	if !added {
 		return nil
 	}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return fielddef.EnsureScalars(schema, scalars)
 }
 
 // fill gives the queue class named queue the indexing message's fields

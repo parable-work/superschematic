@@ -138,12 +138,9 @@ func (s *Schema) PartyTables() []*TypeDef {
 // ConversationsTable returns the schema's class marked
 // @conversations(part), or nil.
 func (s *Schema) ConversationsTable(part string) *TypeDef {
-	for _, name := range s.typeNames() {
-		if td := s.Types[name]; td != nil && td.Conversations != nil && td.Conversations.Part == part {
-			return td
-		}
-	}
-	return nil
+	return s.partTable(func(td *TypeDef) bool {
+		return td.Conversations != nil && td.Conversations.Part == part
+	})
 }
 
 // RunRequestsQueue returns the schema's @runRequests queue, or nil.

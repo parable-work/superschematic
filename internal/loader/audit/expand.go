@@ -85,15 +85,7 @@ func Expand(schema *ir.Schema) []string {
 	if usedJSON {
 		scalars = append(scalars, jsonScalar)
 	}
-	if schema.Scalars == nil {
-		schema.Scalars = map[string]*ir.ScalarDef{}
-	}
-	for _, s := range scalars {
-		if schema.Scalars[s] == nil {
-			schema.Scalars[s] = &ir.ScalarDef{Name: s}
-		}
-	}
-	return scalars
+	return fielddef.EnsureScalars(schema, scalars)
 }
 
 // ExpandExternal applies audit chain and decision receipt expansion to

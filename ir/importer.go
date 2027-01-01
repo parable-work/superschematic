@@ -1,7 +1,6 @@
 package ir
 
 import (
-	"maps"
 	"slices"
 )
 
@@ -49,15 +48,9 @@ type ImportsDef struct {
 
 // ImportsPart returns the DB class declaring @imports(part), or nil.
 func (s *Schema) ImportsPart(part string) *TypeDef {
-	if s == nil {
-		return nil
-	}
-	for _, name := range slices.Sorted(maps.Keys(s.Types)) {
-		if td := s.Types[name]; td != nil && td.Imports != nil && td.Imports.Part == part {
-			return td
-		}
-	}
-	return nil
+	return s.partTable(func(td *TypeDef) bool {
+		return td.Imports != nil && td.Imports.Part == part
+	})
 }
 
 // UsesImports reports whether a class of the schema is marked @imports.

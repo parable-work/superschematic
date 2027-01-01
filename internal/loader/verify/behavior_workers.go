@@ -2,7 +2,6 @@ package verify
 
 import (
 	"encoding/json"
-	"strings"
 
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	ir "github.com/parable-work/superschematic/ir"
@@ -59,29 +58,17 @@ func checkBehaviorWorkers(schema *ir.Schema, in Input, r *Result) {
 	if len(formed) == 0 {
 		return
 	}
-	db, _, ok := schema.Database()
+	db, ok := apiDatabase(schema, formed, "@behaviorWorker", "behaviors", func(worker *ir.Worker) (string, string) {
+		return worker.Name, worker.BehaviorWorker.Type
+	}, r)
 	if !ok {
-		var deps int
-		for _, dep := range schema.Dependencies {
-			if dep.Kind == ir.SchemaKindDB {
-				deps++
-			}
-		}
-		for _, worker := range formed {
-			typeName := worker.BehaviorWorker.Type
-			if deps > 1 {
-				r.errorf("", "%s: @behaviorWorker(%s) runs %s's behaviors on the API's database, and %s names %d DB dependencies and no authDb: set its authDb to the one that declares %s", worker.Name, typeName, typeName, schema.Name, deps, typeName)
-				continue
-			}
-			r.errorf("", "%s: @behaviorWorker(%s) runs %s's behaviors on the API's database, and %s connects to none: set its authDb, or give it one DB dependency, the DB service that declares %s", worker.Name, typeName, typeName, schema.Name, typeName)
-		}
 		return
 	}
 	reg := in.registry()
 	run := map[string]string{}
 	for _, worker := range formed {
 		typeName := worker.BehaviorWorker.Type
-		if !workerTableImportedFrom(schema, worker, db, r) || in.Database == nil {
+		if !importedFromDatabase(schema, db, worker.Name, "@behaviorWorker", typeName, tableImport, r) || in.Database == nil {
 			continue
 		}
 		td := in.Database.Types[typeName]
@@ -173,45 +160,4 @@ func warnReleaseLeasesUnheld(schema *ir.Schema, worker *ir.Worker, td *ir.TypeDe
 // their queue.
 func runsDeadlines(td *ir.TypeDef, db *ir.Schema, reg *registry.Registry) bool {
 	return len(armingBehaviors(td, reg)) > 0 && db.BehaviorQueueOf(td.Name, ir.BehaviorQueueDeadlines) != nil
-}
-
-// workerTableImportedFrom reports whether the API imports worker's table
-// from db, its database, refusing the worker when it does not.
-func workerTableImportedFrom(schema *ir.Schema, worker *ir.Worker, db string, r *Result) bool {
-	typeName := worker.BehaviorWorker.Type
-	from := importedFromService(schema, typeName, db)
-	switch from {
-	case db:
-		return true
-	case "":
-		r.errorf("", "%s: @behaviorWorker names %s, which %s does not import; import it from %s, its database", worker.Name, typeName, schema.Name, db)
-	default:
-		r.errorf("", "%s: @behaviorWorker names %s, which %s imports from %s, not from %s, its database (its authDb, or its one DB dependency)", worker.Name, typeName, schema.Name, from, db)
-	}
-	return false
-}
-
-// importedFromService is the service schema imports typeName from: db when one of
-// its imports of typeName is from db, else the first service one is from,
-// else empty.
-func importedFromService(schema *ir.Schema, typeName, db string) string {
-	from := ""
-	for _, imp := range schema.Imports {
-		for _, name := range imp.Types {
-			if name != typeName {
-				continue
-			}
-			service := imp.Package
-			if i := strings.LastIndex(service, "/"); i >= 0 {
-				service = service[i+1:]
-			}
-			if service == db {
-				return db
-			}
-			if from == "" {
-				from = service
-			}
-		}
-	}
-	return from
 }

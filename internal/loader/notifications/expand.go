@@ -10,9 +10,6 @@
 package notifications
 
 import (
-	"maps"
-	"slices"
-
 	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -46,67 +43,30 @@ func Expand(schema *ir.Schema, opts ...Options) []string {
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	used := false
-	for _, name := range sortedTypes(schema) {
-		td := schema.Types[name]
-		if td == nil || len(td.Fields) > 0 {
-			continue
-		}
-		var fields []*ir.FieldDef
-		var indexes []ir.IndexDef
-		switch {
-		case td.ChannelIdentities != nil:
-			fields, indexes = identityFields()
-		case td.Notifier != nil:
-			fields, indexes = partFields(td.Notifier.Part, td.Queue != nil, o)
-		}
-		if fields == nil {
-			continue
-		}
-		fill(td, fields, indexes)
-		used = true
-	}
-	if !used {
-		return nil
-	}
-	scalars := []string{uuidScalar, dateTimeScalar, int64Scalar, jsonScalar, timeScalar, localDateTimeScalar, timeZoneScalar, ruleScalar}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return parts(o).Expand(schema, uuidScalar, dateTimeScalar, int64Scalar, jsonScalar, timeScalar, localDateTimeScalar, timeZoneScalar, ruleScalar)
 }
 
 // ExpandExternal fills the notifier's classes of another service the schema
 // reads (a DB dependency's, which a @source view names), as the
 // dependency's own load fills them, so a view may hold their fields.
 func ExpandExternal(types map[string]*ir.TypeDef) {
-	for _, td := range types {
-		if td == nil || len(td.Fields) > 0 {
-			continue
-		}
-		switch {
-		case td.ChannelIdentities != nil:
-			fields, indexes := identityFields()
-			fill(td, fields, indexes)
-		case td.Notifier != nil:
-			if fields, indexes := partFields(td.Notifier.Part, td.Queue != nil, Options{}); fields != nil {
-				fill(td, fields, indexes)
-			}
-		}
-	}
+	parts(Options{}).ExpandTypes(types)
 }
 
-func fill(td *ir.TypeDef, fields []*ir.FieldDef, indexes []ir.IndexDef) {
-	for _, fd := range fields {
-		fd.Origin = ir.OriginNotifications
+func parts(o Options) fielddef.Parts {
+	return fielddef.Parts{
+		Origin: ir.OriginNotifications,
+		Mode:   fielddef.OnlyIfEmpty,
+		Fields: func(td *ir.TypeDef) ([]*ir.FieldDef, []ir.IndexDef) {
+			if td.ChannelIdentities != nil {
+				return identityFields()
+			}
+			if td.Notifier != nil {
+				return partFields(td.Notifier.Part, td.Queue != nil, o)
+			}
+			return nil, nil
+		},
 	}
-	for i := range indexes {
-		indexes[i].Origin = ir.OriginNotifications
-	}
-	td.Fields = fields
-	td.Indexes = append(td.Indexes, indexes...)
 }
 
 // partFields are the fields and indexes of the notifier's part. The
@@ -384,8 +344,4 @@ func dispatchFields() []*ir.FieldDef {
 		fielddef.Optional("recipient", uuidScalar, "The principal a digest step is for."),
 		fielddef.Optional("subscription", uuidScalar, "The subscription a brief step sends."),
 	}
-}
-
-func sortedTypes(schema *ir.Schema) []string {
-	return slices.Sorted(maps.Keys(schema.Types))
 }

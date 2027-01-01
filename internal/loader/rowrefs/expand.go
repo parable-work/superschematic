@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -73,13 +74,7 @@ func Expand(schema *ir.Schema) []string {
 		}
 	}
 	if !used && mentions {
-		scalars := []string{uuidScalar, dateTimeScalar}
-		for _, name := range scalars {
-			if schema.Scalars[name] == nil {
-				schema.Scalars[name] = &ir.ScalarDef{Name: name}
-			}
-		}
-		return scalars
+		return fielddef.EnsureScalars(schema, []string{uuidScalar, dateTimeScalar})
 	}
 	if !used {
 		return nil
@@ -88,12 +83,7 @@ func Expand(schema *ir.Schema) []string {
 	if usedMedia {
 		scalars = append(scalars, jsonScalar)
 	}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return fielddef.EnsureScalars(schema, scalars)
 }
 
 // add puts sub in the schema unless a type of its name is there, which the

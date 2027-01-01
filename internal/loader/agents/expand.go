@@ -35,81 +35,26 @@ const (
 // not declare. It returns the scalar names the added fields use, so the
 // caller can hydrate any the schema did not already reference.
 func Expand(schema *ir.Schema) []string {
-	used := false
-	for _, td := range schema.Types {
-		if td == nil || td.Agents == nil {
-			continue
-		}
-		fields, indexes := PartFields(td.Agents.Part)
-		if fields == nil {
-			continue
-		}
-		fill(td, fields, indexes)
-		used = true
-	}
-	if !used {
-		return nil
-	}
-	scalars := []string{uuidScalar, dateTimeScalar, int64Scalar, jsonScalar, sha256Scalar}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return parts().Expand(schema, uuidScalar, dateTimeScalar, int64Scalar, jsonScalar, sha256Scalar)
 }
 
 // ExpandExternal fills the @agents classes of another service the schema
 // reads (a DB dependency's, which a @source view names), as the
 // dependency's own load fills them.
 func ExpandExternal(types map[string]*ir.TypeDef) {
-	for _, td := range types {
-		if td == nil || td.Agents == nil {
-			continue
-		}
-		if fields, indexes := PartFields(td.Agents.Part); fields != nil {
-			fill(td, fields, indexes)
-		}
-	}
+	parts().ExpandTypes(types)
 }
 
-// fill adds each of fields td does not declare, in order after its own,
-// and each index whose fields td then holds and that it does not already
-// name. A part's key is added only to a class that declares none.
-func fill(td *ir.TypeDef, fields []*ir.FieldDef, indexes []ir.IndexDef) {
-	declared := map[string]bool{}
-	hasKey := false
-	for _, fd := range td.Fields {
-		if fd == nil {
-			continue
-		}
-		declared[fd.Name] = true
-		hasKey = hasKey || fd.Key
-	}
-	var added []*ir.FieldDef
-	for _, fd := range fields {
-		if declared[fd.Name] || (fd.Key && hasKey) {
-			continue
-		}
-		fd.Origin = ir.OriginAgents
-		added = append(added, fd)
-	}
-	// The key leads, as a class's own key does.
-	if len(added) > 0 && added[0].Key {
-		td.Fields = append([]*ir.FieldDef{added[0]}, append(td.Fields, added[1:]...)...)
-	} else {
-		td.Fields = append(td.Fields, added...)
-	}
-	names := map[string]bool{}
-	for _, index := range td.Indexes {
-		names[index.Name] = true
-	}
-	for _, index := range indexes {
-		if names[index.Name] {
-			continue
-		}
-		index.Origin = ir.OriginAgents
-		td.Indexes = append(td.Indexes, index)
+func parts() fielddef.Parts {
+	return fielddef.Parts{
+		Origin: ir.OriginAgents,
+		Mode:   fielddef.MergeDeclared,
+		Fields: func(td *ir.TypeDef) ([]*ir.FieldDef, []ir.IndexDef) {
+			if td.Agents == nil {
+				return nil, nil
+			}
+			return PartFields(td.Agents.Part)
+		},
 	}
 }
 

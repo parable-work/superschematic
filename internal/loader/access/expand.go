@@ -73,12 +73,7 @@ func Expand(schema *ir.Schema) []string {
 	if emails {
 		scalars = append(scalars, ir.EmailScalar)
 	}
-	for _, name := range scalars {
-		if schema.Scalars[name] == nil {
-			schema.Scalars[name] = &ir.ScalarDef{Name: name}
-		}
-	}
-	return scalars
+	return fielddef.EnsureScalars(schema, scalars)
 }
 
 // addAudience adds an @audience table's columns, each one it lacks, and

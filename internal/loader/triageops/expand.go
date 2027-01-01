@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/parable-work/superschematic/internal/loader/opsexpand"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -106,7 +107,7 @@ const RouteOnlyReason = "Settling or dismissing a held message stays a route: it
 // expansion adds to set, a set whose @requireService admits only calling
 // services: no end user's agent can call its tool (D37).
 func RequireServiceToolReason(set string) string {
-	return "Only the services that @requireService on " + set + " admits call it (D37)."
+	return opsexpand.RequireServiceToolReason(set)
 }
 
 // docs are each operation's @docs title and capability.
@@ -138,10 +139,7 @@ func Permissions(set *ir.OperationSet) []string {
 
 // Added is a type or an enum the expansion adds: its kind ("type" or
 // "enum") and its name.
-type Added struct {
-	Kind string
-	Name string
-}
+type Added = opsexpand.Added
 
 // Plan is what the expansion adds for the API's @triageOperations set: its
 // operations, and the types and enums they take and return, in the order
@@ -149,15 +147,9 @@ type Added struct {
 type Plan struct {
 	// Messages is the database's @conversations("messages") table and
 	// Party the set's party table.
-	Messages   string
-	Party      string
-	Operations []*ir.FieldDef
-	Types      []*ir.TypeDef
-	Enums      []*ir.EnumDef
-	// Added lists every type and enum, in the order they are first named.
-	Added []Added
-	// Scalars are the scalar names the operations and types name.
-	Scalars []string
+	Messages string
+	Party    string
+	opsexpand.Plan
 }
 
 // PlanSet works out what the expansion adds for set, the
@@ -175,7 +167,8 @@ func PlanSet(set *ir.OperationSet, db *ir.Schema, reg *registry.Registry) (*Plan
 		return nil, fmt.Errorf("triageops: %s: %s declares no @party table %s", set.Name, db.Name, cfg.Party)
 	}
 	p := &Plan{Messages: messages.Name, Party: party.Name}
-	b := &builder{plan: p, named: map[string]bool{}}
+	b := &builder{Builder: opsexpand.NewBuilder(&p.Plan, ir.OriginTriage)}
+	b.EnumMember = pascal
 	policy := reg.ToolInvocationPolicy()
 	marker := ir.TriageOperation{Database: db.Name, Messages: messages.Name, Party: party.Name, Attachments: messages.Attachments != nil}
 	for _, op := range ir.TriageOperationNames {
@@ -215,14 +208,14 @@ func (b *builder) operationOf(set *ir.OperationSet, marker ir.TriageOperation, o
 		if callers := ir.EffectiveServiceCallers(set, out); callers != nil && callers.Mode == ir.ServiceCallersRequire {
 			// Only a calling service reaches the route, so no end user's
 			// agent can call the tool (D37).
-			out.MCP = &ir.OperationMCP{Hidden: true, HiddenReason: RequireServiceToolReason(set.Name)}
+			out.MCP = opsexpand.HideForServiceCallers(set.Name)
 		}
 	}
 	if Reads(op) {
 		out.Docs.ReplayMode = ir.DocsReplayModeReadOnly
 	}
 	if NamesMessage(op) {
-		b.useScalar(uuidScalar)
+		b.UseScalar(uuidScalar)
 		// The message refers to a held message, as the list lists them
 		// (D61), so a UI links each row of the list to its page.
 		out.Arguments = append(out.Arguments, &ir.ArgumentDef{
@@ -261,116 +254,20 @@ func (b *builder) operationOf(set *ir.OperationSet, marker ir.TriageOperation, o
 // hydrate any api did not hold; one only db declares is copied from it. It
 // may run again on its own output.
 func Expand(api, db *ir.Schema, reg *registry.Registry) ([]string, error) {
-	var sets []*ir.OperationSet
-	for _, set := range api.OperationSets {
-		if set.IsTriageOperations() {
-			sets = append(sets, set)
-		}
-	}
-	if len(sets) == 0 || db == nil {
-		return nil, nil
-	}
-	var scalars []string
-	for _, set := range sets {
-		plan, err := PlanSet(set, db, reg)
-		if err != nil {
-			return nil, err
-		}
-		set.Operations = plan.Operations
-		if api.Types == nil {
-			api.Types = map[string]*ir.TypeDef{}
-		}
-		if api.Enums == nil {
-			api.Enums = map[string]*ir.EnumDef{}
-		}
-		for _, td := range plan.Types {
-			td.Owner = api.Name
-			api.Types[td.Name] = td
-		}
-		for _, ed := range plan.Enums {
-			ed.Owner = api.Name
-			api.Enums[ed.Name] = ed
-		}
-		for _, name := range plan.Scalars {
-			if !slices.Contains(scalars, name) {
-				scalars = append(scalars, name)
-			}
-		}
-	}
-	if api.Scalars == nil {
-		api.Scalars = map[string]*ir.ScalarDef{}
-	}
-	for _, name := range scalars {
-		if api.Scalars[name] != nil {
-			continue
-		}
-		def := &ir.ScalarDef{Name: name}
-		if declared := db.Scalars[name]; declared != nil {
-			def = declared.Clone()
-		}
-		api.Scalars[name] = def
-	}
-	return scalars, nil
+	return opsexpand.Expand(api, db, (*ir.OperationSet).IsTriageOperations, func(set *ir.OperationSet) (*Plan, error) {
+		return PlanSet(set, db, reg)
+	})
 }
 
 // builder adds the types and enums of the set's operations to its plan,
 // each once.
 type builder struct {
-	plan  *Plan
-	named map[string]bool
-}
-
-// claim records name as added, and reports whether it was not before.
-func (b *builder) claim(kind, name string) bool {
-	if b.named[name] {
-		return false
-	}
-	b.named[name] = true
-	b.plan.Added = append(b.plan.Added, Added{Kind: kind, Name: name})
-	return true
-}
-
-// useScalar records a scalar the added types name; a primitive is none.
-func (b *builder) useScalar(name string) {
-	switch name {
-	case "string", "number", "boolean":
-		return
-	}
-	if !slices.Contains(b.plan.Scalars, name) {
-		b.plan.Scalars = append(b.plan.Scalars, name)
-	}
-}
-
-// field is a member of an added type that holds a scalar or a primitive.
-func (b *builder) field(name, typeName string, required bool, comment string) *ir.FieldDef {
-	b.useScalar(typeName)
-	return &ir.FieldDef{Name: name, Comment: comment, TypeRef: ir.TypeRef{Name: typeName}, Required: required, Origin: ir.OriginTriage}
-}
-
-// fieldOf is a member of an added type that holds another added type or
-// enum.
-func (b *builder) fieldOf(name string, ref ir.TypeRef, required bool, comment string) *ir.FieldDef {
-	return &ir.FieldDef{Name: name, Comment: comment, TypeRef: ref, Required: required, Origin: ir.OriginTriage}
+	opsexpand.Builder
 }
 
 // addType adds the type name of role with fields, once.
 func (b *builder) addType(name, comment string, role ir.Role, display *ir.TypeDisplay, fields ...*ir.FieldDef) ir.TypeRef {
-	if b.claim("type", name) {
-		b.plan.Types = append(b.plan.Types, &ir.TypeDef{Name: name, Comment: comment, Role: role, Origin: ir.OriginTriage, Display: display, Fields: fields})
-	}
-	return ir.TypeRef{Name: name}
-}
-
-// addEnum adds the enum name of the string values, once.
-func (b *builder) addEnum(name, comment string, values ...string) ir.TypeRef {
-	if b.claim("enum", name) {
-		ed := &ir.EnumDef{Name: name, Comment: comment, Origin: ir.OriginTriage}
-		for _, value := range values {
-			ed.Values = append(ed.Values, ir.EnumValueDef{Name: pascal(value), SerializedAs: value})
-		}
-		b.plan.Enums = append(b.plan.Enums, ed)
-	}
-	return ir.TypeRef{Name: name}
+	return b.DefineType(&ir.TypeDef{Name: name, Comment: comment, Role: role, Display: display, Fields: fields})
 }
 
 // pascal is a lower-case word with its first letter upper case.
@@ -384,36 +281,36 @@ func pascal(word string) string {
 // attachment is a file a held message came with.
 func (b *builder) attachment() ir.TypeRef {
 	return b.addType(AttachmentType, "A file a held message came with, in the inbound path's bucket.", ir.RoleEmbeddedStruct, nil,
-		b.field("id", "string", true, "The file's id."),
-		b.field("name", "string", true, "The file's name."),
-		b.field("mediaType", "string", true, "The file's media type."),
-		b.field("size", int64Scalar, true, "The file's size in bytes."),
+		b.Field("id", "string", true, "The file's id."),
+		b.Field("name", "string", true, "The file's name."),
+		b.Field("mediaType", "string", true, "The file's media type."),
+		b.Field("size", int64Scalar, true, "The file's size in bytes."),
 	)
 }
 
 // message is an inbound message that was held in triage.
 func (b *builder) message(set *ir.OperationSet) ir.TypeRef {
-	state := b.addEnum(StateEnum, "Where a held message stands: open while it is held in triage, closed once someone settled or dismissed it.", "open", "closed")
-	files := b.fieldOf("attachments", b.attachment(), true, "The files it came with, oldest first.")
+	state := b.AddEnum(StateEnum, "Where a held message stands: open while it is held in triage, closed once someone settled or dismissed it.", "open", "closed")
+	files := b.FieldOf("attachments", b.attachment(), true, "The files it came with, oldest first.")
 	files.TypeRef.IsArray = true
 	display := &ir.TypeDisplay{Noun: "Held message", Plural: "Held messages", TitleField: "fromAddress", Icon: "inbox", SummaryFields: []string{"fromAddress", "channel", "at", "body", "disposition"}}
 	return b.addType(MessageType, "An inbound message the inbound path held in triage: who sent it, on what, what it said and what became of it.", ir.RoleEmbeddedStruct, display,
-		b.field("id", uuidScalar, true, "The message's id."),
-		b.field("channel", "string", true, "The kind of channel it came on: sms, email, chat."),
-		b.field("slot", "string", false, "The provider slot that received it."),
-		titled(b.field("fromAddress", "string", true, "The address it came from, normalised."), "From"),
-		titled(b.field("toAddress", "string", false, "The address it was sent to."), "To"),
-		b.field("subject", "string", false, "Its subject, for a channel that shows one."),
-		b.field("body", "string", true, "Its text as it came."),
-		titled(b.field("at", dateTimeScalar, true, "When it came."), "Received"),
-		b.fieldOf("state", state, true, "open while it is held in triage, closed once settled or dismissed."),
-		b.field("disposition", "string", false, "What became of it: unknown, lapsed, timeline, run, verifying."),
-		b.field("detail", "string", false, "Why it went where it went."),
-		b.field("partyTable", "string", false, "The table of the party it was filed as from, once settled onto one."),
-		b.reference(b.field("party", uuidScalar, false, "The key of that party's row."), set),
-		b.field("trust", "string", false, "How the sender's identity was trusted when it was filed: verified, or entered by hand."),
-		titled(b.field("closedBy", "string", false, "Who settled or dismissed it."), "Settled by"),
-		titled(b.field("closedAt", dateTimeScalar, false, "When."), "Settled at"),
+		b.Field("id", uuidScalar, true, "The message's id."),
+		b.Field("channel", "string", true, "The kind of channel it came on: sms, email, chat."),
+		b.Field("slot", "string", false, "The provider slot that received it."),
+		titled(b.Field("fromAddress", "string", true, "The address it came from, normalised."), "From"),
+		titled(b.Field("toAddress", "string", false, "The address it was sent to."), "To"),
+		b.Field("subject", "string", false, "Its subject, for a channel that shows one."),
+		b.Field("body", "string", true, "Its text as it came."),
+		titled(b.Field("at", dateTimeScalar, true, "When it came."), "Received"),
+		b.FieldOf("state", state, true, "open while it is held in triage, closed once settled or dismissed."),
+		b.Field("disposition", "string", false, "What became of it: unknown, lapsed, timeline, run, verifying."),
+		b.Field("detail", "string", false, "Why it went where it went."),
+		b.Field("partyTable", "string", false, "The table of the party it was filed as from, once settled onto one."),
+		b.reference(b.Field("party", uuidScalar, false, "The key of that party's row."), set),
+		b.Field("trust", "string", false, "How the sender's identity was trusted when it was filed: verified, or entered by hand."),
+		titled(b.Field("closedBy", "string", false, "Who settled or dismissed it."), "Settled by"),
+		titled(b.Field("closedAt", dateTimeScalar, false, "When."), "Settled at"),
 		files,
 	)
 }
@@ -421,11 +318,11 @@ func (b *builder) message(set *ir.OperationSet) ir.TypeRef {
 // settleInput is the body of a settle: the party row and how its address
 // is trusted.
 func (b *builder) settleInput(set *ir.OperationSet) ir.TypeRef {
-	trust := b.addEnum(TrustEnum, "How a settled sender's address is trusted: entered by hand, at that lower trust from now, or verified once it answers a code sent to it.", "entered", "verified")
-	party := b.reference(b.field("party", uuidScalar, true, "The key of the "+set.TriageOperations.Party+" row the message is settled onto; the settler reads it."), set)
+	trust := b.AddEnum(TrustEnum, "How a settled sender's address is trusted: entered by hand, at that lower trust from now, or verified once it answers a code sent to it.", "entered", "verified")
+	party := b.reference(b.Field("party", uuidScalar, true, "The key of the "+set.TriageOperations.Party+" row the message is settled onto; the settler reads it."), set)
 	return b.addType(SettleInputType, "The party row a held message is settled onto, and how its sender's address is trusted.", ir.RoleAPIInput, nil,
 		party,
-		titled(b.fieldOf("trust", trust, true, "entered files the message now, at the lower trust of an address entered by hand; verified sends a code to the address and files it once the address answers."), "Trust the sender's address"),
+		titled(b.FieldOf("trust", trust, true, "entered files the message now, at the lower trust of an address entered by hand; verified sends a code to the address and files it once the address answers."), "Trust the sender's address"),
 	)
 }
 
@@ -446,11 +343,11 @@ func titled(fd *ir.FieldDef, title string) *ir.FieldDef {
 
 // settled is what a settle did.
 func (b *builder) settled() ir.TypeRef {
-	outcome := b.addEnum(SettleOutcomeEnum, "What a settle did with a message: filed it for a run of the party's active grant, filed it on the party's timeline, or held it until the address answers its code.", "run", "timeline", "verifying")
+	outcome := b.AddEnum(SettleOutcomeEnum, "What a settle did with a message: filed it for a run of the party's active grant, filed it on the party's timeline, or held it until the address answers its code.", "run", "timeline", "verifying")
 	return b.addType(SettledType, "What a settle did with a held message.", ir.RoleEmbeddedStruct, nil,
-		b.fieldOf("outcome", outcome, true, "run: filed, and a run request made under the party's active grant; timeline: filed on the party's timeline, the party holding no grant; verifying: held until the address answers the code sent to it."),
-		b.field("message", uuidScalar, true, "The message's id."),
-		b.field("party", uuidScalar, true, "The key of the party row."),
-		b.field("grant", uuidScalar, false, "The grant a run request was made under."),
+		b.FieldOf("outcome", outcome, true, "run: filed, and a run request made under the party's active grant; timeline: filed on the party's timeline, the party holding no grant; verifying: held until the address answers the code sent to it."),
+		b.Field("message", uuidScalar, true, "The message's id."),
+		b.Field("party", uuidScalar, true, "The key of the party row."),
+		b.Field("grant", uuidScalar, false, "The grant a run request was made under."),
 	)
 }
