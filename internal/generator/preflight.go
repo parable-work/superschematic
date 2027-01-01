@@ -41,8 +41,7 @@ import (
 //     the stack generator resolves it, a provider of each runtime feature
 //     its APIs use among the checks, with nothing written.
 //
-// Dependencies absent from opts.DependencyConfig are skipped rather than
-// failing.
+// API output checks skip dependencies whose config the build cannot read.
 func CheckPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Options) error {
 	if schema == nil || cfg == nil {
 		return nil
@@ -402,7 +401,7 @@ func (r run) checkEncryptionKeys(enabled []registry.GeneratorSpec) error {
 // checkAPIDependencyOutputs checks the cross-service output switches an API
 // server's generated package requires on its database and called APIs.
 func (r run) checkAPIDependencyOutputs() error {
-	if r.Schema.Kind != ir.SchemaKindAPI || !r.Outputs.APIEnabled() || r.Options.DependencyConfig == nil {
+	if r.Schema.Kind != ir.SchemaKindAPI || !r.Outputs.APIEnabled() || (r.Options.DependencyConfig == nil && r.Options.LoadDependencyConfig == nil) {
 		return nil
 	}
 	hasOps := slices.ContainsFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool {
@@ -415,16 +414,12 @@ func (r run) checkAPIDependencyOutputs() error {
 			return nil
 		}
 		if db, _, ok := r.Schema.Database(); ok {
-			if err := r.checkDependencyOutput(db, func(o *registry.Outputs) bool { return o.TypesEnabled(LangGo) },
-				"generator: the Go server of %s holds the ORM of %s in its Deps, and %s generates none; enable outputs.types.%s in %s's config",
-				r.Config.Name, db, db, LangGo, db); err != nil {
+			if err := r.checkGoORMOutput(db); err != nil {
 				problems = append(problems, err)
 			}
 		}
 		for _, call := range r.Schema.Calls {
-			if err := r.checkDependencyOutput(call.Name, func(o *registry.Outputs) bool { return o.SDKEnabled(LangGo) },
-				"generator: the Go server of %s holds a client of %s in its Deps, and %s generates none; enable outputs.sdk.%s in %s's config",
-				r.Config.Name, call.Name, call.Name, LangGo, call.Name); err != nil {
+			if err := r.checkClientOutput(call.Name, LangGo); err != nil {
 				problems = append(problems, err)
 			}
 		}
@@ -444,9 +439,7 @@ func (r run) checkAPIDependencyOutputs() error {
 		}
 		if hasOps {
 			for _, call := range r.Schema.Calls {
-				if err := r.checkDependencyOutput(call.Name, func(o *registry.Outputs) bool { return o.SDKEnabled(LangTypeScript) },
-					"generator: the TypeScript server of %s holds a client of %s in its Deps, and %s generates none; enable outputs.sdk.%s in %s's config",
-					r.Config.Name, call.Name, call.Name, LangTypeScript, call.Name); err != nil {
+				if err := r.checkClientOutput(call.Name, LangTypeScript); err != nil {
 					problems = append(problems, err)
 				}
 			}
@@ -465,9 +458,7 @@ func (r run) checkAPIDependencyOutputs() error {
 		}
 		if hasOps {
 			for _, call := range r.Schema.Calls {
-				if err := r.checkDependencyOutput(call.Name, func(o *registry.Outputs) bool { return o.SDKEnabled(LangRust) },
-					"generator: the Rust server of %s holds a client of %s in its Deps, and %s generates none; enable outputs.sdk.%s in %s's config",
-					r.Config.Name, call.Name, call.Name, LangRust, call.Name); err != nil {
+				if err := r.checkClientOutput(call.Name, LangRust); err != nil {
 					problems = append(problems, err)
 				}
 			}
@@ -496,19 +487,23 @@ func (r run) typeScriptNeedsORM() bool {
 	})
 }
 
-// checkDependencyOutput verifies that service enables the output checked by
-// enabled when its config is known via Options.DependencyConfig.
+func (r run) checkGoORMOutput(db string) error {
+	return r.checkDependencyOutput(db, func(o *registry.Outputs) bool { return o.TypesEnabled(LangGo) },
+		"generator: the Go server of %s holds the ORM of %s in its Deps, and %s generates none; enable outputs.types.%s in %s's config",
+		r.Config.Name, db, db, LangGo, db)
+}
+
+func (r run) checkClientOutput(service, lang string) error {
+	return r.checkDependencyOutput(service, func(o *registry.Outputs) bool { return o.SDKEnabled(lang) },
+		"generator: the %s server of %s holds a client of %s in its Deps, and %s generates none; enable outputs.sdk.%s in %s's config",
+		registry.LanguageName(lang), r.Config.Name, service, service, lang, service)
+}
+
+// checkDependencyOutput checks an output when the build has the config.
 func (r run) checkDependencyOutput(service string, enabled func(*registry.Outputs) bool, format string, args ...any) error {
-	if r.Options.DependencyConfig == nil {
-		return nil
-	}
-	cfg, ok := r.Options.DependencyConfig(service)
-	if !ok || cfg == nil {
-		return nil
-	}
-	outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-	if err != nil {
-		return fmt.Errorf("generator: schema config for %s: %w", service, err)
+	outputs, known, err := r.dependencyOutputs(service)
+	if err != nil || !known {
+		return err
 	}
 	if !enabled(outputs) {
 		return fmt.Errorf(format, args...)
@@ -562,28 +557,24 @@ func (r run) checkRustTableTypesOutputs(db string) (bool, error) {
 	if !r.Schema.HasTableOperations() && !graphs && !rows && !files && !held && !r.rustWires(db) {
 		return false, nil
 	}
-	if r.Options.DependencyConfig != nil {
-		if cfg, ok := r.Options.DependencyConfig(db); ok {
-			outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-			if err != nil {
-				return true, fmt.Errorf("generator: schema config for %s: %w", db, err)
-			}
-			if !outputs.TypesEnabled(LangRust) && files && !rows && !r.Schema.HasTableOperations() && !graphs {
-				return true, fmt.Errorf("generator: the Rust server of %s runs the file processor's pass over the attachments of %s, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (#614)", r.Config.Name, db, db, LangRust, db)
-			}
-			if !outputs.TypesEnabled(LangRust) && rows && !r.Schema.HasTableOperations() && !graphs {
-				return true, fmt.Errorf("generator: the Rust server of %s serves the references and files, or the active grants, of tables of %s through its repositories, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (#723, #735)", r.Config.Name, db, db, LangRust, db)
-			}
-			if !outputs.TypesEnabled(LangRust) && !r.Schema.HasTableOperations() && !graphs {
-				return true, fmt.Errorf("generator: the Rust server of %s checks the caller's reach of the rows its behavior operations run on through the repositories of %s, whose rows keep to a caller and which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (D156, D181)", r.Config.Name, db, db, LangRust, db)
-			}
-			if !outputs.TypesEnabled(LangRust) && !r.Schema.HasTableOperations() {
-				return true, fmt.Errorf("generator: the Rust server of %s serves the operations of a version graph of %s through its facade, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (D138)", r.Config.Name, db, db, LangRust, db)
-			}
-			if !outputs.TypesEnabled(LangRust) {
-				return true, fmt.Errorf("generator: the Rust server of %s serves its @tableOperation operations from the repositories of %s, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (D106, D116)", r.Config.Name, db, db, LangRust, db)
-			}
+	outputs, known, err := r.dependencyOutputs(db)
+	if err != nil {
+		return true, err
+	}
+	if known && !outputs.TypesEnabled(LangRust) {
+		if files && !rows && !r.Schema.HasTableOperations() && !graphs {
+			return true, fmt.Errorf("generator: the Rust server of %s runs the file processor's pass over the attachments of %s, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (#614)", r.Config.Name, db, db, LangRust, db)
 		}
+		if rows && !r.Schema.HasTableOperations() && !graphs {
+			return true, fmt.Errorf("generator: the Rust server of %s serves the references and files, or the active grants, of tables of %s through its repositories, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (#723, #735)", r.Config.Name, db, db, LangRust, db)
+		}
+		if !r.Schema.HasTableOperations() && !graphs {
+			return true, fmt.Errorf("generator: the Rust server of %s checks the caller's reach of the rows its behavior operations run on through the repositories of %s, whose rows keep to a caller and which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (D156, D181)", r.Config.Name, db, db, LangRust, db)
+		}
+		if !r.Schema.HasTableOperations() {
+			return true, fmt.Errorf("generator: the Rust server of %s serves the operations of a version graph of %s through its facade, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (D138)", r.Config.Name, db, db, LangRust, db)
+		}
+		return true, fmt.Errorf("generator: the Rust server of %s serves its @tableOperation operations from the repositories of %s, which its Rust types hold, and %s generates none; enable outputs.types.%s in %s's config (D106, D116)", r.Config.Name, db, db, LangRust, db)
 	}
 	return true, nil
 }

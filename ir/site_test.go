@@ -5,6 +5,31 @@ import (
 	"testing"
 )
 
+func TestSiteOutput(t *testing.T) {
+	for output, want := range map[string]string{
+		"": DefaultSiteOutput, "./dist/": "dist", ".output/public": ".output/public",
+		`build\web-v2.0_assets`: "build/web-v2.0_assets",
+	} {
+		cfg := SiteConfig{Output: output}
+		if err := cfg.Check(); err != nil {
+			t.Errorf("output %q: %v", output, err)
+		}
+		if got := cfg.WithDefaults().Output; got != want {
+			t.Errorf("output %q becomes %q, want %q", output, got, want)
+		}
+	}
+	for _, output := range []string{
+		".", "out/..", `out\..`, "../out", "/out", `C:\out`,
+		"my dist", "out\tbuild", "out\n!src", "out\rbuild", "out\x00build",
+		"dist;extra", "a&b", "a|b", "$out", "'out'", `"out"`, "~", "*", "out?", "[ab]", "{a,b}",
+		"#out", "!out", "-f", "./--help", `build\..\-out`,
+	} {
+		if err := (SiteConfig{Output: output}).Check(); err == nil || !strings.Contains(err.Error(), "site.output") {
+			t.Errorf("output %q: got %v, want a site.output error", output, err)
+		}
+	}
+}
+
 // TestContentHashedName: a name holds a content hash when the part before
 // its extension, or its last part after a dot or a hyphen, is 8 or more
 // lowercase hex digits with a digit and a letter among them.

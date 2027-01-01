@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -35,7 +36,8 @@ type SiteConfig struct {
 	Build string `json:"build,omitempty" yaml:"build,omitempty"`
 
 	// Output is the directory the build writes, relative to the site's
-	// directory and inside it. Empty is DefaultSiteOutput.
+	// directory and inside it. Use letters, digits, dots, underscores and
+	// hyphens in directory names. Empty is DefaultSiteOutput.
 	Output string `json:"output,omitempty" yaml:"output,omitempty"`
 
 	// Fallback is the file, relative to Output, served for a path that
@@ -203,9 +205,9 @@ func (c SiteConfig) WithDefaults() SiteConfig {
 	if c.Output == "" {
 		c.Output = DefaultSiteOutput
 	}
-	c.Output = path.Clean(strings.ReplaceAll(c.Output, `\`, "/"))
+	c.Output = cleanSitePath(c.Output)
 	if c.Fallback != "" {
-		c.Fallback = path.Clean(strings.ReplaceAll(c.Fallback, `\`, "/"))
+		c.Fallback = cleanSitePath(c.Fallback)
 	}
 	if c.Dev != nil {
 		dev := *c.Dev
@@ -217,9 +219,13 @@ func (c SiteConfig) WithDefaults() SiteConfig {
 	return c
 }
 
+// The scaffold writes the output as one shell word and one literal
+// .gitignore rule. Backslashes become slashes before either is written.
+var siteOutputPattern = regexp.MustCompile(`^[\p{L}\p{N}._/\\-]+$`)
+
 // Check refuses a build script or a dev command that is no script name, a
 // dev port outside 1 to 65535, an output directory outside the site's
-// directory or the directory itself, and a fallback outside the output.
+// directory or unsafe to scaffold, and a fallback outside the output.
 func (c SiteConfig) Check() error {
 	if c.Build != "" && !scriptName(c.Build) {
 		return fmt.Errorf("site.build %q is no script name: name a script of the site's package.json", c.Build)
@@ -235,8 +241,14 @@ func (c SiteConfig) Check() error {
 	if err := relativeInside("site.output", c.Output); err != nil {
 		return err
 	}
-	if c.Output != "" && path.Clean(c.Output) == "." {
-		return fmt.Errorf("site.output %q is the site's directory itself; name the directory its build writes", c.Output)
+	if c.Output != "" {
+		output := cleanSitePath(c.Output)
+		if output == "." {
+			return fmt.Errorf("site.output %q is the site's directory itself; name the directory its build writes", c.Output)
+		}
+		if strings.HasPrefix(output, "-") || !siteOutputPattern.MatchString(c.Output) {
+			return fmt.Errorf("site.output %q must use only letters, digits, dots, underscores, hyphens and path separators, with no leading hyphen", c.Output)
+		}
 	}
 	return relativeInside("site.fallback", c.Fallback)
 }
@@ -247,13 +259,17 @@ func scriptName(s string) bool {
 	return strings.TrimSpace(s) == s && !strings.ContainsAny(s, " \t\n")
 }
 
+func cleanSitePath(p string) string {
+	return path.Clean(strings.ReplaceAll(p, `\`, "/"))
+}
+
 // relativeInside refuses a path that is absolute or leaves the directory
 // it is relative to.
 func relativeInside(key, p string) error {
 	if p == "" {
 		return nil
 	}
-	clean := path.Clean(strings.ReplaceAll(p, `\`, "/"))
+	clean := cleanSitePath(p)
 	if strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
 		return fmt.Errorf("%s %q leaves the directory it is relative to", key, p)
 	}

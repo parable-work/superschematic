@@ -484,6 +484,10 @@ type GenerateContext struct {
 	// LoadDependency memoises Options.LoadDependency across the generators
 	// of one run; a failed load is not cached.
 	LoadDependency func(name string) (*ir.Schema, error)
+	// LookupDependencyConfig shares a dependency's config and parsed outputs
+	// across one run. An unavailable config returns nil for both. An invalid
+	// outputs block returns the config and a parse error.
+	LookupDependencyConfig func(name string) (*schemaconfig.SchemaConfig, *Outputs, error)
 	// APIOutput memoises apigen.Generate so "sdks" reuses "api"'s result.
 	// (nil, nil) means the schema declares no operations.
 	APIOutput func() (*apigen.APIOutput, error)

@@ -145,14 +145,10 @@ func GenerateTools(sdkOutput *SDKOutput, apiOutput *apigen.APIOutput, clock code
 	filterTypes := map[string]bool{}
 	sortTypes := map[string]bool{}
 
-	// A @requireService operation keeps its SDK method, which a service
-	// calls, but is no tool: no end user's agent can call it. The SDK
-	// endpoint's operation id is the API endpoint's handler name. Nor is an
-	// export (#820), whose rows are no answer to a model: its list, a page
-	// at a time, is the tool.
+	// The SDK endpoint's operation id is the API endpoint's handler name.
 	noTool := map[string]bool{}
 	for _, endpoint := range apiOutput.Endpoints {
-		if endpoint.ServiceOnly() || endpoint.Exports() {
+		if !endpoint.IsTool() {
 			noTool[endpoint.HandlerName] = true
 		}
 	}

@@ -141,16 +141,66 @@ func (r run) goTypesClosure(schema *ir.Schema) ([]string, error) {
 	return modules, nil
 }
 
-// runMemo is the state one generator run shares across its pipeline: the
-// dependency IRs loaded so far and the API output apigen produced. The
-// context's LoadDependency and APIOutput closures are its methods.
+// runMemo holds the dependency schemas and configs, API output and
+// environment config one generator run shares across its pipeline.
 type runMemo struct {
 	r                 run
 	dependencySchemas map[string]*ir.Schema
+	dependencyConfigs map[string]dependencyConfig
 	apiOutput         *apigen.APIOutput
 	apiOutputReady    bool
 	envConfig         *envgen.ConfigOutput
 	envConfigReady    bool
+}
+
+type dependencyConfig struct {
+	config  *schemaconfig.SchemaConfig
+	outputs *registry.Outputs
+	err     error
+}
+
+// Prefer the configs the build already knows. A single build can still
+// read a neighbour's config. If it cannot, that service's own build reports
+// why. Keep even an unknown result consistent for the whole run.
+func (m *runMemo) lookupDependencyConfig(service string) (*schemaconfig.SchemaConfig, *registry.Outputs, error) {
+	if dep, ok := m.dependencyConfigs[service]; ok {
+		return dep.config, dep.outputs, dep.err
+	}
+	var dep dependencyConfig
+	if known := m.r.Options.DependencyConfig; known != nil {
+		if cfg, ok := known(service); ok {
+			dep.config = cfg
+		}
+	}
+	if load := m.r.Options.LoadDependencyConfig; dep.config == nil && load != nil {
+		if cfg, err := load(service); err == nil {
+			dep.config = cfg
+		}
+	}
+	if dep.config != nil {
+		dep.outputs, dep.err = registry.ParseOutputs(dep.config.Outputs, m.r.Registry)
+		if dep.err != nil {
+			dep.err = fmt.Errorf("generator: schema config for %s: %w", service, dep.err)
+		}
+	}
+	if m.dependencyConfigs == nil {
+		m.dependencyConfigs = make(map[string]dependencyConfig)
+	}
+	m.dependencyConfigs[service] = dep
+	return dep.config, dep.outputs, dep.err
+}
+
+// Contexts constructed outside newRun have no shared memo.
+func (r run) dependencyConfig(service string) (*schemaconfig.SchemaConfig, *registry.Outputs, error) {
+	if r.LookupDependencyConfig != nil {
+		return r.LookupDependencyConfig(service)
+	}
+	return (&runMemo{r: r}).lookupDependencyConfig(service)
+}
+
+func (r run) dependencyOutputs(service string) (outputs *registry.Outputs, known bool, err error) {
+	cfg, outputs, err := r.dependencyConfig(service)
+	return outputs, cfg != nil, err
 }
 
 // buildEnvConfig resolves the schema's @envVars contract once per run for
@@ -982,12 +1032,10 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 	return output, envOutput, nil
 }
 
-// databaseDialect returns the first dialect the DB service of the API's
-// database lists in its outputs.sql.dialects, which types the TypeScript
-// API's Deps.db and its database field (D64; docs/stack-model.md, section
-// 18.6): postgres for a pg Pool, sqlite for a SqlDatabase. It is empty for
-// an API with no database, and postgres when the build has no config for
-// the database, as for a build of IR alone.
+// databaseDialect returns the first dialect of the API's database, which
+// selects the Go ORM and the TypeScript Deps.db type (D64, D116). It is
+// empty for an API with no database, and postgres when the build has no
+// config for the database, as for a build of IR alone.
 func (r run) databaseDialect() (string, error) {
 	dialects, err := r.databaseDialects()
 	if err != nil || len(dialects) == 0 {
@@ -1003,23 +1051,9 @@ func (r run) databaseDialects() ([]string, error) {
 	if !ok {
 		return nil, nil
 	}
-	var cfg *schemaconfig.SchemaConfig
-	if r.Options.DependencyConfig != nil {
-		cfg, _ = r.Options.DependencyConfig(db)
-	}
-	if cfg == nil && r.Options.LoadDependencyConfig != nil {
-		loaded, err := r.Options.LoadDependencyConfig(db)
-		if err != nil {
-			return nil, fmt.Errorf("generator: read the config of %s, the database of %s, whose first dialect types its Deps.db: %w", db, r.Config.Name, err)
-		}
-		cfg = loaded
-	}
-	if cfg == nil {
-		return []string{registry.SQLDialectPostgres}, nil
-	}
-	outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
+	outputs, _, err := r.dependencyOutputs(db)
 	if err != nil {
-		return nil, fmt.Errorf("generator: schema config for %s: %w", db, err)
+		return nil, err
 	}
 	return outputs.SQLDialects(), nil
 }
@@ -1068,16 +1102,8 @@ func (r run) typeScriptDeps() (tsrestgen.DepsInfo, error) {
 		return deps, fmt.Errorf("generator: %s declares workers, and connects to no database, which holds their queues; set its authDb to the DB service that declares them (D53)", r.Config.Name)
 	}
 	for _, call := range r.Schema.Calls {
-		if r.Options.DependencyConfig != nil {
-			if cfg, ok := r.Options.DependencyConfig(call.Name); ok {
-				outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-				if err != nil {
-					return deps, fmt.Errorf("generator: schema config for %s: %w", call.Name, err)
-				}
-				if !outputs.SDKEnabled(LangTypeScript) {
-					return deps, fmt.Errorf("generator: the TypeScript server of %s holds a client of %s in its Deps, and %s generates none; enable outputs.sdk.%s in %s's config", r.Config.Name, call.Name, call.Name, LangTypeScript, call.Name)
-				}
-			}
+		if err := r.checkClientOutput(call.Name, LangTypeScript); err != nil {
+			return deps, err
 		}
 		deps.Calls = append(deps.Calls, tsrestgen.DepsCall{
 			Service: call.Name,
@@ -1118,23 +1144,9 @@ func (r run) typeScriptORM(db, dialect string) (string, error) {
 	if r.Options.LoadDependency == nil {
 		return "", nil
 	}
-	var cfg *schemaconfig.SchemaConfig
-	if r.Options.DependencyConfig != nil {
-		cfg, _ = r.Options.DependencyConfig(db)
-	}
-	if cfg == nil && r.Options.LoadDependencyConfig != nil {
-		loaded, err := r.Options.LoadDependencyConfig(db)
-		if err != nil {
-			return "", fmt.Errorf("generator: read the config of %s, the database of %s, whose TypeScript types hold the repositories Deps.orm takes: %w", db, r.Config.Name, err)
-		}
-		cfg = loaded
-	}
-	if cfg == nil {
-		return "", nil
-	}
-	outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-	if err != nil {
-		return "", fmt.Errorf("generator: schema config for %s: %w", db, err)
+	outputs, known, err := r.dependencyOutputs(db)
+	if err != nil || !known {
+		return "", err
 	}
 	if !outputs.TypesEnabled(LangTypeScript) {
 		return "", nil
@@ -1522,25 +1534,8 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 	// database is the API's database's schema, whose @attachments the
 	// file processor's pass reads (apigen.WithFiles).
 	var database *ir.Schema
-	needs := func(service, what, lang string, enabled func(*registry.Outputs) bool) error {
-		if r.Options.DependencyConfig == nil {
-			return nil
-		}
-		cfg, ok := r.Options.DependencyConfig(service)
-		if !ok {
-			return nil
-		}
-		outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-		if err != nil {
-			return fmt.Errorf("generator: schema config for %s: %w", service, err)
-		}
-		if !enabled(outputs) {
-			return fmt.Errorf("generator: the Go server of %s holds %s in its Deps, and %s generates none; enable outputs.%s.%s in %s's config", r.Config.Name, what, service, lang, LangGo, service)
-		}
-		return nil
-	}
 	if db, _, ok := r.Schema.Database(); ok {
-		if err := needs(db, "the ORM of "+db, "types", func(o *registry.Outputs) bool { return o.TypesEnabled(LangGo) }); err != nil {
+		if err := r.checkGoORMOutput(db); err != nil {
 			return deps, nil, err
 		}
 		schema, err := r.LoadDependency(db)
@@ -1573,15 +1568,11 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		}
 		// A Go API's Deps.DB is the ORM of its database's first dialect
 		// (D116): over a pool, or over the SQLite file.
-		if r.Options.DependencyConfig != nil {
-			if cfg, ok := r.Options.DependencyConfig(db); ok {
-				outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-				if err != nil {
-					return deps, nil, fmt.Errorf("generator: schema config for %s: %w", db, err)
-				}
-				deps.SQLite = outputs.SQLDialects()[0] == registry.SQLDialectSQLite
-			}
+		dialect, err := r.databaseDialect()
+		if err != nil {
+			return deps, nil, err
 		}
+		deps.SQLite = dialect == registry.SQLDialectSQLite
 		// The runtime the generated server wires over the database: its
 		// notifier, dispatcher and inbound path, its calendar and search,
 		// and its grants (D190, D192, D187, D180).
@@ -1619,7 +1610,7 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		return deps, nil, fmt.Errorf("generator: %s declares workers, and connects to no database, which holds their queues; set its authDb to the DB service that declares them (D53)", r.Config.Name)
 	}
 	for _, call := range r.Schema.Calls {
-		if err := needs(call.Name, "a client of "+call.Name, "sdk", func(o *registry.Outputs) bool { return o.SDKEnabled(LangGo) }); err != nil {
+		if err := r.checkClientOutput(call.Name, LangGo); err != nil {
 			return deps, nil, err
 		}
 		schema, err := r.LoadDependency(call.Name)
@@ -1747,19 +1738,9 @@ func (r run) goMemoryStores() ([]apigen.DepsMemoryStore, error) {
 // the build cannot read is one it cannot see: the store's own build
 // reports why.
 func (r run) memoryStoreDefinitions(store, lang string) (enabled, known bool, err error) {
-	var cfg *schemaconfig.SchemaConfig
-	if r.Options.DependencyConfig != nil {
-		cfg, _ = r.Options.DependencyConfig(store)
-	}
-	if cfg == nil && r.Options.LoadDependencyConfig != nil {
-		cfg, _ = r.Options.LoadDependencyConfig(store)
-	}
-	if cfg == nil {
-		return false, false, nil
-	}
-	outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-	if err != nil {
-		return false, false, fmt.Errorf("generator: schema config for %s: %w", store, err)
+	outputs, known, err := r.dependencyOutputs(store)
+	if err != nil || !known {
+		return false, false, err
 	}
 	return outputs.TypesEnabled(lang), true, nil
 }
@@ -1794,13 +1775,7 @@ func (r run) idempotencyTable() (*ir.IdempotencyTable, error) {
 // config the build cannot read is a plain bucket's: the bucket's own build
 // reports why.
 func (r run) contentBucket(bucket string) (contentAddressed bool, maxBytes int64) {
-	var cfg *schemaconfig.SchemaConfig
-	if r.Options.DependencyConfig != nil {
-		cfg, _ = r.Options.DependencyConfig(bucket)
-	}
-	if cfg == nil && r.Options.LoadDependencyConfig != nil {
-		cfg, _ = r.Options.LoadDependencyConfig(bucket)
-	}
+	cfg, _, _ := r.dependencyConfig(bucket)
 	if cfg == nil || !cfg.ContentAddressed {
 		return false, 0
 	}
@@ -2054,22 +2029,12 @@ func (r run) rustDeps(schemas map[string]*ir.Schema) (rustrestgen.DepsInfo, erro
 		deps.Database = db
 		// A Rust API's Deps.db is the client of its database's first
 		// dialect (D116): a pool, or the SQLite file.
-		var dbCfg *schemaconfig.SchemaConfig
-		if r.Options.DependencyConfig != nil {
-			dbCfg, _ = r.Options.DependencyConfig(db)
+		outputs, _, err := r.dependencyOutputs(db)
+		if err != nil {
+			return deps, err
 		}
-		if dbCfg == nil && r.Options.LoadDependencyConfig != nil {
-			dbCfg, _ = r.Options.LoadDependencyConfig(db)
-		}
-		dbRustTypes := false
-		if dbCfg != nil {
-			outputs, err := registry.ParseOutputs(dbCfg.Outputs, r.Registry)
-			if err != nil {
-				return deps, fmt.Errorf("generator: schema config for %s: %w", db, err)
-			}
-			deps.SQLite = outputs.SQLDialects()[0] == registry.SQLDialectSQLite
-			dbRustTypes = outputs.TypesEnabled(LangRust)
-		}
+		deps.SQLite = outputs.SQLDialects()[0] == registry.SQLDialectSQLite
+		dbRustTypes := outputs.TypesEnabled(LangRust)
 		if err := r.rustQueueTypes(db, apiDir, &deps); err != nil {
 			return deps, err
 		}
@@ -2099,16 +2064,8 @@ func (r run) rustDeps(schemas map[string]*ir.Schema) (rustrestgen.DepsInfo, erro
 		return deps, err
 	}
 	for _, call := range r.Schema.Calls {
-		if r.Options.DependencyConfig != nil {
-			if cfg, ok := r.Options.DependencyConfig(call.Name); ok {
-				outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
-				if err != nil {
-					return deps, fmt.Errorf("generator: schema config for %s: %w", call.Name, err)
-				}
-				if !outputs.SDKEnabled(LangRust) {
-					return deps, fmt.Errorf("generator: the Rust server of %s holds a client of %s in its Deps, and %s generates none; enable outputs.sdk.%s in %s's config", r.Config.Name, call.Name, call.Name, LangRust, call.Name)
-				}
-			}
+		if err := r.checkClientOutput(call.Name, LangRust); err != nil {
+			return deps, err
 		}
 		path, err := naming.RelPath(apiDir, SDKDir(r.Options.OutputRoot, LangRust, call.Name))
 		if err != nil {

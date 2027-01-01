@@ -319,6 +319,14 @@ type Tool struct {
 	MCP *ir.OperationMCP
 }
 
+// IsTool reports whether the SDK tool documents include the endpoint,
+// independently of its @mcp visibility. A webhook has no SDK method and
+// only a service can call a @requireService operation. For a list with
+// an export (#820), the tool reads one page at a time.
+func (e EndpointInfo) IsTool() bool {
+	return !e.IsWebhook && !e.ServiceOnly() && !e.Exports()
+}
+
 // ToolName is the name the SDK tool documents give an operation's tool:
 // its endpoint namespace ("root" when it has none), a dot, and the
 // operation's name as the TypeScript SDK names its method

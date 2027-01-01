@@ -554,7 +554,7 @@ var tsconfigTemplate = template.Must(template.New("tsconfig.json").Funcs(funcs).
     "forceConsistentCasingInFileNames": true
   },
   "include": ["**/*.ts"],
-  "exclude": ["node_modules", "{{ .Config.Output }}"]
+  "exclude": ["node_modules", {{ jsonQuote .Config.Output }}]
 }
 `))
 

@@ -104,8 +104,8 @@ func Assemble(n naming.Naming, exts ...registry.Extension) (*registry.Registry, 
 
 // run is the generator package's view of one GenerateContext: the methods in
 // dispatch*.go hang off it. It holds no state of its own; the per-run memos
-// live behind the context's LoadDependency and APIOutput closures so every
-// generator in a pipeline shares them.
+// live behind the context's closures so every generator in a pipeline
+// shares them.
 type run struct {
 	registry.GenerateContext
 }
@@ -201,19 +201,20 @@ func (r run) runDocuments() error {
 }
 
 // newRun builds the shared context for one generator run and the memo its
-// LoadDependency and APIOutput closures capture.
+// closures capture.
 func newRun(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, outputs *registry.Outputs, opts Options, reg *registry.Registry) (run, *runMemo) {
 	memo := &runMemo{}
 	r := run{GenerateContext: registry.GenerateContext{
-		Schema:         schema,
-		Config:         cfg,
-		Outputs:        outputs,
-		Options:        opts,
-		Registry:       reg,
-		LoadDependency: memo.loadDependency,
-		APIOutput:      memo.buildAPIOutput,
-		EnvConfig:      memo.buildEnvConfig,
-		Result:         &registry.Result{Outputs: make(map[string]string)},
+		Schema:                 schema,
+		Config:                 cfg,
+		Outputs:                outputs,
+		Options:                opts,
+		Registry:               reg,
+		LoadDependency:         memo.loadDependency,
+		LookupDependencyConfig: memo.lookupDependencyConfig,
+		APIOutput:              memo.buildAPIOutput,
+		EnvConfig:              memo.buildEnvConfig,
+		Result:                 &registry.Result{Outputs: make(map[string]string)},
 	}}
 	memo.r = r
 	return r, memo
