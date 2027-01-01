@@ -330,7 +330,7 @@ describe('oidc', () => {
       headers: { cookie: txCookie },
     });
     expect(cbRes.status).toBe(302);
-    expect(cbRes.headers.get('location')).toBe('/prospects');
+    expect(cbRes.headers.get('location')).toBe('https://app.acme.internal/prospects');
     const sessionCookie = cookiePair(extractSetCookies(cbRes), 'oidc_session');
 
     // 3. /auth/me returns verified user profile.

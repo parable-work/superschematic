@@ -3,11 +3,11 @@
 //! auth provider: Authorization Code with PKCE `S256`, a state and a nonce,
 //! of which the ID token alone is read.
 
-use super::discovery::secure_url;
+use super::discovery::{secure_url, web_origin};
 use super::{
-    basic_auth, http_only_cookie, new_login, percent_encode, read_cookie, sanitize_return_to,
-    str_claim, unix_secs, Clock, LoginTransaction, OidcClaims, OidcConfig, OidcSessionCipher,
-    OidcTokenClient, OidcVerifier, TX_COOKIE_TTL_SECS,
+    basic_auth, http_only_cookie, location_on, new_login, percent_encode, read_cookie,
+    sanitize_return_to, str_claim, unix_secs, Clock, LoginTransaction, OidcClaims, OidcConfig,
+    OidcSessionCipher, OidcTokenClient, OidcVerifier, TX_COOKIE_TTL_SECS,
 };
 #[cfg(feature = "identity")]
 use crate::identity::{Service, Transport};
@@ -76,11 +76,12 @@ pub struct OidcSignInConfig {
     /// of the address must be. With `None`, any account the issuer signs in
     /// goes on to the resolver.
     pub allowed_domains: Option<Vec<String>>,
-    /// The path on this origin a browser goes to when the callback refuses
-    /// the sign-in, such as `/sign-in` or `/#/sign-in`, with `signin_error`
-    /// set to the refusal's `error` and, for `access_denied`,
-    /// `signin_reason` to why: `no_email`, `email_not_verified`,
-    /// `domain_not_allowed`, `no_user`, `pending_approval` or `disabled`.
+    /// The path, on the origin of `redirect_uri`, that a browser goes to when
+    /// the callback refuses the sign-in, such as `/sign-in` or `/#/sign-in`,
+    /// with `signin_error` set to the refusal's `error` and, for
+    /// `access_denied`, `signin_reason` to why: `no_email`,
+    /// `email_not_verified`, `domain_not_allowed`, `no_user`,
+    /// `pending_approval` or `disabled`.
     /// The parameters join the query of the path, or of the route a hash
     /// router reads when the fragment begins with a slash. With `None`, a
     /// refusal is answered as JSON. `/login` always answers one so.
@@ -191,6 +192,8 @@ pub struct OidcSignInFlow {
     domains: Option<BTreeSet<String>>,
     google: bool,
     refusal_return_to: Option<String>,
+    /// The origin of the config's `redirect_uri`.
+    origin: String,
     cookie_secure: bool,
     verifier: OidcVerifier,
     cipher: OidcSessionCipher,
@@ -225,6 +228,7 @@ impl OidcSignInFlow {
             .as_deref()
             .ok_or("oidc: redirect_uri is required for the sign-in routes")?;
         let redirect = secure_url(redirect_uri, "the redirect_uri of the sign-in routes")?;
+        let origin = web_origin(&redirect).ok_or("oidc: redirect_uri has no origin")?;
         let verifier = OidcVerifier::new(config.clone())?;
         let issuer = secure_url(
             verifier.issuer_url(),
@@ -246,6 +250,7 @@ impl OidcSignInFlow {
             domains,
             google,
             refusal_return_to,
+            origin,
             cookie_secure: config
                 .cookie_secure
                 .unwrap_or(redirect.scheme_str() == Some("https")),
@@ -304,11 +309,12 @@ impl OidcSignInFlow {
         Ok((url, cookie))
     }
 
-    /// Completes a login: the path to go on to, and the `Set-Cookie` value of
-    /// the session. A state that is missing, stale or another login's is a
-    /// 400, an answer of the issuer that does not verify a 401, and a person
-    /// who may not sign in a 403 `access_denied`. Where a browser goes after
-    /// one is [`Self::refusal_location`]'s.
+    /// Completes a login: the URL to go on to, the login's `return_to` on the
+    /// origin of `redirect_uri` as the `Location` header holds it, and the
+    /// `Set-Cookie` value of the session. A state that is missing, stale or
+    /// another login's is a 400, an answer of the issuer that does not verify
+    /// a 401, and a person who may not sign in a 403 `access_denied`. Where a
+    /// browser goes after one is [`Self::refusal_location`]'s.
     pub async fn callback(
         &self,
         headers: &HeaderMap,
@@ -344,12 +350,13 @@ impl OidcSignInFlow {
         let email = self.check_account(&claims)?;
         let cookie = self.start_session(&claims, email).await?;
         let return_to = sanitize_return_to(Some(&tx.return_to), &self.config.default_return_to);
-        Ok((return_to, cookie))
+        Ok((location_on(&self.origin, &return_to), cookie))
     }
 
     /// Where the browser goes that [`Self::callback`] refused with `err`: the
-    /// config's `refusal_return_to` with what was refused, or `None` when it
-    /// names none or `err` is a failure of the server's own.
+    /// config's `refusal_return_to` with what was refused, a URL as
+    /// [`Self::callback`]'s is, or `None` when it names none or `err` is a
+    /// failure of the server's own.
     pub fn refusal_location(&self, err: &ApiError) -> Option<String> {
         let target = self.refusal_return_to.as_deref()?;
         if err.status.is_server_error() && err.code != "service_unavailable" {
@@ -360,7 +367,7 @@ impl OidcSignInFlow {
         if let Some(reason) = reason.filter(|_| err.code == "access_denied") {
             query.push_str(&format!("&signin_reason={}", percent_encode(reason)));
         }
-        Some(match target.split_once('#') {
+        let target = match target.split_once('#') {
             // A fragment that is a path is a hash router's route, which
             // reads a query of its own.
             Some((page, route)) if route.starts_with('/') || route.starts_with("!/") => {
@@ -368,7 +375,8 @@ impl OidcSignInFlow {
             }
             Some((page, fragment)) => format!("{}#{fragment}", with_params(page, &query)),
             None => with_params(target, &query),
-        })
+        };
+        Some(location_on(&self.origin, &target))
     }
 
     /// The transaction the request's cookie seals, when `state` is its.
@@ -494,6 +502,8 @@ pub fn oidc_sign_in_router(flow: Arc<OidcSignInFlow>) -> axum::Router {
     use axum::routing::get;
     use axum::{Json, Router};
 
+    use super::header_url;
+
     #[derive(Deserialize)]
     struct LoginQuery {
         return_to: Option<String>,
@@ -501,23 +511,11 @@ pub fn oidc_sign_in_router(flow: Arc<OidcSignInFlow>) -> axum::Router {
         return_to_camel: Option<String>,
     }
 
-    /// The path or URL as a header holds it, its other characters encoded.
-    fn location(target: &str) -> String {
-        target.bytes().fold(String::new(), |mut out, byte| {
-            if byte.is_ascii_graphic() {
-                out.push(char::from(byte));
-            } else {
-                out.push_str(&format!("%{byte:02X}"));
-            }
-            out
-        })
-    }
-
     fn answer(result: Result<(String, Vec<String>), ApiError>, clear: Option<String>) -> Response {
         let (mut response, cookies) = match result {
             Ok((target, cookies)) => {
                 let mut response = StatusCode::FOUND.into_response();
-                if let Ok(value) = HeaderValue::from_str(&location(&target)) {
+                if let Ok(value) = HeaderValue::from_str(&header_url(&target)) {
                     response.headers_mut().insert(LOCATION, value);
                 }
                 (response, cookies)
@@ -558,9 +556,9 @@ pub fn oidc_sign_in_router(flow: Arc<OidcSignInFlow>) -> axum::Router {
         Query(query): Query<OidcCallback>,
     ) -> Response {
         let result = match flow.callback(&headers, &query).await {
-            Ok((path, cookie)) => Ok((path, vec![cookie])),
+            Ok((url, cookie)) => Ok((url, vec![cookie])),
             Err(err) => match flow.refusal_location(&err) {
-                Some(path) => Ok((path, Vec::new())),
+                Some(url) => Ok((url, Vec::new())),
                 None => Err(err),
             },
         };

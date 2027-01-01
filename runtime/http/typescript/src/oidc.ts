@@ -88,7 +88,11 @@ export interface OidcConfig {
   readonly sessionCookieName?: string;
   /** Whether session cookies set the `Secure` attribute. Defaults to `true` unless `redirectUri` is `http://localhost` / `http://127.0.0.1`. */
   readonly cookieSecure?: boolean;
-  /** Default path redirected to after `/callback` when no `returnTo` was provided. Defaults to `"/"`. */
+  /**
+   * Default path redirected to after `/callback` when no `returnTo` was
+   * provided. Defaults to `"/"`. Like `returnTo`, a path is one on the origin
+   * of `redirectUri`.
+   */
   readonly defaultReturnTo?: string;
 }
 
@@ -855,11 +859,30 @@ function isLocalhostHttp(uri: string | undefined): boolean {
   return uri.startsWith('http://localhost') || uri.startsWith('http://127.0.0.1');
 }
 
-/** A post-login redirect path on this origin: one leading slash, and no backslash or control character. */
+/** A post-login redirect path on the origin of redirectUri: one leading slash, and no backslash or control character. */
 export function sanitizeReturnTo(raw: string | undefined, fallback = '/'): string {
   if (!raw) return fallback;
   if (!raw.startsWith('/') || raw.startsWith('//') || /[\\\u0000-\u001f\u007f]/u.test(raw)) return fallback;
   return raw;
+}
+
+/** The origin of redirectUri, where the issuer sends the browser back to. */
+function redirectOrigin(redirectUri: string): string {
+  const url = parseUrl(redirectUri);
+  if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) throw new Error('oidc: redirectUri must be an https or http URL');
+  return url.origin;
+}
+
+/**
+ * The Location that takes a browser at the callback to target. A path becomes
+ * a full URL on origin, redirectOrigin's: the proxy in front of an API on a
+ * site's origin takes a bare path for a route of the API's, and puts the
+ * API's own path (/api/<service>) before it. Characters that a header cannot
+ * hold are percent-encoded.
+ */
+function locationOn(origin: string, target: string): string {
+  const url = sanitizeReturnTo(target, '') === '' ? target : origin + target;
+  return url.replace(/[^\u0021-\u007e]+/gu, encodeURIComponent);
 }
 
 interface TokenEndpointResponse {
@@ -950,6 +973,7 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
   const cookieSecure = options.cookieSecure ?? !isLocalhostHttp(options.redirectUri);
   const defaultReturnTo = options.defaultReturnTo ?? '/';
   const redirectUri = options.redirectUri;
+  const origin = redirectOrigin(redirectUri);
 
   const app = new Hono();
 
@@ -1095,7 +1119,7 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
       return c.json({ error: 'access_denied', error_description: user.refused }, 403);
     }
     writeSessionCookie(c, await cipher.seal(session));
-    return c.redirect(sanitizeReturnTo(tx.returnTo, defaultReturnTo), 302);
+    return c.redirect(locationOn(origin, sanitizeReturnTo(tx.returnTo, defaultReturnTo)), 302);
   });
 
   app.post('/refresh', async c => {
@@ -1250,12 +1274,13 @@ export interface OidcSignInRoutesOptions extends OidcVerifierOptions {
    */
   readonly resolveUser?: (claims: OidcSignInClaims) => Promise<string | null | undefined> | string | null | undefined;
   /**
-   * The path on this origin a browser goes to when the callback refuses the
-   * sign-in, such as `/sign-in` or `/#/sign-in`, with `signin_error` set to
-   * the refusal's `error` and, for `access_denied`, `signin_reason` to an
-   * OidcRefusalReason. The parameters join the query of the path, or of the
-   * route a hash router reads when the fragment begins with a slash. Left
-   * out, a refusal is answered as JSON. `/login` always answers one so.
+   * The path, on the origin of redirectUri, that a browser goes to when the
+   * callback refuses the sign-in, such as `/sign-in` or `/#/sign-in`, with
+   * `signin_error` set to the refusal's `error` and, for `access_denied`,
+   * `signin_reason` to an OidcRefusalReason. The parameters join the query of
+   * the path, or of the route a hash router reads when the fragment begins
+   * with a slash. Left out, a refusal is answered as JSON. `/login` always
+   * answers one so.
    */
   readonly refusalReturnTo?: string;
 }
@@ -1332,7 +1357,7 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
   if (!options.redirectUri) throw new Error('oidc: redirectUri is required for the sign-in routes');
   const verifier = new OidcTokenVerifier(options);
   requireSecureUrl(verifier.issuerUrl, 'the issuerUrl of the sign-in routes');
-  const secureRedirect = requireSecureUrl(options.redirectUri, 'the redirectUri of the sign-in routes').protocol === 'https:';
+  const { protocol, origin } = requireSecureUrl(options.redirectUri, 'the redirectUri of the sign-in routes');
   const domains = checkDomains(options.allowedDomains);
   const google = new URL(verifier.issuerUrl).hostname === new URL(GOOGLE_ISSUER_URL).hostname;
   if (google && !domains && !options.resolveUser) {
@@ -1347,7 +1372,7 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
   const now = options.now ?? (() => Date.now());
   const scopes = options.scopes?.length ? options.scopes : DEFAULT_OIDC_SCOPES;
   const txCookieName = `${options.sessionCookieName ?? DEFAULT_SESSION_COOKIE_NAME}_tx`;
-  const cookieSecure = options.cookieSecure ?? secureRedirect;
+  const cookieSecure = options.cookieSecure ?? protocol === 'https:';
   const defaultReturnTo = options.defaultReturnTo ?? '/';
   const { refusalReturnTo } = options;
   if (refusalReturnTo !== undefined && sanitizeReturnTo(refusalReturnTo, '') === '') {
@@ -1358,7 +1383,7 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
     c.json({ error, error_description: description }, status);
   /** Refuses the callback, which a browser is at because the issuer sent it there. */
   const refuse = (c: Context, status: 400 | 401 | 403 | 503, error: string, description: string, reason?: OidcRefusalReason) =>
-    refusalReturnTo === undefined ? answer(c, status, error, description) : c.redirect(refusalLocation(refusalReturnTo, error, reason), 302);
+    refusalReturnTo === undefined ? answer(c, status, error, description) : c.redirect(locationOn(origin, refusalLocation(refusalReturnTo, error, reason)), 302);
   const denied = (c: Context, description: string, reason?: OidcRefusalReason) => refuse(c, 403, 'access_denied', description, reason);
   const notHere = (c: Context, reason: OidcRefusalReason) => denied(c, 'The account may not sign in here', reason);
   const UNAVAILABLE = [503, 'service_unavailable', 'The identity provider is unavailable'] as const;
@@ -1459,7 +1484,7 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
       return notHere(c, error.code === 'pending_approval' ? 'pending_approval' : 'disabled');
     }
     c.header('set-cookie', identity.sessionCookie(session.token), { append: true });
-    return c.redirect(sanitizeReturnTo(tx.returnTo, defaultReturnTo), 302);
+    return c.redirect(locationOn(origin, sanitizeReturnTo(tx.returnTo, defaultReturnTo)), 302);
   });
 
   return app;
