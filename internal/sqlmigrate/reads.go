@@ -44,7 +44,7 @@ func SourceReads(consumer *ir.Schema, database string, model *Model) ([]Read, er
 		if view.Source == nil {
 			continue
 		}
-		service, typeName := splitSourceTarget(view.Source.Target)
+		service, typeName := ir.SplitSourceTarget(view.Source.Target)
 		if service != database {
 			continue
 		}
@@ -150,13 +150,4 @@ func sortReads(reads []Read) {
 			cmp.Compare(a.Via, b.Via),
 		)
 	})
-}
-
-// splitSourceTarget splits "service.Type" at its last dot, as
-// verify.splitTarget does; an unqualified target has no service.
-func splitSourceTarget(target string) (service, typeName string) {
-	if i := strings.LastIndex(target, "."); i >= 0 {
-		return target[:i], target[i+1:]
-	}
-	return "", target
 }

@@ -139,21 +139,12 @@ func (Extension) Commands() []*cobra.Command {
 // ignored.
 func decodeConfig(table map[string]any) (Config, error) {
 	var cfg Config
-	for key, value := range table {
-		switch key {
-		case "region", "projection_scope_setting":
-			s, ok := value.(string)
-			if !ok {
-				return cfg, fmt.Errorf("[extension.%s] %s must be a string, got %T", Name, key, value)
-			}
-			if key == "region" {
-				cfg.Region = s
-			} else {
-				cfg.ProjectionScopeSetting = s
-			}
-		default:
-			return cfg, fmt.Errorf("[extension.%s] has unknown key %q (known: region, projection_scope_setting)", Name, key)
-		}
+	d := registry.ExtensionTable{Name: Name}
+	d.String("region", &cfg.Region)
+	d.String("projection_scope_setting", &cfg.ProjectionScopeSetting)
+	d.Unknown = func(key string) error {
+		return fmt.Errorf("[extension.%s] has unknown key %q (known: region, projection_scope_setting)", Name, key)
 	}
-	return cfg, nil
+	err := d.Decode(table)
+	return cfg, err
 }

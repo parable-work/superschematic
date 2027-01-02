@@ -200,19 +200,11 @@ func (m *pagesModel) Live() bool {
 	return false
 }
 
-// ControlsUse reports whether the route of an operation a page calls has
-// the control ("rate_limit", "body_limit" or "timeout"), so pages.rs
-// declares what applies it. "rate_limit" is a rate limit of the service's
-// own operation, whose limiter the app's registry the setup hands
-// route_controls holds, and "rate_from" one of an API dependency's (D61,
-// amended), whose limiter its crate's setup holds.
-func (m *pagesModel) ControlsUse(control string) bool {
+// PageLimits reports whether a page needs the app's limiter registry.
+// Hosted operations look up their own registry at request time.
+func (m *pagesModel) PageLimits() bool {
 	for _, c := range m.Controls {
-		switch {
-		case control == "rate_limit" && c.RateLimit > 0 && c.Crate == "",
-			control == "rate_from" && c.RateLimit > 0 && c.Crate != "",
-			control == "body_limit" && c.BodyLimit > 0,
-			control == "timeout" && c.Timeout > 0:
+		if c.RateLimit > 0 && c.Crate == "" {
 			return true
 		}
 	}
@@ -1334,7 +1326,7 @@ func (b *pageBuilder) op(c *classified, r *pageResource) (*pageOp, error) {
 		}
 	} else if e.Input != nil {
 		o.InputForm = b.forms.inputFormOf(c.d)
-		o.InputOptional = !e.Input.Required
+		o.InputOptional = e.Input.Optional
 		b.m.importName("forms", o.InputForm.Name)
 	} else {
 		for _, param := range e.PathArgs {

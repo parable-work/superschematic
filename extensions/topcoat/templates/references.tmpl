@@ -55,14 +55,8 @@
 {{- with .References -}}
 {{ if or .Records .Trails .Picking -}}
 use std::collections::BTreeSet;
-{{- if and .Picking .PickControlled }}
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
-{{- else if .Picking }}
+{{- if .Picking }}
 use std::sync::{Mutex, PoisonError};
-{{- else if .PickControlled }}
-use std::sync::Arc;
-use std::time::Duration;
 {{- end }}
 
 {{ end -}}
@@ -75,9 +69,9 @@ use crate::api::runtime::page::PageRequest;
 use crate::api::runtime::ApiError;
 {{ end -}}
 {{ if .PickControlled -}}
-use crate::api::runtime::RateLimiter;
+use crate::support::{Controls, html_refusal};
 {{ end -}}
-{{ if .PicksUse "rate_limit" -}}
+{{ if .PickLimits -}}
 use crate::api::runtime::RateLimits;
 {{ end -}}
 use crate::choices::{Choice, Choices{{ if .Picking }}, Pick, PickControl, PickOption{{ end }}};
@@ -95,12 +89,12 @@ use serde::de::DeserializeOwned;
 {{- end }}
 use serde_json::Value;
 use topcoat::context::{Cx, memoize};
-{{- if .PicksUse "rate_from" }}
+{{- if .HostedPickLimits }}
 use topcoat::context::try_context;
 {{- end }}
 {{- if .PickControlled }}
 use topcoat::router::response::Response;
-use topcoat::router::{Body, HeaderValue, Layer, LayerFuture, Next, Path, RouterBuilder, header};
+use topcoat::router::RouterBuilder;
 {{- end }}
 {{- if .Picking }}
 use topcoat::runtime::{Event, shard, signal};
@@ -797,74 +791,28 @@ pub async fn {{ .Fn }}(cx: &Cx, form: &{{ .Form }}, choices: Choices) -> Choices
 
 /// Adds a layer on the shard of each picker whose options operation's route
 /// has a rate limit or a timeout, which the shard meets as the route's
-/// request does (D61, amended){{ if .PicksUse "rate_limit" }}: each rate limit is the operation's limiter in
+/// request does (D61, amended){{ if .PickLimits }}: each rate limit is the operation's limiter in
 /// `limits`, the app's registry, which its JSON API route, its procedure
 /// and the pages take from too (D44, amended){{ end }}. `{{ $crate.SetupMethod }}` calls it.
-pub(crate) fn route_controls(router: RouterBuilder{{ if .PicksUse "rate_limit" }}, limits: &RateLimits{{ end }}) -> RouterBuilder {
+pub(crate) fn route_controls(router: RouterBuilder{{ if .PickLimits }}, limits: &RateLimits{{ end }}) -> RouterBuilder {
     router
 {{- range .PickControlled }}
-        .layer(PickControls {
-            path: Path::new({{ rustString (.PickPath $crate.SchemaName) }}),
-            rate_limit: {{ .RateLimitExpr }},
-            rate_from: {{ .RateFromExpr }},
-            timeout: {{ .TimeoutExpr }},
-        })
+        .layer(
+            Controls::default()
+{{- range .ControlCalls }}
+                {{ . }}
+{{- end }}
+                .on({{ rustString (.PickPath $crate.SchemaName) }}, pick_refusal),
+        )
 {{- end }}
 }
 
-/// The rate limit and the timeout a picker's shard meets: its options
-/// operation's limiter, which counts each client by its address as Topcoat
-/// reads it (`client_key`), the key the route reads too, and the timeout
-/// around the shard. A refusal is the route's 429, with `Retry-After`, or
-/// its 504, as a page's is.
-struct PickControls {
-    path: &'static Path,
-    rate_limit: Option<Arc<RateLimiter>>,
-    /// The limiter of an API dependency's options operation (D61, amended),
-    /// which its crate's setup holds in the router's context: taken at the
-    /// request, none when the app does not set the crate up.
-    rate_from: Option<LimiterFrom>,
-    timeout: Option<Duration>,
-}
-
-/// How a shard takes an API dependency's operation's limiter at a request.
-type LimiterFrom = fn(&Cx) -> Option<Arc<RateLimiter>>;
-
-impl Layer for PickControls {
-    fn path(&self) -> Option<&Path> {
-        Some(self.path)
-    }
-
-    fn handle<'a>(&'a self, cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
-        Box::pin(async move {
-            let limiter = self.rate_limit.clone().or_else(|| self.rate_from.and_then(|from| from(cx)));
-            if let Some(limiter) = limiter
-                && let Err(retry_after) = limiter.take(&crate::client_key(cx))
-            {
-                let mut response = pick_refusal(&ApiError::too_many_requests("Too Many Requests"));
-                response.headers_mut().insert(header::RETRY_AFTER, retry_after.into());
-                return Ok(response);
-            }
-            match self.timeout {
-                Some(timeout) => match tokio::time::timeout(timeout, next.run(cx, body)).await {
-                    Ok(response) => response,
-                    Err(_) => Ok(pick_refusal(&ApiError::gateway_timeout("Gateway Timeout"))),
-                },
-                None => next.run(cx, body).await,
-            }
-        })
-    }
-}
-
-/// A route control's refusal as a picker's shard answers it: its status,
-/// and its message in the place of the picker.
-fn pick_refusal(err: &ApiError) -> Response {
-    let message = err.message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let html = format!(r#"<p class="field-error" data-status="{}">{message}</p>"#, err.status.as_str());
-    let mut response = Response::new(Body::from(html));
-    *response.status_mut() = err.status;
-    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-    response
+/// A refusal replaces just the picker.
+fn pick_refusal(_: &Cx, err: ApiError) -> topcoat::Result<Response> {
+    Ok(html_refusal(&err, |message| format!(
+        r#"<p class="field-error" data-status="{}">{message}</p>"#,
+        err.status.as_str(),
+    )))
 }
 {{- end }}
 {{- range .Records }}

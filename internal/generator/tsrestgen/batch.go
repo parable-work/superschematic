@@ -43,15 +43,9 @@ type ExportRoute struct {
 // (tableEndpoint): the implementation has no method for it, and the router
 // imports the validators of its input alone.
 func (b *builder) repeatedEndpoint(ep apigen.EndpointInfo) (EndpointInfo, error) {
-	own := newBuilder(b.schema, b.opts)
-	endpoint, err := own.endpoint(ep)
+	endpoint, err := b.runtimeBuilder().endpoint(ep)
 	if err != nil {
 		return endpoint, err
-	}
-	for pkg, symbols := range own.validatorImports {
-		for symbol := range symbols {
-			b.addImport(b.validatorImports, pkg, symbol)
-		}
 	}
 	if op := ep.Operation.BatchOperation; op != nil {
 		endpoint.Batch = &BatchRoute{Key: op.Key}

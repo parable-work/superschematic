@@ -539,7 +539,7 @@ func enumUsePhrase(uses []survivingEnumUse) string {
 		}
 	}
 	sort.Strings(labels)
-	return " used by " + joinAnd(labels)
+	return " used by " + ir.JoinAnd(labels)
 }
 
 func hasStoredEnumUses(uses []survivingEnumUse, hasUsesMeta bool) bool {

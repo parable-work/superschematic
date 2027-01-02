@@ -157,7 +157,7 @@ func formsOf(schemas schemaSet, inProcess []declared, log func(format string, ar
 		}
 		// One form per type, whether an operation takes it as a required
 		// input or an optional one.
-		name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(input.RustType, "Option<"), "types::"), ">")
+		name := input.TypeName
 		if seen[name] {
 			continue
 		}

@@ -218,8 +218,7 @@ func asksArguments(schemas schemaSet, e generator.RustEndpoint) bool {
 	if e.Input == nil {
 		return false
 	}
-	name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(e.Input.RustType, "Option<"), "types::"), ">")
-	typeDef := schemas.objectType(name)
+	typeDef := schemas.objectType(e.Input.TypeName)
 	if typeDef == nil {
 		return e.Input.Required
 	}

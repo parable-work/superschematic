@@ -17,6 +17,6 @@ schemas-fixture-controls-api-api = { path = "../../api/fixture-controls-api" }
 async-trait = "0.1.89"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
-# The timeout of a procedure's route controls.
+# Timeout for the traffic controls shared by procedures, pages and pickers.
 tokio = { version = "1.52.2", features = ["time"] }
 topcoat = { version = "0.12.1", features = ["tower"] }

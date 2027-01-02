@@ -43,8 +43,7 @@ func (o *APIOutput) WebhookEndpointManagePermission() string { return o.webhookE
 // as the router mounts it: its route, parameters, input and result as an
 // implemented endpoint's, with no method in interfaces.ts.
 func (b *builder) webhookEndpoint(ep apigen.EndpointInfo, op *ir.WebhookEndpointOperation) (EndpointInfo, error) {
-	own := newBuilder(b.schema, b.opts)
-	endpoint, err := own.endpoint(ep)
+	endpoint, err := b.runtimeBuilder().endpoint(ep)
 	if err != nil {
 		return endpoint, err
 	}
@@ -53,10 +52,5 @@ func (b *builder) webhookEndpoint(ep apigen.EndpointInfo, op *ir.WebhookEndpoint
 		return endpoint, fmt.Errorf("tsrestgen: %s.%s is a webhook endpoint operation (#821) of no kind the runtime has (%q); load the schema before generating", set, ep.Operation.Name, op.Op)
 	}
 	endpoint.WebhookEndpoint = &WebhookEndpointRoute{Set: set, Operation: op.Op}
-	for pkg, symbols := range own.validatorImports {
-		for symbol := range symbols {
-			b.addImport(b.validatorImports, pkg, symbol)
-		}
-	}
 	return endpoint, nil
 }

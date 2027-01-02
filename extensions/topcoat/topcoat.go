@@ -138,48 +138,48 @@ func decodeTable(table map[string]any) (Table, error) {
 	// pagesKey is the first, in order, of the keys that set the pages
 	// pages_prefix turns on, which a table without pages_prefix refuses.
 	var pagesKey string
-	setsPages := func(key string) {
-		if pagesKey == "" || key < pagesKey {
-			pagesKey = key
-		}
+	d := registry.ExtensionTable{Name: OutputKey}
+	d.Unknown = func(key string) error {
+		return fmt.Errorf("[extension.topcoat]: unknown key %q (the table takes services, api_prefix, pages_prefix, pages_live and pages_identity)", key)
 	}
-	for key, value := range table {
-		switch key {
-		case "services":
-			list, ok := value.([]any)
-			if !ok {
-				return out, fmt.Errorf("[extension.topcoat] services must be a list of service names, got %T", value)
-			}
-			for _, item := range list {
-				name, ok := item.(string)
-				if !ok {
-					return out, fmt.Errorf("[extension.topcoat] services must be a list of service names, got %T in it", item)
-				}
-				out.Services = append(out.Services, name)
-			}
-		case "api_prefix":
-			apiPrefix = value
-		case "pages_prefix":
-			prefix = value
-		case "pages_live":
-			live, ok := value.(bool)
-			if !ok {
-				return out, fmt.Errorf("[extension.topcoat] pages_live must be true or false, got %T", value)
-			}
-			out.PagesLive = live
-			if live {
-				setsPages(key)
-			}
-		case "pages_identity":
-			identity, err := identityTable(value)
-			if err != nil {
-				return out, err
-			}
-			out.PagesIdentity = identity
-			setsPages(key)
-		default:
-			return out, fmt.Errorf("[extension.topcoat]: unknown key %q (the table takes services, api_prefix, pages_prefix, pages_live and pages_identity)", key)
+	d.Field("services", func(value any) error {
+		list, ok := value.([]any)
+		if !ok {
+			return fmt.Errorf("[extension.topcoat] services must be a list of service names, got %T", value)
 		}
+		for _, item := range list {
+			name, ok := item.(string)
+			if !ok {
+				return fmt.Errorf("[extension.topcoat] services must be a list of service names, got %T in it", item)
+			}
+			out.Services = append(out.Services, name)
+		}
+		return nil
+	})
+	d.Field("api_prefix", func(value any) error { apiPrefix = value; return nil })
+	d.Field("pages_prefix", func(value any) error { prefix = value; return nil })
+	d.Field("pages_live", func(value any) error {
+		live, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("[extension.topcoat] pages_live must be true or false, got %T", value)
+		}
+		out.PagesLive = live
+		if live && pagesKey == "" {
+			pagesKey = "pages_live"
+		}
+		return nil
+	})
+	d.Field("pages_identity", func(value any) error {
+		identity, err := identityTable(value)
+		if err != nil {
+			return err
+		}
+		out.PagesIdentity = identity
+		pagesKey = "pages_identity"
+		return nil
+	})
+	if err := d.Decode(table); err != nil {
+		return out, err
 	}
 	if apiPrefix != nil {
 		prefixes, err := apiPrefixes(apiPrefix, out.Services)

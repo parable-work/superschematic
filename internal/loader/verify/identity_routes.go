@@ -255,13 +255,13 @@ func checkIdentityRegistration(set *ir.OperationSet, cfg *ir.UserSessionsConfig,
 		if len(keys) > 1 {
 			verb = "configure"
 		}
-		r.errorf("", "%s: @userSessions: %s %s register, which passwords: false does not serve; drop %s or passwords: false", set.Name, joinAnd(keys), verb, joinAnd(keys))
+		r.errorf("", "%s: @userSessions: %s %s register, which passwords: false does not serve; drop %s or passwords: false", set.Name, ir.JoinAnd(keys), verb, ir.JoinAnd(keys))
 	} else if len(keys) > 0 && (!cfg.Register || cfg.NoLogin) {
 		verb := "configures"
 		if len(keys) > 1 {
 			verb = "configure"
 		}
-		r.errorf("", "%s: @userSessions %s %s register, which needs register: true and the login", set.Name, joinAnd(keys), verb)
+		r.errorf("", "%s: @userSessions %s %s register, which needs register: true and the login", set.Name, ir.JoinAnd(keys), verb)
 	}
 	seen := map[string]bool{}
 	for _, role := range cfg.DefaultRoles {

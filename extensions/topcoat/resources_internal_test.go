@@ -65,7 +65,7 @@ func (s *shapes) add(name string, shape opShape) {
 		op.Arguments = append(op.Arguments, &ir.ArgumentDef{Name: shape.extra, TypeRef: ir.TypeRef{Name: "string"}})
 	}
 	if shape.input != "" {
-		e.Input = &generator.RustInput{RustType: "types::" + shape.input, Required: true}
+		e.Input = &generator.RustInput{TypeName: shape.input, RustType: "CustomRendering", Required: true}
 		s.forms.inputs[shape.input] = &form{Name: shape.input + "Form", TypeName: shape.input}
 	}
 	if shape.argForm {

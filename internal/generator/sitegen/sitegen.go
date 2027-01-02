@@ -30,6 +30,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/parable-work/superschematic/fsutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/tsuigen"
@@ -316,7 +317,11 @@ func (s *Site) Write(dir string) (scaffolded bool, err error) {
 	if err != nil {
 		return scaffolded, err
 	}
-	return scaffolded, writeIfChanged(filepath.Join(dir, ConfigFile), config)
+	path := filepath.Join(dir, ConfigFile)
+	if _, err := fsutil.WriteFileIfChanged(path, config); err != nil {
+		return scaffolded, fmt.Errorf("sitegen: write %s: %w", path, err)
+	}
+	return scaffolded, nil
 }
 
 // scaffold writes a minimal site into dir: a package whose build
@@ -371,17 +376,6 @@ func (s *Site) render(t *template.Template) ([]byte, error) {
 		return nil, fmt.Errorf("sitegen: render %s: %w", t.Name(), err)
 	}
 	return buf.Bytes(), nil
-}
-
-// writeIfChanged writes content to path unless it holds it already.
-func writeIfChanged(path string, content []byte) error {
-	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, content) {
-		return nil
-	}
-	if err := os.WriteFile(path, content, 0o644); err != nil {
-		return fmt.Errorf("sitegen: write %s: %w", path, err)
-	}
-	return nil
 }
 
 var funcs = template.FuncMap{

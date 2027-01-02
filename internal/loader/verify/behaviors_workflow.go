@@ -349,11 +349,11 @@ func checkWritableBy(schema *ir.Schema, in Input, r *Result) {
 								verb = "freeze"
 							}
 							r.warnf("", "%s: %s.%s takes %s.%s (%s is @source(%s)), and %s's StateRules names %s in by for %s%s: a caller who may call %s can set %s to itself%s and then change the fields %s %s. Keep %s out of the operation's input, or freeze it: list it in the fields of %s's Constants (D104)",
-								schema.Name, set.Name, op.Name, td.Name, field, view.Name, td.Name, td.Name, named, joinAnd(moves), seats, op.Name, field, entry.seated(), joinAnd(moves), verb, field, td.Name)
+								schema.Name, set.Name, op.Name, td.Name, field, view.Name, td.Name, td.Name, named, ir.JoinAnd(moves), seats, op.Name, field, entry.seated(), ir.JoinAnd(moves), verb, field, td.Name)
 							continue
 						}
 						r.warnf("", "%s: %s.%s takes %s.%s (%s is @source(%s)), and the Workflow on %s.%s names %s in by for %s%s: a caller who may call %s can set %s to itself%s and then make that move. Keep %s out of the operation's input, or freeze it: list it in the fields of %s's Constants (D104)",
-							schema.Name, set.Name, op.Name, td.Name, field, view.Name, td.Name, td.Name, use.id, named, joinAnd(moves), seats, op.Name, field, entry.seated(), field, td.Name)
+							schema.Name, set.Name, op.Name, td.Name, field, view.Name, td.Name, td.Name, use.id, named, ir.JoinAnd(moves), seats, op.Name, field, entry.seated(), field, td.Name)
 					}
 				}
 			}
@@ -500,7 +500,7 @@ func sourceTableOf(schema *ir.Schema, in Input, name string) (view, table *ir.Ty
 	if td, ok := resolveSourceType(schema, in, view.Source.Target); ok && td != nil {
 		return view, td
 	}
-	service, typeName := splitTarget(view.Source.Target)
+	service, typeName := ir.SplitSourceTarget(view.Source.Target)
 	if db := in.Database; db != nil && (service == "" || service == db.Name) {
 		if td := db.Types[typeName]; td != nil {
 			return view, td

@@ -936,8 +936,8 @@ A procedure meets its route's `@rateLimit`, `@bodyLimit` and `@timeout`
 as the route's request does, in the route's order, and answers each
 refusal as the route does, as a `ProblemRecord`: 429 `too_many_requests`
 (with `Retry-After`), 413 `payload_too_large`, 504 `gateway_timeout`.
-`<service>(...)` puts a `ProcedureControls` layer on the path of each
-such procedure:
+`<service>(...)` puts a layer on the path of each such procedure.
+Procedures, pages and picker shards use the same checks in `support.rs`.
 
 - **Rate limit.** The procedure takes the operation's limiter from the
   app's registry, `Setup.rate_limits`, the one the JSON API's route and
@@ -1014,7 +1014,9 @@ A time's text is the same for every reader, in English and in UTC, with
 no locale or zone of the server's; `datetime` keeps the value as the API
 sends it, for a script that shows it in the reader's own zone. Text that
 is no date or time shows as it is. `views::date_time_text`, `date_text`
-and `time_text` write it for a page's own markup.
+and `time_text` write it for a page's own markup. Conversation timelines
+use the same formatter. They show the original text when a timestamp has
+invalid seconds, a malformed fraction or extra characters.
 
 An API type does not say which record an id names either, unless the id
 refers to one (`RefersTo`), whose labels `references` gives ([What a

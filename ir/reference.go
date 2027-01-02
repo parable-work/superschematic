@@ -645,7 +645,7 @@ func FieldReference(schema *Schema, dependencies map[string]*Schema, holder *Typ
 		field.TypeRef.IsArray || field.TypeRef.IsMap {
 		return nil, false
 	}
-	service, _ := splitSourceTarget(holder.Source.Target)
+	service, _ := SplitSourceTarget(holder.Source.Target)
 	source := sourceType(schema, dependencies, holder.Source.Target)
 	relation, ok := RelationKey(source, field)
 	if !ok {
@@ -657,7 +657,7 @@ func FieldReference(schema *Schema, dependencies map[string]*Schema, holder *Typ
 	if relation.Relation.Type != "" {
 		related = relation.Relation.Type
 	}
-	_, related = splitSourceTarget(related)
+	_, related = SplitSourceTarget(related)
 	target := related
 	if service != "" {
 		target = service + "." + related
@@ -866,7 +866,7 @@ func DerivedReferences(schema *Schema, dependencies map[string]*Schema) []HeldRe
 // type when the target is unqualified or names the schema, else the type
 // of the dependency the target names. Nil when neither declares it.
 func sourceType(schema *Schema, dependencies map[string]*Schema, target string) *TypeDef {
-	service, name := splitSourceTarget(target)
+	service, name := SplitSourceTarget(target)
 	if service == "" || service == schema.Name {
 		return schema.Types[name]
 	}
@@ -876,9 +876,9 @@ func sourceType(schema *Schema, dependencies map[string]*Schema, target string) 
 	return nil
 }
 
-// splitSourceTarget splits "service.Type" at its last dot; an unqualified
+// SplitSourceTarget splits "service.Type" at its last dot; an unqualified
 // target has no service.
-func splitSourceTarget(target string) (service, name string) {
+func SplitSourceTarget(target string) (service, name string) {
 	if i := strings.LastIndex(target, "."); i >= 0 {
 		return target[:i], target[i+1:]
 	}
@@ -888,7 +888,7 @@ func splitSourceTarget(target string) (service, name string) {
 // qualifiedSourceTarget writes a @source target with its service, the
 // schema's own name for an unqualified one.
 func qualifiedSourceTarget(schema *Schema, target string) string {
-	if service, _ := splitSourceTarget(target); service == "" {
+	if service, _ := SplitSourceTarget(target); service == "" {
 		return schema.Name + "." + target
 	}
 	return target

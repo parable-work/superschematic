@@ -291,7 +291,7 @@ const API: &str = "/api/people-api";
 
 /// A site's origin that forwards what is under `API` to `api` with that path
 /// taken off, and puts it back on a bare path `api` answers, as the script of
-/// a site's Worker on Cloudflare (`extensions/cloudflare/site.js`), the proxy
+/// a site's Worker on Cloudflare (`stack/workerdconfig/site.js`), the proxy
 /// of `stack dev` and the router of a workerd bundle do.
 fn behind_the_site(api: Router) -> Router {
     let prefix = axum::middleware::map_response(|mut response: axum::response::Response| async {

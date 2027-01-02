@@ -14,8 +14,11 @@ import (
 	"strings"
 	"text/template"
 
+	"golang.org/x/mod/modfile"
+
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/gomodutil"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
@@ -42,7 +45,7 @@ func SetReplacePaths(output *SDKOutput, paths naming.LocalPaths, outputDir strin
 		{"schema runtime", paths.SchemaRuntimeGo, &output.SchemaRuntimeReplacePath},
 		{"schema IR", paths.SchemaIR, &output.SchemaIRReplacePath},
 	} {
-		rel, err := naming.RelPath(outputDir, replace.target)
+		rel, err := gomodutil.ReplacePath(outputDir, replace.target)
 		if err != nil {
 			return fmt.Errorf("%s replace path: %w", replace.name, err)
 		}
@@ -1079,9 +1082,9 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 	output.TypesReplacePath = ""
 	output.TypeModuleReplaces = nil
 	if typesDir != "" {
-		relPath, err := filepath.Rel(outputDir, typesDir)
+		relPath, err := gomodutil.ReplacePath(outputDir, typesDir)
 		if err == nil {
-			output.TypesReplacePath = filepath.ToSlash(relPath)
+			output.TypesReplacePath = relPath
 		}
 		replaces, err := typeModuleReplacesFromGoMod(typesDir, outputDir, output.TypesModule)
 		if err != nil {
@@ -1337,7 +1340,7 @@ func typeModuleReplacesFromGoMod(typesDir, sdkOutputDir, typesModule string) ([]
 // collectReplacesFromDir reads go.mod in dir and returns local replace
 // directives re-relativized to sdkOutputDir, skipping modules already in seen.
 func collectReplacesFromDir(dir, sdkOutputDir string, seen map[string]struct{}) ([]ModuleReplace, error) {
-	goModBytes, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	directives, err := gomodutil.Replacements(filepath.Join(dir, "go.mod"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -1346,49 +1349,23 @@ func collectReplacesFromDir(dir, sdkOutputDir string, seen map[string]struct{}) 
 	}
 
 	var replaces []ModuleReplace
-	for _, line := range strings.Split(string(goModBytes), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "replace ") || !strings.Contains(line, "=>") {
+	for _, rep := range directives {
+		module := rep.Old.Path
+		if _, exists := seen[module]; exists || rep.New.Version != "" || !modfile.IsDirectoryPath(rep.New.Path) {
 			continue
 		}
-
-		parts := strings.SplitN(line, "=>", 2)
-		if len(parts) != 2 {
-			continue
+		targetDir := filepath.FromSlash(rep.New.Path)
+		if !filepath.IsAbs(targetDir) {
+			targetDir = filepath.Join(dir, targetDir)
 		}
-
-		modulePart := strings.TrimSpace(strings.TrimPrefix(parts[0], "replace "))
-		moduleFields := strings.Fields(modulePart)
-		if len(moduleFields) == 0 {
-			continue
-		}
-		module := moduleFields[0]
-		if _, exists := seen[module]; exists {
-			continue
-		}
-
-		targetFields := strings.Fields(strings.TrimSpace(parts[1]))
-		if len(targetFields) == 0 {
-			continue
-		}
-		replacePath := targetFields[0]
-		if !strings.HasPrefix(replacePath, ".") && !filepath.IsAbs(replacePath) {
-			continue
-		}
-
-		targetDir := replacePath
-		if !filepath.IsAbs(replacePath) {
-			targetDir = filepath.Join(dir, replacePath)
-		}
-
-		relPath, err := filepath.Rel(sdkOutputDir, filepath.Clean(targetDir))
+		relPath, err := gomodutil.ReplacePath(sdkOutputDir, targetDir)
 		if err != nil {
 			continue
 		}
 
 		replaces = append(replaces, ModuleReplace{
 			Module:  module,
-			RelPath: filepath.ToSlash(relPath),
+			RelPath: relPath,
 		})
 		seen[module] = struct{}{}
 	}
@@ -1398,7 +1375,8 @@ func collectReplacesFromDir(dir, sdkOutputDir string, seen map[string]struct{}) 
 
 func customTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"join": strings.Join,
+		"join":       strings.Join,
+		"goModQuote": modfile.AutoQuote,
 		// elementCheck validates one element of an argument's list of lists
 		// or map, expr, at the argument's name and pathFormat: by its own
 		// validation through a pointer, so an object type's Validate

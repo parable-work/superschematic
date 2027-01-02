@@ -220,10 +220,10 @@ replace example.com/single => ./schemas/dist/api/single // trailing comment
 replace "example.com/quoted" v0.0.0-00010101000000-000000000000 => "./schemas/dist/quoted"
 replace (
 	// example.com/commented => ./schemas/dist/commented
-	` + "`example.com/backtick`" + ` => ` + "`./schemas/dist/backtick`" + `
+	"example.com/block" => "./schemas/dist/a path"
 	example.com/pinned-present => example.com/pinned-present v0.1.0 // ok
 )
-replace ( example.com/inline => ./schemas/dist/inline )
+replace example.com/inline => ./schemas/dist/inline
 `
 	if err := os.WriteFile(filepath.Join(modDir, servergen.ModFile), []byte(goMod), 0o644); err != nil {
 		t.Fatal(err)
@@ -233,7 +233,7 @@ replace ( example.com/inline => ./schemas/dist/inline )
 		{Path: "example.com/project", Dir: modDir}, // self: must be skipped
 		{Path: "example.com/single", Dir: filepath.Join(modDir, "schemas", "dist", "api", "single")},
 		{Path: "example.com/quoted", Dir: filepath.Join(modDir, "schemas", "dist", "quoted")},
-		{Path: "example.com/backtick", Dir: filepath.Join(modDir, "schemas", "dist", "backtick")},
+		{Path: "example.com/block", Dir: filepath.Join(modDir, "schemas", "dist", "a path")},
 		{Path: "example.com/inline", Dir: filepath.Join(modDir, "schemas", "dist", "inline")},
 		{Path: "example.com/pinned-present", Version: "v0.1.0", Pinned: true},
 		{Path: "example.com/commented", Dir: filepath.Join(modDir, "schemas", "dist", "commented")},
@@ -482,4 +482,15 @@ to its dependencies (D100)`}
 			t.Errorf("standalone build modified %s", modPath)
 		}
 	})
+}
+
+func TestMissingImplementationReplacesReportsMalformedGoMod(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, servergen.ModFile)
+	if err := os.WriteFile(path, []byte("module example.com/main\nreplace ( example.com/local => ./local )\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := servergen.MissingImplementationReplaces(dir, "example.com/main", nil); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("expected parse error naming %s, got %v", path, err)
+	}
 }

@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // SQLite stores a value as one of five storage classes, and a column's
@@ -307,5 +309,5 @@ func sqliteElementLoss(from, to string) string {
 		lost = append(lost, "an integer past 2^53 is rounded")
 	}
 	return "SQLite converts each element with a cast that never fails, so the conversion does not keep every element: " +
-		joinAnd(lost) + "."
+		ir.JoinAnd(lost) + "."
 }

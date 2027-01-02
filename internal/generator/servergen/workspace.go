@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/fsutil"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 )
 
@@ -144,27 +145,7 @@ func WriteRustWorkspace(outputRoot string) (bool, error) {
 	if err == nil && !bytes.HasPrefix(existing, []byte(rustWorkspaceHeader)) {
 		return false, fmt.Errorf("servergen: %s is not the Cargo workspace a build writes, and the build owns that file: move it, or its crates, out of the output root", target)
 	}
-	manifest := RustWorkspaceManifest(members)
-	if string(existing) == manifest {
-		return true, nil
-	}
-	tmp, err := os.CreateTemp(outputRoot, ".Cargo.toml-*")
-	if err != nil {
-		return false, fmt.Errorf("servergen: stage the Cargo workspace: %w", err)
-	}
-	name := tmp.Name()
-	_, err = tmp.WriteString(manifest)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(name, 0o644)
-	}
-	if err == nil {
-		err = os.Rename(name, target)
-	}
-	if err != nil {
-		_ = os.Remove(name)
+	if _, err := fsutil.WriteFileIfChanged(target, []byte(RustWorkspaceManifest(members))); err != nil {
 		return false, fmt.Errorf("servergen: write the Cargo workspace: %w", err)
 	}
 	return true, nil

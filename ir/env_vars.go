@@ -96,7 +96,7 @@ func (e *EnvVarsTypesError) Error() string {
 			names[i] += " (" + td.Owner + ")"
 		}
 	}
-	listed := joinAnd(names)
+	listed := JoinAnd(names)
 	switch {
 	case e.Cycle:
 		return fmt.Sprintf("the @envVars classes of %s, %s, extend one another, so none is its config; a service's config is the one @envVars class no other extends (D94)", e.Schema, listed)
@@ -106,8 +106,8 @@ func (e *EnvVarsTypesError) Error() string {
 	return fmt.Sprintf("%s has %d @envVars classes that no other extends, %s; a service's config is the one @envVars class no other extends, which holds the fields of every class it extends, so make them one chain, each extending the next, or remove @envVars from all but one (D94)", e.Schema, len(e.Types), listed)
 }
 
-// joinAnd joins items as prose: "a", "a and b", "a, b and c".
-func joinAnd(items []string) string {
+// JoinAnd joins items as prose: "a", "a and b", "a, b and c".
+func JoinAnd(items []string) string {
 	if len(items) < 2 {
 		return strings.Join(items, "")
 	}

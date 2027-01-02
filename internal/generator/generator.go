@@ -468,7 +468,7 @@ func (r run) refuseMissingDependencyTypes(enabled []registry.GeneratorSpec) erro
 		}
 		if len(names) > 0 {
 			problems = append(problems, fmt.Errorf("%s generates %s types, which use %s's %s types; enable %s in %s",
-				r.Config.Name, joinAnd(names), dep, joinAnd(names), joinAnd(switches), dep))
+				r.Config.Name, ir.JoinAnd(names), dep, ir.JoinAnd(names), ir.JoinAnd(switches), dep))
 		}
 	}
 
@@ -478,17 +478,9 @@ func (r run) refuseMissingDependencyTypes(enabled []registry.GeneratorSpec) erro
 			switches = append(switches, "outputs.types."+lang)
 		}
 		r.Logf("  - not checked: %s must enable %s, since %s's types import theirs; build --with-deps and build-all check it\n",
-			joinAnd(unchecked), joinAnd(switches), r.Config.Name)
+			ir.JoinAnd(unchecked), ir.JoinAnd(switches), r.Config.Name)
 	}
 	return errors.Join(problems...)
-}
-
-// joinAnd joins items as "a", "a and b" or "a, b and c".
-func joinAnd(items []string) string {
-	if len(items) <= 1 {
-		return strings.Join(items, "")
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 }
 
 func (r run) measure(phase string, fn func() error) error {

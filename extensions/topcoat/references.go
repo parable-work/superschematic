@@ -167,34 +167,12 @@ func (s *refSource) PickPath(service string) string {
 	return "/_superschematic/" + service + "/_pick/" + strings.ReplaceAll(s.Base, "_", "-")
 }
 
-// RateLimitExpr is the Rust of the limiter of the source's options
-// operation, from the app's registry, `limits`, which a picker's shard
-// meets; None for a route without a rate limit.
-func (s *refSource) RateLimitExpr() string {
-	if s.Options.controls.RateLimit == 0 || s.Options.Hosted != nil {
-		return "None"
-	}
-	return "limits.of(&crate::api::operations::" + s.Options.controls.Const + ")"
-}
-
-// RateFromExpr is the Rust of the function that takes the limiter of an
-// API dependency's options operation from its crate's setup at a request
-// (D61, amended); None for the service's own, or a route without a rate
-// limit.
-func (s *refSource) RateFromExpr() string {
-	if s.Options.controls.RateLimit == 0 || s.Options.Hosted == nil {
-		return "None"
-	}
-	return "Some(" + s.Options.controls.LimiterFrom() + ")"
-}
-
-// TimeoutExpr is the Rust Option of the options operation's route's
-// timeout, which a picker's shard meets.
-func (s *refSource) TimeoutExpr() string {
-	if s.Options.controls.Timeout == 0 {
-		return "None"
-	}
-	return fmt.Sprintf("Some(Duration::from_secs(%d))", s.Options.controls.Timeout)
+// ControlCalls shares the options operation's rate and timeout. The
+// picker's shard sends no form body to that operation.
+func (s *refSource) ControlCalls() []string {
+	controls := s.Options.controls
+	controls.BodyLimit = 0
+	return controls.ControlCalls()
 }
 
 // LabelExpr is the Rust Option of the label field's JSON name.
@@ -491,17 +469,14 @@ func (m *referencesModel) PickControlled() []*refSource {
 	return out
 }
 
-// PicksUse reports whether a picker's shard meets the control
-// ("rate_limit" or "timeout"): "rate_limit" the rate limit of the
-// service's own operation, from the app's registry the setup hands
-// route_controls, and "rate_from" an API dependency's, from its crate's
-// setup (D61, amended).
-func (m *referencesModel) PicksUse(control string) bool {
+// PickLimits and HostedPickLimits select the imports needed to find
+// limiters at setup and at request time, respectively.
+func (m *referencesModel) PickLimits() bool       { return m.pickLimits(false) }
+func (m *referencesModel) HostedPickLimits() bool { return m.pickLimits(true) }
+
+func (m *referencesModel) pickLimits(hosted bool) bool {
 	for _, s := range m.PickControlled() {
-		switch {
-		case control == "rate_limit" && s.Options.controls.RateLimit > 0 && s.Options.Hosted == nil,
-			control == "rate_from" && s.Options.controls.RateLimit > 0 && s.Options.Hosted != nil,
-			control == "timeout" && s.Options.controls.Timeout > 0:
+		if s.Options.controls.RateLimit > 0 && (s.Options.Hosted != nil) == hosted {
 			return true
 		}
 	}

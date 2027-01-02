@@ -143,7 +143,7 @@ func CreateBehaviorTargets(api, db *ir.Schema, reg *registry.Registry) []CreateB
 			if bodyView.Source.Target != resultView.Source.Target {
 				continue
 			}
-			service, tableName := splitSourceTarget(bodyView.Source.Target)
+			service, tableName := ir.SplitSourceTarget(bodyView.Source.Target)
 			if service != db.Name {
 				continue
 			}
@@ -412,13 +412,6 @@ func viewDefOf(api *ir.Schema, name string) *ir.TypeDef {
 		return td
 	}
 	return api.Inputs[name]
-}
-
-func splitSourceTarget(target string) (service, typeName string) {
-	if i := strings.LastIndex(target, "."); i >= 0 {
-		return target[:i], target[i+1:]
-	}
-	return "", target
 }
 
 func checkCreateBehaviorTargets(api *ir.Schema, targets []CreateBehaviorTarget) error {

@@ -29,10 +29,11 @@ func TestWriteDDLGolden(t *testing.T) {
 				t.Fatalf("load %s: %v", svc, err)
 			}
 
-			output, err := Generate(schema, Options{
+			opts := Options{
 				SchemaName: svc,
 				Clock:      codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
-			})
+			}
+			output, err := Generate(schema, opts)
 			if err != nil {
 				t.Fatalf("generate: %v", err)
 			}
@@ -50,6 +51,16 @@ func TestWriteDDLGolden(t *testing.T) {
 				got, err := os.ReadFile(filepath.Join(outDir, name))
 				if err != nil {
 					t.Fatalf("read generated %s: %v", name, err)
+				}
+
+				if name == "create.sql" {
+					sql, err := CreateSQL(schema, opts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if sql != string(got) {
+						t.Fatal("CreateSQL differs from WriteDDL")
+					}
 				}
 
 				goldenPath := filepath.Join(goldenDir, name)
@@ -1070,5 +1081,11 @@ func TestAssignForeignKeyNamesRejectsTruncatedCollision(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "delivery_applied_commit_id") {
 		t.Fatalf("error does not name the colliding columns: %v", err)
+	}
+}
+
+func TestCreateSQLNoDDL(t *testing.T) {
+	if got, err := CreateSQL(&ir.Schema{}, Options{}); err != nil || got != "" {
+		t.Fatalf("empty schema rendered %q, %v", got, err)
 	}
 }

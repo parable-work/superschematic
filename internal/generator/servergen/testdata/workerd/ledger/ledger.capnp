@@ -10,13 +10,13 @@
 # creates. Each worker wakes the other through the other's wake relay
 # (#600): QUEUE_WAKES and a service binding of the relay's Worker, which
 # runs the script the cloudflare extension embeds
-# (extensions/cloudflare/wake-relay.js) with the woken worker's Workflow as
+# (stack/workerdconfig/wake-relay.js) with the woken worker's Workflow as
 # WORKFLOW, the tester's WakeRecorder here too. workerd's hyperdrive binding is Hyperdrive's local
 # form: a connection string whose host workerd routes to the service the
 # binding names, here the Postgres the test reaches, $PG_ADDRESS, in a
 # database of its own. The site ts-ledger-web, whose origin serves
 # ts-ledger (D91), is a Worker that runs the script the cloudflare
-# extension embeds (extensions/cloudflare/site.js), with the bindings the
+# extension embeds (stack/workerdconfig/site.js), with the bindings the
 # cloudflare.sites platform gives its version: its config and SITE_ORIGIN,
 # which name ts-ledger under /api/ts-ledger on the site's own address, and
 # SITE_API_TS_LEDGER, a service binding of the server's Worker, beside a

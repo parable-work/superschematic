@@ -252,11 +252,8 @@ func (g *goResolution) embeds(dir string, nestedDirs []string) error {
 		}
 		patterns, cached := g.patterns[entry.Path]
 		if !cached {
-			data, err := g.tree.Read(entry.Path)
+			data, err := g.readSource(entry.Path)
 			if err != nil {
-				if strings.Contains(err.Error(), "a resolver reads") {
-					continue
-				}
 				return err
 			}
 			patterns = scanGoEmbeds(entry.Path, data)

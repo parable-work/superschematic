@@ -1,0 +1,137 @@
+{{- define "supportControls" }}
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::api::runtime::{ApiError, RateLimiter};
+use topcoat::context::Cx;
+use topcoat::router::error::ContentTooLargeError;
+use topcoat::router::request::headers;
+use topcoat::router::response::Response;
+use topcoat::router::{Body, BodyLimit, HeaderValue, Layer, LayerFuture, Next, Path, header, to_bytes};
+
+/// A hosted API keeps its own registry in the router's context.
+type LimiterFrom = fn(&Cx) -> Option<Arc<RateLimiter>>;
+type Refusal = fn(&Cx, ApiError) -> topcoat::Result<Response>;
+
+/// The controls of one operation's route. Its JSON route, procedures,
+/// pages and picker shards share the same limiter and client key.
+#[derive(Default)]
+pub(crate) struct Controls {
+    rate_limit: Option<Arc<RateLimiter>>,
+    rate_from: Option<LimiterFrom>,
+    body_limit: Option<usize>,
+    timeout: Option<Duration>,
+}
+
+impl Controls {
+    pub(crate) fn rate_limiter(mut self, limiter: Option<Arc<RateLimiter>>) -> Self {
+        self.rate_limit = limiter;
+        self
+    }
+
+    pub(crate) fn rate_limiter_from(mut self, from: LimiterFrom) -> Self {
+        self.rate_from = Some(from);
+        self
+    }
+
+    pub(crate) fn body_limit_megabytes(mut self, megabytes: usize) -> Self {
+        self.body_limit = Some(megabytes.saturating_mul(1024 * 1024));
+        self
+    }
+
+    pub(crate) fn timeout_seconds(mut self, seconds: u64) -> Self {
+        self.timeout = Some(Duration::from_secs(seconds));
+        self
+    }
+
+    pub(crate) fn on(self, path: &'static str, refuse: Refusal) -> impl Layer {
+        RouteControls { path: Path::new(path), controls: self, refuse }
+    }
+
+    /// Count the request against each limiter in call order. Only the
+    /// primary operation receives its body. The tightest timeout covers
+    /// the handler, including decoding, after the bounded read.
+    pub(crate) fn run<'a>(
+        own: Option<&'a Self>,
+        called: impl Iterator<Item = &'a Self> + Send + 'a,
+        cx: &'a Cx,
+        body: Body,
+        next: Next<'a>,
+        refuse: Refusal,
+    ) -> LayerFuture<'a> {
+        Box::pin(async move {
+            let mut timeout = None;
+            for controls in own.into_iter().chain(called) {
+                let limiter = controls.rate_limit.clone().or_else(|| controls.rate_from.and_then(|from| from(cx)));
+                if let Some(limiter) = limiter
+                    && let Err(retry_after) = limiter.take(&crate::client_key(cx))
+                {
+                    let mut response = refuse(cx, ApiError::too_many_requests("Too Many Requests"))?;
+                    response.headers_mut().insert(header::RETRY_AFTER, retry_after.into());
+                    return Ok(response);
+                }
+                if let Some(limit) = controls.timeout {
+                    timeout = Some(timeout.map_or(limit, |t: Duration| t.min(limit)));
+                }
+            }
+            let (body, extractor_limit) = match own.and_then(|controls| controls.body_limit) {
+                Some(limit) => {
+                    let too_large = || ApiError::payload_too_large("Request body exceeds the accepted size");
+                    let declared = headers(cx)
+                        .get(header::CONTENT_LENGTH)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.parse::<u64>().ok());
+                    if declared.is_some_and(|length| length > limit as u64) {
+                        return refuse(cx, too_large());
+                    }
+                    match to_bytes(body, limit).await {
+                        Ok(bytes) => (Body::from(bytes), Some(BodyLimit::max(limit))),
+                        Err(err) if err.is::<ContentTooLargeError>() => return refuse(cx, too_large()),
+                        Err(_) => return refuse(cx, ApiError::bad_request("The request body could not be read")),
+                    }
+                }
+                None => (body, None),
+            };
+            let handler = async move {
+                match extractor_limit {
+                    Some(limit) => next.run(&cx.with(limit), body).await,
+                    None => next.run(cx, body).await,
+                }
+            };
+            match timeout {
+                Some(timeout) => match tokio::time::timeout(timeout, handler).await {
+                    Ok(response) => response,
+                    Err(_) => refuse(cx, ApiError::gateway_timeout("Gateway Timeout")),
+                },
+                None => handler.await,
+            }
+        })
+    }
+}
+
+struct RouteControls {
+    path: &'static Path,
+    controls: Controls,
+    refuse: Refusal,
+}
+
+impl Layer for RouteControls {
+    fn path(&self) -> Option<&Path> {
+        Some(self.path)
+    }
+
+    fn handle<'a>(&'a self, cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
+        Controls::run(Some(&self.controls), std::iter::empty(), cx, body, next, self.refuse)
+    }
+}
+
+/// Render a page or picker refusal with its message escaped as HTML text.
+pub(crate) fn html_refusal(err: &ApiError, render: impl FnOnce(&str) -> String) -> Response {
+    let message = err.message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut response = Response::new(Body::from(render(&message)));
+    *response.status_mut() = err.status;
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    response
+}
+{{- end }}

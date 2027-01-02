@@ -194,10 +194,20 @@ operationSets:
 	if err != nil {
 		t.Fatal(err)
 	}
-	forms := string(formsBytes)
+	support, err := os.ReadFile(filepath.Join(src, "support.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{
 		"fn minor_amount(value: Option<&str>) -> Read {",
 		"fn signed_money_gbp(value: Option<&str>) -> Read {",
+	} {
+		if !strings.Contains(string(support), want) {
+			t.Errorf("support.rs lacks %q", want)
+		}
+	}
+	forms := string(formsBytes)
+	for _, want := range []string{
 		`minor_amount(self.delta.as_deref())`,
 		`signed_money_gbp(self.fixed_gbp.as_deref())`,
 		`decimal_pattern("GBP", true)`,

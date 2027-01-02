@@ -36,14 +36,8 @@ serde = { version = "1.0.228", features = ["derive"] }
 {{- if or .HasRecords .HasForms }}
 serde_json = "1.0.149"
 {{- end }}
-{{- if .ControlledPages }}
-# The timeout of a page's or a procedure's route controls.
-tokio = { version = "1.52.2", features = ["time"] }
-{{- else if .ControlledProcedures }}
-# The timeout of a procedure's route controls.
-tokio = { version = "1.52.2", features = ["time"] }
-{{- else if .ControlledPicks }}
-# The timeout of a picker's route controls.
+{{- if .HasControls }}
+# Timeout for the traffic controls shared by procedures, pages and pickers.
 tokio = { version = "1.52.2", features = ["time"] }
 {{- end }}
 topcoat = { version = "0.12.1", features = ["tower"] }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/parable-work/superschematic/fsutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	ir "github.com/parable-work/superschematic/ir"
@@ -102,20 +103,23 @@ type RustMirror struct {
 	APIDir   string
 }
 
-// planRustMirror plans the mirror of the implementation of API a of a
-// server whose output root is outputRoot, and checks the crate's manifest
-// when it is on disk; a scaffold the build is about to write needs no
-// checking.
-func planRustMirror(outputRoot string, a RustAPIInput) (*RustMirror, error) {
+// planRustMirror plans either the implementation of API a or an app of
+// that API (D78). A crate about to be scaffolded has no manifest to check.
+func planRustMirror(outputRoot string, a RustAPIInput, app *AppInput) (*RustMirror, error) {
 	m := &RustMirror{Service: a.Output.SchemaName, APICrate: a.Output.CrateName}
+	impl, dir, key := a.Implementation, MirrorDir(outputRoot, m.Service), "rust"
+	if app != nil {
+		m.App = app.Name
+		impl, dir, key = app.Implementation, AppMirrorDir(outputRoot, m.Service, app.Name), "rust_app"
+	}
 	var err error
 	for _, p := range []struct {
 		dst  *string
 		from string
 	}{
-		{&m.Source, a.Implementation.Dir},
+		{&m.Source, impl.Dir},
 		{&m.OutputRoot, outputRoot},
-		{&m.Dir, MirrorDir(outputRoot, m.Service)},
+		{&m.Dir, dir},
 		{&m.APIDir, a.Dir},
 	} {
 		if *p.dst, err = filepath.Abs(p.from); err != nil {
@@ -123,40 +127,10 @@ func planRustMirror(outputRoot string, a RustAPIInput) (*RustMirror, error) {
 		}
 	}
 	if within(m.Dir, m.Source) || within(m.Source, m.Dir) {
-		return nil, m.errorf("lies in or around its mirror's directory, %s, which each build rewrites; move the crate, with the naming file's [implementation_paths] rust", m.Dir)
+		return nil, m.errorf("lies in or around its mirror's directory, %s, which each build rewrites; move the crate, with the naming file's [implementation_paths] %s", m.Dir, key)
 	}
-	if a.Implementation.Manifest != nil {
-		if _, _, err := m.manifest(a.Implementation.Manifest); err != nil {
-			return nil, err
-		}
-	}
-	return m, nil
-}
-
-// planRustAppMirror plans the mirror of the crate of app, an app of API a,
-// of an app's entrypoint whose output root is outputRoot (D78), as
-// planRustMirror plans an implementation's.
-func planRustAppMirror(outputRoot string, a RustAPIInput, app *AppInput) (*RustMirror, error) {
-	m := &RustMirror{Service: a.Output.SchemaName, App: app.Name, APICrate: a.Output.CrateName}
-	var err error
-	for _, p := range []struct {
-		dst  *string
-		from string
-	}{
-		{&m.Source, app.Implementation.Dir},
-		{&m.OutputRoot, outputRoot},
-		{&m.Dir, AppMirrorDir(outputRoot, m.Service, app.Name)},
-		{&m.APIDir, a.Dir},
-	} {
-		if *p.dst, err = filepath.Abs(p.from); err != nil {
-			return nil, err
-		}
-	}
-	if within(m.Dir, m.Source) || within(m.Source, m.Dir) {
-		return nil, m.errorf("lies in or around its mirror's directory, %s, which each build rewrites; move the crate, with the naming file's [implementation_paths] rust_app", m.Dir)
-	}
-	if app.Implementation.Manifest != nil {
-		if _, _, err := m.manifest(app.Implementation.Manifest); err != nil {
+	if impl.Manifest != nil {
+		if _, _, err := m.manifest(impl.Manifest); err != nil {
 			return nil, err
 		}
 	}
@@ -411,11 +385,7 @@ func (m *RustMirror) rebasedTarget(pkg, p, named string) (target string, kept bo
 // name once re-based, absolute and sorted: what a build of the mirror
 // reads beside it. A dev-dependency is left out, which a build of a crate
 // that is no member of the workspace does not read.
-func (m *RustMirror) pathDependencies(source []byte) ([]string, error) {
-	var doc map[string]any
-	if _, err := toml.Decode(string(source), &doc); err != nil {
-		return nil, m.errorf("has a Cargo.toml that does not parse: %w", err)
-	}
+func (m *RustMirror) pathDependencies(doc map[string]any) ([]string, error) {
 	named := m.namedOutputRoot(doc)
 	var dirs []string
 	for _, dep := range pathDependencies(doc) {
@@ -779,13 +749,13 @@ func writeMirror(source, dir string, files []mirrorFile, name string, manifest [
 		if err != nil {
 			return err
 		}
-		if err := writeIfChanged(filepath.Join(dir, filepath.FromSlash(f.rel)), data, f.mode); err != nil {
+		if err := fsutil.SyncFile(filepath.Join(dir, filepath.FromSlash(f.rel)), data, f.mode); err != nil {
 			return err
 		}
 	}
 	// The manifest goes last: a mirror whose manifest is the build's is
 	// whole.
-	return writeIfChanged(filepath.Join(dir, name), manifest, 0o644)
+	return fsutil.SyncFile(filepath.Join(dir, name), manifest, 0o644)
 }
 
 // pruneMirror removes each file under dir that want, by its
@@ -823,43 +793,6 @@ func pruneMirror(dir string, want map[string]bool) error {
 		}
 	}
 	return nil
-}
-
-// writeIfChanged writes data to the file target with mode, through a
-// file beside it renamed into place, unless target holds data already;
-// then it changes the mode alone, if that differs, and keeps the file's
-// modification time.
-func writeIfChanged(target string, data []byte, mode fs.FileMode) error {
-	if info, err := os.Lstat(target); err == nil && info.Mode().IsRegular() {
-		if existing, err := os.ReadFile(target); err == nil && bytes.Equal(existing, data) {
-			if info.Mode().Perm() != mode {
-				return os.Chmod(target, mode)
-			}
-			return nil
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".mirror-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	_, err = tmp.Write(data)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(name, mode)
-	}
-	if err == nil {
-		err = os.Rename(name, target)
-	}
-	if err != nil {
-		_ = os.Remove(name)
-	}
-	return err
 }
 
 // PruneRustMirrors removes each mirror under outputRoot's impl/ that no

@@ -158,7 +158,7 @@ whose queue's database is on D1 is refused (`NoQueueClaims`).
 | `drainer.go` | the `cloudflare.drainer` platform: a TypeScript queue worker as a Worker that `drain.ts` runs at each firing of a Cron Trigger every minute, for `WORKER_DRAIN_SECONDS`; and `cloudflare.drainer-workers` and `cloudflare.drainer-r2`, a worker's edges through the server's connectors |
 | `jobs.go` | the job runner (`Jobs`): an instance of a job's Workflow through Cloudflare's API, for `stack run` and a job on every deploy |
 | `telemetry.go` | trace export: the environment's `telemetry` and a deployable's, as `OTEL_` bindings, and `WorkersCompatibilityFlags` (`nodejs_als`, `global_fetch_strictly_public`) |
-| `sites.go`, `site.js` | the `cloudflare.sites` platform: a site as a Worker with static assets and the script it embeds; the `cloudflare.site-workers` connector; and the site store, each build's files in the state bucket under their digest, and back |
+| `sites.go`, `stack/workerdconfig/site.js` | the `cloudflare.sites` platform: a site as a Worker with static assets and the script it embeds; the `cloudflare.site-workers` connector; and the site store, each build's files in the state bucket under their digest, and back |
 | `policy.go` | `domain-on-cloudflare` and `nothing-public-unless-exposed`, which also refuses an internal Worker's preview URLs and a Worker with no `subdomain` |
 
 Every command reads the token from `CLOUDFLARE_API_TOKEN` and the state's

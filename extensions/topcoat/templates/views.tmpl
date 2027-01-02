@@ -119,7 +119,16 @@ fn number_of<'a, T: ToString>(choices: &'a Choices, field: &str, value: T) -> (O
     }
 }
 {{- end }}
-{{- template "viewsTime" . }}
+{{- if .ViewsUse "date_time_text" }}
+
+pub use crate::support::date_time_text;
+{{- end }}
+{{- if .ViewsUse "date_text" }}
+pub use crate::support::date_text;
+{{- end }}
+{{- if .ViewsUse "time_text" }}
+pub use crate::support::time_text;
+{{- end }}
 {{- template "viewsMoney" . }}
 {{- range .EnumLabels }}
 

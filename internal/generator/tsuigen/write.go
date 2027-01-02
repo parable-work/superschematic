@@ -9,6 +9,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/parable-work/superschematic/fsutil"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 )
 
@@ -60,12 +61,8 @@ func (p *Package) Write(dir string) error {
 		files = append(files, file{t.Name(), buf.Bytes()})
 	}
 	for _, f := range files {
-		name, data := f.name, f.data
-		path := filepath.Join(dir, name)
-		if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
-			continue
-		}
-		if err := os.WriteFile(path, data, 0o644); err != nil {
+		path := filepath.Join(dir, f.name)
+		if _, err := fsutil.WriteFileIfChanged(path, f.data); err != nil {
 			return fmt.Errorf("tsuigen: write %s: %w", path, err)
 		}
 	}

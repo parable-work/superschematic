@@ -819,11 +819,11 @@ func TestWhatHasNoProcedure(t *testing.T) {
 	for _, want := range []string{
 		`#[procedure("/_superschematic/fixture-controls-api/stock/release-reservation")]`,
 		`pub(crate) fn route_controls(router: RouterBuilder, limits: &RateLimits) -> RouterBuilder {`,
-		`ProcedureControls::new("/_superschematic/fixture-controls-api/order/place-order", refusal::<OrderViewRecord>)
+		`Controls::default()
                 .rate_limiter(limits.of(&crate::api::operations::ORDER_PLACE_ORDER))
                 .body_limit_megabytes(3)
-                .timeout_seconds(1),`,
-		"limiter.take(&crate::client_key(cx))",
+                .timeout_seconds(1)
+                .on("/_superschematic/fixture-controls-api/order/place-order", refusal::<OrderViewRecord>),`,
 	} {
 		if !strings.Contains(procedures, want) {
 			t.Errorf("procedures.rs lacks %q", want)
@@ -948,7 +948,7 @@ func TestTheSetupSharesOneRegistry(t *testing.T) {
 		if !strings.Contains(string(lib), "RouterOptions { rate_limits: rate_limits.clone(), ..RouterOptions::default() }") {
 			t.Errorf("%s/lib.rs does not mount the JSON API with the registry", dir)
 		}
-		for _, file := range []string{"procedures.rs", "pages.rs"} {
+		for _, file := range []string{"procedures.rs", "pages.rs", "references.rs", "support.rs"} {
 			data, err := os.ReadFile(filepath.Join(dir, file))
 			if os.IsNotExist(err) {
 				continue
@@ -1096,9 +1096,15 @@ func TestControlsWithoutARateLimitBuild(t *testing.T) {
 				return string(data)
 			}
 			layer := read(c.file)
-			for _, want := range []string{".body_limit_megabytes(", ".timeout_seconds(", "limiter.take(&crate::client_key(cx))"} {
+			for _, want := range []string{".body_limit_megabytes(", ".timeout_seconds("} {
 				if !strings.Contains(layer, want) {
 					t.Errorf("%s lacks %q", c.file, want)
+				}
+			}
+			support := read("support.rs")
+			for _, check := range []string{"limiter.take(&crate::client_key(cx))", "to_bytes(body, limit)", "tokio::time::timeout("} {
+				if strings.Contains(layer, check) || strings.Count(support, check) != 1 {
+					t.Errorf("%s must share the single %s check in support.rs", c.file, check)
 				}
 			}
 			for _, absent := range []string{"rate_limiter(", "RateLimits"} {

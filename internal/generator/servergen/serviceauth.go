@@ -1,10 +1,6 @@
 package servergen
 
 import (
-	"fmt"
-	"path/filepath"
-	"slices"
-
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -25,16 +21,4 @@ const ServiceAuthFile = "serviceauth.go"
 // resolver binds it under (ir.CallersField).
 func (a *API) CallersField() string {
 	return ir.CallersField(a.Service)
-}
-
-// writeServiceAuth writes serviceauth.go into dir when an API of s has a
-// service clause. A job's never has: it serves no request.
-func writeServiceAuth(s *Server, dir string) error {
-	if !slices.ContainsFunc(s.APIs, func(a *API) bool { return a.ServiceAuth }) {
-		return nil
-	}
-	if err := render("serviceauth.go.tmpl", filepath.Join(dir, ServiceAuthFile), s); err != nil {
-		return fmt.Errorf("servergen: server %s: %w", s.Name, err)
-	}
-	return nil
 }

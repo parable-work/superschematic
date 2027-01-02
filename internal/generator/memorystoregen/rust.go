@@ -490,7 +490,7 @@ func (c *rustCrate) writeDecl(b *strings.Builder, d rustDecl) {
 		idents = append(idents, "`"+p.ident+"`")
 	}
 	if len(idents) > 0 {
-		fmt.Fprintf(b, "    /// The %s of %s.\n", what, joinAnd(idents))
+		fmt.Fprintf(b, "    /// The %s of %s.\n", what, ir.JoinAnd(idents))
 	} else {
 		fmt.Fprintf(b, "    /// The %s.\n", what)
 	}
@@ -566,16 +566,6 @@ func signature(indent, name string, params []string, result string) string {
 	}
 	b.WriteString(indent + ") -> " + result + " {")
 	return b.String()
-}
-
-func joinAnd(items []string) string {
-	switch len(items) {
-	case 0:
-		return ""
-	case 1:
-		return items[0]
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 }
 
 func (c *rustCrate) writeDecoder(b *strings.Builder, d rustDecl) {

@@ -66,7 +66,7 @@ func filterPathField(schema *ir.Schema, in Input, paths *filterPaths, item *ir.T
 	if db == nil {
 		return "", nil, ref, "the path " + field.Path + ", " + why
 	}
-	service, table := splitTarget(item.Source.Target)
+	service, table := ir.SplitSourceTarget(item.Source.Target)
 	if service != db.name {
 		return "", nil, ref, "the path " + field.Path + ", and " + item.Name + " is a view of " + item.Source.Target + ", not of a table of " + db.name + ", the API's database"
 	}

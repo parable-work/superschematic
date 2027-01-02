@@ -9,6 +9,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // effectiveNetwork is one `@network` placement merged over the environment
@@ -130,7 +131,7 @@ func (r *resolver) resolveNetworks() {
 			if peer == nil {
 				continue
 			}
-			slug := networkSlug(peerName)
+			slug := resname.NetworkSlug(peerName)
 			if prev, clash := kebabPeers[slug]; clash {
 				r.fail(CodeInvalidStack, "network %s peers %s and %s both map to network host name %s; rename one", netName, prev, peerName, slug)
 			} else {
@@ -245,7 +246,7 @@ func (r *resolver) resolveNetworks() {
 						// other peers by MagicDNS hostname without a loopback forwarder.
 						// When referencing a port on its own host, dial loopback directly.
 						localPort = port.Port
-						peerHost := networkSlug(peer.Name)
+						peerHost := resname.NetworkSlug(peer.Name)
 						if att.Host != "" && peer.Name == att.Host {
 							peerHost = "127.0.0.1"
 						}
@@ -272,7 +273,7 @@ func (r *resolver) resolveNetworks() {
 					continue
 				}
 				att.Inbound = &ir.ResolvedInbound{
-					Service:   networkSlug(r.stack.Name + "-" + r.envName() + "-" + d.res.Name),
+					Service:   resname.NetworkSlug(r.stack.Name + "-" + r.envName() + "-" + d.res.Name),
 					FromPeers: fromPeers,
 				}
 			}
@@ -348,7 +349,7 @@ func (r *resolver) registerPrivateHTTPEdge(netName string, from, to *deployable)
 		return false
 	}
 
-	targetHost := networkSlug(r.stack.Name + "-" + r.envName() + "-" + to.res.Name)
+	targetHost := resname.NetworkSlug(r.stack.Name + "-" + r.envName() + "-" + to.res.Name)
 	targetPort := 80
 	if to.platform.PrivateEndpoint != nil {
 		h, p := to.platform.PrivateEndpoint(registry.PlatformContext{
@@ -376,7 +377,7 @@ func (r *resolver) registerPrivateHTTPEdge(netName string, from, to *deployable)
 	// listeners permit calls from `from`.
 	if toAtt.Inbound == nil {
 		toAtt.Inbound = &ir.ResolvedInbound{
-			Service: networkSlug(r.stack.Name + "-" + r.envName() + "-" + to.res.Name),
+			Service: resname.NetworkSlug(r.stack.Name + "-" + r.envName() + "-" + to.res.Name),
 		}
 	}
 	if !slices.Contains(toAtt.Inbound.FromMembers, from.res.Name) {
@@ -500,35 +501,6 @@ func hasMinInstancesAtLeastOne(values map[string]any) bool {
 		return v >= 1
 	}
 	return false
-}
-
-// networkSlug converts an identifier (CamelCase, snake_case, or kebab-case) to
-// a lowercase DNS-safe slug (e.g., "macMini" -> "mac-mini").
-func networkSlug(name string) string {
-	var b strings.Builder
-	prevHyphen := false
-	for i, r := range name {
-		switch {
-		case r >= 'A' && r <= 'Z':
-			if i > 0 && !prevHyphen {
-				prev := rune(name[i-1])
-				if (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') {
-					b.WriteByte('-')
-				}
-			}
-			b.WriteRune(r - 'A' + 'a')
-			prevHyphen = false
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
-			b.WriteRune(r)
-			prevHyphen = false
-		default:
-			if !prevHyphen && b.Len() > 0 {
-				b.WriteByte('-')
-				prevHyphen = true
-			}
-		}
-	}
-	return strings.Trim(b.String(), "-")
 }
 
 // resolvePeerBinding resolves `{ peer: { network, peer, port } }` on deployable d.

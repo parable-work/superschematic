@@ -31,6 +31,17 @@ type TaskTreeEntry struct {
 	ID string
 }
 
+// TaskFileTooLargeError is a tree's refusal to read a file over its limit.
+type TaskFileTooLargeError struct {
+	Path  string
+	Size  int64
+	Limit int64
+}
+
+func (e *TaskFileTooLargeError) Error() string {
+	return fmt.Sprintf("%s is %d bytes, over the %d a resolver reads of one file", e.Path, e.Size, e.Limit)
+}
+
 // TaskTree is a commit as an input resolver reads it: its tracked entries
 // and their bytes. It holds nothing of a working tree, so a file that is
 // generated, ignored or not yet committed is not in it.
@@ -42,7 +53,7 @@ type TaskTree interface {
 	Entry(path string) (TaskTreeEntry, bool)
 	// Read returns the bytes of the tracked file at path. It refuses a
 	// path the commit does not hold, a submodule, and a file larger than
-	// the tree's limit for one file.
+	// the tree's limit for one file. The last returns a *TaskFileTooLargeError.
 	Read(path string) ([]byte, error)
 }
 

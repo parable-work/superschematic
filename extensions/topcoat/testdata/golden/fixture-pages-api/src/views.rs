@@ -49,45 +49,7 @@ fn number_of<'a, T: ToString>(choices: &'a Choices, field: &str, value: T) -> (O
         None => (None, Some(value)),
     }
 }
-
-/// A date as a reader reads it: `2026-10-09` is "9 Oct 2026". Text that is
-/// no date, `YYYY-MM-DD`, shows as it is.
-pub fn date_text(value: &str) -> String {
-    match civil_date(value) {
-        Some((year, month, day)) => format!("{day} {} {year}", MONTHS[month as usize - 1]),
-        None => value.to_owned(),
-    }
-}
-
-/// The months as a reader reads them, in English and in short.
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/// `YYYY-MM-DD`, a date that exists: its year, month and day.
-fn civil_date(text: &str) -> Option<(i64, u32, u32)> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    let year = digits(&bytes[0..4])?;
-    let month = digits(&bytes[5..7]).filter(|month| (1..=12).contains(month))?;
-    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let days = match month {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    let day = digits(&bytes[8..10]).filter(|day| (1..=days).contains(day))?;
-    Some((i64::from(year), month, day))
-}
-
-/// The number its ASCII digits spell, when they are all digits.
-fn digits(bytes: &[u8]) -> Option<u32> {
-    bytes
-        .iter()
-        .all(u8::is_ascii_digit)
-        .then(|| bytes.iter().fold(0, |number, digit| number * 10 + u32::from(digit - b'0')))
-}
+pub use crate::support::date_text;
 
 /// Labels a value of `ProjectStatus`: its member's title, else its name in
 /// words. A value the enum does not declare is its own label.

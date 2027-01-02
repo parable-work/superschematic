@@ -8015,7 +8015,7 @@ path after the document's name, so the bundle routes it by that path:
 under `/shelf`, and `/.well-known/oauth-authorization-server/api/ledger-api`
 to the API at `/api/ledger-api` of the site's origin. The server gets the
 path whole, with `X-Forwarded-Prefix` naming its prefix, as a site's Worker
-on Cloudflare forwards it (`extensions/cloudflare/site.js`). With no path
+on Cloudflare forwards it (`stack/workerdconfig/site.js`). With no path
 after the name, the exposed servers without a `routePrefix` are asked first,
 since an issuer at the root has its document at no other path, then the APIs
 on the site's origin and the servers with a prefix, until one answers

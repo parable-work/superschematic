@@ -75,6 +75,8 @@ func TestConversationUIGeneratesForCommentsAndD157(t *testing.T) {
 		`ss-message-outbound`,
 		`ss-channel-badge`,
 		`ss-direction-badge`,
+		`crate::support::date_time_text(&ts_raw)`,
+		`crate::support::format_epoch_ms(ts_ms)`,
 	} {
 		if !strings.Contains(conv, want) {
 			t.Errorf("fixture-conversations-api conversations.rs lacks %s", want)
@@ -126,6 +128,7 @@ func TestConversationUIStandaloneCommentsServesATopcoatApp(t *testing.T) {
 // message timelines + inline composer.
 func TestConversationUICommentsAndD157ServeATopcoatApp(t *testing.T) {
 	cargoTestCrateWith(t, conversationsService, conversationsAppTest, crateOptions{
+		appends:      map[string]string{"src/support.rs": conversationClockTest},
 		outputs:      pagesOutputs(),
 		dependencies: []string{commentsDB},
 		depOutputs:   commentsDBOutputs(),
@@ -133,6 +136,23 @@ func TestConversationUICommentsAndD157ServeATopcoatApp(t *testing.T) {
 `,
 	})
 }
+
+// Exercise the same formatter that the timeline and triage cards use.
+const conversationClockTest = `
+#[test]
+fn conversation_timestamp_is_validated_before_formatting() {
+    assert_eq!(date_time_text("2024-03-01T00:30:00.123+01:00"), "29 Feb 2024, 23:30 UTC");
+    assert_eq!(date_time_text("2026-12-31t23:30-01:00"), "1 Jan 2027, 00:30 UTC");
+    assert_eq!(format_epoch_ms(-1).0, "1969-12-31T23:59:59Z");
+    for value in [
+        "2026-10-09T14:30oopsZ", "2026-10-09T14:30:61Z", "2026-10-09T14:30:1Z",
+        "2026-10-09T14:30:15.Z", "2026-10-09T14:30:15.3x+02:00",
+        "2026-10-09T14:30:00+24:00", "2025-02-29T14:30Z",
+    ] {
+        assert_eq!(date_time_text(value), value);
+    }
+}
+`
 
 const standaloneCommentsAppTest = `use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

@@ -17,7 +17,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -783,24 +782,5 @@ func verifyPostgresQueries(schema *ir.Schema, deps map[string]*ir.Schema, env En
 
 func postgresCreateSQL(schema *ir.Schema, deps map[string]*ir.Schema, env Env) (string, error) {
 	cfg := &schemaconfig.SchemaConfig{Name: schema.Name, Kind: schema.Kind}
-	output, err := sqlgen.Generate(schema, generator.SQLOptions(cfg, env.sqlOutputs(), deps, env.Naming))
-	if err != nil {
-		return "", fmt.Errorf("sql for %s: %w", schema.Name, err)
-	}
-	if output == nil {
-		return "", nil
-	}
-	dir, err := os.MkdirTemp("", "superschematic-create-sql-")
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	if err := sqlgen.WriteDDL(output, dir); err != nil {
-		return "", err
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "create.sql"))
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
+	return sqlgen.CreateSQL(schema, generator.SQLOptions(cfg, env.sqlOutputs(), deps, env.Naming))
 }

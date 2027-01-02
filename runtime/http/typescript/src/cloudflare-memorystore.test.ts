@@ -381,7 +381,7 @@ describe('Cloudflare Durable Object MemoryStore (#652)', () => {
   // The module the cloudflare extension deploys is this class's twin, written
   // by hand in JavaScript over cloudflare:workers. It runs here over the same
   // SQLite, its clock the system's, which the test sets.
-  test('the deployed module (extensions/cloudflare/memorystore-object.js) answers every set of the shared vectors', async () => {
+  test('the deployed module (stack/workerdconfig/memorystore-object.js) answers every set of the shared vectors', async () => {
     mock.module('cloudflare:workers', () => ({
       DurableObject: class {
         constructor(
@@ -390,7 +390,7 @@ describe('Cloudflare Durable Object MemoryStore (#652)', () => {
         ) {}
       },
     }));
-    const deployed = (await import('../../../../extensions/cloudflare/memorystore-object.js')) as {
+    const deployed = (await import('../../../../stack/workerdconfig/memorystore-object.js')) as {
       MemoryStoreObject: new (ctx: DurableObjectState, env: unknown) => StoreObject;
     };
     try {

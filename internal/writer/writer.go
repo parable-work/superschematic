@@ -399,7 +399,7 @@ func sourceLineageImports(schema *ir.Schema) []ir.Import {
 		if td.Source == nil {
 			continue
 		}
-		service, typeName := splitSourceTarget(td.Source.Target)
+		service, typeName := ir.SplitSourceTarget(td.Source.Target)
 		if service == "" || service == schema.Name || typeName == "" {
 			continue
 		}
@@ -454,13 +454,4 @@ func mergeImportLists(base, extra []ir.Import) []ir.Import {
 		out = append(out, ir.Import{Package: pkg, Types: slices.Sorted(maps.Keys(byPkg[pkg]))})
 	}
 	return out
-}
-
-// splitSourceTarget splits "service.Type" into its parts. An unqualified
-// target returns an empty service name.
-func splitSourceTarget(target string) (service, typeName string) {
-	if i := strings.LastIndex(target, "."); i >= 0 {
-		return target[:i], target[i+1:]
-	}
-	return "", target
 }

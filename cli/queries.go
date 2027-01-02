@@ -224,26 +224,7 @@ func (v *schemaVersion) createSQL(name string) (string, error) {
 		}
 		deps[dep.Name] = depSchema
 	}
-	output, err := sqlgen.Generate(schema, generator.SQLOptions(cfg, outputs, deps, v.names))
-	if err != nil {
-		return "", fmt.Errorf("sql for %s: %w", name, err)
-	}
-	if output == nil {
-		return "", nil
-	}
-	dir, err := os.MkdirTemp("", "superschematic-create-sql-")
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	if err := sqlgen.WriteDDL(output, dir); err != nil {
-		return "", err
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "create.sql"))
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
+	return sqlgen.CreateSQL(schema, generator.SQLOptions(cfg, outputs, deps, v.names))
 }
 
 // sqliteCreateSQL is the create.sql a build of this version writes for the DB

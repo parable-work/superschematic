@@ -136,7 +136,7 @@ describe("an API on a site's own origin, behind the site's Worker", () => {
 
   /** The deployed script, and the routes it forwards to with the API's path taken off. */
   async function behindTheSite(routes: Routes, issued: { nonce: string }): Promise<Send> {
-    const { default: site } = (await import('../../../../extensions/cloudflare/site.js' as string)) as {
+    const { default: site } = (await import('../../../../stack/workerdconfig/site.js' as string)) as {
       default: { fetch(request: Request, env: object): Promise<Response> };
     };
     const api = new Hono()

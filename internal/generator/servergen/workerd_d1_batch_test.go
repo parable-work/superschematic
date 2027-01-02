@@ -16,13 +16,9 @@ import (
 // that reference one another, lasts to the last statement.
 func checkD1MigrateRunsOneBatch(t *testing.T, baseURL, token, binding string) {
 	t.Helper()
-	migrate := func(statements ...string) (int, string) {
+	send := func(token, body string) (int, string) {
 		t.Helper()
-		body, err := json.Marshal(map[string]any{"binding": binding, "statements": statements})
-		if err != nil {
-			t.Fatal(err)
-		}
-		req, err := http.NewRequest(http.MethodPost, baseURL+"/__superschematic/admin/d1-migrate", strings.NewReader(string(body)))
+		req, err := http.NewRequest(http.MethodPost, baseURL+"/__superschematic/admin/d1-migrate", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,6 +34,34 @@ func checkD1MigrateRunsOneBatch(t *testing.T, baseURL, token, binding string) {
 			t.Fatal(err)
 		}
 		return resp.StatusCode, string(answer)
+	}
+
+	migrate := func(statements ...string) (int, string) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"binding": binding, "statements": statements})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return send(token, string(body))
+	}
+
+	if status, _ := send("wrong-token", "{"); status != http.StatusNotFound {
+		t.Errorf("bad token returned %d, want 404 before parsing", status)
+	}
+	for _, invalid := range []string{
+		"{", "null", `{"statements":[]}`,
+		`{"binding":"missing","statements":"SELECT 1"}`,
+		`{"binding":"missing","statements":["SELECT 1",null]}`,
+	} {
+		if status, _ := send(token, invalid); status != http.StatusBadRequest {
+			t.Errorf("invalid request %q returned %d, want 400", invalid, status)
+		}
+	}
+	if status, _ := send(token, `{"binding":"missing","statements":[]}`); status != http.StatusNotFound {
+		t.Errorf("unknown binding returned %d, want 404", status)
+	}
+	if status, body := migrate(" ", "\n"); status != http.StatusOK || !strings.Contains(body, `"applied":0`) {
+		t.Errorf("blank statements returned %d %s, want zero applied", status, body)
 	}
 
 	// The second statement fails, so the first must not stay: the table is

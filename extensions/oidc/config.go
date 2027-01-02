@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/parable-work/superschematic/registry"
 )
 
 const (
@@ -93,131 +95,60 @@ func DefaultConfig() Config {
 // rejecting unknown keys and invalid values early.
 func DecodeConfig(table map[string]any) (Config, error) {
 	cfg := DefaultConfig()
-	if len(table) == 0 {
-		return cfg, nil
-	}
-	for key, val := range table {
-		switch key {
-		case "issuer_url":
-			s, err := decodeHTTPURL(val, "issuer_url")
-			if err != nil {
-				return Config{}, err
-			}
-			cfg.IssuerURL = strings.TrimRight(s, "/")
-		case "jwks_url":
-			s, err := decodeHTTPURL(val, "jwks_url")
-			if err != nil {
-				return Config{}, err
-			}
-			cfg.JWKSURL = s
-		case "client_id":
-			s, ok := val.(string)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] client_id must be a string, got %T", Name, val)
-			}
-			cfg.ClientID = strings.TrimSpace(s)
-		case "algorithms":
-			algorithms, err := decodeAlgorithms(val)
-			if err != nil {
-				return Config{}, err
-			}
-			cfg.Algorithms = algorithms
-		case "discovery":
-			b, ok := val.(bool)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] discovery must be a boolean, got %T", Name, val)
-			}
-			cfg.Discovery = b
-		case "scopes":
-			scopes, err := decodeStringSlice(val, "scopes")
-			if err != nil {
-				return Config{}, err
-			}
-			if len(scopes) == 0 {
-				return Config{}, fmt.Errorf("[extension.%s] scopes must not be empty", Name)
-			}
-			seen := map[string]bool{}
-			for _, sc := range scopes {
-				if strings.TrimSpace(sc) == "" {
-					return Config{}, fmt.Errorf("[extension.%s] scopes must not contain empty values", Name)
-				}
-				if seen[sc] {
-					return Config{}, fmt.Errorf("[extension.%s] duplicate scope %q", Name, sc)
-				}
-				seen[sc] = true
-			}
-			cfg.Scopes = scopes
-		case "leeway_seconds":
-			n, err := decodeNonNegativeInt(val, "leeway_seconds")
-			if err != nil {
-				return Config{}, err
-			}
-			cfg.LeewaySeconds = n
-		case "allowed_workspaces":
-			ws, err := decodeStringSlice(val, "allowed_workspaces")
-			if err != nil {
-				return Config{}, err
-			}
-			cfg.AllowedWorkspaces = ws
-		case "include_roles_in_permissions":
-			b, ok := val.(bool)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] include_roles_in_permissions must be a boolean, got %T", Name, val)
-			}
-			cfg.IncludeRolesInPermissions = b
-		case "role_permission_prefix":
-			s, ok := val.(string)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] role_permission_prefix must be a string, got %T", Name, val)
-			}
-			cfg.RolePermissionPrefix = s
-		case "session_cookie_name":
-			s, ok := val.(string)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] session_cookie_name must be a string, got %T", Name, val)
-			}
-			s = strings.TrimSpace(s)
-			if s == "" {
-				return Config{}, fmt.Errorf("[extension.%s] session_cookie_name must not be empty", Name)
-			}
-			cfg.SessionCookieName = s
-		case "auth_route_prefix":
-			s, ok := val.(string)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] auth_route_prefix must be a string, got %T", Name, val)
-			}
-			s = strings.TrimSpace(s)
-			if s == "" || !strings.HasPrefix(s, "/") {
-				return Config{}, fmt.Errorf("[extension.%s] auth_route_prefix must start with '/'", Name)
-			}
-			cfg.AuthRoutePrefix = strings.TrimRight(s, "/")
-			if cfg.AuthRoutePrefix == "" {
-				cfg.AuthRoutePrefix = "/"
-			}
-		case "users":
-			s, ok := val.(string)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] users must be a string, got %T", Name, val)
-			}
-			switch s {
-			case UsersNone, UsersLogin, UsersDirectory:
-				cfg.Users = s
-			default:
-				return Config{}, fmt.Errorf("[extension.%s] users must be %q, %q or %q, got %q", Name, UsersNone, UsersLogin, UsersDirectory, s)
-			}
-		case "link_by_email":
-			b, ok := val.(bool)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] link_by_email must be a boolean, got %T", Name, val)
-			}
-			cfg.LinkByEmail = b
-		default:
-			return Config{}, fmt.Errorf(
-				"[extension.%s] unknown key %q (known: issuer_url, jwks_url, client_id, algorithms, discovery, scopes, leeway_seconds, allowed_workspaces, include_roles_in_permissions, role_permission_prefix, session_cookie_name, auth_route_prefix, users, link_by_email)",
-				Name,
-				key,
-			)
+	d := registry.ExtensionTable{Name: Name}
+	d.TrimmedString("issuer_url", &cfg.IssuerURL, httpURL("issuer_url"))
+	d.TrimmedString("jwks_url", &cfg.JWKSURL, httpURL("jwks_url"))
+	d.TrimmedString("client_id", &cfg.ClientID)
+	d.Strings("algorithms", &cfg.Algorithms, checkAlgorithms)
+	d.Bool("discovery", &cfg.Discovery)
+	d.Strings("scopes", &cfg.Scopes, func(scopes []string) error {
+		if len(scopes) == 0 {
+			return fmt.Errorf("[extension.%s] scopes must not be empty", Name)
 		}
+		seen := map[string]bool{}
+		for _, sc := range scopes {
+			if strings.TrimSpace(sc) == "" {
+				return fmt.Errorf("[extension.%s] scopes must not contain empty values", Name)
+			}
+			if seen[sc] {
+				return fmt.Errorf("[extension.%s] duplicate scope %q", Name, sc)
+			}
+			seen[sc] = true
+		}
+		return nil
+	})
+	d.NonNegativeInt("leeway_seconds", &cfg.LeewaySeconds)
+	d.Strings("allowed_workspaces", &cfg.AllowedWorkspaces)
+	d.Bool("include_roles_in_permissions", &cfg.IncludeRolesInPermissions)
+	d.String("role_permission_prefix", &cfg.RolePermissionPrefix)
+	d.TrimmedString("session_cookie_name", &cfg.SessionCookieName, func(s string) error {
+		if s == "" {
+			return fmt.Errorf("[extension.%s] session_cookie_name must not be empty", Name)
+		}
+		return nil
+	})
+	d.TrimmedString("auth_route_prefix", &cfg.AuthRoutePrefix, func(s string) error {
+		if !strings.HasPrefix(s, "/") {
+			return fmt.Errorf("[extension.%s] auth_route_prefix must start with '/'", Name)
+		}
+		return nil
+	})
+	d.String("users", &cfg.Users, func(s string) error {
+		switch s {
+		case UsersNone, UsersLogin, UsersDirectory:
+			return nil
+		default:
+			return fmt.Errorf("[extension.%s] users must be %q, %q or %q, got %q", Name, UsersNone, UsersLogin, UsersDirectory, s)
+		}
+	})
+	d.Bool("link_by_email", &cfg.LinkByEmail)
+	if err := d.Decode(table); err != nil {
+		return Config{}, err
+	}
+	cfg.IssuerURL = strings.TrimRight(cfg.IssuerURL, "/")
+	cfg.AuthRoutePrefix = strings.TrimRight(cfg.AuthRoutePrefix, "/")
+	if cfg.AuthRoutePrefix == "" {
+		cfg.AuthRoutePrefix = "/"
 	}
 	if cfg.LinkByEmail && cfg.Users != UsersLogin && cfg.Users != UsersDirectory {
 		return Config{}, fmt.Errorf("[extension.%s] link_by_email links a first sign-in to a user of the project's User table, which needs users = %q or %q", Name, UsersLogin, UsersDirectory)
@@ -228,25 +159,20 @@ func DecodeConfig(table map[string]any) (Config, error) {
 	return cfg, nil
 }
 
-// decodeAlgorithms decodes algorithms: at least one of the algorithms the
-// runtimes verify, each once.
-func decodeAlgorithms(val any) ([]string, error) {
-	algorithms, err := decodeStringSlice(val, "algorithms")
-	if err != nil {
-		return nil, err
-	}
+// checkAlgorithms requires at least one algorithm the runtimes verify, each once.
+func checkAlgorithms(algorithms []string) error {
 	if len(algorithms) == 0 {
-		return nil, fmt.Errorf("[extension.%s] algorithms must not be empty", Name)
+		return fmt.Errorf("[extension.%s] algorithms must not be empty", Name)
 	}
 	for i, algorithm := range algorithms {
 		if algorithm != AlgorithmES256 && algorithm != AlgorithmRS256 {
-			return nil, fmt.Errorf("[extension.%s] algorithms must name %q or %q, got %q", Name, AlgorithmES256, AlgorithmRS256, algorithm)
+			return fmt.Errorf("[extension.%s] algorithms must name %q or %q, got %q", Name, AlgorithmES256, AlgorithmRS256, algorithm)
 		}
 		if slices.Contains(algorithms[:i], algorithm) {
-			return nil, fmt.Errorf("[extension.%s] duplicate algorithm %q", Name, algorithm)
+			return fmt.Errorf("[extension.%s] duplicate algorithm %q", Name, algorithm)
 		}
 	}
-	return algorithms, nil
+	return nil
 }
 
 // secureURL reports whether the URL is https, or http on a loopback host, as
@@ -259,54 +185,11 @@ func secureURL(s string) bool {
 	return u.Scheme == "https" || u.Scheme == "http" && slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname())
 }
 
-func decodeHTTPURL(val any, key string) (string, error) {
-	s, ok := val.(string)
-	if !ok {
-		return "", fmt.Errorf("[extension.%s] %s must be a string, got %T", Name, key, val)
-	}
-	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "https://") && !strings.HasPrefix(s, "http://") {
-		return "", fmt.Errorf("[extension.%s] %s must be an http(s) URL", Name, key)
-	}
-	return s, nil
-}
-
-func decodeStringSlice(val any, key string) ([]string, error) {
-	switch list := val.(type) {
-	case []string:
-		return slices.Clone(list), nil
-	case []any:
-		out := make([]string, 0, len(list))
-		for i, item := range list {
-			s, ok := item.(string)
-			if !ok {
-				return nil, fmt.Errorf("[extension.%s] %s[%d] must be a string, got %T", Name, key, i, item)
-			}
-			out = append(out, s)
+func httpURL(key string) func(string) error {
+	return func(s string) error {
+		if !strings.HasPrefix(s, "https://") && !strings.HasPrefix(s, "http://") {
+			return fmt.Errorf("[extension.%s] %s must be an http(s) URL", Name, key)
 		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("[extension.%s] %s must be an array of strings, got %T", Name, key, val)
+		return nil
 	}
-}
-
-func decodeNonNegativeInt(val any, key string) (int, error) {
-	var n int64
-	switch v := val.(type) {
-	case int:
-		n = int64(v)
-	case int64:
-		n = v
-	case float64:
-		if float64(int64(v)) != v {
-			return 0, fmt.Errorf("[extension.%s] %s must be an integer, got %v", Name, key, v)
-		}
-		n = int64(v)
-	default:
-		return 0, fmt.Errorf("[extension.%s] %s must be an integer, got %T", Name, key, val)
-	}
-	if n < 0 {
-		return 0, fmt.Errorf("[extension.%s] %s must be non-negative, got %d", Name, key, n)
-	}
-	return int(n), nil
 }

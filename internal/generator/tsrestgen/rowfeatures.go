@@ -119,8 +119,7 @@ func (o *APIOutput) RowFeatureBucketContentAddressed() bool {
 // validators to router.ts. The loader fills the marker; IR that did not go
 // through it is refused here, naming the operation.
 func (b *builder) rowFeatureEndpoint(ep apigen.EndpointInfo, op *ir.RowFeatureOperation) (EndpointInfo, error) {
-	own := newBuilder(b.schema, b.opts)
-	endpoint, err := own.endpoint(ep)
+	endpoint, err := b.runtimeBuilder().endpoint(ep)
 	if err != nil {
 		return endpoint, err
 	}
@@ -138,11 +137,6 @@ func (b *builder) rowFeatureEndpoint(ep apigen.EndpointInfo, op *ir.RowFeatureOp
 		Key:       op.Key,
 		Operation: op.Operation,
 		Bucket:    op.Bucket,
-	}
-	for pkg, symbols := range own.validatorImports {
-		for symbol := range symbols {
-			b.addImport(b.validatorImports, pkg, symbol)
-		}
 	}
 	return endpoint, nil
 }

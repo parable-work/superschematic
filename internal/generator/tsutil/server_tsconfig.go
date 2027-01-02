@@ -1,5 +1,10 @@
-{
-  "compilerOptions": {
+package tsutil
+
+// ServerCompilerOptions is the shared JSON fragment for the generated
+// server, API, app and implementation packages. Each template selects
+// the files that belong to its package.
+func ServerCompilerOptions() string {
+	return `{
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
@@ -11,7 +16,5 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "allowImportingTsExtensions": true
-  },
-  "include": ["**/*.ts"],
-  "exclude": ["node_modules"]
+  }`
 }

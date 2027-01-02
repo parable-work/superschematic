@@ -1,10 +1,6 @@
 package servergen
 
 import (
-	"fmt"
-	"path/filepath"
-	"slices"
-
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -22,16 +18,4 @@ const IdentityFile = "identity.go"
 // (ir.IdentityConfigField), in the style of its callers field.
 func (a *API) IdentityField() string {
 	return ir.IdentityConfigField(a.Service)
-}
-
-// writeIdentity writes identity.go into dir when an API of s authenticates
-// with the identity runtime. A job's never does: it serves no request.
-func writeIdentity(s *Server, dir string) error {
-	if !slices.ContainsFunc(s.APIs, func(a *API) bool { return a.Identity }) {
-		return nil
-	}
-	if err := render("identity.go.tmpl", filepath.Join(dir, IdentityFile), s); err != nil {
-		return fmt.Errorf("servergen: server %s: %w", s.Name, err)
-	}
-	return nil
 }

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/mod/modfile"
+
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -145,5 +147,68 @@ func TestEndpointParametersPreserveScalarWireTypes(t *testing.T) {
 				t.Errorf("optional query parameter = %+v, want *%s", got, test.want)
 			}
 		})
+	}
+}
+
+func TestSDKCopiesOnlyLocalReplacesAcrossModules(t *testing.T) {
+	root := t.TempDir()
+	out := filepath.Join(root, "sdk")
+	types := filepath.Join(root, "types")
+	clock := codegen.DefaultClock()
+	sdk, err := Generate(loadFixtureAPI(t), "example.com/sdk", "sdk", clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Local paths are relative to whichever go.mod declared them. Follow
+	// the transitive graph once, favoring the root over duplicate targets.
+	for dir, content := range map[string]string{
+		types: `module ` + sdk.TypesModule + `
+replace (
+	// example.com/comment => ../missing
+	"example.com/local" v1.0.0 => "../local path" // local
+	example.com/fork => example.com/remote v1.0.0
+)
+replace example.com/first => ../first
+`,
+		filepath.Join(root, "local path"): `module example.com/local
+replace (
+	example.com/leaf => ../sdk/sub
+	example.com/first => ./ignored
+	` + sdk.TypesModule + ` => ../types
+)
+`,
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := WriteSDK(sdk, out, types, clock); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mod, err := modfile.Parse("go.mod", data, nil)
+	if err != nil {
+		t.Fatalf("parse generated go.mod: %v\n%s", err, data)
+	}
+	want := []ModuleReplace{
+		{sdk.TypesModule, "../types"},
+		{"example.com/first", "../first"},
+		{"example.com/leaf", "./sub"},
+		{"example.com/local", "../local path"},
+	}
+	if len(mod.Replace) != len(want) {
+		t.Fatalf("expected %d replacements, got:\n%s", len(want), data)
+	}
+	for i, expected := range want {
+		rep := mod.Replace[i]
+		if rep.Old.Path != expected.Module || rep.New.Path != expected.RelPath {
+			t.Errorf("replacement %d: got %s => %s, want %v", i, rep.Old.Path, rep.New.Path, expected)
+		}
 	}
 }

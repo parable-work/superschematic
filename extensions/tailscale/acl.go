@@ -10,6 +10,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 type aclDocument struct {
@@ -249,33 +250,8 @@ func BuildACL(ctx registry.NetworkContext) (string, error) {
 	return string(data) + "\n", nil
 }
 
-// slug converts an identifier into a DNS/tag-safe lowercase hyphenated slug.
-func slug(name string) string {
-	var b strings.Builder
-	prevHyphen := false
-	for i, r := range name {
-		switch {
-		case r >= 'A' && r <= 'Z':
-			if i > 0 && !prevHyphen {
-				prev := rune(name[i-1])
-				if (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') {
-					b.WriteByte('-')
-				}
-			}
-			b.WriteRune(r - 'A' + 'a')
-			prevHyphen = false
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
-			b.WriteRune(r)
-			prevHyphen = false
-		default:
-			if !prevHyphen && b.Len() > 0 {
-				b.WriteByte('-')
-				prevHyphen = true
-			}
-		}
-	}
-	return strings.Trim(b.String(), "-")
-}
+// Peer tags and host names must match the addresses in the resolved stack.
+func slug(name string) string { return resname.NetworkSlug(name) }
 
 // configKey converts an identifier into a valid lowercase underscore config key.
 func configKey(name string) string {

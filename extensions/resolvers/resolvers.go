@@ -33,6 +33,7 @@ package resolvers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -161,6 +162,18 @@ func newResolution(tree registry.TaskTree) *resolution {
 		tree: tree, paths: map[string]bool{}, seen: map[string]bool{},
 		generated: map[string]registry.TaskGeneratedPath{},
 	}
+}
+
+// readSource reads a tracked source file for an optional scan for generated
+// inputs. Oversized files still count as inputs, but any embeds or includes
+// they reference must be declared explicitly. Manifest reads stay strict.
+func (r *resolution) readSource(name string) ([]byte, error) {
+	data, err := r.tree.Read(name)
+	var large *registry.TaskFileTooLargeError
+	if errors.As(err, &large) {
+		return nil, nil
+	}
+	return data, err
 }
 
 // add takes a tracked file, when the commit holds it, and reports

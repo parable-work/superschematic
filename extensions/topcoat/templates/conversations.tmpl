@@ -68,129 +68,6 @@ use topcoat::view::{View, ViewExt, component, view};
 path_param!(pub {{ . }});
 {{- end }}
 
-{{- if or $c.NeedIsoTime $c.NeedEpochTime }}
-
-/// Short English month names for UTC timestamp formatting.
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-/// Converts days since 1970-01-01 to proleptic Gregorian (year, month, day).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let days = days + 719_468;
-    let (era, day_of_era) = (days.div_euclid(146_097), days.rem_euclid(146_097));
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
-    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
-    (
-        year_of_era + era * 400 + i64::from(month <= 2),
-        month as u32,
-        day as u32,
-    )
-}
-{{- end }}
-{{- if $c.NeedEpochTime }}
-
-/// Formats epoch milliseconds as (ISO-8601 datetime attribute, human-readable UTC text).
-fn format_epoch_ms(ms: i64) -> (String, String) {
-    let secs = ms.div_euclid(1000);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let hour = rem / 3600;
-    let minute = (rem % 3600) / 60;
-    let second = rem % 60;
-    let (year, month, day) = civil_from_days(days);
-    let iso = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z");
-    let display = format!(
-        "{day} {} {year}, {hour:02}:{minute:02} UTC",
-        MONTHS[month as usize - 1]
-    );
-    (iso, display)
-}
-{{- end }}
-{{- if $c.NeedIsoTime }}
-
-/// Formats an RFC 3339 timestamp in UTC to the minute; passes through unrecognized text.
-fn format_iso_time(value: &str) -> String {
-    let Some((date, rest)) = value.split_once(['T', 't', ' ']) else {
-        return value.to_owned();
-    };
-    let (Some((year, month, day)), Some((hour, minute, east))) = (civil_date(date), clock(rest)) else {
-        return value.to_owned();
-    };
-    let minutes = days_from_civil(year, month, day) * 1440 + i64::from(hour * 60 + minute) - east;
-    let (year, month, day) = civil_from_days(minutes.div_euclid(1440));
-    let minute = minutes.rem_euclid(1440);
-    format!(
-        "{day} {} {year}, {:02}:{:02} UTC",
-        MONTHS[month as usize - 1],
-        minute / 60,
-        minute % 60
-    )
-}
-
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let (era, year_of_era) = (year.div_euclid(400), year.rem_euclid(400));
-    let day_of_year = (153 * ((i64::from(month) + 9) % 12) + 2) / 5 + i64::from(day) - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-fn civil_date(text: &str) -> Option<(i64, u32, u32)> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    let year = ascii_digits(&bytes[0..4])?;
-    let month = ascii_digits(&bytes[5..7]).filter(|m| (1..=12).contains(m))?;
-    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let max_day = match month {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    let day = ascii_digits(&bytes[8..10]).filter(|d| (1..=max_day).contains(d))?;
-    Some((i64::from(year), month, day))
-}
-
-fn clock(text: &str) -> Option<(u32, u32, i64)> {
-    let (time, offset) = text.split_at(text.find(['Z', 'z', '+', '-']).unwrap_or(text.len()));
-    let (hour, minute) = hour_minute(time)?;
-    let east = match offset.as_bytes() {
-        [] | [b'Z' | b'z'] => 0,
-        [sign @ (b'+' | b'-'), rest @ ..] if rest.len() == 5 => {
-            let (hours, minutes) = hour_minute(&offset[1..])?;
-            let east = i64::from(hours * 60 + minutes);
-            if *sign == b'-' { -east } else { east }
-        }
-        _ => return None,
-    };
-    Some((hour, minute, east))
-}
-
-fn hour_minute(text: &str) -> Option<(u32, u32)> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 5 || bytes[2] != b':' {
-        return None;
-    }
-    let hour = ascii_digits(&bytes[0..2]).filter(|h| *h < 24)?;
-    let minute = ascii_digits(&bytes[3..5]).filter(|m| *m < 60)?;
-    Some((hour, minute))
-}
-
-fn ascii_digits(bytes: &[u8]) -> Option<u32> {
-    bytes
-        .iter()
-        .all(u8::is_ascii_digit)
-        .then(|| bytes.iter().fold(0, |n, d| n * 10 + u32::from(d - b'0')))
-}
-{{- end }}
-
 {{- if $c.Threads }}
 
 /// Summary of one emoji reaction on a Comments message.
@@ -478,7 +355,7 @@ async fn comments_message_article(
     let _ = cx;
     let deleted = msg.state == "deleted";
     let ts_ms = msg.posted_at.unwrap_or(msg.created_at);
-    let (ts_iso, ts_text) = format_epoch_ms(ts_ms);
+    let (ts_iso, ts_text) = crate::support::format_epoch_ms(ts_ms);
     let edited = msg.edited_at.is_some() || msg.edits > 0;
     let may_edit = caps.may_edit_message(&msg);
     let may_delete = caps.may_delete_message(&msg);
@@ -1203,7 +1080,7 @@ pub async fn {{ $card.Ident }}_triage_card(cx: &Cx, record: {{ $card.Record }}) 
 {{- end }}
 {{- if $card.ReceivedAtField }}
     let received_raw = {{ $card.ReceivedAtField.Str "record" }}.to_owned();
-    let received_text = format_iso_time(&received_raw);
+    let received_text = crate::support::date_time_text(&received_raw);
 {{- end }}
     let body = {{ $card.BodyField.Str "record" }}.to_owned();
 {{- if $card.AttachmentsField }}
@@ -1362,7 +1239,7 @@ pub async fn {{ $tl.Ident }}_timeline(
 {{- end }}
 {{- if $tl.TimestampField }}
                     let ts_raw = {{ $tl.TimestampField.Str "row" }}.to_owned();
-                    let ts_text = format_iso_time(&ts_raw);
+                    let ts_text = crate::support::date_time_text(&ts_raw);
 {{- end }}
 {{- if $tl.AttachmentsField }}
                     let attachments: Vec<(String, Option<String>)> = row

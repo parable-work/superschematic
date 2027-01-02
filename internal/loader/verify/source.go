@@ -241,7 +241,7 @@ func checkComputed(schema *ir.Schema, in Input, view, src *ir.TypeDef, f *ir.Fie
 // the view's @source resolved to, whose schema is nil when it is another
 // service's and neither is at hand.
 func behaviorsOf(schema *ir.Schema, in Input, target string, src *ir.TypeDef) (*ir.Schema, *ir.TypeDef) {
-	service, name := splitTarget(target)
+	service, name := ir.SplitSourceTarget(target)
 	if service == "" || service == schema.Name {
 		return schema, src
 	}
@@ -273,7 +273,7 @@ func checkDecrypted(view *ir.TypeDef, f, sf *ir.FieldDef, reads bool, r *Result)
 // name, and as a @source target qualified with the service of view's
 // @source.
 func relatedOf(view *ir.TypeDef, relation *ir.FieldDef) (name, target string) {
-	service, _ := splitTarget(view.Source.Target)
+	service, _ := ir.SplitSourceTarget(view.Source.Target)
 	name = relation.TypeRef.Name
 	if relation.Relation.Type != "" {
 		name = relation.Relation.Type
@@ -362,7 +362,7 @@ func checkKeyReference(schema *ir.Schema, in Input, view *ir.TypeDef, key *ir.Fi
 		if len(names) == 2 {
 			all = "both"
 		}
-		r.warnf(view.Owner, "%s and refers to nothing: %s are %s @source(%s); name one with RefersTo", reads, joinAnd(names), all, related)
+		r.warnf(view.Owner, "%s and refers to nothing: %s are %s @source(%s); name one with RefersTo", reads, ir.JoinAnd(names), all, related)
 	}
 }
 
@@ -384,18 +384,10 @@ func referencedType(schema *ir.Schema, in Input, name string) (*ir.TypeDef, *ir.
 // service: owner's own name for an unqualified one, as ir.SourcedBy
 // compares them.
 func qualifiedTarget(owner *ir.Schema, target string) string {
-	if service, _ := splitTarget(target); service == "" {
+	if service, _ := ir.SplitSourceTarget(target); service == "" {
 		return owner.Name + "." + target
 	}
 	return target
-}
-
-// joinAnd writes names as "A", "A and B" or "A, B and C".
-func joinAnd(names []string) string {
-	if len(names) < 2 {
-		return strings.Join(names, "")
-	}
-	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // resolveSourceType resolves a service-qualified @source target to its
@@ -403,22 +395,13 @@ func joinAnd(names []string) string {
 // schema's own name resolve locally; anything else resolves through the
 // reader-supplied externals.
 func resolveSourceType(schema *ir.Schema, in Input, target string) (*ir.TypeDef, bool) {
-	service, typeName := splitTarget(target)
+	service, typeName := ir.SplitSourceTarget(target)
 	if service == "" || service == schema.Name {
 		td, ok := schema.Types[typeName]
 		return td, ok
 	}
 	td, ok := in.ExternalTypes[target]
 	return td, ok
-}
-
-// splitTarget splits "service.Type" into its parts; an unqualified target
-// returns an empty service.
-func splitTarget(target string) (service, typeName string) {
-	if i := strings.LastIndex(target, "."); i >= 0 {
-		return target[:i], target[i+1:]
-	}
-	return "", target
 }
 
 // importedTypeNames collects the service-qualified type names the schema's

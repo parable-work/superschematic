@@ -40,7 +40,7 @@ type procedure struct {
 	Output     string
 	ReadOutput string
 	// The route's traffic controls, which the procedure meets as the route
-	// does (ProcedureControls).
+	// does (support::Controls).
 	routeControls
 }
 
@@ -180,8 +180,7 @@ func (b *recordBuilder) procedureArgs(endpoint generator.RustEndpoint, op *ir.Fi
 		argTypes[arg.Name] = arg.TypeRef
 	}
 	var out []procedureArg
-	add := func(name, field, rustType string, ref ir.TypeRef) error {
-		optional := strings.HasPrefix(rustType, "Option<")
+	add := func(name, field string, optional bool, ref ir.TypeRef) error {
 		s, err := b.fieldShape(ref, optional)
 		if err != nil {
 			return err
@@ -192,8 +191,7 @@ func (b *recordBuilder) procedureArgs(endpoint generator.RustEndpoint, op *ir.Fi
 	}
 	params := append(append(append([]generator.RustParam{}, endpoint.PathArgs...), endpoint.QueryArgs...), endpoint.BodyArgs...)
 	if input := endpoint.Input; input != nil {
-		name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(input.RustType, "Option<"), "types::"), ">")
-		if err := add("input", "input", input.RustType, ir.TypeRef{Name: name}); err != nil {
+		if err := add("input", "input", input.Optional, ir.TypeRef{Name: input.TypeName}); err != nil {
 			return nil, err
 		}
 	}
@@ -202,7 +200,7 @@ func (b *recordBuilder) procedureArgs(endpoint generator.RustEndpoint, op *ir.Fi
 		if !ok {
 			return nil, fmt.Errorf("argument %s is not among the operation's", param.Name)
 		}
-		if err := add(param.Name, param.Field, param.RustType, ref); err != nil {
+		if err := add(param.Name, param.Field, param.Optional, ref); err != nil {
 			return nil, err
 		}
 	}

@@ -356,7 +356,10 @@ func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
 	// 4. Dockerfile (minimal official docker.io/cloudflare/workerd image).
 	files["Dockerfile"] = []byte(renderWorkerdDockerfile(in, mode, port, clusterPort))
 
-	// 5. package.json & tsconfig.json
+	return finishWorkerdBundle(in, files, "entrypoint.ts", "bundle.ts")
+}
+
+func finishWorkerdBundle(in WorkerdInput, files map[string][]byte, include ...string) (*WorkerdBundle, error) {
 	pkg := map[string]any{
 		"name":    "@superschematic/workerd-" + workerdSlug(in.Stack+"-"+in.Environment),
 		"private": true,
@@ -381,7 +384,7 @@ func PlanWorkerd(in WorkerdInput) (*WorkerdBundle, error) {
 			"noEmit":           true,
 			"skipLibCheck":     true,
 		},
-		"include": []string{"entrypoint.ts", "bundle.ts"},
+		"include": include,
 	}
 	tsconfigBytes, err := json.MarshalIndent(tsconfig, "", "  ")
 	if err != nil {
@@ -494,49 +497,7 @@ const SERVERS: ReadonlyArray<{ readonly name: string; readonly handler: WorkerHa
 
 	b.WriteString("\n" + renderWorkerdRoute(in))
 
-	b.WriteString(`
-// The admin hook's token, empty when the process was given none: a Secrets
-// Store binding, whose get() then throws, or a var.
-async function migrateToken(env: Record<string, unknown>): Promise<string> {
-  const bound = env.WORKERD_MIGRATE_TOKEN as string | { get(): Promise<string> } | undefined;
-  if (bound === undefined || typeof bound === 'string') return bound ?? '';
-  try {
-    return await bound.get();
-  } catch {
-    return '';
-  }
-}
-
-async function handleD1AdminMigrate(request: Request, env: Record<string, unknown>): Promise<Response> {
-  const token = await migrateToken(env);
-  if (!token || request.headers.get('authorization') !== 'Bearer ' + token) {
-    return new Response('not found\n', { status: 404 });
-  }
-  const body = (await request.json()) as { binding?: string; statements?: string[] };
-  if (!body.binding || !Array.isArray(body.statements)) {
-    return new Response(JSON.stringify({ error: 'expected { binding, statements }' }), {
-      status: 400,
-      headers: { 'content-type': 'application/json' },
-    });
-  }
-  const db = env[body.binding] as { prepare(sql: string): unknown; batch(statements: unknown[]): Promise<unknown> } | undefined;
-  if (!db || typeof db.prepare !== 'function') {
-    return new Response(JSON.stringify({ error: 'unknown D1 binding ' + body.binding }), {
-      status: 404,
-      headers: { 'content-type': 'application/json' },
-    });
-  }
-  // One batch is one transaction. A migration that fails keeps none of its
-  // statements, so it can be sent again, and a plan's PRAGMA
-  // defer_foreign_keys = ON lasts to its last statement.
-  const statements = body.statements.filter((sql) => sql.trim() !== '').map((sql) => db.prepare(sql));
-  if (statements.length > 0) await db.batch(statements);
-  return new Response(JSON.stringify({ applied: body.statements.length }), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  });
-}
-`)
+	b.WriteString(workerdD1Admin)
 
 	b.WriteString(`
 export default {
@@ -545,10 +506,8 @@ export default {
     const server = (name: string): Fetch => forwarded => SERVERS.find(s => s.name === name)!.handler.fetch(forwarded, env, ctx);
     if (url.pathname === '/healthz') return healthy();
     if (url.pathname === '/readyz') return ready(request, SERVERS.map(s => s.name), server);
-    if (request.method === 'POST' && url.pathname === '/__superschematic/admin/d1-migrate') {
-      return handleD1AdminMigrate(request, env);
-    }
 `)
+	b.WriteString(workerdD1Route)
 
 	siteEnv := ""
 	if in.Site != nil {
@@ -568,6 +527,58 @@ export default {
 `)
 	return b.String()
 }
+
+// Both bundle layouts use the same token check, request validation and
+// transaction boundary. Only the router's binding layout differs.
+const workerdD1Admin = `
+// The admin hook's token, empty when the process was given none: a Secrets
+// Store binding, whose get() then throws, or a var.
+async function migrateToken(env: Record<string, unknown>): Promise<string> {
+  const bound = env.WORKERD_MIGRATE_TOKEN as string | { get(): Promise<string> } | undefined;
+  if (bound === undefined || typeof bound === 'string') return bound ?? '';
+  try {
+    return await bound.get();
+  } catch {
+    return '';
+  }
+}
+
+async function handleD1AdminMigrate(request: Request, env: Record<string, unknown>): Promise<Response> {
+  const token = await migrateToken(env);
+  if (!token || request.headers.get('authorization') !== 'Bearer ' + token) {
+    return new Response('not found\n', { status: 404 });
+  }
+  const body = await request.json().catch(() => null) as { binding?: string; statements?: string[] } | null;
+  if (typeof body?.binding !== 'string' || !body.binding || !Array.isArray(body.statements)
+      || !body.statements.every((sql) => typeof sql === 'string')) {
+    return new Response(JSON.stringify({ error: 'expected { binding, statements }' }), {
+      status: 400,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+  const db = env[body.binding] as { prepare(sql: string): unknown; batch(statements: unknown[]): Promise<unknown> } | undefined;
+  if (!db || typeof db.prepare !== 'function' || typeof db.batch !== 'function') {
+    return new Response(JSON.stringify({ error: 'unknown D1 binding ' + body.binding }), {
+      status: 404,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+  // One batch is one transaction. A migration that fails keeps none of its
+  // statements, so it can be sent again, and a plan's PRAGMA
+  // defer_foreign_keys = ON lasts to its last statement.
+  const statements = body.statements.filter((sql) => sql.trim() !== '').map((sql) => db.prepare(sql));
+  if (statements.length > 0) await db.batch(statements);
+  return new Response(JSON.stringify({ ok: true, applied: statements.length }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+`
+
+const workerdD1Route = `    if (request.method === 'POST' && url.pathname === '/__superschematic/admin/d1-migrate') {
+      return handleD1AdminMigrate(request, env);
+    }
+`
 
 // bindsServices reports whether the composed entrypoint makes bindings.
 func (in WorkerdInput) bindsServices() bool { return len(in.Calls) > 0 || in.ServiceKeys }
