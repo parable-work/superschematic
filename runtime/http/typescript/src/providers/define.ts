@@ -1,3 +1,4 @@
+import { timingSafeEqual } from '../encoding.js';
 import type { Authenticator, Principal } from '../auth.js';
 import type { Logger } from '../logger.js';
 import type { RequestContext } from '../operation.js';
@@ -276,20 +277,12 @@ function bearerTokenFrom(ctx: RequestContext): string | undefined {
  * role's permissions alone. Any other request is left to next.
  */
 export function extensionAuthenticator(keys: readonly ExtensionKey[], next?: Authenticator): Authenticator {
-  const encoder = new TextEncoder();
-  const equal = (a: string, b: string): boolean => {
-    const x = encoder.encode(a);
-    const y = encoder.encode(b);
-    let diff = x.length ^ y.length;
-    for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
-    return diff === 0;
-  };
   const authenticate = async (ctx: RequestContext): Promise<Principal | null> => {
     const token = bearerTokenFrom(ctx);
     if (token) {
       for (const entry of keys) {
         const want = entry.key.reveal();
-        if (want !== '' && equal(token, want)) return extensionPrincipal(entry.provider);
+        if (want !== '' && timingSafeEqual(token, want)) return extensionPrincipal(entry.provider);
       }
     }
     return next ? next(ctx) : null;

@@ -2,6 +2,8 @@
 //! split and decoded, and public JWKs (RFC 7517, 7518 and 8037) checked with
 //! aws-lc-rs. Nothing here decides whether a token is good; `jwt.rs` does.
 
+pub(crate) mod jwks;
+
 use aws_lc_rs::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use base64::alphabet;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
@@ -39,6 +41,8 @@ impl JwsAlgorithm {
 
 /// The smallest RSA modulus read, as RFC 7518 requires for RS256.
 const MIN_RSA_BITS: usize = 2048;
+/// The largest RSA modulus the RS256 verifier accepts.
+const MAX_RSA_BITS: usize = 8192;
 
 /// Unpadded base64url, as JOSE writes every binary member. Like Go's
 /// `base64.RawURLEncoding`, it refuses padding and allows nonzero trailing
@@ -108,7 +112,7 @@ impl PublicKey {
     /// The key a public JWK holds, as the Go runtime reads one: a key with
     /// the private member `d` is refused, since it belongs in neither a
     /// callee's config nor a published key set, and so is an RSA modulus
-    /// under 2048 bits. Padding on a member is tolerated. Its `kid`, `use`
+    /// outside 2048 to 8192 bits. Padding on a member is tolerated. Its `kid`, `use`
     /// and `alg` are the caller's business.
     pub fn from_jwk(jwk: &Map<String, Value>) -> Result<Self, String> {
         if jwk.contains_key("d") {
@@ -141,7 +145,15 @@ impl PublicKey {
                         "the RSA modulus has {bits} bits, under {MIN_RSA_BITS}"
                     ));
                 }
+                if bits > MAX_RSA_BITS {
+                    return Err(format!(
+                        "the RSA modulus has {bits} bits, over {MAX_RSA_BITS}"
+                    ));
+                }
                 let e = without_leading_zeros(member("e")?);
+                if !valid_rsa_exponent(&e) {
+                    return Err("the RSA public exponent is invalid".to_string());
+                }
                 Ok(Self::Rsa { n, e })
             }
             ("EC", "P-256") => {
@@ -175,6 +187,16 @@ impl PublicKey {
             _ => false,
         }
     }
+}
+
+fn valid_rsa_exponent(e: &[u8]) -> bool {
+    if e.is_empty() || e.len() > 4 {
+        return false;
+    }
+    let value = e
+        .iter()
+        .fold(0u32, |acc, &byte| (acc << 8) | u32::from(byte));
+    (3..=(1u32 << 31) - 1).contains(&value) && value % 2 == 1
 }
 
 fn without_leading_zeros(mut bytes: Vec<u8>) -> Vec<u8> {

@@ -189,13 +189,16 @@ impl HttpFetcher {
         url: &str,
         bearer: Option<&str>,
     ) -> Result<Vec<u8>, String> {
-        match bearer {
-            Some(token) => {
-                let authorization = format!("Bearer {token}");
-                Self::request(client, url, &[("authorization", &authorization)]).await
+        crate::jws::jwks::bounded(async {
+            match bearer {
+                Some(token) => {
+                    let authorization = format!("Bearer {token}");
+                    Self::request(client, url, &[("authorization", &authorization)]).await
+                }
+                None => Self::request(client, url, &[]).await,
             }
-            None => Self::request(client, url, &[]).await,
-        }
+        })
+        .await
     }
 }
 

@@ -1,3 +1,4 @@
+import { hex } from './encoding.js';
 import { covers, unwrapPrincipal, type Authenticator, type Principal } from './auth.js';
 import type { MemoryStore, Ref, Subscription } from './memorystore.js';
 import type { RequestContext } from './operation.js';
@@ -624,8 +625,8 @@ function randomUuid(): string {
   for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
   bytes[6] = (bytes[6]! & 0x0f) | 0x40;
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  const encoded = hex(bytes);
+  return `${encoded.slice(0, 8)}-${encoded.slice(8, 12)}-${encoded.slice(12, 16)}-${encoded.slice(16, 20)}-${encoded.slice(20)}`;
 }
 
 function isUniqueConstraintError(err: unknown): boolean {

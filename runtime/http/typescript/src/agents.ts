@@ -1,3 +1,4 @@
+import { base64, base64url, decodeBase64 } from './encoding.js';
 import { isToolAllowed, matchesToolPattern } from './providers/tool-pattern.js';
 import type { Authenticator, GrantReach, PermissionMatcher, Principal } from './auth.js';
 import { covers, hasAnyPermission } from './auth.js';
@@ -2070,17 +2071,6 @@ function extractThinking(completion: ModelCompletion): string | undefined {
 const MAX_VISION_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_TEXT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
-/** Workers-safe base64 encoding without Buffer or node:* imports. */
-function bytesToBase64(bytes: Uint8Array): string {
-  const CHUNK = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    const slice = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
-    binary += String.fromCharCode(...slice);
-  }
-  return btoa(binary);
-}
-
 function isModelContentBlock(value: unknown): value is ModelContentBlock {
   if (!value || typeof value !== 'object') return false;
   const b = value as Record<string, unknown>;
@@ -2269,9 +2259,7 @@ export function createAgents(options: AgentsOptions): Agents {
 
   const shortActionId = (): string => {
     const bytes = globalThis.crypto.getRandomValues(new Uint8Array(12));
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
-    return btoa(bin).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
+    return base64url(bytes);
   };
 
   const all = repositoriesOf(orm);
@@ -2702,14 +2690,6 @@ export function createAgents(options: AgentsOptions): Agents {
     return 'bin';
   };
 
-  const decodeBase64Bytes = (b64: string): Uint8Array => {
-    const clean = b64.replace(/\s+/gu, '');
-    const bin = atob(clean);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  };
-
   /**
    * Persists any binary image/document content blocks into the run's object bucket
    * under `agent-runs/<runId>/media/<uuid>.<ext>` and returns compact `document_ref`
@@ -2728,7 +2708,7 @@ export function createAgents(options: AgentsOptions): Agents {
         const name = block.type === 'document' ? (block.title ?? 'document.pdf') : 'image';
         const ext = mediaExtFor(block.mediaType);
         try {
-          const bytes = decodeBase64Bytes(block.dataBase64);
+          const bytes = decodeBase64(block.dataBase64.replace(/\s+/gu, ''));
           const assetName = `${crypto.randomUUID()}.${ext}`;
           const objectKey = `agent-runs/${runId}/media/${assetName}`;
           await mediaBucket.put(objectKey, bytes, { contentType: block.mediaType });
@@ -6899,7 +6879,7 @@ export function createAgents(options: AgentsOptions): Agents {
                   await record('read_attachment', { fileId, mode }, 'payload_too_large', {});
                   return problem(413, 'payload_too_large', `attachment ${file.name} exceeds ${MAX_VISION_ATTACHMENT_BYTES} bytes for vision mode`);
                 }
-                const dataBase64 = bytesToBase64(bytes);
+                const dataBase64 = base64(bytes);
                 const mediaBlock: ModelContentBlock = isPdf
                   ? { type: 'document', mediaType: 'application/pdf', dataBase64, title: file.name }
                   : { type: 'image', mediaType: file.mediaType, dataBase64 };

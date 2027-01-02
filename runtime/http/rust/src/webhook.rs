@@ -46,7 +46,8 @@
 //! }
 //! ```
 
-use crate::jws::{decode, object, PublicKey};
+use crate::jws::jwks::{bounded, Jwks, JwksCache, LookupError, Policy};
+use crate::jws::{decode, object};
 use crate::jwt::{Clock, KeyFetcher};
 use crate::{error_response, ApiError, JwsAlgorithm};
 use async_trait::async_trait;
@@ -56,8 +57,7 @@ use axum::http::{HeaderName, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use http::header::CONTENT_LENGTH;
-use serde_json::{Map, Value};
-use std::collections::HashMap;
+use serde_json::Value;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -69,13 +69,6 @@ const KEY_UNAVAILABLE_DETAIL: &str = "The webhook's signing key could not be fet
 const DEFAULT_CLOCK_SKEW: Duration = Duration::from_secs(60);
 /// 1 MiB, the TypeScript router's default body cap.
 const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
-/// A held key older than this is looked up again.
-const KEY_MAX_AGE_MS: u64 = 60 * 60 * 1000;
-/// The provider is asked at most this often, whatever prompts it.
-const LOOKUP_MIN_INTERVAL_MS: u64 = 60 * 1000;
-/// Bounds one lookup.
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// Looks a provider's public key up by `kid`, as Plaid's
 /// `/webhook_verification_key/get` does. A closure
 /// `Fn(String) -> impl Future<Output = Result<Option<Value>, String>>` is one.
@@ -141,7 +134,8 @@ pub struct JwtBodyHashVerifier {
     claim: String,
     max_body_bytes: usize,
     clock: Clock,
-    keys: KeyCache,
+    keys: WebhookKeys,
+    cache: JwksCache,
 }
 
 /// A refusal, and why, for the log.
@@ -207,7 +201,8 @@ impl JwtBodyHashVerifier {
             claim: options.body_hash_claim,
             max_body_bytes: options.max_body_bytes.unwrap_or(DEFAULT_MAX_BODY_BYTES),
             clock: Arc::new(SystemTime::now),
-            keys: KeyCache::new(options.keys),
+            keys: options.keys,
+            cache: JwksCache::default(),
         })
     }
 
@@ -282,7 +277,24 @@ impl JwtBodyHashVerifier {
             Some(kid) if !kid.is_empty() => kid,
             _ => return Err(invalid("the token has no kid")),
         };
-        let key = self.keys.key(kid, || self.now(), self.alg).await?;
+        let key = match self
+            .cache
+            .lookup(
+                kid,
+                self.now(),
+                Policy::Webhook(self.alg),
+                bounded(self.keys.lookup(kid)),
+            )
+            .await
+        {
+            Ok(Some(key)) => key,
+            Err(LookupError::Fetch(error)) => return Err(unavailable(error)),
+            Ok(None) | Err(LookupError::Cold) => {
+                return Err(invalid(format!(
+                    "no key {kid:?}, and the provider was asked less than a minute ago"
+                )))
+            }
+        };
         let input = format!("{encoded_header}.{encoded_claims}");
         if !key.verify(self.alg, input.as_bytes(), &signature) {
             return Err(invalid(format!(
@@ -367,215 +379,11 @@ fn equal_text(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
-fn valid_rsa_exponent(e: &[u8]) -> bool {
-    if e.is_empty() || e.len() > 4 {
-        return false;
-    }
-    let value = e
-        .iter()
-        .fold(0u32, |acc, &byte| (acc << 8) | u32::from(byte));
-    (3..=(1u32 << 31) - 1).contains(&value) && value % 2 == 1
-}
-
-/// The key a JWK holds, when the verifier can use it: public, matching
-/// `alg`'s key type, a `use` of `sig` and an `alg` matching `alg` when set.
-fn usable(jwk: &Map<String, Value>, alg: JwsAlgorithm) -> Option<PublicKey> {
-    let member = |name: &str| jwk.get(name).and_then(Value::as_str).unwrap_or_default();
-    let jwk_alg = member("alg");
-    if !matches!(member("use"), "" | "sig")
-        || !(jwk_alg.is_empty() || JwsAlgorithm::from_header(jwk_alg) == Some(alg))
-    {
-        return None;
-    }
-    match (PublicKey::from_jwk(jwk).ok()?, alg) {
-        (key @ PublicKey::P256(_), JwsAlgorithm::Es256) => Some(key),
-        (PublicKey::Rsa { n, e }, JwsAlgorithm::Rs256) if valid_rsa_exponent(&e) => {
-            Some(PublicKey::Rsa { n, e })
-        }
-        (key @ PublicKey::Ed25519(_), JwsAlgorithm::EdDsa) => Some(key),
-        _ => None,
-    }
-}
-
-/// The usable keys of a JWKS document by `kid`; of two keys with one
-/// `kid`, the first is kept.
-fn key_set(document: &[u8], alg: JwsAlgorithm) -> Result<HashMap<String, Arc<PublicKey>>, String> {
-    let document: Value =
-        serde_json::from_slice(document).map_err(|err| format!("the key set: {err}"))?;
-    let Some(entries) = document.get("keys").and_then(Value::as_array) else {
-        return Err("the key set has no keys list".to_string());
-    };
-    let mut keys = HashMap::new();
-    for entry in entries {
-        let Some(jwk) = entry.as_object() else {
-            continue;
-        };
-        let Some(kid) = jwk
-            .get("kid")
-            .and_then(Value::as_str)
-            .filter(|kid| !kid.is_empty())
-        else {
-            continue;
-        };
-        if keys.contains_key(kid) {
-            continue;
-        }
-        if let Some(key) = usable(jwk, alg) {
-            keys.insert(kid.to_string(), Arc::new(key));
-        }
-    }
-    Ok(keys)
-}
-
-#[derive(Clone)]
-struct Held {
-    key: Arc<PublicKey>,
-    fetched_at: u64,
-}
-
-#[derive(Default)]
-struct CacheState {
-    held: HashMap<String, Held>,
-    attempted_at: Option<u64>,
-}
-
-/// The provider's keys by `kid`. A lookup answers the keys it found: for a
-/// [`WebhookKeyLookup`] the kid's, or none, which drops a held one; for a
-/// key set every key, which replaces those held. `lookups` is held while a
-/// lookup runs.
-struct KeyCache {
-    source: WebhookKeys,
-    state: std::sync::Mutex<CacheState>,
-    lookups: tokio::sync::Mutex<()>,
-}
-
-impl KeyCache {
-    fn new(source: WebhookKeys) -> Self {
-        Self {
-            source,
-            state: std::sync::Mutex::default(),
-            lookups: tokio::sync::Mutex::new(()),
-        }
-    }
-
-    fn held(&self, kid: &str) -> (Option<Held>, Option<u64>) {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (state.held.get(kid).cloned(), state.attempted_at)
-    }
-
-    async fn key(
-        &self,
-        kid: &str,
-        now: impl Fn() -> Duration,
-        alg: JwsAlgorithm,
-    ) -> Result<Arc<PublicKey>, Refusal> {
-        let millis = || u64::try_from(now().as_millis()).unwrap_or(u64::MAX);
-        loop {
-            let (held, _) = self.held(kid);
-            if let Some(held) = &held {
-                if millis().saturating_sub(held.fetched_at) < KEY_MAX_AGE_MS {
-                    return Ok(Arc::clone(&held.key));
-                }
-            }
-            let Ok(running) = self.lookups.try_lock() else {
-                if let Some(held) = held {
-                    return Ok(held.key);
-                }
-                // Wait for the running lookup, then look again.
-                drop(self.lookups.lock().await);
-                continue;
-            };
-            let at = millis();
-            let (held, attempted_at) = self.held(kid);
-            if let Some(held) = &held {
-                if at.saturating_sub(held.fetched_at) < KEY_MAX_AGE_MS {
-                    return Ok(Arc::clone(&held.key));
-                }
-            }
-            if attempted_at
-                .is_some_and(|attempted| at.saturating_sub(attempted) < LOOKUP_MIN_INTERVAL_MS)
-            {
-                return held.map(|held| held.key).ok_or_else(|| {
-                    invalid(format!(
-                        "no key {kid:?}, and the provider was asked less than a minute ago"
-                    ))
-                });
-            }
-            self.state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .attempted_at = Some(at);
-            let found = match tokio::time::timeout(LOOKUP_TIMEOUT, self.lookup(kid, alg)).await {
-                Ok(found) => found,
-                Err(_) => Err("the lookup timed out".to_string()),
-            };
-            let holds = {
-                let mut state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                match &found {
-                    Err(_) => {}
-                    Ok(keys) if matches!(self.source, WebhookKeys::Jwks { .. }) => {
-                        state.held = keys
-                            .iter()
-                            .map(|(id, key)| {
-                                (
-                                    id.clone(),
-                                    Held {
-                                        key: Arc::clone(key),
-                                        fetched_at: at,
-                                    },
-                                )
-                            })
-                            .collect();
-                    }
-                    Ok(keys) => match keys.get(kid) {
-                        Some(key) => {
-                            state.held.insert(
-                                kid.to_string(),
-                                Held {
-                                    key: Arc::clone(key),
-                                    fetched_at: at,
-                                },
-                            );
-                        }
-                        None => {
-                            state.held.remove(kid);
-                        }
-                    },
-                }
-                state.held.contains_key(kid)
-            };
-            drop(running);
-            if let Err(err) = found {
-                if !holds {
-                    return Err(unavailable(err));
-                }
-            }
-            // Look again: the lookup may have brought the kid, or not.
-        }
-    }
-
-    async fn lookup(
-        &self,
-        kid: &str,
-        alg: JwsAlgorithm,
-    ) -> Result<HashMap<String, Arc<PublicKey>>, String> {
-        match &self.source {
-            WebhookKeys::Lookup(lookup) => {
-                let jwk = lookup.key(kid).await?;
-                Ok(jwk
-                    .as_ref()
-                    .and_then(Value::as_object)
-                    .and_then(|jwk| usable(jwk, alg))
-                    .map(|key| HashMap::from([(kid.to_string(), Arc::new(key))]))
-                    .unwrap_or_default())
-            }
-            WebhookKeys::Jwks { url, fetcher } => key_set(&fetcher.fetch(url, None).await?, alg),
+impl WebhookKeys {
+    async fn lookup(&self, kid: &str) -> Result<Jwks, String> {
+        match self {
+            Self::Lookup(lookup) => lookup.key(kid).await.map(Jwks::One),
+            Self::Jwks { url, fetcher } => fetcher.fetch(url, None).await.map(Jwks::Document),
         }
     }
 }

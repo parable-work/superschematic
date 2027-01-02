@@ -16,11 +16,12 @@
 //!    `maxLifetimeSeconds` an `iat` no further than that before `exp`: 401.
 //! 6. The subject claim names one of the issuer's callers, or 403.
 //!
-//! A JWKS is cached per URL and kept until a fetch replaces it. It is
+//! A JWKS is cached per issuer and kept until a fetch replaces it. It is
 //! fetched again when a token names a `kid` it lacks, at most once a
 //! minute, and when it is an hour old; a fetch that fails keeps the keys
 //! held.
 
+use crate::jws::jwks::{Jwks, JwksCache, Policy};
 use crate::jws::{Jws, PublicKey};
 use crate::service_auth::SERVICE_AUTHORIZATION;
 use crate::{
@@ -33,32 +34,7 @@ use http::HeaderMap;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-#[cfg(not(any(
-    feature = "server",
-    feature = "identity",
-    feature = "postgres",
-    feature = "sqlite",
-    feature = "gcs",
-    feature = "memorystore-redis",
-    feature = "otel"
-)))]
-use std::sync::{Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
-#[cfg(any(
-    feature = "server",
-    feature = "identity",
-    feature = "postgres",
-    feature = "sqlite",
-    feature = "gcs",
-    feature = "memorystore-redis",
-    feature = "otel"
-))]
-use tokio::sync::Mutex;
-
-/// A JWKS older than this is fetched again.
-const JWKS_MAX_AGE_SECONDS: u64 = 60 * 60;
-/// A JWKS is fetched at most this often per URL.
-const JWKS_MIN_INTERVAL_SECONDS: u64 = 60;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Fetches a JWKS: the body of a GET of `url`, with `Authorization: Bearer
 /// <bearer>` when there is one. An `Err` is a failed fetch (a non-2xx answer
@@ -112,7 +88,6 @@ pub struct JwtServiceAuthenticator {
     leeway: u64,
     clock: Clock,
     fetcher: Arc<dyn KeyFetcher>,
-    jwks: HashMap<String, Mutex<JwksCache>>,
 }
 
 struct Issuer {
@@ -131,14 +106,8 @@ enum Keys {
         url: String,
         bearer_token_file: Option<String>,
         ca_file: Option<String>,
+        cache: Box<JwksCache>,
     },
-}
-
-#[derive(Default)]
-struct JwksCache {
-    keys: Option<HashMap<String, Arc<PublicKey>>>,
-    fetched_at: u64,
-    attempted_at: Option<u64>,
 }
 
 impl JwtServiceAuthenticator {
@@ -148,7 +117,6 @@ impl JwtServiceAuthenticator {
     /// deployable; and no `iss` names two issuers.
     pub fn new(config: ServiceAuthConfig) -> Result<Self, String> {
         let mut seen = HashSet::new();
-        let mut jwks = HashMap::new();
         let mut issuers = Vec::with_capacity(config.issuers.len());
         for entry in config.issuers {
             let issuer = Issuer::new(entry)?;
@@ -159,9 +127,6 @@ impl JwtServiceAuthenticator {
                     ));
                 }
             }
-            if let Keys::Jwks { url, .. } = &issuer.keys {
-                jwks.entry(url.clone()).or_insert_with(Mutex::default);
-            }
             issuers.push(issuer);
         }
         Ok(Self {
@@ -169,7 +134,6 @@ impl JwtServiceAuthenticator {
             leeway: config.leeway_seconds,
             clock: Arc::new(SystemTime::now),
             fetcher: default_fetcher(),
-            jwks,
         })
     }
 
@@ -247,106 +211,24 @@ impl JwtServiceAuthenticator {
     }
 
     async fn key(&self, issuer: &Issuer, kid: &str, now: u64) -> Result<Arc<PublicKey>, ApiError> {
-        let (url, bearer_token_file, ca_file) = match &issuer.keys {
-            Keys::Static(keys) => {
-                return keys.get(kid).cloned().ok_or_else(|| invalid("unknown kid"))
-            }
+        let key = match &issuer.keys {
+            Keys::Static(keys) => keys.get(kid).cloned(),
             Keys::Jwks {
                 url,
                 bearer_token_file,
                 ca_file,
-            } => (url, bearer_token_file, ca_file),
+                cache,
+            } => cache
+                .lookup(
+                    kid,
+                    Duration::from_secs(now),
+                    Policy::Service(url),
+                    self.fetch_jwks(url, bearer_token_file.as_deref(), ca_file.as_deref()),
+                )
+                .await
+                .map_err(|_| unavailable())?,
         };
-        let Some(cache) = self.jwks.get(url) else {
-            return Err(unavailable());
-        };
-        #[cfg(any(
-            feature = "server",
-            feature = "identity",
-            feature = "postgres",
-            feature = "sqlite",
-            feature = "gcs",
-            feature = "memorystore-redis",
-            feature = "otel"
-        ))]
-        {
-            let mut cache = cache.lock().await;
-            let held = cache
-                .keys
-                .as_ref()
-                .is_some_and(|keys| keys.contains_key(kid));
-            let stale = now.saturating_sub(cache.fetched_at) >= JWKS_MAX_AGE_SECONDS;
-            let may_fetch = cache
-                .attempted_at
-                .is_none_or(|at| now.saturating_sub(at) >= JWKS_MIN_INTERVAL_SECONDS);
-            if (!held || stale) && may_fetch {
-                cache.attempted_at = Some(now);
-                match self
-                    .fetch_jwks(url, bearer_token_file.as_deref(), ca_file.as_deref())
-                    .await
-                {
-                    Ok(keys) => {
-                        cache.keys = Some(keys);
-                        cache.fetched_at = now;
-                    }
-                    Err(err) => {
-                        tracing::warn!(url, error = %err, "service auth: JWKS fetch failed")
-                    }
-                }
-            }
-            match &cache.keys {
-                None => Err(unavailable()),
-                Some(keys) => keys.get(kid).cloned().ok_or_else(|| invalid("unknown kid")),
-            }
-        }
-        #[cfg(not(any(
-            feature = "server",
-            feature = "identity",
-            feature = "postgres",
-            feature = "sqlite",
-            feature = "gcs",
-            feature = "memorystore-redis",
-            feature = "otel"
-        )))]
-        {
-            let should_fetch = {
-                let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-                let held = cache
-                    .keys
-                    .as_ref()
-                    .is_some_and(|keys| keys.contains_key(kid));
-                let stale = now.saturating_sub(cache.fetched_at) >= JWKS_MAX_AGE_SECONDS;
-                let may_fetch = cache
-                    .attempted_at
-                    .is_none_or(|at| now.saturating_sub(at) >= JWKS_MIN_INTERVAL_SECONDS);
-                if (!held || stale) && may_fetch {
-                    cache.attempted_at = Some(now);
-                    true
-                } else {
-                    false
-                }
-            };
-            if should_fetch {
-                match self
-                    .fetch_jwks(url, bearer_token_file.as_deref(), ca_file.as_deref())
-                    .await
-                {
-                    Ok(keys) => {
-                        let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-                        cache.keys = Some(keys);
-                        cache.fetched_at = now;
-                    }
-                    Err(err) => {
-                        tracing::warn!(url, error = %err, "service auth: JWKS fetch failed")
-                    }
-                }
-            }
-            let cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-            match &cache.keys {
-                None => Err(unavailable()),
-                Some(keys) => keys.get(kid).cloned().ok_or_else(|| invalid("unknown kid")),
-            }
-        }
+        key.ok_or_else(|| invalid("unknown kid"))
     }
 
     async fn fetch_jwks(
@@ -354,7 +236,7 @@ impl JwtServiceAuthenticator {
         url: &str,
         bearer_token_file: Option<&str>,
         ca_file: Option<&str>,
-    ) -> Result<HashMap<String, Arc<PublicKey>>, String> {
+    ) -> Result<Jwks, String> {
         let bearer = match bearer_token_file {
             Some(path) => Some(
                 std::fs::read_to_string(path)
@@ -375,28 +257,7 @@ impl JwtServiceAuthenticator {
             }
             None => self.fetcher.fetch(url, bearer.as_deref()).await?,
         };
-        let jwks: Value = serde_json::from_slice(&body).map_err(|err| err.to_string())?;
-        let keys = jwks
-            .get("keys")
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("{url} is not a JWKS"))?;
-        // A key this runtime cannot use (another type, a use other than sig,
-        // no kid, a private member) is left out, not the whole set; of two
-        // keys with one kid, the first is kept.
-        let mut parsed = HashMap::new();
-        for jwk in keys.iter().filter_map(Value::as_object) {
-            let Some(kid) = jwk.get("kid").and_then(Value::as_str) else {
-                continue;
-            };
-            let signing = jwk.get("use").is_none_or(|u| u == "sig");
-            if kid.is_empty() || !signing || parsed.contains_key(kid) {
-                continue;
-            }
-            if let Ok(key) = PublicKey::from_jwk(jwk) {
-                parsed.insert(kid.to_string(), Arc::new(key));
-            }
-        }
-        Ok(parsed)
+        Ok(Jwks::Document(body))
     }
 }
 
@@ -418,6 +279,7 @@ impl Issuer {
         let keys = match (entry.jwks_url, entry.keys) {
             (Some(url), None) if !url.is_empty() => Keys::Jwks {
                 url,
+                cache: Box::default(),
                 bearer_token_file: entry.jwks_bearer_token_file.filter(|f| !f.is_empty()),
                 ca_file: entry.jwks_ca_file.filter(|f| !f.is_empty()),
             },
@@ -593,7 +455,6 @@ mod tests {
     use http::StatusCode;
     use serde_json::json;
     use std::sync::Mutex as StdMutex;
-    use std::time::Duration;
 
     const NOW: u64 = 1_767_225_600;
     const JWKS_URL: &str = "https://keys.test/jwks";
@@ -1146,6 +1007,48 @@ mod tests {
             fixture.fetcher.fetches.lock().unwrap()[0],
             (JWKS_URL.to_string(), None)
         );
+    }
+
+    #[test]
+    fn a_custom_fetcher_does_not_require_tokio_timers() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let f = Fixture::new();
+        let auth = f.authenticator(f.config());
+        let token = f.rsa_token(&f.claims());
+        assert_eq!(runtime.block_on(verify(&auth, &token)), orders("sa-orders"));
+    }
+
+    #[tokio::test]
+    async fn distinct_issuers_at_the_same_url_do_not_share_keys() {
+        let fixture = Fixture::new();
+        let mut config = fixture.config();
+        let mut second = config.issuers[0].clone();
+        second.issuer = "https://second.test".to_string();
+        second.issuer_aliases.clear();
+        config.issuers.push(second);
+        let auth = fixture.authenticator(config);
+        let mut claims = fixture.claims();
+        assert_eq!(
+            verify(&auth, &fixture.rsa_token(&claims)).await,
+            orders("sa-orders")
+        );
+
+        // Same URL, different issuer credentials. Only the second issuer's
+        // provider now returns an empty document.
+        fixture.fetcher.answer(JWKS_URL, Ok(json!({"keys":[]})));
+        claims["iss"] = json!("https://second.test");
+        assert_eq!(
+            verify(&auth, &fixture.rsa_token(&claims)).await,
+            unauthorized()
+        );
+        claims["iss"] = json!("issuer.test");
+        assert_eq!(
+            verify(&auth, &fixture.rsa_token(&claims)).await,
+            orders("sa-orders")
+        );
+        assert_eq!(fixture.fetcher.fetch_count(), 2);
     }
 
     #[tokio::test]

@@ -13,23 +13,22 @@ import type { Authenticator, Principal } from './auth.js';
 import type { RequestContext } from './operation.js';
 import type { ExternalCaller, ExternalSignIn, ExternalUser } from './identity/external.js';
 import { forbidden, HttpProblem, serviceUnavailable, unauthorized } from './problem.js';
-import { fetchKeySet, type PublicJwk } from './serviceauth.js';
+import { base64url as base64UrlEncode, decodeBase64url } from './encoding.js';
+import {
+  checkTimeClaims, fetchKeySet, importKey, JwksCache, keyList, parseCompactJws, type UsableKey, usableKey, verifyJws,
+} from './jws.js';
+import type { PublicJwk } from './serviceauth.js';
 
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 
 const DEFAULT_LEEWAY_SECONDS = 60;
-const JWKS_MIN_INTERVAL_MS = 60_000;
-const JWKS_MAX_AGE_MS = 60 * 60_000;
 /** A discovery document older than this is fetched again, at most once a minute while the fetch fails. */
 const DISCOVERY_MAX_AGE_MS = 60 * 60_000;
 /** A discovery document older than this is used no longer, whatever the fetch answers. */
 const DISCOVERY_STALE_LIMIT_MS = 24 * 60 * 60_000;
 const DISCOVERY_MIN_INTERVAL_MS = 60_000;
 const TOKEN_TIMEOUT_MS = 10_000;
-/** The RSA moduli accepted, in bits: RFC 7518's floor, and the ceiling the Rust runtime's library verifies with. */
-const MIN_RSA_BITS = 2048;
-const MAX_RSA_BITS = 8192;
 const TX_COOKIE_TTL_SECONDS = 600;
 const SESSION_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 const COOKIE_VERSION = 'v1';
@@ -158,37 +157,14 @@ export interface OidcRuntimeDeps {
 
 export interface OidcVerifierOptions extends OidcConfig, OidcRuntimeDeps {}
 
-interface JwksCacheEntry {
-  keys: Map<string, CryptoKey> | null;
-  fetchedAt: number;
-  attemptedAt: number;
-}
-
 function trimTrailingSlashes(url: string): string {
   return url.replace(/\/+$/u, '');
 }
 
-export function base64UrlEncode(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]!);
-  }
-  return btoa(binary).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
-}
+export { base64UrlEncode };
 
 export function base64UrlDecode(segment: string): Uint8Array | null {
-  if (!segment || !/^[A-Za-z0-9_-]+$/u.test(segment)) return null;
-  const padded = segment.replace(/-/gu, '+').replace(/_/gu, '/') + '='.repeat((4 - (segment.length % 4)) % 4);
-  try {
-    const binary = atob(padded);
-    const out = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      out[i] = binary.charCodeAt(i);
-    }
-    return out;
-  } catch {
-    return null;
-  }
+  return segment ? decodeBase64url(segment) ?? null : null;
 }
 
 export function randomBase64Url(byteLength = 32): string {
@@ -203,60 +179,8 @@ export async function pkceChallengeS256(verifier: string): Promise<string> {
   return base64UrlEncode(new Uint8Array(digest));
 }
 
-function parseJsonObject(segment: string): Record<string, unknown> | null {
-  const raw = base64UrlDecode(segment);
-  if (!raw) return null;
-  try {
-    const parsed: unknown = JSON.parse(TEXT_DECODER.decode(raw));
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
-    return parsed as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
-function unpadded(value: string | undefined): string | undefined {
-  return value ? value.replace(/=+$/u, '') : undefined;
-}
-
-/** Each algorithm's WebCrypto parameters, and the members of the one type of key it verifies with. */
-const ALGORITHMS: Record<
-  OidcAlgorithm,
-  {
-    readonly material: (jwk: PublicJwk) => JsonWebKey | null;
-    readonly importAs: RsaHashedImportParams | EcKeyImportParams;
-    readonly verifyAs: Algorithm | EcdsaParams;
-  }
-> = {
-  ES256: {
-    material: jwk =>
-      jwk.kty === 'EC' && jwk.crv === 'P-256' && typeof jwk.x === 'string' && typeof jwk.y === 'string'
-        ? { kty: 'EC', crv: 'P-256', x: unpadded(jwk.x), y: unpadded(jwk.y) }
-        : null,
-    importAs: { name: 'ECDSA', namedCurve: 'P-256' },
-    verifyAs: { name: 'ECDSA', hash: 'SHA-256' },
-  },
-  RS256: {
-    material: jwk => {
-      if (jwk.kty !== 'RSA' || typeof jwk.n !== 'string' || typeof jwk.e !== 'string') return null;
-      const bits = modulusBits(unpadded(jwk.n) ?? '');
-      return bits >= MIN_RSA_BITS && bits <= MAX_RSA_BITS ? { kty: 'RSA', n: unpadded(jwk.n), e: unpadded(jwk.e) } : null;
-    },
-    importAs: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-    verifyAs: { name: 'RSASSA-PKCS1-v1_5' },
-  },
-};
-
 function isAlgorithm(value: unknown): value is OidcAlgorithm {
-  return typeof value === 'string' && Object.hasOwn(ALGORITHMS, value);
-}
-
-/** An RSA modulus's size in bits, its leading zeros not counted; 0 for one that is not base64url. */
-function modulusBits(n: string): number {
-  const bytes = base64UrlDecode(n);
-  const first = bytes?.findIndex(byte => byte !== 0) ?? -1;
-  if (!bytes || first < 0) return 0;
-  return (bytes.length - first) * 8 - (Math.clz32(bytes[first]!) - 24);
+  return value === 'ES256' || value === 'RS256';
 }
 
 function checkAlgorithms(names: readonly string[]): readonly OidcAlgorithm[] {
@@ -278,22 +202,18 @@ function keyId(algorithm: OidcAlgorithm, kid: string): string {
  * algorithm that is not accepted, one whose own `alg` or `use` says
  * otherwise, and one with a private member are left out.
  */
-async function importKeySet(jwks: readonly PublicJwk[], algorithms: readonly OidcAlgorithm[]): Promise<Map<string, CryptoKey>> {
-  const map = new Map<string, CryptoKey>();
+async function importKeySet(jwks: readonly unknown[], algorithms: readonly OidcAlgorithm[]): Promise<Map<string, UsableKey>> {
+  const map = new Map<string, UsableKey>();
   for (const jwk of jwks) {
-    if (typeof jwk !== 'object' || jwk === null || typeof jwk.kid !== 'string' || !jwk.kid) continue;
-    if ('d' in jwk && jwk.d !== undefined) continue;
-    if (jwk.use !== undefined && jwk.use !== 'sig') continue;
-    for (const algorithm of algorithms) {
-      if (jwk.alg !== undefined && jwk.alg !== algorithm) continue;
-      const { material, importAs } = ALGORITHMS[algorithm];
-      const members = material(jwk);
-      if (!members) continue;
-      try {
-        map.set(keyId(algorithm, jwk.kid), await crypto.subtle.importKey('jwk', members, importAs, false, ['verify']));
-      } catch {
-        // Not a key WebCrypto can use.
-      }
+    if (typeof jwk !== 'object' || !jwk || !('kid' in jwk) || typeof jwk.kid !== 'string' || !jwk.kid) continue;
+    const key = usableKey(jwk, { algorithms });
+    if (!key || !isAlgorithm(key.algorithm)) continue;
+    try {
+      // OIDC keeps the last importable key for each (algorithm, kid).
+      await importKey(key);
+      map.set(keyId(key.algorithm, jwk.kid), key);
+    } catch {
+      // Not a key WebCrypto can use.
     }
   }
   return map;
@@ -471,11 +391,9 @@ export class OidcTokenVerifier {
   readonly allowedWorkspaces: readonly string[];
   readonly includeRolesInPermissions: boolean;
   readonly rolePermissionPrefix: string;
-  private readonly caPem?: string;
   private readonly now: () => number;
-  private readonly fetchKeys: (url: string, ca?: string) => Promise<unknown>;
-  private readonly staticKeysPromise: Promise<Map<string, CryptoKey>> | null;
-  private readonly cache: JwksCacheEntry = { keys: null, fetchedAt: 0, attemptedAt: 0 };
+  private readonly staticKeysPromise: Promise<Map<string, UsableKey>> | null;
+  private readonly cache: JwksCache;
   private readonly issuers: ReadonlySet<string>;
   private readonly discovery: OidcDiscovery | null;
 
@@ -493,12 +411,19 @@ export class OidcTokenVerifier {
     this.allowedWorkspaces = options.allowedWorkspaces ?? [];
     this.includeRolesInPermissions = options.includeRolesInPermissions ?? true;
     this.rolePermissionPrefix = options.rolePermissionPrefix ?? '';
-    this.caPem = options.caPem;
     this.now = options.now ?? (() => Date.now());
-    this.fetchKeys = options.fetchKeys ?? ((url, ca) => fetchKeySet(url, undefined, ca));
+    const { caPem, fetchKeys = (url: string, ca?: string) => fetchKeySet(url, undefined, ca) } = options;
     this.staticKeysPromise = options.staticKeys ? importKeySet(options.staticKeys, this.algorithms) : null;
     if (options.discovery) requireSecureUrl(issuer, 'the issuerUrl of a discovery document');
-    this.discovery = options.discovery ? new OidcDiscovery(issuer, url => this.fetchKeys(url, this.caPem), this.now) : null;
+    this.discovery = options.discovery ? new OidcDiscovery(issuer, url => fetchKeys(url, caPem), this.now) : null;
+    this.cache = new JwksCache({
+      now: this.now,
+      waitForRefresh: true,
+      load: async () => {
+        const document = await fetchKeys(this.jwksUrl || (await this.endpoints()).jwksUri, caPem);
+        return importKeySet(keyList(document), this.algorithms);
+      },
+    });
   }
 
   /** The issuer's endpoints. With `discovery` it throws a 503 while the document cannot be read. */
@@ -561,46 +486,17 @@ export class OidcTokenVerifier {
     };
   }
 
-  private async resolveKey(id: string): Promise<CryptoKey | null> {
-    if (this.staticKeysPromise) {
-      const keys = await this.staticKeysPromise;
-      return keys.get(id) ?? null;
-    }
-    const now = this.now();
-    const stale = !this.cache.keys || now - this.cache.fetchedAt >= JWKS_MAX_AGE_MS;
-    const missing = !stale && !this.cache.keys!.has(id);
-    const canRefetch = !this.cache.attemptedAt || now - this.cache.attemptedAt >= JWKS_MIN_INTERVAL_MS;
-
-    if (stale || (missing && canRefetch)) {
-      this.cache.attemptedAt = now;
-      try {
-        const doc = await this.fetchKeys(this.jwksUrl || (await this.endpoints()).jwksUri, this.caPem);
-        if (doc && typeof doc === 'object' && Array.isArray((doc as { keys?: unknown }).keys)) {
-          this.cache.keys = await importKeySet((doc as { keys: PublicJwk[] }).keys, this.algorithms);
-          this.cache.fetchedAt = now;
-        }
-      } catch {
-        if (!this.cache.keys) {
-          throw serviceUnavailable('OIDC key set unavailable');
-        }
-      }
-    }
-    if (!this.cache.keys) {
-      throw serviceUnavailable('OIDC key set unavailable');
-    }
-    return this.cache.keys.get(id) ?? null;
+  private async resolveKey(id: string): Promise<UsableKey | undefined> {
+    if (this.staticKeysPromise) return (await this.staticKeysPromise).get(id);
+    const { key, failure } = await this.cache.find(id);
+    if (failure?.cold) throw serviceUnavailable('OIDC key set unavailable');
+    return key;
   }
 
   private async verifyToken(token: string, acceptedTypes: readonly string[]): Promise<OidcTokenClaims> {
-    const segments = token.split('.');
-    if (segments.length !== 3) throw unauthorized('Malformed JWT');
-    const [headSeg, bodySeg, sigSeg] = segments as [string, string, string];
-    const header = parseJsonObject(headSeg);
-    const payload = parseJsonObject(bodySeg);
-    const signature = base64UrlDecode(sigSeg);
-    if (!header || !payload || !signature) {
-      throw unauthorized('Malformed JWT');
-    }
+    const jws = parseCompactJws(token, true);
+    if (typeof jws === 'string') throw unauthorized('Malformed JWT');
+    const { header, payload, signature } = jws;
     const alg = header.alg;
     if (!isAlgorithm(alg) || !this.algorithms.includes(alg)) {
       throw unauthorized('Unsupported JWT algorithm');
@@ -618,10 +514,7 @@ export class OidcTokenVerifier {
     const key = await this.resolveKey(keyId(alg, kid));
     if (!key) throw unauthorized('Unknown JWT signing key');
 
-    const signingInput = TEXT_ENCODER.encode(`${headSeg}.${bodySeg}`);
-    const sigBuf = new Uint8Array(signature);
-    const valid = await crypto.subtle.verify(ALGORITHMS[alg].verifyAs, key, sigBuf, signingInput);
-    if (!valid) throw unauthorized('Invalid JWT signature');
+    if (!(await verifyJws(jws, alg, key))) throw unauthorized('Invalid JWT signature');
 
     const iss = stringClaim(payload, 'iss');
     if (iss === undefined || !this.issuers.has(iss)) throw unauthorized('Invalid JWT issuer');
@@ -631,17 +524,12 @@ export class OidcTokenVerifier {
 
     const exp = numberClaim(payload, 'exp');
     if (exp === undefined) throw unauthorized('JWT missing exp');
-    const nowSec = Math.floor(this.now() / 1000);
-    if (nowSec > exp + this.leewaySeconds) throw unauthorized('JWT expired');
-
     const nbf = numberClaim(payload, 'nbf');
-    if (nbf !== undefined && nowSec + this.leewaySeconds < nbf) {
-      throw unauthorized('JWT not yet valid');
-    }
     const iat = numberClaim(payload, 'iat');
-    if (iat !== undefined && nowSec + this.leewaySeconds < iat) {
-      throw unauthorized('JWT issued in the future');
-    }
+    const time = checkTimeClaims({ exp, nbf, iat }, { now: Math.floor(this.now() / 1000), leeway: this.leewaySeconds, expInclusive: false });
+    if (time.expired) throw unauthorized('JWT expired');
+    if (time.notYetValid) throw unauthorized('JWT not yet valid');
+    if (time.issuedInFuture) throw unauthorized('JWT issued in the future');
 
     const sub = stringClaim(payload, 'sub');
     if (!sub) throw unauthorized('JWT missing subject');

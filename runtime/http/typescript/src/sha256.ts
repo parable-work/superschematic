@@ -1,3 +1,5 @@
+import { hex } from './encoding.js';
+
 /*
 SHA-256 (FIPS 180-4), synchronous, for the RFC 7638 thumbprint of a key the
 callers field holds as a PEM (D60): loadCallers is synchronous, WebCrypto's
@@ -137,10 +139,7 @@ export function hmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array {
   return new Sha256().update(opad).update(inner).digest();
 }
 
-/** bytes in lowercase hex, two digits a byte. */
-export function hex(bytes: Uint8Array | ArrayBuffer): string {
-  return Array.from(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
-}
+export { hex };
 
 function bytesOf(data: Uint8Array | string): Uint8Array {
   return typeof data === 'string' ? new TextEncoder().encode(data) : data;

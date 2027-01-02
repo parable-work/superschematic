@@ -1,3 +1,4 @@
+import { base64url } from '../encoding.js';
 import { createHash, randomBytes } from 'node:crypto';
 
 /*
@@ -45,7 +46,7 @@ export type SessionTransport = Transport;
 export function newToken(random: (size: number) => Uint8Array = randomBytes): string {
   const bytes = random(TOKEN_BYTES);
   if (bytes.length !== TOKEN_BYTES) throw new Error(`identity: a token needs ${TOKEN_BYTES} random bytes, not ${bytes.length}`);
-  return Buffer.from(bytes).toString('base64url');
+  return base64url(bytes);
 }
 
 /** Returns a new API key (D114): API_KEY_PREFIX, then TOKEN_BYTES random bytes from random (node:crypto's when absent) in base64url without padding. */

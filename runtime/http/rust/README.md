@@ -122,7 +122,7 @@ This crate provides:
 - `ServiceAuthenticator` and `ServiceCaller` (D37): which deployable is
   calling, from a JWT in `Service-Authorization`. `JwtServiceAuthenticator`
   verifies RS256, ES256 and EdDSA tokens against a `ServiceAuthConfig`,
-  with static keys or a JWKS it caches per URL
+  with static keys or a JWKS it caches per issuer
 - `JwtBodyHashVerifier` (D81): the checks of an `@hmacVerified` provider
   that signs each webhook with an ES256 JWT carrying the body's SHA-256,
   as Plaid does, over a `WebhookKeys` lookup by `kid` or a JWKS URL. Its
@@ -200,6 +200,18 @@ agent runner allows one hour and 4 MiB for a turn or MCP response. Its
 credential and finish requests use the defaults. GCS object transfers
 retain their connect and read timeouts and stream the object separately
 from the 16 MiB limit on JSON responses.
+
+The OIDC verifier refreshes its signing keys after one hour or when it
+sees an unknown key ID. Concurrent requests share one fetch. The verifier
+waits at least 60 seconds between attempts, even if the issuer is offline.
+A successful response replaces the entire set. If the fetch fails, a
+previously loaded key can still verify a token, an unknown key gives 401,
+and a verifier that has never loaded keys returns 503. The usual signature
+and claim checks still apply.
+
+KeySig vouchers have a separate cache and a finite fallback period. With
+the defaults in `FederatedIssuerConfig`, the cache refreshes after an hour
+and can use a held key for at most 15 more minutes during an outage.
 
 When configuring `jwks_ca_file`, include the CAs needed by all three OIDC
 endpoints in that PEM bundle. The built-in clients use it as the complete

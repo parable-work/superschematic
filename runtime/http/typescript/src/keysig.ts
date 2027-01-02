@@ -12,6 +12,8 @@ import { covers, type Authenticator, type Principal, type PrincipalKind } from '
 import { MemoryStoreUnavailableError, type MemoryStore } from './memorystore.js';
 import type { RequestContext } from './operation.js';
 import { forbidden, HttpProblem, payloadTooLarge, serviceUnavailable, unauthorized } from './problem.js';
+import { base64url as base64urlEncode, decodeBase64url, decodeHex, hex } from './encoding.js';
+import { checkTimeClaims, fetchKeySet, isAlgorithm, JwksCache, keySet, normalizeAlg, parseCompactJws, verifyJws } from './jws.js';
 import { sha256 } from './sha256.js';
 
 export const KEYSIG_SCHEME = 'KeySig';
@@ -29,7 +31,6 @@ export type KeySigAlgorithm = typeof KEYSIG_ALG_ED25519 | typeof KEYSIG_ALG_SCHN
 export type VoucherActorKind = 'person' | 'agent' | 'workload';
 
 const TEXT_ENCODER = new TextEncoder();
-const TEXT_DECODER = new TextDecoder();
 
 // PKCS#8 DER prefix for a raw 32-byte Ed25519 private seed (RFC 8410).
 const ED25519_PKCS8_PREFIX = new Uint8Array([
@@ -189,20 +190,13 @@ function schnorrVerify(pub: Uint8Array, msg: Uint8Array, sig: Uint8Array): boole
 }
 
 export function bytesToHex(bytes: Uint8Array): string {
-  let hex = '';
-  for (const b of bytes) hex += b.toString(16).padStart(2, '0');
-  return hex;
+  return hex(bytes);
 }
 
 export function hexToBytes(hex: string): Uint8Array {
-  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/u.test(hex)) {
-    throw new Error('keysig: invalid hex string');
-  }
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
+  const bytes = decodeHex(hex);
+  if (!bytes) throw new Error('keysig: invalid hex string');
+  return bytes;
 }
 
 function toSecretBytes(secret: Uint8Array | string): Uint8Array {
@@ -214,18 +208,9 @@ function toSecretBytes(secret: Uint8Array | string): Uint8Array {
 }
 
 function base64urlDecode(input: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]*$/u.test(input)) throw new Error('keysig: invalid base64url');
-  const pad = input.length % 4 === 0 ? '' : '='.repeat(4 - (input.length % 4));
-  const binary = atob(input.replace(/-/gu, '+').replace(/_/gu, '/') + pad);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
-
-function base64urlEncode(bytes: Uint8Array): string {
-  let binary = '';
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
+  const bytes = decodeBase64url(input);
+  if (!bytes) throw new Error('keysig: invalid base64url');
+  return bytes;
 }
 
 /** Lowercase hex SHA-256 of raw request body bytes. */
@@ -544,12 +529,6 @@ export interface VoucherClaims {
   readonly raw: Readonly<Record<string, unknown>>;
 }
 
-interface CachedJwk {
-  readonly kind: 'RS256' | 'ES256' | 'EdDSA';
-  readonly jwk: JsonWebKey;
-  imported?: Promise<CryptoKey>;
-}
-
 export class VoucherError extends Error {
   readonly unavailable: boolean;
   constructor(message: string, unavailable = false) {
@@ -559,74 +538,53 @@ export class VoucherError extends Error {
 }
 
 export class FederatedVoucherVerifier {
-  private readonly jwksUrl: string;
   private readonly issuer: string;
   private readonly audience: string;
   private readonly maxTtlSec: number;
   private readonly skewSec: number;
-  private readonly jwksMaxAgeMs: number;
-  private readonly staleWindowMs: number;
-  private readonly refreshMinIntervalMs: number;
-  private readonly fetchJwks: (url: string) => Promise<string>;
+  private readonly cache: JwksCache;
   private readonly now: () => number;
-
-  private keys: Map<string, CachedJwk> | null = null;
-  private fetchedAt = 0;
-  private attemptedAt = 0;
-  private inflight: Promise<void> | null = null;
 
   constructor(options: FederatedIssuerOptions, now: () => number = Date.now) {
     if (!options.jwksUrl || !options.issuer || !options.audience) {
       throw new Error('keysig: federated issuer requires jwksUrl, issuer, and audience');
     }
-    this.jwksUrl = options.jwksUrl;
+    const { jwksUrl, fetchJwks } = options;
     this.issuer = options.issuer;
     this.audience = options.audience;
     this.maxTtlSec = options.maxVoucherTtlSeconds ?? 3600;
     this.skewSec = options.maxClockSkewSeconds ?? 60;
-    this.jwksMaxAgeMs = options.jwksMaxAgeMs ?? 60 * 60 * 1000;
-    this.staleWindowMs = options.staleWhileRevalidateMs ?? 15 * 60 * 1000;
-    this.refreshMinIntervalMs = options.refreshMinIntervalMs ?? 60 * 1000;
     this.now = now;
-    this.fetchJwks =
-      options.fetchJwks ??
-      (async (url: string) => {
-        const res = await fetch(url, { headers: { Accept: 'application/json' } });
-        if (!res.ok) throw new Error(`keysig: JWKS ${url} returned HTTP ${res.status}`);
-        return await res.text();
-      });
+    this.cache = new JwksCache({
+      now,
+      maxAgeMs: options.jwksMaxAgeMs,
+      staleWindowMs: options.staleWhileRevalidateMs ?? 15 * 60 * 1000,
+      refreshMinIntervalMs: options.refreshMinIntervalMs,
+      // Existing custom fetchers return text. The default parses a bounded response.
+      load: async () => keySet(fetchJwks ? JSON.parse(await fetchJwks(jwksUrl)) : await fetchKeySet(jwksUrl)),
+    });
   }
 
   async verify(token: string, requestPubHex: string): Promise<VoucherClaims> {
-    const parts = token.trim().split('.');
-    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
-      throw new VoucherError('keysig: malformed voucher JWS');
-    }
-    let header: Record<string, unknown>;
-    let payload: Record<string, unknown>;
-    let sig: Uint8Array;
-    try {
-      header = JSON.parse(TEXT_DECODER.decode(base64urlDecode(parts[0]))) as Record<string, unknown>;
-      payload = JSON.parse(TEXT_DECODER.decode(base64urlDecode(parts[1]))) as Record<string, unknown>;
-      sig = base64urlDecode(parts[2]);
-    } catch {
-      throw new VoucherError('keysig: invalid voucher JWS encoding');
-    }
-
+    const jws = parseCompactJws(token.trim(), true);
+    if (jws === 'malformed') throw new VoucherError('keysig: malformed voucher JWS');
+    if (jws === 'encoding') throw new VoucherError('keysig: invalid voucher JWS encoding');
+    const { header, payload } = jws;
     const rawAlg = typeof header.alg === 'string' ? header.alg : '';
-    const alg = rawAlg === 'Ed25519' ? 'EdDSA' : rawAlg;
-    if (alg !== 'RS256' && alg !== 'ES256' && alg !== 'EdDSA') {
+    const alg = normalizeAlg(rawAlg);
+    if (!isAlgorithm(alg)) {
       throw new VoucherError(`keysig: unsupported voucher alg ${rawAlg}`);
     }
     const kid = typeof header.kid === 'string' ? header.kid : '';
     if (kid === '') throw new VoucherError('keysig: voucher missing kid');
 
-    const key = await this.lookupKey(kid);
-    if (key.kind !== alg) throw new VoucherError('keysig: voucher key does not match alg');
-
-    const signingInput = TEXT_ENCODER.encode(`${parts[0]}.${parts[1]}`);
-    const ok = await verifyJws(key, signingInput, sig);
-    if (!ok) throw new VoucherError('keysig: voucher signature verification failed');
+    const { key, failure } = await this.cache.find(kid);
+    if (failure && (failure.cold || (failure.initiated && failure.expired))) {
+      throw new VoucherError('keysig: JWKS unavailable', true);
+    }
+    if (!key) throw new VoucherError(`keysig: unknown voucher kid ${kid}`);
+    if (key.algorithm !== alg) throw new VoucherError('keysig: voucher key does not match alg');
+    if (!(await verifyJws(jws, alg, key))) throw new VoucherError('keysig: voucher signature verification failed');
 
     if (payload.iss !== this.issuer) throw new VoucherError('keysig: voucher issuer mismatch');
     const aud = payload.aud;
@@ -643,11 +601,10 @@ export class FederatedVoucherVerifier {
     if (!Number.isFinite(exp) || !Number.isFinite(iat)) {
       throw new VoucherError('keysig: voucher missing exp or iat');
     }
-    if (exp <= nowSec) throw new VoucherError('keysig: voucher expired');
-    if (iat > nowSec + this.skewSec) throw new VoucherError('keysig: voucher issued in future');
-    if (typeof payload.nbf === 'number' && payload.nbf > nowSec + this.skewSec) {
-      throw new VoucherError('keysig: voucher not yet valid');
-    }
+    const time = checkTimeClaims(payload, { now: nowSec, leeway: this.skewSec, expLeeway: 0, expInclusive: true });
+    if (time.expired) throw new VoucherError('keysig: voucher expired');
+    if (time.issuedInFuture) throw new VoucherError('keysig: voucher issued in future');
+    if (time.notYetValid) throw new VoucherError('keysig: voucher not yet valid');
     if (exp <= iat || exp - iat > this.maxTtlSec) {
       throw new VoucherError('keysig: voucher ttl exceeds maximum');
     }
@@ -672,94 +629,6 @@ export class FederatedVoucherVerifier {
       exp,
       raw: payload,
     };
-  }
-
-  private async lookupKey(kid: string): Promise<CachedJwk> {
-    const now = this.now();
-    const existing = this.keys?.get(kid);
-    const age = now - this.fetchedAt;
-    const fresh = this.keys !== null && age < this.jwksMaxAgeMs;
-    const withinStale = this.keys !== null && age < this.jwksMaxAgeMs + this.staleWindowMs;
-
-    if (existing && fresh) return existing;
-
-    if (this.inflight) {
-      if (existing && withinStale) return existing;
-      await this.inflight;
-      const after = this.keys?.get(kid);
-      if (after && this.now() - this.fetchedAt < this.jwksMaxAgeMs + this.staleWindowMs) return after;
-      if (this.keys === null) throw new VoucherError('keysig: JWKS unavailable', true);
-      throw new VoucherError(`keysig: unknown voucher kid ${kid}`);
-    }
-
-    if (this.attemptedAt > 0 && now - this.attemptedAt < this.refreshMinIntervalMs) {
-      if (existing && withinStale) return existing;
-      if (this.keys === null) throw new VoucherError('keysig: JWKS unavailable', true);
-      throw new VoucherError(`keysig: unknown voucher kid ${kid}`);
-    }
-
-    this.attemptedAt = now;
-    let fetchFailed = false;
-    const run = (async () => {
-      try {
-        const text = await this.fetchJwks(this.jwksUrl);
-        this.keys = parseJwks(text);
-        this.fetchedAt = this.now();
-      } catch {
-        fetchFailed = true;
-      } finally {
-        this.inflight = null;
-      }
-    })();
-    this.inflight = run;
-    await run;
-
-    const after = this.keys?.get(kid);
-    const stillWithinStale = this.keys !== null && this.now() - this.fetchedAt < this.jwksMaxAgeMs + this.staleWindowMs;
-    if (after && stillWithinStale) return after;
-    if (fetchFailed && (this.keys === null || !stillWithinStale)) {
-      throw new VoucherError('keysig: JWKS unavailable', true);
-    }
-    throw new VoucherError(`keysig: unknown voucher kid ${kid}`);
-  }
-}
-
-function parseJwks(text: string): Map<string, CachedJwk> {
-  const parsed = JSON.parse(text) as { keys?: unknown };
-  if (!Array.isArray(parsed.keys)) throw new Error('keysig: JWKS missing keys array');
-  const out = new Map<string, CachedJwk>();
-  for (const item of parsed.keys) {
-    if (typeof item !== 'object' || item === null) continue;
-    const jwk = item as JsonWebKey & { kid?: string; use?: string };
-    if (typeof jwk.kid !== 'string' || jwk.kid === '' || (jwk.use && jwk.use !== 'sig')) continue;
-    if (jwk.d !== undefined) continue;
-    if (out.has(jwk.kid)) continue;
-    if (jwk.kty === 'OKP' && jwk.crv === 'Ed25519' && typeof jwk.x === 'string') {
-      out.set(jwk.kid, { kind: 'EdDSA', jwk: { kty: 'OKP', crv: 'Ed25519', x: jwk.x } });
-    } else if (jwk.kty === 'EC' && jwk.crv === 'P-256' && typeof jwk.x === 'string' && typeof jwk.y === 'string') {
-      out.set(jwk.kid, { kind: 'ES256', jwk: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y } });
-    } else if (jwk.kty === 'RSA' && typeof jwk.n === 'string' && typeof jwk.e === 'string') {
-      out.set(jwk.kid, { kind: 'RS256', jwk: { kty: 'RSA', n: jwk.n, e: jwk.e } });
-    }
-  }
-  return out;
-}
-
-async function verifyJws(key: CachedJwk, input: Uint8Array, sig: Uint8Array): Promise<boolean> {
-  try {
-    if (key.kind === 'EdDSA') {
-      key.imported ??= crypto.subtle.importKey('jwk', key.jwk, { name: 'Ed25519' }, false, ['verify']);
-      return await crypto.subtle.verify({ name: 'Ed25519' }, await key.imported, new Uint8Array(sig), new Uint8Array(input));
-    }
-    if (key.kind === 'ES256') {
-      if (sig.length !== 64) return false;
-      key.imported ??= crypto.subtle.importKey('jwk', key.jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-      return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, await key.imported, new Uint8Array(sig), new Uint8Array(input));
-    }
-    key.imported ??= crypto.subtle.importKey('jwk', key.jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
-    return await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, await key.imported, new Uint8Array(sig), new Uint8Array(input));
-  } catch {
-    return false;
   }
 }
 

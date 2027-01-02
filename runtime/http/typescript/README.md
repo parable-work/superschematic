@@ -462,9 +462,10 @@ beside the end user's own `Authorization` (D37, section 9 of
 - `serviceAuthenticator(config, { now, fetchKeys, readFile })` is the
   standard authenticator over the JSON config every runtime reads: per
   issuer, the audience, the algorithms (`RS256`, `ES256`, `EdDSA`), the
-  keys or a `jwksUrl` (cached per URL, fetched again for an unknown kid or
-  after an hour, at most once a minute), the claim that names the caller
-  and the callers. It verifies with WebCrypto only.
+  keys or a `jwksUrl`, the claim that names the caller and the callers.
+  The cache separates URLs, bearer token files and CA files. An unknown
+  key ID or a key set older than an hour triggers a refresh, at most once
+  per minute. It verifies with WebCrypto only.
 - The credential sources a calling server passes to its SDK's
   `serviceCredential.token`: `googleIdTokenSource(audience)` (Cloud Run's
   metadata server), `tokenFileSource(path)` (a Kubernetes projected token)
@@ -479,6 +480,22 @@ read through `process.getBuiltinModule` on Node.js and Bun; elsewhere pass
 `readFile`. The default fetch trusts a CA through Bun's `tls.ca`; Node.js's
 fetch takes none, so there it refuses the fetch, and a deployment passes
 `fetchKeys`.
+
+## Refreshing signing keys
+
+The OIDC verifier refreshes its signing keys after one hour or when it
+sees an unknown key ID. Concurrent requests share one fetch. The verifier
+waits at least 60 seconds between attempts, even if the issuer is offline.
+A successful response replaces the entire set. If the fetch fails, a
+previously loaded key can still verify a token, an unknown key gives 401,
+and a verifier that has never loaded keys returns 503. The usual signature
+and claim checks still apply.
+
+The default JWKS client uses a 10-second timeout and reads at most 1 MiB
+per response, including streamed responses. This also applies to KeySig
+vouchers. With the default settings, KeySig allows a held key for 15 minutes
+after its one-hour lifetime during an outage. A custom `fetchJwks` still
+returns JSON text and controls its own transport limits.
 
 ## Share links and guests
 

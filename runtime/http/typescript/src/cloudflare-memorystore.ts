@@ -23,6 +23,7 @@ Zero node:* imports so this module bundles cleanly for workerd and needs no
 @cloudflare/workers-types or nodejs_compat.
 */
 
+import { base64, decodeBase64 } from './encoding.js';
 import type { DurableObjectSqlCursor } from './durable-stream.js';
 import { createLogger, type Logger } from './logger.js';
 import {
@@ -121,23 +122,6 @@ export interface DurableObjectMemoryStoreOptions {
 const DO_ORIGIN = 'https://memorystore.internal';
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(encoded: string): Uint8Array {
-  const binary = atob(encoded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i);
-  }
-  return out;
-}
 
 function jsonBody(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -419,7 +403,7 @@ export class MemoryStoreObject {
       if (!channel) return jsonBody({ error: 'missing channel' }, 400);
       let decoded: Uint8Array;
       try {
-        decoded = base64ToBytes(dataBase64);
+        decoded = decodeBase64(dataBase64);
       } catch {
         return jsonBody({ error: 'invalid dataBase64' }, 400);
       }
@@ -545,7 +529,7 @@ class DurableObjectMemoryStore implements MemoryStore {
       const response = await this.stubFor(full).fetch(`${DO_ORIGIN}/publish`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ channel: full, dataBase64: bytesToBase64(data) }),
+        body: JSON.stringify({ channel: full, dataBase64: base64(data) }),
       });
       if (!response.ok) {
         this.metrics.publish(ref.declaration, response.status === 413 ? OUTCOME_TOO_LARGE : OUTCOME_UNAVAILABLE);
@@ -603,7 +587,7 @@ class DurableObjectMemoryStore implements MemoryStore {
               const payload = line.slice(5).trim();
               if (!payload) continue;
               try {
-                const bytes = base64ToBytes(payload);
+                const bytes = decodeBase64(payload);
                 this.metrics.receive(ref.declaration);
                 await handler(bytes);
               } catch (error) {

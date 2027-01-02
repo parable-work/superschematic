@@ -1,6 +1,10 @@
 import type { OperationServiceCallers, RequestContext } from './operation.js';
 import { runtimeServiceUnavailable, serviceForbidden, serviceUnauthorized } from './problem.js';
-import { readCapped } from './read-capped.js';
+import { base64url as base64urlEncode, decodeBase64 } from './encoding.js';
+import {
+  checkTimeClaims, fetchKeySet, isAlgorithm, jsonSegment, JwksCache, keySet, normalizeAlg, parseCompactJws,
+  publicKey, type UsableKey, verifyJws,
+} from './jws.js';
 import { sha256 } from './sha256.js';
 
 /*
@@ -124,50 +128,8 @@ export interface ServiceAuthenticatorOptions {
 
 const SERVICE_AUTHORIZATION = 'service-authorization';
 const DEFAULT_LEEWAY_SECONDS = 60;
-/** A JWKS is fetched at most this often per URL, whatever prompts the fetch. */
-const JWKS_MIN_INTERVAL_MS = 60_000;
-/** Keys fetched longer ago than this are fetched again. */
-const JWKS_MAX_AGE_MS = 60 * 60_000;
-const JWKS_FETCH_TIMEOUT_MS = 10_000;
-/** The most bytes a fetched key set may hold, as Go's serviceauth.HTTPFetcher and Rust's http_client read (1 MiB). */
-export const MAX_KEY_SET_BYTES = 1 << 20;
-/** The smallest RSA modulus accepted, as RFC 7518 requires for RS256. */
-const MIN_RSA_BITS = 2048;
-
-type KeyKind = 'RSA' | 'EC' | 'OKP';
-
-/** The key each algorithm signs with. A key of another kind never verifies a token, which stops an alg confusion. */
-const KIND_OF: Record<ServiceAuthAlgorithm, KeyKind> = { RS256: 'RSA', ES256: 'EC', EdDSA: 'OKP' };
-
-/** Each kind's WebCrypto parameters, and the members it imports. */
-const KINDS: Record<
-  KeyKind,
-  {
-    readonly material: (jwk: PublicJwk) => JsonWebKey;
-    readonly importAs: RsaHashedImportParams | EcKeyImportParams | Algorithm;
-    readonly verifyAs: Algorithm | EcdsaParams;
-  }
-> = {
-  RSA: {
-    material: jwk => ({ kty: 'RSA', n: unpadded(jwk.n), e: unpadded(jwk.e) }),
-    importAs: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-    verifyAs: { name: 'RSASSA-PKCS1-v1_5' },
-  },
-  EC: {
-    material: jwk => ({ kty: 'EC', crv: 'P-256', x: unpadded(jwk.x), y: unpadded(jwk.y) }),
-    importAs: { name: 'ECDSA', namedCurve: 'P-256' },
-    verifyAs: { name: 'ECDSA', hash: 'SHA-256' },
-  },
-  OKP: {
-    material: jwk => ({ kty: 'OKP', crv: 'Ed25519', x: unpadded(jwk.x) }),
-    importAs: { name: 'Ed25519' },
-    verifyAs: { name: 'Ed25519' },
-  },
-};
-
-function isAlgorithm(value: unknown): value is ServiceAuthAlgorithm {
-  return typeof value === 'string' && Object.hasOwn(KIND_OF, value);
-}
+export { base64url as base64urlEncode, decodeBase64url as base64urlDecode } from './encoding.js';
+export { fetchKeySet, MAX_KEY_SET_BYTES } from './jws.js';
 
 /**
  * Applies a route's service clause to the caller the service step
@@ -243,13 +205,6 @@ function serviceTokenOf(headers: Headers): string | undefined {
   return token;
 }
 
-/** A public key the verifier can use, with its imported CryptoKey once a token has needed it. */
-interface UsableKey {
-  readonly jwk: PublicJwk;
-  readonly kind: KeyKind;
-  imported?: Promise<CryptoKey>;
-}
-
 interface Issuer {
   readonly config: ServiceAuthIssuer;
   readonly algorithms: ReadonlySet<ServiceAuthAlgorithm>;
@@ -259,34 +214,23 @@ interface Issuer {
 }
 
 async function verify(token: string, issuers: ReadonlyMap<string, Issuer>, keys: KeySource, leeway: number, now: () => number): Promise<ServiceCaller> {
-  const segments = token.split('.');
-  if (segments.length !== 3) invalid('not a compact JWS');
-  const [encodedHeader, encodedPayload, encodedSignature] = segments as [string, string, string];
-  const header = jsonSegment(encodedHeader);
-  const payload = jsonSegment(encodedPayload);
-  const signature = base64urlDecode(encodedSignature);
-  if (!header || !payload || !signature) invalid('a segment is not base64url JSON');
+  const jws = parseCompactJws(token);
+  if (jws === 'malformed') invalid('not a compact JWS');
+  if (jws === 'encoding') invalid('a segment is not base64url JSON');
+  const { header, payload, signature } = jws;
 
   const iss = payload.iss;
   const issuer = typeof iss === 'string' ? issuers.get(iss) : undefined;
   if (!issuer) invalid('unknown issuer');
-  const alg = header.alg === 'Ed25519' ? 'EdDSA' : header.alg;
+  const alg = normalizeAlg(header.alg);
   if (!isAlgorithm(alg) || !issuer.algorithms.has(alg)) invalid('algorithm not accepted');
   const kid = header.kid;
   if (typeof kid !== 'string' || kid === '') invalid('no kid');
 
   const key = issuer.keys ? (issuer.keys.get(kid) ?? invalid('unknown kid')) : await keys.find(issuer.config, kid);
-  if (key.kind !== KIND_OF[alg]) invalid('key does not fit the algorithm');
+  if (key.algorithm !== alg) invalid('key does not fit the algorithm');
   if (alg === 'ES256' && signature.length !== 64) invalid('ES256 signature is not 64 bytes');
-  const kind = KINDS[key.kind];
-  let verified = false;
-  try {
-    key.imported ??= crypto.subtle.importKey('jwk', kind.material(key.jwk), kind.importAs, false, ['verify']);
-    verified = await crypto.subtle.verify(kind.verifyAs, await key.imported, signature, new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`));
-  } catch {
-    verified = false;
-  }
-  if (!verified) invalid('bad signature');
+  if (!(await verifyJws(jws, alg, key))) invalid('bad signature');
 
   checkClaims(payload, issuer.config, leeway, Math.floor(now() / 1000));
 
@@ -309,11 +253,12 @@ function numericClaim(payload: Record<string, unknown>, name: string): number | 
 function checkClaims(payload: Record<string, unknown>, issuer: ServiceAuthIssuer, leeway: number, now: number): void {
   const exp = numericClaim(payload, 'exp');
   if (exp === undefined) invalid('no exp');
-  if (now >= exp + leeway) invalid('expired');
-  const nbf = numericClaim(payload, 'nbf');
-  if (nbf !== undefined && now + leeway < nbf) invalid('not yet valid (nbf)');
+  const time = checkTimeClaims(payload, { now, leeway, expInclusive: true });
+  if (time.expired) invalid('expired');
+  numericClaim(payload, 'nbf');
+  if (time.notYetValid) invalid('not yet valid (nbf)');
   const iat = numericClaim(payload, 'iat');
-  if (iat !== undefined && now + leeway < iat) invalid('not yet valid (iat)');
+  if (time.issuedInFuture) invalid('not yet valid (iat)');
   const aud = payload.aud;
   const audiences = typeof aud === 'string' ? [aud] : Array.isArray(aud) && aud.every(member => typeof member === 'string') ? (aud as string[]) : [];
   if (!audiences.includes(issuer.audience)) invalid('wrong audience');
@@ -323,25 +268,8 @@ function checkClaims(payload: Record<string, unknown>, issuer: ServiceAuthIssuer
   }
 }
 
-interface RemoteKeys {
-  /** By kid; undefined until a fetch succeeds. */
-  keys?: ReadonlyMap<string, UsableKey>;
-  fetchedAt: number;
-  attemptedAt: number;
-  error?: unknown;
-  pending?: Promise<void>;
-}
-
-/**
- * The keys of issuers that publish a JWKS, cached per URL. Keys stay until
- * a fetch replaces them; a failed fetch keeps what is cached. A lookup
- * fetches when nothing is cached, when the keys are an hour old, or when
- * the kid is unknown, and at most once a minute per URL. One fetch runs at
- * a time: a lookup whose kid is cached uses the cached key meanwhile, and
- * one whose kid is not waits for the fetch.
- */
 class KeySource {
-  private readonly remotes = new Map<string, RemoteKeys>();
+  private readonly remotes = new Map<string, JwksCache>();
 
   constructor(
     private readonly fetchKeys: (url: string, bearer?: string, ca?: string) => Promise<unknown>,
@@ -350,130 +278,26 @@ class KeySource {
   ) {}
 
   async find(issuer: ServiceAuthIssuer, kid: string): Promise<UsableKey> {
-    const url = issuer.jwksUrl!;
-    let remote = this.remotes.get(url);
+    // Share a URL's keys only when the fetch uses the same credentials and trust roots.
+    const { jwksUrl, jwksBearerTokenFile, jwksCaFile } = issuer;
+    const source = JSON.stringify([jwksUrl, jwksBearerTokenFile, jwksCaFile]);
+    let remote = this.remotes.get(source);
     if (!remote) {
-      remote = { fetchedAt: 0, attemptedAt: -Infinity };
-      this.remotes.set(url, remote);
+      remote = new JwksCache({
+        now: this.now,
+        load: async () => {
+          // The cluster can rotate its token and CA between fetches.
+          const bearer = jwksBearerTokenFile ? (await this.readFile(jwksBearerTokenFile)).trim() : '';
+          const ca = jwksCaFile ? await this.readFile(jwksCaFile) : undefined;
+          const document = await this.fetchKeys(jwksUrl!, bearer || undefined, ca);
+          return keySet(document, { allowEmpty: true, ignoreAlg: true });
+        },
+      });
+      this.remotes.set(source, remote);
     }
-    for (;;) {
-      const now = this.now();
-      const known = remote.keys?.get(kid);
-      if (known && now - remote.fetchedAt < JWKS_MAX_AGE_MS) return known;
-      if (remote.pending) {
-        if (known) return known;
-        await remote.pending;
-        continue;
-      }
-      if (now - remote.attemptedAt < JWKS_MIN_INTERVAL_MS) {
-        if (known) return known;
-        if (!remote.keys) throw this.unavailable(remote);
-        invalid('unknown kid');
-      }
-      await this.refresh(remote, issuer, now);
-      if (!remote.keys) throw this.unavailable(remote);
-      // Look again: the fetch may have brought the kid, or not.
-    }
-  }
-
-  private unavailable(remote: RemoteKeys) {
-    return runtimeServiceUnavailable('Service credential could not be checked', { cause: remote.error });
-  }
-
-  private async refresh(remote: RemoteKeys, issuer: ServiceAuthIssuer, now: number): Promise<void> {
-    remote.attemptedAt = now;
-    const pending = this.fetch(remote, issuer, now);
-    remote.pending = pending;
-    try {
-      await pending;
-    } finally {
-      if (remote.pending === pending) remote.pending = undefined;
-    }
-  }
-
-  private async fetch(remote: RemoteKeys, issuer: ServiceAuthIssuer, now: number): Promise<void> {
-    try {
-      const bearer = issuer.jwksBearerTokenFile ? (await this.readFile(issuer.jwksBearerTokenFile)).trim() : '';
-      // Read again at each fetch, so a CA the cluster rotates is trusted
-      // at the next one.
-      const ca = issuer.jwksCaFile ? await this.readFile(issuer.jwksCaFile) : undefined;
-      remote.keys = fetchedKeys(await this.fetchKeys(issuer.jwksUrl!, bearer || undefined, ca));
-      remote.fetchedAt = now;
-      remote.error = undefined;
-    } catch (error) {
-      remote.error = error;
-    }
-  }
-}
-
-/**
- * The usable keys of a JWKS document, by kid. A key without a kid, with a
- * `use` other than `sig`, that the verifier cannot use, or whose kid an
- * earlier key has, is left out.
- */
-function fetchedKeys(document: unknown): Map<string, UsableKey> {
-  if (!isObject(document) || !Array.isArray(document.keys)) throw new Error('the key set has no keys list');
-  const keys = new Map<string, UsableKey>();
-  for (const jwk of document.keys) {
-    if (!isObject(jwk) || !isNonEmptyString(jwk.kid) || keys.has(jwk.kid) || (jwk.use !== undefined && jwk.use !== '' && jwk.use !== 'sig')) continue;
-    try {
-      keys.set(jwk.kid, { jwk: jwk as PublicJwk, kind: keyKindOf(jwk as PublicJwk) });
-    } catch {
-      // Not a key this verifier can use.
-    }
-  }
-  return keys;
-}
-
-/** A JWK member's bytes; `=` padding, which RFC 7518 leaves out, is tolerated. */
-function keyBytes(jwk: PublicJwk, name: string): Uint8Array {
-  const value = jwk[name];
-  if (!isNonEmptyString(value)) throw new Error(`the key has no ${name}`);
-  const bytes = base64urlDecode(unpadded(value)!);
-  if (!bytes) throw new Error(`the key's ${name} is not base64url`);
-  return bytes;
-}
-
-function unpadded(value: string | undefined): string | undefined {
-  return value?.replace(/=+$/u, '');
-}
-
-function bitLength(bytes: Uint8Array): number {
-  const start = bytes.findIndex(byte => byte !== 0);
-  if (start < 0) return 0;
-  return (bytes.length - start - 1) * 8 + (32 - Math.clz32(bytes[start]!));
-}
-
-/**
- * The kind of a public key the verifier can use, or an Error saying why it
- * cannot: a private member, an RSA modulus under 2048 bits or an exponent
- * that is not an odd integer from 3 to 2^31-1, an EC key not on P-256 or an
- * OKP key not Ed25519, or coordinates of the wrong size. A P-256 point off
- * the curve passes here and fails WebCrypto's import, which refuses the
- * token.
- */
-function keyKindOf(jwk: PublicJwk): KeyKind {
-  if (jwk.d !== undefined && jwk.d !== '') throw new Error('the key carries a private member (d)');
-  switch (jwk.kty) {
-    case 'RSA': {
-      if (bitLength(keyBytes(jwk, 'n')) < MIN_RSA_BITS) throw new Error(`the RSA modulus has fewer than ${MIN_RSA_BITS} bits`);
-      const exponent = keyBytes(jwk, 'e').reduce((value, byte) => value * 256n + BigInt(byte), 0n);
-      if (exponent < 3n || exponent > 2n ** 31n - 1n || exponent % 2n === 0n) throw new Error('the RSA exponent is not an odd integer from 3 to 2^31-1');
-      return 'RSA';
-    }
-    case 'EC':
-      if (jwk.crv !== 'P-256') throw new Error(`the EC curve ${JSON.stringify(jwk.crv)} is not P-256`);
-      if (keyBytes(jwk, 'x').length !== 32 || keyBytes(jwk, 'y').length !== 32) throw new Error('the P-256 coordinates are not 32 bytes each');
-      return 'EC';
-    case 'OKP':
-      if (jwk.crv !== 'Ed25519') throw new Error(`the OKP curve ${JSON.stringify(jwk.crv)} is not Ed25519`);
-      if (keyBytes(jwk, 'x').length !== 32) throw new Error('the Ed25519 key is not 32 bytes');
-      return 'OKP';
-    case undefined:
-    case '':
-      throw new Error('the key has no kty');
-    default:
-      throw new Error(`the key type ${JSON.stringify(jwk.kty)} is not supported`);
+    const { key, failure } = await remote.find(kid);
+    if (failure?.cold) throw runtimeServiceUnavailable('Service credential could not be checked', { cause: failure.error });
+    return key ?? invalid('unknown kid');
   }
 }
 
@@ -487,44 +311,6 @@ export async function fetchJwks(url: string, bearer?: string, ca?: string): Prom
   if (bearer) headers.authorization = `Bearer ${bearer}`;
   return fetchKeySet(url, headers, ca);
 }
-
-/**
- * GETs the key set at url and resolves its parsed JSON, within 10 seconds
- * and of at most MAX_KEY_SET_BYTES, as Go's serviceauth.HTTPFetcher and
- * Rust's http_client fetch one; it rejects past either, and on a status
- * other than 2xx. With ca, the PEM of a CA bundle such as a Kubernetes
- * cluster's, it trusts that bundle in place of the system's roots, through
- * Bun's `tls.ca` fetch option; a runtime whose fetch takes no CA, Node.js
- * among them, is refused rather than let fall back to the system's roots,
- * and a deployment there passes fetchKeys.
- */
-export async function fetchKeySet(url: string, headers: Record<string, string> = { accept: 'application/json' }, ca?: string): Promise<unknown> {
-  const init: RequestInit & { tls?: { ca: string } } = { headers, signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS) };
-  if (ca !== undefined) {
-    if (!certificatePem.test(ca)) throw new Error(`GET ${url}: the CA file holds no PEM certificate`);
-    if (Reflect.get(globalThis, 'Bun') === undefined) {
-      throw new Error(`GET ${url}: this runtime's fetch takes no CA; pass fetchKeys a fetch that trusts the CA file`);
-    }
-    init.tls = { ca };
-  }
-  const response = await fetch(url, init);
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error(`GET ${url}: status ${response.status}`);
-  }
-  const tooLarge = () => new Error(`GET ${url}: key set larger than ${MAX_KEY_SET_BYTES} bytes`);
-  const declared = response.headers.get('content-length');
-  if (declared !== null && /^\d+$/u.test(declared) && Number(declared) > MAX_KEY_SET_BYTES) {
-    await response.body?.cancel();
-    throw tooLarge();
-  }
-  const bytes = await readCapped(response.body, MAX_KEY_SET_BYTES);
-  if (!bytes) throw tooLarge();
-  return JSON.parse(new TextDecoder().decode(bytes));
-}
-
-/** A PEM certificate block, which a CA file must hold at least one of. */
-const certificatePem = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/u;
 
 interface FsPromisesLike {
   readFile(path: string, encoding: 'utf8'): Promise<string>;
@@ -540,24 +326,6 @@ export async function readTextFile(path: string): Promise<string> {
   const fs = getBuiltinModule?.('node:fs/promises') as FsPromisesLike | undefined;
   if (!fs) throw new Error(`cannot read ${path}: this runtime has no node:fs; pass readFile`);
   return fs.readFile(path, 'utf8');
-}
-
-const BASE64URL = /^[A-Za-z0-9_-]*$/u;
-
-/** Unpadded base64url to bytes; undefined when the text is not that. */
-export function base64urlDecode(text: string): Uint8Array<ArrayBuffer> | undefined {
-  if (!BASE64URL.test(text) || text.length % 4 === 1) return undefined;
-  const binary = atob(text.replace(/-/gu, '+').replace(/_/gu, '/') + '='.repeat((4 - (text.length % 4)) % 4));
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
-}
-
-/** Bytes to unpadded base64url. */
-export function base64urlEncode(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
 }
 
 /*
@@ -591,10 +359,7 @@ function pemContent(text: string, label: string): Uint8Array<ArrayBuffer> {
   }
   const body = trimmed.slice(begin.length, trimmed.length - end.length).replace(/[ \t\r\n]/gu, '');
   if (body.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(body)) throw new Error(`the PEM ${label} block is not base64`);
-  const binary = atob(body);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
+  return decodeBase64(body);
 }
 
 function hasPrefix(bytes: Uint8Array, prefix: Uint8Array, length: number): boolean {
@@ -641,18 +406,6 @@ export function ed25519Pkcs8FromSeed(seed: Uint8Array): Uint8Array<ArrayBuffer> 
   return der;
 }
 
-/** A JWS header or payload: a JSON object, or undefined. */
-function jsonSegment(segment: string): Record<string, unknown> | undefined {
-  const bytes = base64urlDecode(segment);
-  if (!bytes) return undefined;
-  try {
-    const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    return isObject(value) ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The payload of a compact JWS, unverified; undefined when it is not one. For a credential source's own token. */
 export function unverifiedPayload(token: string): Record<string, unknown> | undefined {
   const segments = token.split('.');
@@ -675,7 +428,7 @@ function staticKeys(keys: readonly PublicJwk[], at: string): Map<string, UsableK
     if (!isObject(value) || !isNonEmptyString(jwk.kid)) configError(`${at}.keys[${index}] has no kid`);
     if (usable.has(jwk.kid)) configError(`${at}.keys[${index}]: kid ${JSON.stringify(jwk.kid)} repeats`);
     try {
-      usable.set(jwk.kid, { jwk, kind: keyKindOf(jwk) });
+      usable.set(jwk.kid, publicKey(jwk));
     } catch (error) {
       configError(`${at}.keys[${index}] (${JSON.stringify(jwk.kid)}): ${(error as Error).message}`);
     }

@@ -31,6 +31,7 @@ import {
 } from './keysig.js';
 import { InProcessMemoryStore, disabledMemoryStore } from './memorystore.js';
 import type { OperationSpec } from './operation.js';
+import { MAX_KEY_SET_BYTES } from './serviceauth.js';
 import { principalCaller } from './behavior-routes.js';
 
 interface GoldenVectors {
@@ -359,6 +360,48 @@ describe('keysig Hono authenticator security', () => {
     expect(mismatchRes.status).toBe(403);
     const mismatchBody = (await mismatchRes.json()) as { code?: string };
     expect(mismatchBody.code).toBe(KEYSIG_OWNER_MISMATCH_CODE);
+  });
+
+  test('the default voucher fetch accepts the JWKS byte limit and refuses larger declared or streamed sets', async () => {
+    const seed = crypto.getRandomValues(new Uint8Array(32));
+    const key = ed25519PublicJwk('issuer', await derivePublicKey(KEYSIG_ALG_ED25519, seed));
+    const pubkey = bytesToHex(await derivePublicKey(KEYSIG_ALG_ED25519, crypto.getRandomValues(new Uint8Array(32))));
+    const issuer = 'https://issuer.example';
+    const audience = 'https://app.example';
+    const token = await signEd25519Voucher(seed, 'issuer', {
+      iss: issuer, aud: audience, sub: 'alice', pubkey, actor_kind: 'person', iat: 1000, exp: 1600,
+    });
+    // All three responses hold the same valid key. Count trailing JSON
+    // whitespace in the response size, including when no length is declared.
+    const atLimit = JSON.stringify({ keys: [key] }).padEnd(MAX_KEY_SET_BYTES);
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === '/stream') {
+          return new Response(new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(atLimit));
+              controller.enqueue(new Uint8Array([32]));
+              controller.close();
+            },
+          }));
+        }
+        return new Response(path === '/limit' ? atLimit : atLimit + ' ');
+      },
+    });
+    try {
+      const verify = (path: string) => new FederatedVoucherVerifier({
+        enabled: true, issuer, audience, jwksUrl: new URL(path, server.url).href,
+      }, () => 1100_000).verify(token, pubkey);
+      expect((await verify('/limit')).sub).toBe('alice');
+      for (const path of ['/declared', '/stream']) {
+        await expect(verify(path)).rejects.toMatchObject({ unavailable: true });
+      }
+    } finally {
+      await server.stop(true);
+    }
   });
 
   test('federated voucher verification and D200 Approvals rejects workload voucher for callers: ["person"]', async () => {

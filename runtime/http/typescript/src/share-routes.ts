@@ -1,3 +1,4 @@
+import { base64url } from './encoding.js';
 import type { AccessCaller } from './caller.js';
 import { behaviorCaller, coreOperation } from './behavior-routes.js';
 import { databaseError } from './database-error.js';
@@ -169,9 +170,7 @@ const INVITATION_VIEW = ['id', 'email', 'targetType', 'targetId', 'level', 'invi
 function newToken(): string {
   const random = new Uint8Array(32);
   crypto.getRandomValues(random);
-  let text = '';
-  for (const byte of random) text += String.fromCharCode(byte);
-  return SHARE_LINK_TOKEN_PREFIX + btoa(text).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+  return SHARE_LINK_TOKEN_PREFIX + base64url(random);
 }
 
 /**
