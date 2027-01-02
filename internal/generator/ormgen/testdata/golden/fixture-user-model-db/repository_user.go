@@ -10,6 +10,7 @@ import (
 	types "example.com/schemas/types/go/fixture-user-model-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // UserRepository provides database operations for User
@@ -86,8 +87,16 @@ func resolveUserOrderBy(order UserOrderBy, parentAlias, pathPrefix string, inher
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildUserOrderByPlan(orderBy []UserOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildUserOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildUserOrderByTerms(orderBy []UserOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -97,9 +106,9 @@ func buildUserOrderByPlan(orderBy []UserOrderBy, quotedTable string) (string, st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildUserOrderByClause builds an ORDER BY clause for User.
@@ -339,16 +348,43 @@ func (r *UserRepository) findRelated(ctx context.Context, filter *UserFilter, op
 	if err := validateFields(fieldStrings, UserAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "user")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildUserOrderByPlan(opts.OrderBy, `"user"`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM "user"%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildUserOrderByTerms(opts.OrderBy, `"user"`)
+	read := func(where, order string, values []any, limit int) ([]*types.User, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM "user"%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `"user"`, Key: `"user".id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.User) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.User{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -655,23 +691,23 @@ func (r *UserRepository) insertColumns(input *types.User) (*types.User, []batchI
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := userUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `email`}
-		cell.value = input.Email
-		cell.set = true
+		cell := batchInsertCell{Column: `email`}
+		cell.Value = input.Email
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `display_name`}
-		cell.value = input.DisplayName
-		cell.set = true
+		cell := batchInsertCell{Column: `display_name`}
+		cell.Value = input.DisplayName
+		cell.Set = true
 		row = append(row, cell)
 	}
 
@@ -683,18 +719,18 @@ func (r *UserRepository) insertColumns(input *types.User) (*types.User, []batchI
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *UserRepository) updateSets(ctx context.Context, update *UserUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Email != nil {
-		out.set(`email = $%d`, `"user".email`, `$%d`, *update.Email)
+		out.Set(`email = $%d`, `"user".email`, `$%d`, *update.Email)
 	}
 	if update.DisplayName != nil {
-		out.set(`display_name = $%d`, `"user".display_name`, `$%d`, *update.DisplayName)
+		out.Set(`display_name = $%d`, `"user".display_name`, `$%d`, *update.DisplayName)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -908,9 +944,9 @@ func (r *UserRepository) upsertRow(ctx context.Context, input *types.User, on Us
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1076,7 +1112,7 @@ func (r *UserRepository) upsertBatches(ctx context.Context, inputs []*types.User
 		matched := make([]*UpsertResult[*types.User], len(prepared))
 		for n, row := range returned {
 			text, ok := userKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of User wrote a row whose %s no input holds", string(on))
 			}
@@ -1310,14 +1346,17 @@ func (r *UserRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, u
 	if update == nil {
 		update = &UserUpdate{}
 	}
+	invalid := func(err error) (*types.User, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1329,7 +1368,6 @@ func (r *UserRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, u
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "email", "display_name", "created_at"`
 
@@ -1359,7 +1397,7 @@ func (r *UserRepository) UpdateMany(ctx context.Context, filter *UserFilter, upd
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1392,13 +1430,13 @@ func (r *UserRepository) UpdateMany(ctx context.Context, filter *UserFilter, upd
 // DeleteOne permanently deletes a single User record by ID
 func (r *UserRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM "user" WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

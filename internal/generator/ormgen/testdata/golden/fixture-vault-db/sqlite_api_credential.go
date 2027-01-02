@@ -10,6 +10,8 @@ import (
 
 	types "example.com/schemas/types/go/fixture-vault-db"
 	"github.com/parable-work/superschematic/runtime/schema/go/fieldcrypt"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
+	sqlitert "github.com/parable-work/superschematic/runtime/schema/go/sqlite"
 )
 
 // ApiCredentialSQLiteRepository is ApiCredential's repository on SQLite (D116), the
@@ -101,39 +103,39 @@ func (f *ApiCredentialFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.RotatedAt != nil {
 		if f.RotatedAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.RotatedAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.RotatedAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`api_credential.rotated_at = ?%d`, len(*args)))
 		}
 		if f.RotatedAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.RotatedAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.RotatedAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`api_credential.rotated_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.RotatedAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.RotatedAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.RotatedAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`api_credential.rotated_at > ?%d`, len(*args)))
 		}
 		if f.RotatedAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.RotatedAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.RotatedAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`api_credential.rotated_at >= ?%d`, len(*args)))
 		}
 		if f.RotatedAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.RotatedAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.RotatedAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`api_credential.rotated_at < ?%d`, len(*args)))
 		}
 		if f.RotatedAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.RotatedAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.RotatedAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`api_credential.rotated_at <= ?%d`, len(*args)))
 		}
 		if f.RotatedAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.RotatedAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.RotatedAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`api_credential.rotated_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.RotatedAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.RotatedAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`api_credential.rotated_at <= ?%d`, len(*args)))
 		}
 		if len(f.RotatedAt.In) > 0 {
 			placeholders := make([]string, len(f.RotatedAt.In))
 			for i, value := range f.RotatedAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`api_credential.rotated_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -141,7 +143,7 @@ func (f *ApiCredentialFilter) sqliteConditions(args *[]any) []string {
 		if len(f.RotatedAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.RotatedAt.NotIn))
 			for i, value := range f.RotatedAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(api_credential.rotated_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -158,11 +160,7 @@ func (f *ApiCredentialFilter) sqliteConditions(args *[]any) []string {
 	// a null among them none.
 	if f.Not != nil {
 		inner := f.Not.sqliteConditions(args)
-		if len(inner) == 0 {
-			conditions = append(conditions, "FALSE")
-		} else {
-			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
-		}
+		conditions = append(conditions, sqlitert.Not(inner))
 	}
 	// AllOf's filters' conditions are the filter's own, ANDed (D99).
 	for i := range f.AllOf {
@@ -194,62 +192,63 @@ func (f *ApiCredentialFilter) sqliteConditions(args *[]any) []string {
 
 // apiCredentialSQLite is ApiCredential's table on SQLite: its columns, as the row's JSON
 // holds each, and sqlutil's statements.
-var apiCredentialSQLite = &sqliteTable{
-	typeName:   "ApiCredential",
-	quoted:     `api_credential`,
-	key:        0,
-	softDelete: false,
-	deletedBy:  false,
-	hasVersion: false,
-	columns: []sqliteColumn{
-		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
-		{name: "service", quoted: `"service"`, member: "service"},
-		{name: "secret", quoted: `"secret"`, member: "secret", encrypted: true},
-		{name: "rotated_at", quoted: `"rotated_at"`, member: "rotatedAt", timestamp: true, nullZero: true},
+var apiCredentialSQLite = &sqlitert.Table{
+	Engine:     &sqliteEngine,
+	TypeName:   "ApiCredential",
+	Quoted:     `api_credential`,
+	Key:        0,
+	SoftDelete: false,
+	DeletedBy:  false,
+	HasVersion: false,
+	Columns: []sqlitert.Column{
+		{Name: "id", Quoted: `"id"`, Member: "id", UUID: true, Key: true},
+		{Name: "service", Quoted: `"service"`, Member: "service"},
+		{Name: "secret", Quoted: `"secret"`, Member: "secret", Encrypted: true},
+		{Name: "rotated_at", Quoted: `"rotated_at"`, Member: "rotatedAt", Timestamp: true, NullZero: true},
 	},
-	st: sqliteStatements{
-		columns:             `"id", "service", "secret", "rotated_at"`,
-		qualifiedColumns:    `"api_credential"."id", "api_credential"."service", "api_credential"."secret", "api_credential"."rotated_at"`,
-		getOne:              `SELECT "id", "service", "secret", "rotated_at" FROM api_credential WHERE id = ?1`,
-		getMany:             `SELECT "id", "service", "secret", "rotated_at" FROM api_credential WHERE id IN (%s)`,
-		live:                ``,
-		liveWhere:           ``,
-		liveCondition:       ``,
-		findOne:             `SELECT %s FROM api_credential%s%s LIMIT 1`,
-		findMany:            `SELECT %s FROM api_credential%s%s%s`,
-		count:               `SELECT COUNT(*) FROM api_credential%s`,
-		page:                `SELECT %s FROM api_credential%s%s LIMIT %d`,
-		pageAfterKey:        `api_credential.id %s %s`,
-		pageAfter:           `(%s, api_credential.id) %s ((SELECT %s FROM api_credential AS page_key WHERE page_key.id = %s), %s)`,
-		pageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM api_credential AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, api_credential.id AS _page_key FROM api_credential WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, api_credential.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, api_credential.id AS _page_key FROM api_credential WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, api_credential.id AS _page_key FROM api_credential WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS api_credential`,
-		pageOrder:           ` ORDER BY %s %s`,
-		pageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
-		pageTiebreak:        `, api_credential.id %s`,
-		pageKeyExists:       `SELECT EXISTS (SELECT 1 FROM api_credential WHERE api_credential.id = ?1)`,
-		insert:              `INSERT INTO api_credential (%s) VALUES (%s) RETURNING %s`,
-		insertMany:          `INSERT INTO api_credential (%s) VALUES %s RETURNING %s`,
-		update:              `UPDATE api_credential SET %s WHERE id = ?%d`,
-		versionFence:        ` AND _version = ?%d`,
-		returning:           ` RETURNING "id", "service", "secret", "rotated_at"`,
-		updateMany:          `UPDATE api_credential SET %s%s`,
-		upsert:              `INSERT INTO api_credential (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "service", "secret", "rotated_at"`,
-		softDelete:          ``,
-		softDeleteIfVersion: ``,
-		softDeleteMany:      ``,
-		delete:              `DELETE FROM api_credential WHERE id = ?1`,
-		deleteIfVersion:     `DELETE FROM api_credential WHERE id = ?1 AND _version = ?2`,
-		deleteMany:          `DELETE FROM api_credential%s`,
-		version:             `SELECT _version FROM api_credential WHERE id = ?1`,
-		stale:               `SELECT id, secret FROM api_credential WHERE secret NOT LIKE ?1 ORDER BY id LIMIT ?2`,
-		reseal:              `UPDATE api_credential SET secret = ?1 WHERE id = ?2 AND secret IS NOT DISTINCT FROM ?3`,
+	Statements: sqlitert.Statements{
+		Columns:             `"id", "service", "secret", "rotated_at"`,
+		QualifiedColumns:    `"api_credential"."id", "api_credential"."service", "api_credential"."secret", "api_credential"."rotated_at"`,
+		GetOne:              `SELECT "id", "service", "secret", "rotated_at" FROM api_credential WHERE id = ?1`,
+		GetMany:             `SELECT "id", "service", "secret", "rotated_at" FROM api_credential WHERE id IN (%s)`,
+		Live:                ``,
+		LiveWhere:           ``,
+		LiveCondition:       ``,
+		FindOne:             `SELECT %s FROM api_credential%s%s LIMIT 1`,
+		FindMany:            `SELECT %s FROM api_credential%s%s%s`,
+		Count:               `SELECT COUNT(*) FROM api_credential%s`,
+		Page:                `SELECT %s FROM api_credential%s%s LIMIT %d`,
+		PageAfterKey:        `api_credential.id %s %s`,
+		PageAfter:           `(%s, api_credential.id) %s ((SELECT %s FROM api_credential AS page_key WHERE page_key.id = %s), %s)`,
+		PageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM api_credential AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, api_credential.id AS _page_key FROM api_credential WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, api_credential.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, api_credential.id AS _page_key FROM api_credential WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, api_credential.id AS _page_key FROM api_credential WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS api_credential`,
+		PageOrder:           ` ORDER BY %s %s`,
+		PageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
+		PageTiebreak:        `, api_credential.id %s`,
+		PageKeyExists:       `SELECT EXISTS (SELECT 1 FROM api_credential WHERE api_credential.id = ?1)`,
+		Insert:              `INSERT INTO api_credential (%s) VALUES (%s) RETURNING %s`,
+		InsertMany:          `INSERT INTO api_credential (%s) VALUES %s RETURNING %s`,
+		Update:              `UPDATE api_credential SET %s WHERE id = ?%d`,
+		VersionFence:        ` AND _version = ?%d`,
+		Returning:           ` RETURNING "id", "service", "secret", "rotated_at"`,
+		UpdateMany:          `UPDATE api_credential SET %s%s`,
+		Upsert:              `INSERT INTO api_credential (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "service", "secret", "rotated_at"`,
+		SoftDelete:          ``,
+		SoftDeleteIfVersion: ``,
+		SoftDeleteMany:      ``,
+		Delete:              `DELETE FROM api_credential WHERE id = ?1`,
+		DeleteIfVersion:     `DELETE FROM api_credential WHERE id = ?1 AND _version = ?2`,
+		DeleteMany:          `DELETE FROM api_credential%s`,
+		Version:             `SELECT _version FROM api_credential WHERE id = ?1`,
+		Stale:               `SELECT id, secret FROM api_credential WHERE secret NOT LIKE ?1 ORDER BY id LIMIT ?2`,
+		Reseal:              `UPDATE api_credential SET secret = ?1 WHERE id = ?2 AND secret IS NOT DISTINCT FROM ?3`,
 	},
 }
 
 // apiCredentialSQLiteUniqueKeys are the keys an upsert of ApiCredential is keyed by on
 // SQLite, as sqlutil writes them (UniqueKey.SQLite).
-var apiCredentialSQLiteUniqueKeys = map[ApiCredentialUniqueKey]sqliteUniqueKey{
-	ApiCredentialUniqueById:      {conflict: `(id)`, keep: `id = api_credential.id`, rows: `SELECT "id", "service", "secret", "rotated_at" FROM api_credential WHERE (id) IN (VALUES %s)`, held: ``, columns: []string{`id`}},
-	ApiCredentialUniqueByService: {conflict: `(service)`, keep: `service = api_credential.service`, rows: `SELECT "id", "service", "secret", "rotated_at" FROM api_credential WHERE (service) IN (VALUES %s)`, held: ``, columns: []string{`service`}},
+var apiCredentialSQLiteUniqueKeys = map[ApiCredentialUniqueKey]sqlitert.UniqueKey{
+	ApiCredentialUniqueById:      {Conflict: `(id)`, Keep: `id = api_credential.id`, Rows: `SELECT "id", "service", "secret", "rotated_at" FROM api_credential WHERE (id) IN (VALUES %s)`, Held: ``, Columns: []string{`id`}},
+	ApiCredentialUniqueByService: {Conflict: `(service)`, Keep: `service = api_credential.service`, Rows: `SELECT "id", "service", "secret", "rotated_at" FROM api_credential WHERE (service) IN (VALUES %s)`, Held: ``, Columns: []string{`service`}},
 }
 
 // q is what the repository reads and writes through: the open
@@ -293,12 +292,12 @@ func apiCredentialSQLiteMembers(fields ApiCredentialFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *ApiCredentialSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields ApiCredentialFields, selected bool) ([]*types.ApiCredential, error) {
+func (r *ApiCredentialSQLiteRepository) decode(ctx context.Context, records []*sqlitert.Row, fields ApiCredentialFields, selected bool) ([]*types.ApiCredential, error) {
 	var keep map[string]bool
 	if selected {
 		keep = apiCredentialSQLiteMembers(fields)
 	}
-	rows, err := sqliteDecodeAll[types.ApiCredential](records, keep)
+	rows, err := sqlitert.DecodeAll[types.ApiCredential](records, keep)
 	if err != nil {
 		return nil, fmt.Errorf("read ApiCredential: %w", err)
 	}
@@ -331,12 +330,12 @@ func (r *ApiCredentialSQLiteRepository) sealUpdate(id any, update *ApiCredential
 
 // record is input's members, with its key, generated when unset, and each
 // encrypted member's envelope, sealed under it (D85).
-func (r *ApiCredentialSQLiteRepository) record(input *types.ApiCredential) (*sqliteRow, error) {
+func (r *ApiCredentialSQLiteRepository) record(input *types.ApiCredential) (*sqlitert.Row, error) {
 	sealed, err := r.seal(input)
 	if err != nil {
 		return nil, err
 	}
-	return sqliteMembersOf(sealed)
+	return sqlitert.MembersOf(sealed)
 }
 
 // Reencrypt reseals under the current field key every envelope of
@@ -346,7 +345,7 @@ func (r *ApiCredentialSQLiteRepository) Reencrypt(ctx context.Context, batch int
 	if batch <= 0 {
 		batch = 100
 	}
-	return apiCredentialSQLite.reencrypt(ctx, r.q(), r.keyring(), apiCredentialSQLite.st.stale, batch)
+	return apiCredentialSQLite.Reencrypt(ctx, r.q(), r.keyring(), apiCredentialSQLite.Statements.Stale, batch)
 }
 
 // resealed is row, which an upsert left with status, with each encrypted
@@ -375,11 +374,11 @@ func (r *ApiCredentialSQLiteRepository) resealed(ctx context.Context, row *types
 
 // GetOne retrieves a single ApiCredential by ID
 func (r *ApiCredentialSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *ApiCredentialGetOptions) (*types.ApiCredential, error) {
-	key, err := apiCredentialSQLite.keyArg(id)
+	key, err := apiCredentialSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
-	record, err := apiCredentialSQLite.one(ctx, r.q(), apiCredentialSQLite.st.getOne+apiCredentialSQLite.st.live, key)
+	record, err := apiCredentialSQLite.One(ctx, r.q(), apiCredentialSQLite.Statements.GetOne+apiCredentialSQLite.Statements.Live, key)
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +386,7 @@ func (r *ApiCredentialSQLiteRepository) GetOne(ctx context.Context, id types.Ide
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -409,13 +408,13 @@ func (r *ApiCredentialSQLiteRepository) GetManyByIDs(ctx context.Context, ids []
 			continue
 		}
 		seen[id] = true
-		key, err := apiCredentialSQLite.keyArg(id)
+		key, err := apiCredentialSQLite.KeyArg(id)
 		if err != nil {
 			return nil, err
 		}
 		keys = append(keys, key)
 	}
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -423,8 +422,8 @@ func (r *ApiCredentialSQLiteRepository) GetManyByIDs(ctx context.Context, ids []
 		for i := range args {
 			placeholders[i] = fmt.Sprintf("?%d", i+1)
 		}
-		query := fmt.Sprintf(apiCredentialSQLite.st.getMany, strings.Join(placeholders, ", ")) + apiCredentialSQLite.st.live
-		read, err := apiCredentialSQLite.query(ctx, r.q(), query, args...)
+		query := fmt.Sprintf(apiCredentialSQLite.Statements.GetMany, strings.Join(placeholders, ", ")) + apiCredentialSQLite.Statements.Live
+		read, err := apiCredentialSQLite.Query(ctx, r.q(), query, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -445,12 +444,12 @@ func (r *ApiCredentialSQLiteRepository) GetManyByIDs(ctx context.Context, ids []
 // where is the WHERE of filter, and the live rows alone unless
 // includeDeleted.
 func (r *ApiCredentialSQLiteRepository) where(filter *ApiCredentialFilter, args *[]any, includeDeleted bool) string {
-	return apiCredentialSQLite.where(filter.sqliteConditions(args), includeDeleted)
+	return apiCredentialSQLite.Where(filter.sqliteConditions(args), includeDeleted)
 }
 
 // orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
 func (r *ApiCredentialSQLiteRepository) orderByPlan(orderBy []ApiCredentialOrderBy) (string, string) {
-	return buildApiCredentialOrderByPlan(orderBy, apiCredentialSQLite.quoted)
+	return buildApiCredentialOrderByPlan(orderBy, apiCredentialSQLite.Quoted)
 }
 
 // FindOne retrieves the first ApiCredential matching the filter
@@ -461,11 +460,11 @@ func (r *ApiCredentialSQLiteRepository) FindOne(ctx context.Context, filter *Api
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
-	record, err := apiCredentialSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
+	record, err := apiCredentialSQLite.FindOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -486,11 +485,37 @@ func (r *ApiCredentialSQLiteRepository) findMany(ctx context.Context, partitionB
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
+	if partitionBy != "" && opts.Limit == 0 {
+		// No per-parent cap. Read bounded pages, retaining the key just
+		// long enough to place the next page in the requested order.
+		joins, terms := buildApiCredentialOrderByTerms(opts.OrderBy, apiCredentialSQLite.Quoted)
+		fields := opts.Fields
+		fields.Id = true
+		read := func(where, order string, args []any, limit int) ([]*types.ApiCredential, error) {
+			records, _, err := apiCredentialSQLite.FindMany(ctx, r.q(), joins, where, order, "", args, limit, 0, true)
+			if err != nil {
+				return nil, err
+			}
+			return r.decode(ctx, records, fields, true)
+		}
+		rows, err := ormutil.ReadRelated(ormutil.Relation{
+			Table: apiCredentialSQLite.Quoted, Key: `api_credential.id`,
+			Joins: joins, Where: where, Terms: terms, SQLite: true,
+		}, args, read, func(last *types.ApiCredential) (any, error) {
+			return apiCredentialSQLite.KeyArg(last.Id)
+		})
+		if !apiCredentialSQLiteMembers(opts.Fields)["id"] {
+			for _, row := range rows {
+				row.Id = (types.ApiCredential{}).Id
+			}
+		}
+		return rows, len(rows), err
+	}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
 	if partitionBy != "" && orderByClause == "" {
 		orderByClause = " ORDER BY " + `api_credential.id` + " ASC"
 	}
-	records, total, err := apiCredentialSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
+	records, total, err := apiCredentialSQLite.FindMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -501,7 +526,8 @@ func (r *ApiCredentialSQLiteRepository) findMany(ctx context.Context, partitionB
 	return rows, total, nil
 }
 
-// findRelated reads a relation's rows with no count. Its callers set a Limit.
+// findRelated reads a relation's rows with no count. A zero Limit on a
+// has-many relation reads every page.
 func (r *ApiCredentialSQLiteRepository) findRelated(ctx context.Context, partitionBy string, filter *ApiCredentialFilter, opts *ApiCredentialFindOptions) ([]*types.ApiCredential, error) {
 	related := *opts
 	related.SkipCount = true
@@ -569,7 +595,7 @@ func (r *ApiCredentialSQLiteRepository) FindPage(ctx context.Context, filter *Ap
 		if _, err := opts.After.arg(); err != nil {
 			return nil, err
 		}
-		key, err := apiCredentialSQLite.keyArg(opts.After.Id)
+		key, err := apiCredentialSQLite.KeyArg(opts.After.Id)
 		if err != nil {
 			return nil, err
 		}
@@ -578,13 +604,13 @@ func (r *ApiCredentialSQLiteRepository) FindPage(ctx context.Context, filter *Ap
 	var args []any
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	var err error
 	if len(terms) == 1 {
-		records, err = apiCredentialSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
+		records, err = apiCredentialSQLite.Page(ctx, r.q(), conditions, args, sqlitert.Sort{SQL: terms[0].sql, Key: terms[0].key, Nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
 	} else {
-		if apiCredentialSQLite.softDelete && !opts.IncludeDeleted {
-			conditions = append(conditions, apiCredentialSQLite.st.liveCondition)
+		if apiCredentialSQLite.SoftDelete && !opts.IncludeDeleted {
+			conditions = append(conditions, apiCredentialSQLite.Statements.LiveCondition)
 		}
 		if after != nil {
 			args = append(args, after)
@@ -594,9 +620,9 @@ func (r *ApiCredentialSQLiteRepository) FindPage(ctx context.Context, filter *Ap
 				if terms[0].desc {
 					cmp = "<"
 				}
-				conditions = append(conditions, fmt.Sprintf(apiCredentialSQLite.st.pageAfterKey, cmp, placeholder))
+				conditions = append(conditions, fmt.Sprintf(apiCredentialSQLite.Statements.PageAfterKey, cmp, placeholder))
 			} else {
-				conditions = append(conditions, pageMultiAfter(apiCredentialSQLite.quoted, `page_key.id`, placeholder, keysetTerms))
+				conditions = append(conditions, pageMultiAfter(apiCredentialSQLite.Quoted, `page_key.id`, placeholder, keysetTerms))
 			}
 		}
 		where := ""
@@ -604,9 +630,9 @@ func (r *ApiCredentialSQLiteRepository) FindPage(ctx context.Context, filter *Ap
 			where = " WHERE " + strings.Join(conditions, " AND ")
 		}
 		order := pageMultiOrder(terms, hasKey, `api_credential.id`)
-		records, err = apiCredentialSQLite.query(ctx, r.q(), fmt.Sprintf(apiCredentialSQLite.st.page, apiCredentialSQLite.st.qualifiedColumns, where, order, limit+1), args...)
+		records, err = apiCredentialSQLite.Query(ctx, r.q(), fmt.Sprintf(apiCredentialSQLite.Statements.Page, apiCredentialSQLite.Statements.QualifiedColumns, where, order, limit+1), args...)
 		if err == nil && len(records) == 0 && after != nil && !firstIsKey {
-			existsRows, existsErr := r.q().QueryContext(ctx, apiCredentialSQLite.st.pageKeyExists, after)
+			existsRows, existsErr := r.q().QueryContext(ctx, apiCredentialSQLite.Statements.PageKeyExists, after)
 			if existsErr != nil {
 				return nil, sqliteFailure(existsErr)
 			}
@@ -649,7 +675,7 @@ func (r *ApiCredentialSQLiteRepository) FindPage(ctx context.Context, filter *Ap
 // order; the SQL is run verbatim without appending automatic @audience or
 // soft-delete predicates.
 func (r *ApiCredentialSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.ApiCredential, error) {
-	records, err := apiCredentialSQLite.query(ctx, r.q(), query, args...)
+	records, err := apiCredentialSQLite.Query(ctx, r.q(), query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query ApiCredential rows: %w", err)
 	}
@@ -678,11 +704,11 @@ func (r *ApiCredentialSQLiteRepository) CreateOne(ctx context.Context, input *ty
 	if err != nil {
 		return nil, fmt.Errorf("create ApiCredential: %w", err)
 	}
-	written, err := apiCredentialSQLite.insert(ctx, r.q(), record)
+	written, err := apiCredentialSQLite.Insert(ctx, r.q(), record)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{written}, ApiCredentialFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{written}, ApiCredentialFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -692,13 +718,13 @@ func (r *ApiCredentialSQLiteRepository) CreateOne(ctx context.Context, input *ty
 // CreateMany inserts the rows in the inputs' order and returns them, in one
 // transaction: a statement per run of consecutive rows that write the same
 // columns, since a VALUES list on SQLite takes no DEFAULT, of at most 8191
-// rows, as many as SQLite binds the parameters of (sqliteTable.insertMany).
+// rows, as many as SQLite binds the parameters of (sqlitert.Table.InsertMany).
 func (r *ApiCredentialSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.ApiCredential) ([]*types.ApiCredential, error) {
 	out := make([]*types.ApiCredential, 0, len(inputs))
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]*sqliteRow, len(inputs))
+	records := make([]*sqlitert.Row, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
@@ -710,7 +736,7 @@ func (r *ApiCredentialSQLiteRepository) CreateMany(ctx context.Context, inputs [
 		records[i] = record
 	}
 	err := r.within(ctx, func(q sqliteQuerier) error {
-		written, err := apiCredentialSQLite.insertMany(ctx, q, records, 8191)
+		written, err := apiCredentialSQLite.InsertMany(ctx, q, records, 8191)
 		if err != nil {
 			return err
 		}
@@ -735,7 +761,7 @@ func (r *ApiCredentialSQLiteRepository) sets(update *ApiCredentialUpdate, args *
 		return nil, nil, nil, nil
 	}
 	if update.Service != nil {
-		value, err := apiCredentialSQLite.arg(*update.Service, 1)
+		value, err := apiCredentialSQLite.Arg(*update.Service, 1)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -744,7 +770,7 @@ func (r *ApiCredentialSQLiteRepository) sets(update *ApiCredentialUpdate, args *
 		compare, next = append(compare, `api_credential.service`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.Secret != nil {
-		value, err := apiCredentialSQLite.arg(*update.Secret, 2)
+		value, err := apiCredentialSQLite.Arg(*update.Secret, 2)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -759,7 +785,7 @@ func (r *ApiCredentialSQLiteRepository) sets(update *ApiCredentialUpdate, args *
 		sets = append(sets, `rotated_at = NULL`)
 		compare, next = append(compare, `api_credential.rotated_at`), append(next, `NULL`)
 	} else if update.RotatedAt != nil {
-		value, err := apiCredentialSQLite.arg(*update.RotatedAt, 3)
+		value, err := apiCredentialSQLite.Arg(*update.RotatedAt, 3)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -783,7 +809,7 @@ func (r *ApiCredentialSQLiteRepository) stamped(ctx context.Context, update *Api
 	if err != nil {
 		return nil, nil, err
 	}
-	sets, args = apiCredentialSQLite.stamp(sets, args, by)
+	sets, args = apiCredentialSQLite.Stamp(sets, args, by)
 	return sets, args, nil
 }
 
@@ -808,15 +834,15 @@ func (r *ApiCredentialSQLiteRepository) updateOne(ctx context.Context, id types.
 	if len(sets) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
-	key, err := apiCredentialSQLite.keyArg(id)
+	key, err := apiCredentialSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
-	record, err := apiCredentialSQLite.update(ctx, r.q(), key, sets, args, version, "")
+	record, err := apiCredentialSQLite.Update(ctx, r.q(), key, sets, args, version, "")
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, ApiCredentialFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, ApiCredentialFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -841,7 +867,7 @@ func (r *ApiCredentialSQLiteRepository) UpdateMany(ctx context.Context, filter *
 		return 0, fmt.Errorf("no fields to update")
 	}
 	where := r.where(filter, &args, false)
-	n, err := apiCredentialSQLite.exec(ctx, r.q(), fmt.Sprintf(apiCredentialSQLite.st.updateMany, strings.Join(sets, ", "), where), args...)
+	n, err := apiCredentialSQLite.Exec(ctx, r.q(), fmt.Sprintf(apiCredentialSQLite.Statements.UpdateMany, strings.Join(sets, ", "), where), args...)
 	if err != nil {
 		return 0, fmt.Errorf("failed to execute update: %w", err)
 	}
@@ -865,11 +891,11 @@ func (r *ApiCredentialSQLiteRepository) deleteOne(ctx context.Context, id types.
 	if err != nil {
 		return err
 	}
-	key, err := apiCredentialSQLite.keyArg(id)
+	key, err := apiCredentialSQLite.KeyArg(id)
 	if err != nil {
 		return err
 	}
-	return apiCredentialSQLite.deleteOne(ctx, r.q(), key, by, version)
+	return apiCredentialSQLite.DeleteOne(ctx, r.q(), key, by, version)
 }
 
 // DeleteMany deletes the live rows filter finds, and
@@ -879,7 +905,7 @@ func (r *ApiCredentialSQLiteRepository) DeleteMany(ctx context.Context, filter *
 	if err != nil {
 		return 0, err
 	}
-	return apiCredentialSQLite.deleteMany(ctx, r.q(), filter.sqliteConditions, by)
+	return apiCredentialSQLite.DeleteMany(ctx, r.q(), filter.sqliteConditions, by)
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -928,15 +954,15 @@ func (r *ApiCredentialSQLiteRepository) UpsertOneResult(ctx context.Context, inp
 				return err
 			}
 		}
-		upserted, err := apiCredentialSQLite.upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
+		upserted, err := apiCredentialSQLite.Upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, ApiCredentialFields{}, false)
+		rows, err := r.decode(ctx, []*sqlitert.Row{upserted.Record}, ApiCredentialFields{}, false)
 		if err != nil {
 			return err
 		}
-		row, status := rows[0], upserted.status
+		row, status := rows[0], upserted.Status
 		// Each encrypted field the update sets that the row holds another
 		// value of, resealed under the row's key; one it holds already is
 		// left as it is, as on Postgres (D89).
@@ -956,7 +982,7 @@ func (r *ApiCredentialSQLiteRepository) UpsertOneResult(ctx context.Context, inp
 // did with it, in the inputs' order (D89): sqlutil's SQLite upsert, a batch
 // of opts.Batch rows or as many as SQLite binds the parameters of, in one
 // transaction, which the rows that hold each batch's keys are read in
-// before and after it (sqliteTable.upsertMany). One whose update names no
+// before and after it (sqlitert.Table.UpsertMany). One whose update names no
 // field updates nothing, and reads each row a key holds back. Two inputs of one batch that hold one key are refused,
 // with Postgres's SQLSTATE 21000, and a key over an expression is refused.
 func (r *ApiCredentialSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.ApiCredential, on ApiCredentialUniqueKey, update ApiCredentialFields, opts *UpsertOptions) ([]UpsertResult[*types.ApiCredential], error) {
@@ -983,13 +1009,13 @@ func (r *ApiCredentialSQLiteRepository) UpsertMany(ctx context.Context, inputs [
 	encryptedNamed := map[string]bool{"secret": true}
 	updatesEncrypted := update.Secret
 	var set []int
-	for i := range apiCredentialSQLite.columns {
-		if c := &apiCredentialSQLite.columns[i]; named[c.member] && !c.key && !c.auto && !encryptedNamed[c.member] {
+	for i := range apiCredentialSQLite.Columns {
+		if c := &apiCredentialSQLite.Columns[i]; named[c.Member] && !c.Key && !c.Auto && !encryptedNamed[c.Member] {
 			set = append(set, i)
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]*sqliteRow, len(inputs))
+		records := make([]*sqlitert.Row, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
@@ -1000,22 +1026,22 @@ func (r *ApiCredentialSQLiteRepository) UpsertMany(ctx context.Context, inputs [
 			}
 			records[i] = record
 		}
-		upserted, err := apiCredentialSQLite.upsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
+		upserted, err := apiCredentialSQLite.UpsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
 			return r.stamped(ctx, nil, sets, args)
 		})
 		if err != nil {
 			return err
 		}
-		written := make([]*sqliteRow, len(upserted))
+		written := make([]*sqlitert.Row, len(upserted))
 		for i, u := range upserted {
-			written[i] = u.record
+			written[i] = u.Record
 		}
 		rows, err := r.decode(ctx, written, ApiCredentialFields{}, false)
 		if err != nil {
 			return err
 		}
 		for i, row := range rows {
-			status := upserted[i].status
+			status := upserted[i].Status
 			if updatesEncrypted {
 				// Each encrypted field the input would have set that the row
 				// holds another value of, resealed under the row's key, as on

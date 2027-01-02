@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // StepRepository provides database operations for Step
@@ -518,7 +519,7 @@ func resolveStepOrderBy(order StepOrderBy, parentAlias, pathPrefix string, inher
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `batch_id`, `batch`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `batch_id`, `batch`, `id`, ``)
 		return resolveBatchOrderBy(*order.Batch, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -529,8 +530,16 @@ func resolveStepOrderBy(order StepOrderBy, parentAlias, pathPrefix string, inher
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildStepOrderByPlan(orderBy []StepOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildStepOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildStepOrderByTerms(orderBy []StepOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -540,9 +549,9 @@ func buildStepOrderByPlan(orderBy []StepOrderBy, quotedTable string) (string, st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildStepOrderByClause builds an ORDER BY clause for Step.
@@ -870,16 +879,43 @@ func (r *StepRepository) findRelated(ctx context.Context, filter *StepFilter, op
 	if err := validateFields(fieldStrings, StepAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "step")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildStepOrderByPlan(opts.OrderBy, `step`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM step%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildStepOrderByTerms(opts.OrderBy, `step`)
+	read := func(where, order string, values []any, limit int) ([]*types.Step, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM step%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `step`, Key: `step.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Step) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Step{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1241,38 +1277,38 @@ func (r *StepRepository) insertColumns(input *types.Step) (*types.Step, []batchI
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := stepUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `title`}
-		cell.value = input.Title
-		cell.set = true
+		cell := batchInsertCell{Column: `title`}
+		cell.Value = input.Title
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `estimate`}
+		cell := batchInsertCell{Column: `estimate`}
 		if input.Estimate != nil {
-			cell.value = *input.Estimate
-			cell.set = true
+			cell.Value = *input.Estimate
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `status`}
-		cell.value = input.Status
-		cell.set = true
+		cell := batchInsertCell{Column: `status`}
+		cell.Value = input.Status
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `status_entered_at`}
+		cell := batchInsertCell{Column: `status_entered_at`}
 		if input.StatusEnteredAt != nil {
-			cell.value = time.Time(*input.StatusEnteredAt)
-			cell.set = true
+			cell.Value = time.Time(*input.StatusEnteredAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -1280,10 +1316,10 @@ func (r *StepRepository) insertColumns(input *types.Step) (*types.Step, []batchI
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: batch (FK: batch_id)
 	{
-		cell := batchInsertCell{column: `batch_id`}
+		cell := batchInsertCell{Column: `batch_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := stepUUIDValue(input.Batch.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -1294,27 +1330,27 @@ func (r *StepRepository) insertColumns(input *types.Step) (*types.Step, []batchI
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *StepRepository) updateSets(ctx context.Context, update *StepUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Title != nil {
-		out.set(`title = $%d`, `step.title`, `$%d`, *update.Title)
+		out.Set(`title = $%d`, `step.title`, `$%d`, *update.Title)
 	}
 	if update.Estimate != nil && update.EstimateSetNull {
 		return nil, fmt.Errorf("estimate cannot be updated with both value and null assignment")
 	}
 	if update.EstimateSetNull {
-		out.setNull(`estimate = NULL`, `step.estimate`, `NULL`)
+		out.SetNull(`estimate = NULL`, `step.estimate`, `NULL`)
 	} else if update.Estimate != nil {
-		out.set(`estimate = $%d`, `step.estimate`, `$%d`, *update.Estimate)
+		out.Set(`estimate = $%d`, `step.estimate`, `$%d`, *update.Estimate)
 	}
 	// Handle relationship foreign key: batch
 	if update.BatchID != nil {
-		out.set(`batch_id = $%d`, `step.batch_id`, `$%d`, update.BatchID.ToUUID())
+		out.Set(`batch_id = $%d`, `step.batch_id`, `$%d`, update.BatchID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1497,9 +1533,9 @@ func (r *StepRepository) upsertRow(ctx context.Context, input *types.Step, on St
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1629,7 +1665,7 @@ func (r *StepRepository) upsertBatches(ctx context.Context, inputs []*types.Step
 		matched := make([]*UpsertResult[*types.Step], len(prepared))
 		for n, row := range returned {
 			text, ok := stepKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Step wrote a row whose %s no input holds", string(on))
 			}
@@ -1849,7 +1885,7 @@ func (r *StepRepository) UpdateMany(ctx context.Context, filter *StepFilter, upd
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")

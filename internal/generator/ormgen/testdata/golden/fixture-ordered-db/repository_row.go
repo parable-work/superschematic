@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // RowRepository provides database operations for Row
@@ -470,7 +471,7 @@ func resolveRowOrderBy(order RowOrderBy, parentAlias, pathPrefix string, inherit
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `sheet_id`, `sheet`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `sheet_id`, `sheet`, `id`, ``)
 		return resolveSheetOrderBy(*order.Sheet, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -481,8 +482,16 @@ func resolveRowOrderBy(order RowOrderBy, parentAlias, pathPrefix string, inherit
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildRowOrderByPlan(orderBy []RowOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildRowOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildRowOrderByTerms(orderBy []RowOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -492,9 +501,9 @@ func buildRowOrderByPlan(orderBy []RowOrderBy, quotedTable string) (string, stri
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildRowOrderByClause builds an ORDER BY clause for Row.
@@ -822,16 +831,43 @@ func (r *RowRepository) findRelated(ctx context.Context, filter *RowFilter, opts
 	if err := validateFields(fieldStrings, RowAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "row")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildRowOrderByPlan(opts.OrderBy, `"row"`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM "row"%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildRowOrderByTerms(opts.OrderBy, `"row"`)
+	read := func(where, order string, values []any, limit int) ([]*types.Row, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM "row"%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `"row"`, Key: `"row".id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Row) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Row{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1200,24 +1236,24 @@ func (r *RowRepository) insertColumns(input *types.Row) (*types.Row, []batchInse
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := rowUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `title`}
-		cell.value = input.Title
-		cell.set = true
+		cell := batchInsertCell{Column: `title`}
+		cell.Value = input.Title
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `rank`}
+		cell := batchInsertCell{Column: `rank`}
 		if !reflect.ValueOf(input.Rank).IsZero() {
-			cell.value = input.Rank
-			cell.set = true
+			cell.Value = input.Rank
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -1225,10 +1261,10 @@ func (r *RowRepository) insertColumns(input *types.Row) (*types.Row, []batchInse
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: sheet (FK: sheet_id)
 	{
-		cell := batchInsertCell{column: `sheet_id`}
+		cell := batchInsertCell{Column: `sheet_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := rowUUIDValue(input.Sheet.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -1239,19 +1275,19 @@ func (r *RowRepository) insertColumns(input *types.Row) (*types.Row, []batchInse
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *RowRepository) updateSets(ctx context.Context, update *RowUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Title != nil {
-		out.set(`title = $%d`, `"row".title`, `$%d`, *update.Title)
+		out.Set(`title = $%d`, `"row".title`, `$%d`, *update.Title)
 	}
 	// Handle relationship foreign key: sheet
 	if update.SheetID != nil {
-		out.set(`sheet_id = $%d`, `"row".sheet_id`, `$%d`, update.SheetID.ToUUID())
+		out.Set(`sheet_id = $%d`, `"row".sheet_id`, `$%d`, update.SheetID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1397,9 +1433,9 @@ func (r *RowRepository) upsertRow(ctx context.Context, input *types.Row, on RowU
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1524,7 +1560,7 @@ func (r *RowRepository) upsertBatches(ctx context.Context, inputs []*types.Row, 
 		matched := make([]*UpsertResult[*types.Row], len(prepared))
 		for n, row := range returned {
 			text, ok := rowKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Row wrote a row whose %s no input holds", string(on))
 			}
@@ -1744,7 +1780,7 @@ func (r *RowRepository) UpdateMany(ctx context.Context, filter *RowFilter, updat
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")

@@ -13,6 +13,7 @@ import (
 	types "example.com/schemas/types/go/fixture-user-model-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // UserApiKeyRepository provides database operations for UserApiKey
@@ -106,7 +107,7 @@ func resolveUserApiKeyOrderBy(order UserApiKeyOrderBy, parentAlias, pathPrefix s
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `user_id`, `"user"`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `user_id`, `"user"`, `id`, ``)
 		return resolveUserOrderBy(*order.User, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -117,8 +118,16 @@ func resolveUserApiKeyOrderBy(order UserApiKeyOrderBy, parentAlias, pathPrefix s
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildUserApiKeyOrderByPlan(orderBy []UserApiKeyOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildUserApiKeyOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildUserApiKeyOrderByTerms(orderBy []UserApiKeyOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -128,9 +137,9 @@ func buildUserApiKeyOrderByPlan(orderBy []UserApiKeyOrderBy, quotedTable string)
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildUserApiKeyOrderByClause builds an ORDER BY clause for UserApiKey.
@@ -458,16 +467,43 @@ func (r *UserApiKeyRepository) findRelated(ctx context.Context, filter *UserApiK
 	if err := validateFields(fieldStrings, UserApiKeyAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "user_api_key")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildUserApiKeyOrderByPlan(opts.OrderBy, `user_api_key`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM user_api_key%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildUserApiKeyOrderByTerms(opts.OrderBy, `user_api_key`)
+	read := func(where, order string, values []any, limit int) ([]*types.UserApiKey, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM user_api_key%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `user_api_key`, Key: `user_api_key.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.UserApiKey) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.UserApiKey{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -854,76 +890,76 @@ func (r *UserApiKeyRepository) insertColumns(input *types.UserApiKey) (*types.Us
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := userApiKeyUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"name"`}
-		cell.value = input.Name
-		cell.set = true
+		cell := batchInsertCell{Column: `"name"`}
+		cell.Value = input.Name
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `token_hash`}
-		cell.value = input.TokenHash
-		cell.set = true
+		cell := batchInsertCell{Column: `token_hash`}
+		cell.Value = input.TokenHash
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `token_hint`}
+		cell := batchInsertCell{Column: `token_hint`}
 		if !reflect.ValueOf(input.TokenHint).IsZero() {
-			cell.value = input.TokenHint
-			cell.set = true
+			cell.Value = input.TokenHint
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `permissions`}
+		cell := batchInsertCell{Column: `permissions`}
 		if !reflect.ValueOf(input.Permissions).IsZero() {
-			cell.value = input.Permissions
-			cell.set = true
+			cell.Value = input.Permissions
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `allowed_origins`}
+		cell := batchInsertCell{Column: `allowed_origins`}
 		if !reflect.ValueOf(input.AllowedOrigins).IsZero() {
-			cell.value = input.AllowedOrigins
-			cell.set = true
+			cell.Value = input.AllowedOrigins
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `allowed_addresses`}
+		cell := batchInsertCell{Column: `allowed_addresses`}
 		if !reflect.ValueOf(input.AllowedAddresses).IsZero() {
-			cell.value = input.AllowedAddresses
-			cell.set = true
+			cell.Value = input.AllowedAddresses
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `expires_at`}
-		cell.value = time.Time(input.ExpiresAt)
-		cell.set = true
+		cell := batchInsertCell{Column: `expires_at`}
+		cell.Value = time.Time(input.ExpiresAt)
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `last_used_at`}
+		cell := batchInsertCell{Column: `last_used_at`}
 		if input.LastUsedAt != nil {
-			cell.value = time.Time(*input.LastUsedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.LastUsedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `revoked_at`}
+		cell := batchInsertCell{Column: `revoked_at`}
 		if input.RevokedAt != nil {
-			cell.value = time.Time(*input.RevokedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.RevokedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -931,10 +967,10 @@ func (r *UserApiKeyRepository) insertColumns(input *types.UserApiKey) (*types.Us
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: user (FK: user_id)
 	{
-		cell := batchInsertCell{column: `user_id`}
+		cell := batchInsertCell{Column: `user_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := userApiKeyUUIDValue(input.User.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -945,73 +981,73 @@ func (r *UserApiKeyRepository) insertColumns(input *types.UserApiKey) (*types.Us
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *UserApiKeyRepository) updateSets(ctx context.Context, update *UserApiKeyUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Name != nil {
-		out.set(`"name" = $%d`, `user_api_key."name"`, `$%d`, *update.Name)
+		out.Set(`"name" = $%d`, `user_api_key."name"`, `$%d`, *update.Name)
 	}
 	if update.TokenHash != nil {
-		out.set(`token_hash = $%d`, `user_api_key.token_hash`, `$%d`, *update.TokenHash)
+		out.Set(`token_hash = $%d`, `user_api_key.token_hash`, `$%d`, *update.TokenHash)
 	}
 	if update.TokenHint != nil && update.TokenHintSetNull {
 		return nil, fmt.Errorf("token_hint cannot be updated with both value and null assignment")
 	}
 	if update.TokenHintSetNull {
-		out.setNull(`token_hint = NULL`, `user_api_key.token_hint`, `NULL`)
+		out.SetNull(`token_hint = NULL`, `user_api_key.token_hint`, `NULL`)
 	} else if update.TokenHint != nil {
-		out.set(`token_hint = $%d`, `user_api_key.token_hint`, `$%d`, *update.TokenHint)
+		out.Set(`token_hint = $%d`, `user_api_key.token_hint`, `$%d`, *update.TokenHint)
 	}
 	if update.Permissions != nil && update.PermissionsSetNull {
 		return nil, fmt.Errorf("permissions cannot be updated with both value and null assignment")
 	}
 	if update.PermissionsSetNull {
-		out.setNull(`permissions = NULL`, `user_api_key.permissions`, `NULL`)
+		out.SetNull(`permissions = NULL`, `user_api_key.permissions`, `NULL`)
 	} else if update.Permissions != nil {
-		out.set(`permissions = $%d`, `user_api_key.permissions`, `$%d`, *update.Permissions)
+		out.Set(`permissions = $%d`, `user_api_key.permissions`, `$%d`, *update.Permissions)
 	}
 	if update.AllowedOrigins != nil && update.AllowedOriginsSetNull {
 		return nil, fmt.Errorf("allowed_origins cannot be updated with both value and null assignment")
 	}
 	if update.AllowedOriginsSetNull {
-		out.setNull(`allowed_origins = NULL`, `user_api_key.allowed_origins`, `NULL`)
+		out.SetNull(`allowed_origins = NULL`, `user_api_key.allowed_origins`, `NULL`)
 	} else if update.AllowedOrigins != nil {
-		out.set(`allowed_origins = $%d`, `user_api_key.allowed_origins`, `$%d`, *update.AllowedOrigins)
+		out.Set(`allowed_origins = $%d`, `user_api_key.allowed_origins`, `$%d`, *update.AllowedOrigins)
 	}
 	if update.AllowedAddresses != nil && update.AllowedAddressesSetNull {
 		return nil, fmt.Errorf("allowed_addresses cannot be updated with both value and null assignment")
 	}
 	if update.AllowedAddressesSetNull {
-		out.setNull(`allowed_addresses = NULL`, `user_api_key.allowed_addresses`, `NULL`)
+		out.SetNull(`allowed_addresses = NULL`, `user_api_key.allowed_addresses`, `NULL`)
 	} else if update.AllowedAddresses != nil {
-		out.set(`allowed_addresses = $%d`, `user_api_key.allowed_addresses`, `$%d`, *update.AllowedAddresses)
+		out.Set(`allowed_addresses = $%d`, `user_api_key.allowed_addresses`, `$%d`, *update.AllowedAddresses)
 	}
 	if update.ExpiresAt != nil {
-		out.set(`expires_at = $%d`, `user_api_key.expires_at`, `$%d`, time.Time(*update.ExpiresAt))
+		out.Set(`expires_at = $%d`, `user_api_key.expires_at`, `$%d`, time.Time(*update.ExpiresAt))
 	}
 	if update.LastUsedAt != nil && update.LastUsedAtSetNull {
 		return nil, fmt.Errorf("last_used_at cannot be updated with both value and null assignment")
 	}
 	if update.LastUsedAtSetNull {
-		out.setNull(`last_used_at = NULL`, `user_api_key.last_used_at`, `NULL`)
+		out.SetNull(`last_used_at = NULL`, `user_api_key.last_used_at`, `NULL`)
 	} else if update.LastUsedAt != nil {
-		out.set(`last_used_at = $%d`, `user_api_key.last_used_at`, `$%d`, time.Time(*update.LastUsedAt))
+		out.Set(`last_used_at = $%d`, `user_api_key.last_used_at`, `$%d`, time.Time(*update.LastUsedAt))
 	}
 	if update.RevokedAt != nil && update.RevokedAtSetNull {
 		return nil, fmt.Errorf("revoked_at cannot be updated with both value and null assignment")
 	}
 	if update.RevokedAtSetNull {
-		out.setNull(`revoked_at = NULL`, `user_api_key.revoked_at`, `NULL`)
+		out.SetNull(`revoked_at = NULL`, `user_api_key.revoked_at`, `NULL`)
 	} else if update.RevokedAt != nil {
-		out.set(`revoked_at = $%d`, `user_api_key.revoked_at`, `$%d`, time.Time(*update.RevokedAt))
+		out.Set(`revoked_at = $%d`, `user_api_key.revoked_at`, `$%d`, time.Time(*update.RevokedAt))
 	}
 	// Handle relationship foreign key: user
 	if update.UserID != nil {
-		out.set(`user_id = $%d`, `user_api_key.user_id`, `$%d`, update.UserID.ToUUID())
+		out.Set(`user_id = $%d`, `user_api_key.user_id`, `$%d`, update.UserID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1273,9 +1309,9 @@ func (r *UserApiKeyRepository) upsertRow(ctx context.Context, input *types.UserA
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1481,7 +1517,7 @@ func (r *UserApiKeyRepository) upsertBatches(ctx context.Context, inputs []*type
 		matched := make([]*UpsertResult[*types.UserApiKey], len(prepared))
 		for n, row := range returned {
 			text, ok := userApiKeyKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of UserApiKey wrote a row whose %s no input holds", string(on))
 			}
@@ -1715,14 +1751,17 @@ func (r *UserApiKeyRepository) UpdateOne(ctx context.Context, id types.IdentityU
 	if update == nil {
 		update = &UserApiKeyUpdate{}
 	}
+	invalid := func(err error) (*types.UserApiKey, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1734,7 +1773,6 @@ func (r *UserApiKeyRepository) UpdateOne(ctx context.Context, id types.IdentityU
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "user_id", "name", "token_hash", "token_hint", "permissions", "allowed_origins", "allowed_addresses", "created_at", "expires_at", "last_used_at", "revoked_at"`
 
@@ -1764,7 +1802,7 @@ func (r *UserApiKeyRepository) UpdateMany(ctx context.Context, filter *UserApiKe
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1797,13 +1835,13 @@ func (r *UserApiKeyRepository) UpdateMany(ctx context.Context, filter *UserApiKe
 // DeleteOne permanently deletes a single UserApiKey record by ID
 func (r *UserApiKeyRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM user_api_key WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

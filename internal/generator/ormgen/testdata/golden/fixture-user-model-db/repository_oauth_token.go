@@ -11,6 +11,7 @@ import (
 	types "example.com/schemas/types/go/fixture-user-model-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // OAuthTokenRepository provides database operations for OAuthToken
@@ -95,7 +96,7 @@ func resolveOAuthTokenOrderBy(order OAuthTokenOrderBy, parentAlias, pathPrefix s
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `grant_id`, `oauth_grant`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `grant_id`, `oauth_grant`, `id`, ``)
 		return resolveOAuthGrantOrderBy(*order.Grant, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -106,8 +107,16 @@ func resolveOAuthTokenOrderBy(order OAuthTokenOrderBy, parentAlias, pathPrefix s
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildOAuthTokenOrderByPlan(orderBy []OAuthTokenOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildOAuthTokenOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildOAuthTokenOrderByTerms(orderBy []OAuthTokenOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -117,9 +126,9 @@ func buildOAuthTokenOrderByPlan(orderBy []OAuthTokenOrderBy, quotedTable string)
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildOAuthTokenOrderByClause builds an ORDER BY clause for OAuthToken.
@@ -447,16 +456,43 @@ func (r *OAuthTokenRepository) findRelated(ctx context.Context, filter *OAuthTok
 	if err := validateFields(fieldStrings, OAuthTokenAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "oauth_token")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildOAuthTokenOrderByPlan(opts.OrderBy, `oauth_token`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM oauth_token%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildOAuthTokenOrderByTerms(opts.OrderBy, `oauth_token`)
+	read := func(where, order string, values []any, limit int) ([]*types.OAuthToken, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM oauth_token%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `oauth_token`, Key: `oauth_token.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.OAuthToken) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.OAuthToken{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -823,44 +859,44 @@ func (r *OAuthTokenRepository) insertColumns(input *types.OAuthToken) (*types.OA
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := oAuthTokenUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `kind`}
-		cell.value = input.Kind
-		cell.set = true
+		cell := batchInsertCell{Column: `kind`}
+		cell.Value = input.Kind
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `token_hash`}
-		cell.value = input.TokenHash
-		cell.set = true
+		cell := batchInsertCell{Column: `token_hash`}
+		cell.Value = input.TokenHash
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `expires_at`}
-		cell.value = time.Time(input.ExpiresAt)
-		cell.set = true
+		cell := batchInsertCell{Column: `expires_at`}
+		cell.Value = time.Time(input.ExpiresAt)
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `used_at`}
+		cell := batchInsertCell{Column: `used_at`}
 		if input.UsedAt != nil {
-			cell.value = time.Time(*input.UsedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.UsedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `revoked_at`}
+		cell := batchInsertCell{Column: `revoked_at`}
 		if input.RevokedAt != nil {
-			cell.value = time.Time(*input.RevokedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.RevokedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -868,10 +904,10 @@ func (r *OAuthTokenRepository) insertColumns(input *types.OAuthToken) (*types.OA
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: grant (FK: grant_id)
 	{
-		cell := batchInsertCell{column: `grant_id`}
+		cell := batchInsertCell{Column: `grant_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := oAuthTokenUUIDValue(input.Grant.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -882,41 +918,41 @@ func (r *OAuthTokenRepository) insertColumns(input *types.OAuthToken) (*types.OA
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *OAuthTokenRepository) updateSets(ctx context.Context, update *OAuthTokenUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Kind != nil {
-		out.set(`kind = $%d`, `oauth_token.kind`, `$%d`, *update.Kind)
+		out.Set(`kind = $%d`, `oauth_token.kind`, `$%d`, *update.Kind)
 	}
 	if update.TokenHash != nil {
-		out.set(`token_hash = $%d`, `oauth_token.token_hash`, `$%d`, *update.TokenHash)
+		out.Set(`token_hash = $%d`, `oauth_token.token_hash`, `$%d`, *update.TokenHash)
 	}
 	if update.ExpiresAt != nil {
-		out.set(`expires_at = $%d`, `oauth_token.expires_at`, `$%d`, time.Time(*update.ExpiresAt))
+		out.Set(`expires_at = $%d`, `oauth_token.expires_at`, `$%d`, time.Time(*update.ExpiresAt))
 	}
 	if update.UsedAt != nil && update.UsedAtSetNull {
 		return nil, fmt.Errorf("used_at cannot be updated with both value and null assignment")
 	}
 	if update.UsedAtSetNull {
-		out.setNull(`used_at = NULL`, `oauth_token.used_at`, `NULL`)
+		out.SetNull(`used_at = NULL`, `oauth_token.used_at`, `NULL`)
 	} else if update.UsedAt != nil {
-		out.set(`used_at = $%d`, `oauth_token.used_at`, `$%d`, time.Time(*update.UsedAt))
+		out.Set(`used_at = $%d`, `oauth_token.used_at`, `$%d`, time.Time(*update.UsedAt))
 	}
 	if update.RevokedAt != nil && update.RevokedAtSetNull {
 		return nil, fmt.Errorf("revoked_at cannot be updated with both value and null assignment")
 	}
 	if update.RevokedAtSetNull {
-		out.setNull(`revoked_at = NULL`, `oauth_token.revoked_at`, `NULL`)
+		out.SetNull(`revoked_at = NULL`, `oauth_token.revoked_at`, `NULL`)
 	} else if update.RevokedAt != nil {
-		out.set(`revoked_at = $%d`, `oauth_token.revoked_at`, `$%d`, time.Time(*update.RevokedAt))
+		out.Set(`revoked_at = $%d`, `oauth_token.revoked_at`, `$%d`, time.Time(*update.RevokedAt))
 	}
 	// Handle relationship foreign key: grant
 	if update.GrantID != nil {
-		out.set(`grant_id = $%d`, `oauth_token.grant_id`, `$%d`, update.GrantID.ToUUID())
+		out.Set(`grant_id = $%d`, `oauth_token.grant_id`, `$%d`, update.GrantID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1154,9 +1190,9 @@ func (r *OAuthTokenRepository) upsertRow(ctx context.Context, input *types.OAuth
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1342,7 +1378,7 @@ func (r *OAuthTokenRepository) upsertBatches(ctx context.Context, inputs []*type
 		matched := make([]*UpsertResult[*types.OAuthToken], len(prepared))
 		for n, row := range returned {
 			text, ok := oAuthTokenKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of OAuthToken wrote a row whose %s no input holds", string(on))
 			}
@@ -1576,14 +1612,17 @@ func (r *OAuthTokenRepository) UpdateOne(ctx context.Context, id types.IdentityU
 	if update == nil {
 		update = &OAuthTokenUpdate{}
 	}
+	invalid := func(err error) (*types.OAuthToken, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1595,7 +1634,6 @@ func (r *OAuthTokenRepository) UpdateOne(ctx context.Context, id types.IdentityU
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "grant_id", "kind", "token_hash", "created_at", "expires_at", "used_at", "revoked_at"`
 
@@ -1625,7 +1663,7 @@ func (r *OAuthTokenRepository) UpdateMany(ctx context.Context, filter *OAuthToke
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1658,13 +1696,13 @@ func (r *OAuthTokenRepository) UpdateMany(ctx context.Context, filter *OAuthToke
 // DeleteOne permanently deletes a single OAuthToken record by ID
 func (r *OAuthTokenRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM oauth_token WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

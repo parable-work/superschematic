@@ -8,6 +8,7 @@ DROP VIEW IF EXISTS label_row_rule;
 DROP FUNCTION IF EXISTS row_rule_subject_uuid(TEXT);
 
 -- Drop indexes
+DROP INDEX IF EXISTS uq_workspace_tenant_host_lower CASCADE;
 
 -- Drop join tables first
 DROP TABLE IF EXISTS doc_tag CASCADE;

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // CheckoutRepository provides database operations for Checkout
@@ -529,7 +530,7 @@ func resolveCheckoutOrderBy(order CheckoutOrderBy, parentAlias, pathPrefix strin
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `wrap_id`, `inventory`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `wrap_id`, `inventory`, `id`, ``)
 		return resolveInventoryOrderBy(*order.Wrap, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -540,8 +541,16 @@ func resolveCheckoutOrderBy(order CheckoutOrderBy, parentAlias, pathPrefix strin
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildCheckoutOrderByPlan(orderBy []CheckoutOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildCheckoutOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildCheckoutOrderByTerms(orderBy []CheckoutOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -551,9 +560,9 @@ func buildCheckoutOrderByPlan(orderBy []CheckoutOrderBy, quotedTable string) (st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildCheckoutOrderByClause builds an ORDER BY clause for Checkout.
@@ -881,16 +890,43 @@ func (r *CheckoutRepository) findRelated(ctx context.Context, filter *CheckoutFi
 	if err := validateFields(fieldStrings, CheckoutAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "checkout")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildCheckoutOrderByPlan(opts.OrderBy, `checkout`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM checkout%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildCheckoutOrderByTerms(opts.OrderBy, `checkout`)
+	read := func(where, order string, values []any, limit int) ([]*types.Checkout, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM checkout%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `checkout`, Key: `checkout.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Checkout) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Checkout{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1268,60 +1304,60 @@ func (r *CheckoutRepository) insertColumns(input *types.Checkout) (*types.Checko
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := checkoutUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `title`}
-		cell.value = input.Title
-		cell.set = true
+		cell := batchInsertCell{Column: `title`}
+		cell.Value = input.Title
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `lines`}
+		cell := batchInsertCell{Column: `lines`}
 		jsonValue, err := marshalJSONContainerFieldValue(input.Lines, "[]")
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
 		}
-		cell.value = jsonValue
-		cell.set = true
+		cell.Value = jsonValue
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `holds_state`}
+		cell := batchInsertCell{Column: `holds_state`}
 		if !reflect.ValueOf(input.HoldsState).IsZero() {
-			cell.value = input.HoldsState
-			cell.set = true
+			cell.Value = input.HoldsState
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `holds_total`}
+		cell := batchInsertCell{Column: `holds_total`}
 		if input.HoldsTotal != nil {
 			jsonValue, err := marshalJSONFieldValue(input.HoldsTotal)
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to marshal JSON field holdsTotal: %w", err)
 			}
-			cell.value = jsonValue
-			cell.set = true
+			cell.Value = jsonValue
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `status`}
-		cell.value = input.Status
-		cell.set = true
+		cell := batchInsertCell{Column: `status`}
+		cell.Value = input.Status
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `status_entered_at`}
+		cell := batchInsertCell{Column: `status_entered_at`}
 		if input.StatusEnteredAt != nil {
-			cell.value = time.Time(*input.StatusEnteredAt)
-			cell.set = true
+			cell.Value = time.Time(*input.StatusEnteredAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -1329,11 +1365,11 @@ func (r *CheckoutRepository) insertColumns(input *types.Checkout) (*types.Checko
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: wrap (FK: wrap_id)
 	{
-		cell := batchInsertCell{column: `wrap_id`}
+		cell := batchInsertCell{Column: `wrap_id`}
 		var zeroId types.IdentityUUID
 		if input.Wrap != nil {
 			if relID, ok := checkoutUUIDValue(input.Wrap.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		row = append(row, cell)
@@ -1345,31 +1381,31 @@ func (r *CheckoutRepository) insertColumns(input *types.Checkout) (*types.Checko
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *CheckoutRepository) updateSets(ctx context.Context, update *CheckoutUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Title != nil {
-		out.set(`title = $%d`, `checkout.title`, `$%d`, *update.Title)
+		out.Set(`title = $%d`, `checkout.title`, `$%d`, *update.Title)
 	}
 	if update.Lines != nil {
 		jsonValueLines, err := marshalJSONContainerFieldValue(*update.Lines, "[]")
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field lines: %w", err)
 		}
-		out.set(`lines = $%d`, `checkout.lines`, `$%d`, jsonValueLines)
+		out.Set(`lines = $%d`, `checkout.lines`, `$%d`, jsonValueLines)
 	}
 	// Handle relationship foreign key: wrap
 	if update.WrapID != nil && update.WrapIDSetNull {
 		return nil, fmt.Errorf("wrap_id cannot be updated with both value and null assignment")
 	}
 	if update.WrapIDSetNull {
-		out.setNull(`wrap_id = NULL`, `checkout.wrap_id`, `NULL`)
+		out.SetNull(`wrap_id = NULL`, `checkout.wrap_id`, `NULL`)
 	} else if update.WrapID != nil {
-		out.set(`wrap_id = $%d`, `checkout.wrap_id`, `$%d`, update.WrapID.ToUUID())
+		out.Set(`wrap_id = $%d`, `checkout.wrap_id`, `$%d`, update.WrapID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1542,9 +1578,9 @@ func (r *CheckoutRepository) upsertRow(ctx context.Context, input *types.Checkou
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1674,7 +1710,7 @@ func (r *CheckoutRepository) upsertBatches(ctx context.Context, inputs []*types.
 		matched := make([]*UpsertResult[*types.Checkout], len(prepared))
 		for n, row := range returned {
 			text, ok := checkoutKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Checkout wrote a row whose %s no input holds", string(on))
 			}
@@ -1894,7 +1930,7 @@ func (r *CheckoutRepository) UpdateMany(ctx context.Context, filter *CheckoutFil
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")

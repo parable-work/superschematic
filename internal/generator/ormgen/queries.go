@@ -47,7 +47,7 @@ type Query struct {
 	Args       []string
 	SQLiteArgs []string
 	// RowFields read the row's fields on Postgres, and SQLiteColumns holds
-	// the sqliteColumn definitions for SQLite row decoding.
+	// the sqlitert.Column definitions for SQLite row decoding.
 	RowFields        []QueryRowField
 	SQLiteColumns    []QuerySQLiteColumn
 	SQLiteColumnsVar string
@@ -228,7 +228,7 @@ func (o *ORMOutput) HasTenantQueries() bool {
 	return false
 }
 
-// querySQLiteColumn builds the sqliteColumn flags for a query parameter or
+// querySQLiteColumn builds the sqlitert.Column flags for a query parameter or
 // row field, matching sqlite.tmpl's column codecs.
 func querySQLiteColumn(column, member string, f Field, class sqlutil.ColumnClass) QuerySQLiteColumn {
 	return QuerySQLiteColumn{
@@ -248,30 +248,30 @@ func querySQLiteColumn(column, member string, f Field, class sqlutil.ColumnClass
 func querySQLiteColumnLiteral(c QuerySQLiteColumn) string {
 	var parts []string
 	if c.UUID {
-		parts = append(parts, "uuid: true")
+		parts = append(parts, "UUID: true")
 	}
 	if c.Timestamp {
-		parts = append(parts, "timestamp: true")
+		parts = append(parts, "Timestamp: true")
 	}
 	if c.Boolean {
-		parts = append(parts, "boolean: true")
+		parts = append(parts, "Boolean: true")
 	}
 	if c.Interval {
-		parts = append(parts, "interval: true")
+		parts = append(parts, "Interval: true")
 	}
 	if c.Numeric {
-		parts = append(parts, "numeric: true")
+		parts = append(parts, "Numeric: true")
 	}
 	if c.JSON {
-		parts = append(parts, "json: true")
+		parts = append(parts, "JSON: true")
 	}
 	if c.JSONNull {
-		parts = append(parts, "jsonNull: true")
+		parts = append(parts, "JSONNull: true")
 	}
 	if c.List {
-		parts = append(parts, "list: true")
+		parts = append(parts, "List: true")
 	}
-	return "sqliteColumn{" + strings.Join(parts, ", ") + "}"
+	return "sqlitert.Column{" + strings.Join(parts, ", ") + "}"
 }
 
 func querySQLiteBind(f Field, class sqlutil.ColumnClass, expr string) string {

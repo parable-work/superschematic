@@ -9,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
+	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/typegen"
 	"github.com/parable-work/superschematic/internal/testpaths"
@@ -136,15 +137,14 @@ func TestAppErrorContext(t *testing.T) {
 	}
 }
 
-// TestFileUploadType: go_api.file_upload_type makes FileUploadData an alias
-// of the scalar Go module's type, with no struct or methods of the API's
-// own; without it the API defines FileUploadData (D81). superschematic's
-// scalar library ships no such type, so the module is not built here.
+// FileUploadData aliases either the runtime default or the scalar library's
+// configured upload type. Compile both with an actual scalar fixture (D81).
 func TestFileUploadType(t *testing.T) {
 	schema := loadRawBodyCheckAPI(t)
 	for _, uploadType := range []string{"", "UploadedFile"} {
 		names := naming.Default()
 		names.GoAPI.FileUploadType = uploadType
+		names.ScalarGoModule = "example.com/uploads/scalars"
 		output, err := apigen.Generate(schema, apigen.Options{
 			Provider:    sessionauth.Provider{},
 			SchemaName:  rawBodyCheckAPI,
@@ -166,14 +166,67 @@ func TestFileUploadType(t *testing.T) {
 		}
 		file := string(data)
 		alias := strings.Contains(file, "type FileUploadData = scalars.UploadedFile") && strings.Contains(file, `scalars "`+names.ScalarGoModule+`"`)
-		own := strings.Contains(file, "type FileUploadData struct {") && strings.Contains(file, "func (f *FileUploadData) Close() error {")
+		own := strings.Contains(file, "type FileUploadData = fileupload.FileUploadData") && strings.Contains(file, "fileupload.Default()")
 		if uploadType == "" && (alias || !own) {
 			t.Errorf("no file_upload_type: alias %t, own type %t", alias, own)
 		}
 		if uploadType != "" && (!alias || own) {
 			t.Errorf("file_upload_type %s: alias %t, own type %t", uploadType, alias, own)
 		}
+		if uploadType != "" && !testing.Short() {
+			compileCustomUpload(t, data)
+		}
 	}
+}
+
+// The scalar type deliberately has another field and its own method
+// implementations. A cast to the runtime's concrete struct must not suffice.
+func compileCustomUpload(t *testing.T, source []byte) {
+	t.Helper()
+	dir := t.TempDir()
+	scalarDir := filepath.Join(dir, "scalars")
+	if err := os.Mkdir(scalarDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, data []byte) {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	module := naming.Default().HTTPRuntimeGoModule
+	write("go.mod", []byte(fmt.Sprintf(`module example.com/uploads
+
+go %s
+
+require (
+ %s v0.0.0
+ golang.org/x/image v0.18.0
+)
+replace %s => %s
+`, goutil.GoVersion, module, module, filepath.ToSlash(testpaths.Local(t).HTTPRuntimeGo))))
+	write("fileupload.go", source)
+	write("scalars/upload.go", []byte(`package scalars
+
+import "io"
+
+type UploadedFile struct {
+ Reads int
+ Filename, ContentType string
+ Size int64
+ Data io.Reader
+ Closer io.Closer
+ Width, Height *int
+}
+func (f *UploadedFile) Close() error { if f.Closer != nil {return f.Closer.Close()}; return nil }
+func (f *UploadedFile) ReadAllBytes() ([]byte,error) {f.Reads++; return io.ReadAll(f.Data)}
+func (f *UploadedFile) ResetReader() error {return io.ErrNoProgress}
+`))
+	test, err := os.ReadFile(filepath.Join("testdata", "custom_upload_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("custom_upload_test.go", test)
+	runGoAPIModule(t, dir)
 }
 
 // writeRouterOptionsModule generates the Go types module and the Go API

@@ -4,26 +4,14 @@ package orm
 
 import (
 	"context"
-{{- if or .Access.Grants .Access.Log }}
-	"encoding/json"
-{{- end }}
-{{- if .Access.Held }}
+{{- if or .Access.Held .Access.Grants }}
 	"errors"
-{{- end }}
-{{- if or .Access.Held .Access.Grants .Access.Log }}
 	"fmt"
 {{- end }}
-{{- if .Access.Members }}
-	"reflect"
-{{- end }}
-{{- if .Access.Levels }}
-	"slices"
-{{- end }}
-{{- if .Access.Held }}
-	"strconv"
+{{- if or .Access.Levels .Access.Parents }}
 	"strings"
 {{- end }}
-{{- if or .Access.Grants .Access.Log }}
+{{- if .Access.Grants }}
 	"time"
 {{- end }}
 
@@ -33,8 +21,8 @@ import (
 {{- if or .Access.Grants .Access.Log }}
 	types "{{ .TypesModule }}"
 {{- end }}
-{{- if .Access.Members }}
-	"github.com/google/uuid"
+{{- if or .Access.Held .Access.Grants .Access.Log }}
+	"{{ .Naming.SchemaRuntimeGoModule }}/ormaccess"
 {{- end }}
 )
 
@@ -203,94 +191,18 @@ func (e *AccessRefusedError) Error() string { return e.message }
 // Is reports whether target is ErrAccessRefused.
 func (e *AccessRefusedError) Is(target error) bool { return target == ErrAccessRefused }
 
-// The levels an @audience may list (#1324), each of which includes the ones
-// before it.
 const (
-	accessRead    = "read"
-	accessComment = "comment"
-	accessEdit    = "edit"
+	accessRead    = ormaccess.Read
+	accessComment = ormaccess.Comment
+	accessEdit    = ormaccess.Edit
 )
 
-// audienceLevel is a level of a table whose @audience lists some: its name,
-// and the resolved column of the principals who hold it or a later one,
-// null for everyone.
-type audienceLevel struct {
-	name, effective string
-}
+type RowAccess = ormaccess.RowAccess
 
-// accessNeed is the level a read asks of a row, or with write a write,
-// which needs the last a table lists.
-func accessNeed(write bool) string {
-	if write {
-		return accessEdit
-	}
-	return accessRead
-}
+var accessNeed = ormaccess.Need
 
-// needed is the level of the table need asks for: the first it lists at
-// need or above, or its last when it lists none that high. false for a
-// table with no levels, whose readers are its writers.
-func (def accessTable) needed(need string) (audienceLevel, bool) {
-	if len(def.levels) == 0 {
-		return audienceLevel{}, false
-	}
-	order := []string{accessRead, accessComment, accessEdit}
-	for _, level := range def.levels {
-		if slices.Index(order, level.name) >= slices.Index(order, need) {
-			return level, true
-		}
-	}
-	return def.levels[len(def.levels)-1], true
-}
-
-// audiences are the resolved columns a condition for need compares: the
-// table's audience, and for a level after read that level's too. Whoever
-// holds a later level holds read, and a row whose level a migration has
-// yet to resolve holds a null there and so stays with those who see it.
-func (def accessTable) audiences(need string) []string {
-	if level, ok := def.needed(need); ok && level.effective != def.effective {
-		return []string{def.effective, level.effective}
-	}
-	return []string{def.effective}
-}
-
-// RowAccess is what a caller may do with a row of a table whose @audience
-// lists levels (#1400): Level, the last of the table's they hold on it, which
-// includes those before it, and Shares, whether they may change whom the row
-// is shared with.
-type RowAccess struct {
-	Level  string `json:"level"`
-	Shares bool   `json:"shares"`
-}
-
-// rowAccess is what ctx's caller may do with a row of table: reaches reports
-// whether they hold a level on it, and share is the refusal of a caller who
-// holds the last and may not share the row. ErrNotFound is a row they do not
-// see. A share link alone writes no row, whatever level its lists give it.
 func rowAccess(ctx context.Context, table string, reaches func(need string) (bool, error), share func() error) (RowAccess, error) {
-	levels, alone := accessTables[table].levels, refuseLinkWrite(ctx, table) != nil
-	for i := len(levels) - 1; i >= 0; i-- {
-		level := levels[i].name
-		if alone && level == accessEdit {
-			continue
-		}
-		held, err := reaches(level)
-		if err != nil {
-			return RowAccess{}, err
-		}
-		if !held {
-			continue
-		}
-		out := RowAccess{Level: level}
-		if i == len(levels)-1 && !alone {
-			err := share()
-			if out.Shares = err == nil; err != nil && !errors.Is(err, ErrAccessRefused) {
-				return RowAccess{}, err
-			}
-		}
-		return out, nil
-	}
-	return RowAccess{}, ErrNotFound
+	return accessTables[table].RowAccess(refuseLinkWrite(ctx, table) != nil, reaches, share, ErrAccessRefused, ErrNotFound)
 }
 
 // lacksLevel is the error of a write of the row of table whose key is key,
@@ -305,7 +217,7 @@ func lacksLevel(table string, key any, level string) error {
 // form.
 func accessKeyText(table string, key any) string {
 	text := fmt.Sprint(key)
-	if accessTables[table].keyKind == "uuid" {
+	if accessTables[table].KeyKind == "uuid" {
 		if id, err := ParseUserID(text); err == nil {
 			return fmt.Sprint(id)
 		}
@@ -365,11 +277,11 @@ func requireParents(ctx context.Context, parent audienceParent, keys []any, reac
 			continue
 		}
 		{{- if .Access.Levels }}
-		if level, ok := accessTables[parent.table].needed(accessEdit); ok {
+		if level, ok := accessTables[parent.table].Needed(accessEdit); ok {
 			if seen, err := reaches(ctx, key, accessRead); err != nil {
 				return err
 			} else if seen {
-				return lacksLevel(parent.table, key, level.name)
+				return lacksLevel(parent.table, key, level.Name)
 			}
 		}
 		{{- end }}
@@ -420,7 +332,7 @@ func accessShares(ctx context.Context, table string) bool {
 		return true
 	}
 	{{- if .Access.SharePermission }}
-	permission := accessTables[table].sharePermission
+	permission := accessTables[table].SharePermission
 	if permission == "" {
 		return false
 	}
@@ -451,7 +363,7 @@ func ownedOr(ctx context.Context, table, holds, placeholder string, args *[]any)
 	if len(ids) == 0 {
 		return holds
 	}
-	return "(" + accessTables[table].owner + " IN (" + strings.Join(ids, ", ") + ") OR (" + holds + "))"
+	return "(" + accessTables[table].Owner + " IN (" + strings.Join(ids, ", ") + ") OR (" + holds + "))"
 }
 
 // refusesShare is the error of a change of whom subject, a row of a table
@@ -464,139 +376,55 @@ func refusesShare(subject, rule string) error {
 
 {{- if .Access.Members }}
 
-// MembersNamedError is the error of a write that names the members' id
-// (access.IsMembersID) as somebody a row is shared with or as its owner
-// (#1360): a bad value of Member, a member of the table Type, which the
-// database would refuse too. A row is everyone's by its audience, not by a
-// list. A generated table operation answers it as the 400 of the member.
-type MembersNamedError struct {
-	Type, Member string
-}
+type MembersNamedError = ormaccess.MembersNamedError
+type membersField = ormaccess.MembersField
 
-// Error names the member and says what to write in its place.
-func (e *MembersNamedError) Error() string {
-	return e.Type + " " + e.Member + ": the members' id names nobody; an audience of everyone is how a row says it"
-}
-
-// membersField is a member of a table's writes that holds principals: its
-// name, and the fields of a create and of an update that give it.
-type membersField struct {
-	member string
-	fields []string
-}
-
-// refuseMembers is the *MembersNamedError of the first of writes, creates or
-// updates of table, that names the members' id in one of fields.
 func refuseMembers[W any](table string, fields []membersField, writes ...*W) error {
-	for _, write := range writes {
-		if write == nil {
-			continue
-		}
-		row := reflect.ValueOf(write).Elem()
-		for _, field := range fields {
-			for _, name := range field.fields {
-				if value := row.FieldByName(name); value.IsValid() && holdsMembers(value) {
-					return &MembersNamedError{Type: table, Member: field.member}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// holdsMembers reports whether value, a principal's id, a list of them, a
-// row's reference to one, or a pointer to any, holds the members' id.
-func holdsMembers(value reflect.Value) bool {
-	switch value.Kind() {
-	case reflect.Pointer, reflect.Interface:
-		return !value.IsNil() && holdsMembers(value.Elem())
-	case reflect.Slice:
-		for i := range value.Len() {
-			if holdsMembers(value.Index(i)) {
-				return true
-			}
-		}
-		return false
-	}
-	if id, ok := value.Interface().(interface{ ToUUID() uuid.UUID }); ok {
-		return access.IsMembersID(id.ToUUID().String())
-	}
-	if value.Kind() == reflect.Struct {
-		if id := value.FieldByName("Id"); id.IsValid() {
-			return holdsMembers(id)
-		}
-	}
-	return false
+	return ormaccess.RefuseMembers(table, fields, writes...)
 }
 {{- end }}
 
-// accessStep is a relation a path steps through: the table it reaches, the
-// condition that keeps the rows whose relation reaches a row of it of the
-// WHERE %s, and that table's live condition.
-type accessStep struct {
-	target, probe, live string
-}
-
-// accessTable is a table as access reads it: an @audience table's
-// resolved columns, its key and how a grant's target binds to it, and the
-// relations a path steps through.
-type accessTable struct {
-	effective, agents, probe string
-	key, keyKind             string
-	steps                    map[string]accessStep
-	{{- if .Access.Levels }}
-	// levels are the levels the table's @audience lists (#1324), in order;
-	// owner is the column of whom a row's owner is, and sharePermission the
-	// permission that lets another caller share it, "" for none.
-	levels                 []audienceLevel
-	owner, sharePermission string
-	{{- end }}
-	{{- if .Access.Members }}
-	// members is a table where share.MembersPrincipal among effective's ids
-	// is everyone: one with public or links (#1360). public is one whose
-	// rows may be public, a null effective, and links one whose rows a
-	// share link may open.
-	members, public, links bool
-	{{- end }}
-}
+type accessTable = ormaccess.Table
+type accessStep = ormaccess.Step
+type audienceLevel = ormaccess.Level
 
 // accessTables are the database's tables, by type.
 var accessTables = map[string]accessTable{
 	{{- range .Access.Tables }}
 	{{ printf "%q" .Type }}: {
 		{{- if .Effective }}
-		effective: {{ goRawString .Effective }},
-		agents:    {{ goRawString .Agents }},
+		Effective: {{ goRawString .Effective }},
+		Agents:    {{ goRawString .Agents }},
 		{{- if .Probe }}
-		probe:     {{ goRawString .Probe }},
+		Probe:     {{ goRawString .Probe }},
 		{{- end }}
 		{{- if .Members }}
-		members: true,
+		Members: true,
 		{{- end }}
 		{{- if .Public }}
-		public: true,
+		Public: true,
 		{{- end }}
 		{{- if .Links }}
-		links: true,
+		Links: true,
 		{{- end }}
 		{{- if .Levels }}
-		levels: []audienceLevel{
+		Levels: []audienceLevel{
 			{{- range .Levels }}
-			{ {{- printf "%q" .Name }}, {{ goRawString .Effective -}} },
+			{Name: {{ printf "%q" .Name }}, Effective: {{ goRawString .Effective -}} },
 			{{- end }}
 		},
 		{{- with .Sharing }}
-		owner:           {{ goRawString .Owner }},
-		sharePermission: {{ printf "%q" .Permission }},
+		Owner:           {{ goRawString .Owner }},
+		SharePermission: {{ printf "%q" .Permission }},
 		{{- end }}
 		{{- end }}
 		{{- end }}
-		key:     {{ goRawString .Key }},
-		keyKind: {{ printf "%q" .KeyKind }},
+		Key:     {{ goRawString .Key }},
+		KeyKind: {{ printf "%q" .KeyKind }},
 		{{- if .Steps }}
-		steps: map[string]accessStep{
+		Steps: map[string]accessStep{
 			{{- range .Steps }}
-			{{ printf "%q" .Name }}: { {{- printf "%q" .Target }}, {{ goRawString .Probe }}, {{ goRawString .Live -}} },
+			{{ printf "%q" .Name }}: {Target: {{ printf "%q" .Target }}, Probe: {{ goRawString .Probe }}, Live: {{ goRawString .Live -}} },
 			{{- end }}
 		},
 		{{- end }}
@@ -609,17 +437,7 @@ var accessTables = map[string]accessTable{
 // link alone (#1360), which has no row of a table that no link opens.
 func accessHeld(ctx context.Context, table string) bool {
 	caller, ok := PrincipalOf(ctx)
-	return ok && (accessTables[table].effective != "" || caller.Grants != nil || caller.Kind == access.KindLink)
-}
-
-// audience is what the table's definition says of its rows, by which
-// access.Audience decides whom a caller is to them (#1360).
-func (def accessTable) audience() access.Audience {
-	{{- if .Access.Members }}
-	return access.Audience{Members: def.members, Public: def.public, Links: def.links}
-	{{- else }}
-	return access.Audience{}
-	{{- end }}
+	return ok && (accessTables[table].Effective != "" || caller.Grants != nil || caller.Kind == access.KindLink)
 }
 
 // accessGranted reports whether ctx's caller calls through grants.
@@ -685,89 +503,32 @@ func accessConditions(ctx context.Context, table string, args *[]any, paramNum *
 // write asks.
 func accessConditionsAt(ctx context.Context, table string, args *[]any, paramNum *int, need string) []string {
 {{- end }}
-{{- template "accessCaller" . }}
-	if def.effective != "" {
-		out = append(out, audienceCondition(def, caller, args, paramNum, {{ if .Access.Levels }}need{{ else }}write{{ end }}))
+	caller, ok := PrincipalOf(ctx)
+	if !ok {
+		return nil
 	}
-	if caller.Grants == nil {
-		return out
-	}
-	start, startNum := len(*args), *paramNum
-	var branches []string
-	for _, grant := range caller.Grants {
-		if grant.TargetType == table {
-			if value, ok := accessKey(def, grant.TargetID); ok {
-				*paramNum++
-				*args = append(*args, value)
-				branches = append(branches, fmt.Sprintf("%s = $%d", def.key, *paramNum))
-			}
-		}
-		for _, path := range grant.Reaches[table] {
-			if path == "*" {
-				// Every row of the table: the other branches go, and their
-				// values with them.
-				*args, *paramNum = (*args)[:start], startNum
-				return out
-			}
-			if condition, ok := reachCondition(table, path, grant.TargetType, grant.TargetID, args, paramNum); ok {
-				branches = append(branches, condition)
-			}
-		}
-	}
-	if len(branches) == 0 {
-		// No grant reaches a row of the table: none is there.
-		return append(out, "FALSE")
-	}
-	return append(out, "("+strings.Join(branches, " OR ")+")")
+	return pgAccess.Conditions(table, caller, args, paramNum, {{ if .Access.Levels }}need{{ else }}ormaccess.Need(write){{ end }})
 }
 
-// audienceCondition is the condition of an @audience table's rows caller
-// may see, or with write write (D156): the rows whose effective audience is
-// everyone or holds the caller's id, or for an agent run its own or the id
-// of whom it acts for, and whose agent access lets an agent run read them,
-// or with write write them. Whose ids they are, the members' among them, and
-// whether a null is for the caller is access.Audience's to say (#1360); a
-// caller with neither has no row.
-{{- if .Access.Levels }} need is the level asked for (#1324), read for a
-// read.
-{{- end }}
-func audienceCondition(def accessTable, caller access.Principal, args *[]any, paramNum *int, {{ if .Access.Levels }}need string{{ else }}write bool{{ end }}) string {
-	whom := def.audience().For(caller)
-	var placeholders []string
-	for _, text := range whom.IDs {
+// Bind UUIDs through the configured ID scalar.
+var pgAccess = ormaccess.Dialect{
+	Tables:      accessTables,
+	HasSeats:    {{ .HasSeats }},
+	Placeholder: "$%d",
+	ParseUUID: func(text string) (any, bool) {
 		id, err := ParseUserID(text)
 		if err != nil {
-			continue
+			return nil, false
 		}
-		*paramNum++
-		*args = append(*args, id.ToUUID())
-		placeholders = append(placeholders, fmt.Sprintf("$%d", *paramNum))
-	}
-{{- if .Access.Levels }}
-	var parts []string
-	for i, effective := range def.audiences(need) {
-		parts = append(parts, audiencePart(effective, whom.Null(i > 0), len(placeholders) > 0, effective+" && ARRAY["+strings.Join(placeholders, ", ")+"]::uuid[]"))
-	}
-{{- else }}
-	parts := []string{audiencePart(def.effective, whom.Null(false), len(placeholders) > 0, def.effective+" && ARRAY["+strings.Join(placeholders, ", ")+"]::uuid[]")}
+		return id.ToUUID(), true
+	},
+}
+var accessKey = pgAccess.Key
+{{- if .HasAudienceQueries }}
+func audienceCondition(def accessTable, caller access.Principal, args *[]any, paramNum *int, {{ if .Access.Levels }}need string{{ else }}write bool{{ end }}) string {
+	return pgAccess.AudienceCondition(def, caller, args, paramNum, {{ if .Access.Levels }}need{{ else }}ormaccess.Need(write){{ end }})
+}
 {{- end }}
-{{- template "audienceResult" . }}
-}
-
-// audiencePart is the condition of one resolved column: the rows whose null
-// is for the caller, with null, and with ids those that holds, its condition
-// on the caller's ids, keeps; FALSE with neither.
-func audiencePart(effective string, null, ids bool, holds string) string {
-	switch {
-	case null && ids:
-		return "(" + effective + " IS NULL OR " + holds + ")"
-	case null:
-		return effective + " IS NULL"
-	case ids:
-		return "(" + holds + ")"
-	}
-	return "FALSE"
-}
 
 // withAccess is conditions, a filter's of a read of table whose values
 // are args, then the conditions that keep the read to what ctx's caller
@@ -776,78 +537,19 @@ func withAccess(ctx context.Context, table string, conditions []string, args *[]
 	paramNum := len(*args)
 	return append(conditions, accessConditions(ctx, table, args, &paramNum, false)...)
 }
-
-// reachCondition is the condition of the rows of table a role's path
-// leads from to a grant's target (D156): unit.contract keeps the rows
-// whose unit's contract is the target, each step a to-one or a one-to-many
-// relation of the table it is on, one semijoin per step. false for a path
-// that names no relation, or that ends at another table than the target's:
-// it reaches no row.
-func reachCondition(table, path, targetType, targetID string, args *[]any, paramNum *int) (string, bool) {
-{{- template "reachPath" . }}
-	value, ok := accessKey(target, targetID)
-	if !ok {
-		return "", false
-	}
-	*paramNum++
-	*args = append(*args, value)
-	condition := fmt.Sprintf("%s = $%d", target.key, *paramNum)
-{{- template "reachResult" . }}
-}
-
-// accessKey is a grant's target id as a statement binds def's key, and
-// false for one that is no key of it.
-func accessKey(def accessTable, text string) (any, bool) {
-	switch def.keyKind {
-	case "uuid":
-		id, err := ParseUserID(text)
-		if err != nil {
-			return nil, false
-		}
-		return id.ToUUID(), true
-	case "int":
-		n, err := strconv.ParseInt(text, 10, 64)
-		return n, err == nil
-	}
-	return text, true
-}
 {{- end }}
 {{- if .Access.Grants }}
 
-// accessGrantRow is a row of {{ .Access.Grants }} as access reads it, whatever shapes
-// the Go types give its members.
-type accessGrantRow struct {
-	ID            string     `json:"id"`
-	Holder        string     `json:"holder"`
-	HolderKind    string     `json:"holderKind"`
-	Role          string     `json:"role"`
-	TargetType    string     `json:"targetType"`
-	TargetID      string     `json:"targetId"`
-	StartsAt      time.Time  `json:"startsAt"`
-	EndsAt        *time.Time `json:"endsAt"`
-	EndsWhenField *string    `json:"endsWhenField"`
-	EndsWhenState *string    `json:"endsWhenState"`
-	RevokedAt     *time.Time `json:"revokedAt"`
+// grantOf interprets a generated grant row for the shared access checks.
+func grantOf(row *types.{{ .Access.Grants }}) (access.Grant, error) {
+	return ormaccess.GrantOf(row)
 }
 
-// grantOf reads row, a row of {{ .Access.Grants }}, as an access.Grant.
-func grantOf(row *types.{{ .Access.Grants }}) (access.Grant, error) {
-	data, err := json.Marshal(row)
-	if err != nil {
-		return access.Grant{}, err
+// grantTargetsIn adapts the generated repositories for the access runtime.
+func grantTargetsIn(ctx context.Context, db grantRepositories) ormaccess.Targets {
+	return func(target string, ids []string) (map[string]map[string]any, error) {
+		return grantTargets(ctx, db, target, ids)
 	}
-	var read accessGrantRow
-	if err := json.Unmarshal(data, &read); err != nil {
-		return access.Grant{}, fmt.Errorf("orm: read a grant: %w", err)
-	}
-	grant := access.Grant{ID: read.ID, Holder: read.Holder, HolderKind: read.HolderKind, Role: read.Role, TargetType: read.TargetType, TargetID: read.TargetID, StartsAt: read.StartsAt, EndsAt: read.EndsAt, RevokedAt: read.RevokedAt}
-	if read.EndsWhenField != nil {
-		grant.EndsWhenField = *read.EndsWhenField
-	}
-	if read.EndsWhenState != nil {
-		grant.EndsWhenState = *read.EndsWhenState
-	}
-	return grant, nil
 }
 
 // grantRepositories are the repositories the grants read and write: the
@@ -867,40 +569,11 @@ type grantRepositories interface {
 // db with ctx as it is, so the grant records who made it, and a caller the
 // target is no row of reaches none.
 func IssueGrant(ctx context.Context, db grantRepositories, input access.IssueGrantInput) (*types.{{ .Access.Grants }}, string, error) {
-	token, err := access.NewGrantToken()
+	row, token, err := ormaccess.NewGrant[types.{{ .Access.Grants }}](input)
 	if err != nil {
 		return nil, "", err
 	}
-	starts := input.StartsAt
-	if starts.IsZero() {
-		starts = time.Now()
-	}
-	members := map[string]any{
-		"holder":     input.Holder,
-		"holderKind": input.HolderKind,
-		"role":       input.Role,
-		"targetType": input.TargetType,
-		"targetId":   input.TargetID,
-		"startsAt":   starts.UTC().Format(time.RFC3339Nano),
-		"tokenHash":  access.GrantTokenHash(token),
-		"createdAt":  time.Now().UTC().Format(time.RFC3339Nano),
-	}
-	if input.EndsAt != nil {
-		members["endsAt"] = input.EndsAt.UTC().Format(time.RFC3339Nano)
-	}
-	if input.EndsWhenField != "" {
-		members["endsWhenField"] = input.EndsWhenField
-		members["endsWhenState"] = input.EndsWhenState
-	}
-	data, err := json.Marshal(members)
-	if err != nil {
-		return nil, "", err
-	}
-	var row types.{{ .Access.Grants }}
-	if err := json.Unmarshal(data, &row); err != nil {
-		return nil, "", fmt.Errorf("orm: issue a grant: %w", err)
-	}
-	grant, err := db.Get{{ .Access.Grants }}Repository().CreateOne(ctx, &row)
+	grant, err := db.Get{{ .Access.Grants }}Repository().CreateOne(ctx, row)
 	if err != nil {
 		return nil, "", err
 	}
@@ -926,17 +599,7 @@ func RevokeGrant(ctx context.Context, db grantRepositories, id string, at time.T
 // target's field holds the state that ends it, or its target is gone. It
 // reads the target as the system actor.
 func GrantEnded(ctx context.Context, db grantRepositories, grant access.Grant, now time.Time) (string, error) {
-	if ended := grant.EndedByDate(now); ended != "" {
-		return ended, nil
-	}
-	if grant.EndsWhenField == "" {
-		return "", nil
-	}
-	targets, err := grantTargets(AsSystem(ctx), db, grant.TargetType, []string{grant.TargetID})
-	if err != nil {
-		return "", err
-	}
-	return grantEndedByTarget(grant, targets), nil
+	return ormaccess.GrantEnded(grant, now, grantTargetsIn(AsSystem(ctx), db))
 }
 
 // GrantTarget reads the row of targetType whose key is targetID, as the
@@ -951,32 +614,6 @@ func GrantTarget(ctx context.Context, db grantRepositories, targetType, targetID
 	return targets[targetID], nil
 }
 
-// grantEndedByTarget is why grant, which ends on its target's state, is
-// not active, given its target type's rows by id: its target is gone, or
-// its field holds the state that ends it; "" when neither.
-func grantEndedByTarget(grant access.Grant, targets map[string]map[string]any) string {
-	members, found := targets[grant.TargetID]
-	switch {
-	case !found:
-		return access.GrantTargetGone
-	case grantMemberText(members[grant.EndsWhenField]) == grant.EndsWhenState:
-		return access.GrantEndedState
-	}
-	return ""
-}
-
-// grantMemberText is a target row's member as a grant's end state
-// compares it: "" for none.
-func grantMemberText(value any) string {
-	switch value := value.(type) {
-	case nil:
-		return ""
-	case string:
-		return value
-	}
-	return fmt.Sprint(value)
-}
-
 // grantTargets reads the rows of targetType whose keys ids name, in one
 // read, each as its members under every id that names it; an id with no
 // row, or that is no key, is left out.
@@ -985,7 +622,7 @@ func grantTargets(ctx context.Context, db grantRepositories, targetType string, 
 	{{- range .Access.Tables }}
 	{{- if .KeyGo }}
 	case {{ printf "%q" .Type }}:
-		keys, named := grantTargetKeys(ids)
+		keys, named := ormaccess.GrantTargetKeys(ids, ParseUserID)
 		if len(keys) == 0 {
 			return nil, nil
 		}
@@ -993,61 +630,11 @@ func grantTargets(ctx context.Context, db grantRepositories, targetType string, 
 		if err != nil {
 			return nil, err
 		}
-		wires := make([]string, len(rows))
-		for i, row := range rows {
-			wire, err := json.Marshal(row.{{ .KeyGo }})
-			if err != nil {
-				return nil, err
-			}
-			wires[i] = string(wire)
-		}
-		return grantTargetMembers(rows, wires, named)
+		return ormaccess.GrantTargetMembers(rows, named, func(row *types.{{ .Type }}) any { return row.{{ .KeyGo }} })
 	{{- end }}
 	{{- end }}
 	}
 	return nil, nil
-}
-
-// grantTargetKeys is ids as keys, each once, and the ids by each key's
-// wire form; an id that is no key is left out.
-func grantTargetKeys(ids []string) ([]{{ .UserIDGoType }}, map[string][]string) {
-	var keys []{{ .UserIDGoType }}
-	named := map[string][]string{}
-	for _, id := range ids {
-		key, err := ParseUserID(id)
-		if err != nil {
-			continue
-		}
-		wire, err := json.Marshal(key)
-		if err != nil {
-			continue
-		}
-		if _, seen := named[string(wire)]; !seen {
-			keys = append(keys, key)
-		}
-		named[string(wire)] = append(named[string(wire)], id)
-	}
-	return keys, named
-}
-
-// grantTargetMembers is rows, whose keys' wire forms are wires, as their
-// members under each id named holds for the key.
-func grantTargetMembers(rows any, wires []string, named map[string][]string) (map[string]map[string]any, error) {
-	data, err := json.Marshal(rows)
-	if err != nil {
-		return nil, err
-	}
-	var members []map[string]any
-	if err := json.Unmarshal(data, &members); err != nil {
-		return nil, err
-	}
-	out := make(map[string]map[string]any, len(members))
-	for i, row := range members {
-		for _, id := range named[wires[i]] {
-			out[id] = row
-		}
-	}
-	return out, nil
 }
 
 // ActiveGrants reads the active grants (D156): each grant that has
@@ -1087,37 +674,7 @@ func ActiveGrants(ctx context.Context, db grantRepositories, filter access.Activ
 	if err != nil {
 		return nil, err
 	}
-	var current []access.Grant
-	ending := map[string][]string{}
-	for _, row := range rows {
-		grant, err := grantOf(row)
-		if err != nil {
-			return nil, err
-		}
-		if grant.EndedByDate(now) != "" {
-			continue
-		}
-		current = append(current, grant)
-		if grant.EndsWhenField != "" {
-			ending[grant.TargetType] = append(ending[grant.TargetType], grant.TargetID)
-		}
-	}
-	targets := make(map[string]map[string]map[string]any, len(ending))
-	for targetType, ids := range ending {
-		read, err := grantTargets(ctx, db, targetType, ids)
-		if err != nil {
-			return nil, err
-		}
-		targets[targetType] = read
-	}
-	var active []access.Grant
-	for _, grant := range current {
-		if grant.EndsWhenField != "" && grantEndedByTarget(grant, targets[grant.TargetType]) != "" {
-			continue
-		}
-		active = append(active, grant)
-	}
-	return active, nil
+	return ormaccess.ActiveGrants(rows, now, grantTargetsIn(ctx, db))
 }
 
 // AuthenticateGrant establishes the holder of a grant's token (D156), the
@@ -1147,42 +704,16 @@ func authenticateGrant(ctx context.Context, db grantRepositories, token string, 
 	if err != nil {
 		return access.GrantAuthentication{}, err
 	}
-	if grant.TargetType == "CalendarFeed" || strings.HasPrefix(grant.TargetType, "CalendarFeed;") {
-		return access.GrantAuthentication{}, fmt.Errorf("A calendar feed's token reads its feed alone: %w", access.ErrGrantRefused)
-	}
-	ended, err := GrantEnded(ctx, db, grant, now)
-	if err != nil {
-		return access.GrantAuthentication{}, err
-	}
-	if ended == access.GrantNotStarted {
-		return access.GrantAuthentication{}, fmt.Errorf("The grant has not started: %w", access.ErrGrantRefused)
-	}
-	if ended != "" {
-		return access.GrantAuthentication{}, fmt.Errorf("The grant has ended: %w", access.ErrGrantRefused)
-	}
-	name := grant.Role
-	var permissions, reaches []string
-	role, err := db.Get{{ .Access.Roles }}Repository().FindOne(ctx, &{{ .Access.Roles }}Filter{Name: &StringFilter{Eq: &name}}, nil)
-	switch {
-	case errors.Is(err, ErrNotFound):
-	case err != nil:
-		return access.GrantAuthentication{}, err
-	default:
-		permissions, reaches = role.Permissions, role.Reaches
-	}
-	if permissions == nil {
-		permissions = []string{}
-	}
-	return access.GrantAuthentication{
-		Principal: access.Principal{
-			Subject:    grant.Holder,
-			Kind:       grant.HolderPrincipalKind(),
-			Grants:     []access.GrantReach{{"{{"}}ID: grant.ID, TargetType: grant.TargetType, TargetID: grant.TargetID, Reaches: access.ReachesOf(reaches)}},
-			Credential: &access.Credential{Kind: access.CredentialGrant, ID: grant.ID},
-		},
-		Role:        grant.Role,
-		Permissions: permissions,
-	}, nil
+	return ormaccess.AuthenticateGrant(grant, now, grantTargetsIn(ctx, db), func(name string) ([]string, []string, error) {
+		role, err := db.Get{{ .Access.Roles }}Repository().FindOne(ctx, &{{ .Access.Roles }}Filter{Name: &StringFilter{Eq: &name}}, nil)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		return role.Permissions, role.Reaches, nil
+	})
 }
 
 var _ access.GrantAuthority = (*Database)(nil)
@@ -1199,38 +730,19 @@ type accessLogRepositories interface {
 // system actor, so a caller's own access never hides its log row: in an
 // open transaction, with it.
 func RecordAccess(ctx context.Context, db accessLogRepositories, entry access.LogEntry) error {
-	members := map[string]any{"at": time.Now().UTC().Format(time.RFC3339Nano), "kind": entry.Kind}
-	for name, value := range map[string]string{
-		"principal":     entry.Principal,
-		"principalKind": entry.PrincipalKind,
-		"actingFor":     entry.ActingFor,
-		"credential":    entry.Credential,
-		"operation":     entry.Operation,
-		"targetType":    entry.TargetType,
-		"targetId":      entry.TargetID,
-		"field":         entry.Field,
-	} {
-		if value != "" {
-			members[name] = value
-		}
-	}
-	data, err := json.Marshal(members)
+	row, err := ormaccess.LogRow[types.{{ .Access.Log }}](entry)
 	if err != nil {
 		return err
-	}
-	var row types.{{ .Access.Log }}
-	if err := json.Unmarshal(data, &row); err != nil {
-		return fmt.Errorf("orm: record access: %w", err)
 	}
 	{{- if .Access.LogChained }}
 	if chainRepo, ok := db.Get{{ .Access.Log }}Repository().(interface {
 		Append(context.Context, *types.{{ .Access.Log }}) (*types.{{ .Access.Log }}, error)
 	}); ok {
-		_, err = chainRepo.Append(AsSystem(ctx), &row)
+		_, err = chainRepo.Append(AsSystem(ctx), row)
 		return err
 	}
 	{{- end }}
-	_, err = db.Get{{ .Access.Log }}Repository().CreateOne(AsSystem(ctx), &row)
+	_, err = db.Get{{ .Access.Log }}Repository().CreateOne(AsSystem(ctx), row)
 	return err
 }
 

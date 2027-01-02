@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // JobRepository provides database operations for Job
@@ -935,8 +936,16 @@ func resolveJobOrderBy(order JobOrderBy, parentAlias, pathPrefix string, inherit
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildJobOrderByPlan(orderBy []JobOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildJobOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildJobOrderByTerms(orderBy []JobOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -946,9 +955,9 @@ func buildJobOrderByPlan(orderBy []JobOrderBy, quotedTable string) (string, stri
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildJobOrderByClause builds an ORDER BY clause for Job.
@@ -1188,16 +1197,43 @@ func (r *JobRepository) findRelated(ctx context.Context, filter *JobFilter, opts
 	if err := validateFields(fieldStrings, JobAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "job")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildJobOrderByPlan(opts.OrderBy, `job`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM job%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildJobOrderByTerms(opts.OrderBy, `job`)
+	read := func(where, order string, values []any, limit int) ([]*types.Job, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM job%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `job`, Key: `job.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Job) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Job{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1594,172 +1630,172 @@ func (r *JobRepository) insertColumns(input *types.Job) (*types.Job, []batchInse
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := jobUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `title`}
-		cell.value = input.Title
-		cell.set = true
+		cell := batchInsertCell{Column: `title`}
+		cell.Value = input.Title
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `revision`}
-		cell.value = input.Revision
-		cell.set = true
+		cell := batchInsertCell{Column: `revision`}
+		cell.Value = input.Revision
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `lease_holder`}
+		cell := batchInsertCell{Column: `lease_holder`}
 		if !reflect.ValueOf(input.LeaseHolder).IsZero() {
-			cell.value = input.LeaseHolder
-			cell.set = true
+			cell.Value = input.LeaseHolder
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `lease_token`}
+		cell := batchInsertCell{Column: `lease_token`}
 		if input.LeaseToken != nil {
-			cell.value = *input.LeaseToken
-			cell.set = true
+			cell.Value = *input.LeaseToken
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `lease_acquired_at`}
+		cell := batchInsertCell{Column: `lease_acquired_at`}
 		if input.LeaseAcquiredAt != nil {
-			cell.value = time.Time(*input.LeaseAcquiredAt)
-			cell.set = true
+			cell.Value = time.Time(*input.LeaseAcquiredAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `lease_renewed_at`}
+		cell := batchInsertCell{Column: `lease_renewed_at`}
 		if input.LeaseRenewedAt != nil {
-			cell.value = time.Time(*input.LeaseRenewedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.LeaseRenewedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `lease_expires_at`}
+		cell := batchInsertCell{Column: `lease_expires_at`}
 		if input.LeaseExpiresAt != nil {
-			cell.value = time.Time(*input.LeaseExpiresAt)
-			cell.set = true
+			cell.Value = time.Time(*input.LeaseExpiresAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `lease_ttl_ms`}
+		cell := batchInsertCell{Column: `lease_ttl_ms`}
 		if input.LeaseTtlMs != nil {
-			cell.value = *input.LeaseTtlMs
-			cell.set = true
+			cell.Value = *input.LeaseTtlMs
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `lease_expiries`}
+		cell := batchInsertCell{Column: `lease_expiries`}
 		if input.LeaseExpiries != nil {
-			cell.value = *input.LeaseExpiries
-			cell.set = true
+			cell.Value = *input.LeaseExpiries
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `lease_ended`}
+		cell := batchInsertCell{Column: `lease_ended`}
 		if input.LeaseEnded != nil {
 			jsonValue, err := marshalJSONFieldValue(input.LeaseEnded)
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to marshal JSON field leaseEnded: %w", err)
 			}
-			cell.value = jsonValue
-			cell.set = true
+			cell.Value = jsonValue
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `retries_total`}
+		cell := batchInsertCell{Column: `retries_total`}
 		if input.RetriesTotal != nil {
-			cell.value = *input.RetriesTotal
-			cell.set = true
+			cell.Value = *input.RetriesTotal
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `retries_class_attempts`}
+		cell := batchInsertCell{Column: `retries_class_attempts`}
 		if input.RetriesClassAttempts != nil {
 			jsonValue, err := marshalJSONFieldValue(input.RetriesClassAttempts)
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to marshal JSON field retriesClassAttempts: %w", err)
 			}
-			cell.value = jsonValue
-			cell.set = true
+			cell.Value = jsonValue
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `retries_best_score`}
+		cell := batchInsertCell{Column: `retries_best_score`}
 		if !reflect.ValueOf(input.RetriesBestScore).IsZero() {
-			cell.value = input.RetriesBestScore
-			cell.set = true
+			cell.Value = input.RetriesBestScore
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `retries_exhausted`}
+		cell := batchInsertCell{Column: `retries_exhausted`}
 		if input.RetriesExhausted != nil {
-			cell.value = *input.RetriesExhausted
-			cell.set = true
+			cell.Value = *input.RetriesExhausted
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `retries_stuck`}
+		cell := batchInsertCell{Column: `retries_stuck`}
 		if input.RetriesStuck != nil {
-			cell.value = *input.RetriesStuck
-			cell.set = true
+			cell.Value = *input.RetriesStuck
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `retries_retry_at`}
+		cell := batchInsertCell{Column: `retries_retry_at`}
 		if input.RetriesRetryAt != nil {
-			cell.value = time.Time(*input.RetriesRetryAt)
-			cell.set = true
+			cell.Value = time.Time(*input.RetriesRetryAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `retries_failing_since`}
+		cell := batchInsertCell{Column: `retries_failing_since`}
 		if input.RetriesFailingSince != nil {
-			cell.value = time.Time(*input.RetriesFailingSince)
-			cell.set = true
+			cell.Value = time.Time(*input.RetriesFailingSince)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `retries_keyed_by`}
+		cell := batchInsertCell{Column: `retries_keyed_by`}
 		if !reflect.ValueOf(input.RetriesKeyedBy).IsZero() {
-			cell.value = input.RetriesKeyedBy
-			cell.set = true
+			cell.Value = input.RetriesKeyedBy
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `status`}
-		cell.value = input.Status
-		cell.set = true
+		cell := batchInsertCell{Column: `status`}
+		cell.Value = input.Status
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `status_entered_at`}
+		cell := batchInsertCell{Column: `status_entered_at`}
 		if input.StatusEnteredAt != nil {
-			cell.value = time.Time(*input.StatusEnteredAt)
-			cell.set = true
+			cell.Value = time.Time(*input.StatusEnteredAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -1772,18 +1808,18 @@ func (r *JobRepository) insertColumns(input *types.Job) (*types.Job, []batchInse
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *JobRepository) updateSets(ctx context.Context, update *JobUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Title != nil {
-		out.set(`title = $%d`, `job.title`, `$%d`, *update.Title)
+		out.Set(`title = $%d`, `job.title`, `$%d`, *update.Title)
 	}
 	if update.Revision != nil {
-		out.set(`revision = $%d`, `job.revision`, `$%d`, *update.Revision)
+		out.Set(`revision = $%d`, `job.revision`, `$%d`, *update.Revision)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -2040,9 +2076,9 @@ func (r *JobRepository) upsertRow(ctx context.Context, input *types.Job, on JobU
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -2167,7 +2203,7 @@ func (r *JobRepository) upsertBatches(ctx context.Context, inputs []*types.Job, 
 		matched := make([]*UpsertResult[*types.Job], len(prepared))
 		for n, row := range returned {
 			text, ok := jobKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Job wrote a row whose %s no input holds", string(on))
 			}
@@ -2388,7 +2424,7 @@ func (r *JobRepository) UpdateMany(ctx context.Context, filter *JobFilter, updat
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")

@@ -246,70 +246,6 @@
 {{- end }}
 {{- end }}
 
-{{- /* Only the key binding, placeholders and SQL differ between the access predicates. */}}
-
-{{- define "accessCaller" }}
-	caller, ok := PrincipalOf(ctx)
-	if !ok {
-		return nil
-	}
-	def := accessTables[table]
-	if caller.Kind == access.KindLink && (def.effective == "" || !def.audience().Links) {
-		// A share link alone has no row of a table no link opens (#1360).
-		return []string{"FALSE"}
-	}
-{{- if .HasSeats }}
-	if table == "seatOccupant" {
-		return nil
-	}
-{{- end }}
-	var out []string
-{{- end }}
-
-{{- define "audienceResult" }}
-	if caller.Kind == access.KindAgent {
-		if {{ if .Access.Levels }}need != accessRead{{ else }}write{{ end }} {
-			parts = append(parts, def.agents+" = 'followRole'")
-		} else {
-			parts = append(parts, def.agents+" <> 'none'")
-		}
-	}
-	text := strings.Join(parts, " AND ")
-	if def.probe != "" {
-		// A projection's rows are its source's rows the caller sees.
-		return fmt.Sprintf(def.probe, " WHERE "+text)
-	}
-	return text
-{{- end }}
-
-{{- define "reachPath" }}
-	var chain []accessStep
-	at := table
-	for _, name := range strings.Split(path, ".") {
-		step, ok := accessTables[at].steps[name]
-		if !ok {
-			return "", false
-		}
-		chain = append(chain, step)
-		at = step.target
-	}
-	if at != targetType {
-		return "", false
-	}
-	target := accessTables[at]
-{{- end }}
-
-{{- define "reachResult" }}
-	for i := len(chain) - 1; i >= 0; i-- {
-		where := " WHERE " + condition
-		if chain[i].live != "" {
-			where += " AND " + chain[i].live
-		}
-		condition = fmt.Sprintf(chain[i].probe, where)
-	}
-	return condition, true
-{{- end }}
-
 {{- /*
 requireLevel and rowHolds hold one row of an @audience table to a level
 (#1324) or to conditions, as requireReach does to the caller's reach.
@@ -361,11 +297,11 @@ func (r *{{ .ReceiverName }}) requireLevel(ctx context.Context, key any, need st
 	if reached, err := reaches(need, true); err != nil || reached {
 		return err
 	}
-	if level, ok := accessTables[{{ printf "%q" .TypeName }}].needed(need); ok && level.name != accessRead {
+	if level, ok := accessTables[{{ printf "%q" .TypeName }}].Needed(need); ok && level.Name != accessRead {
 		if seen, err := reaches(accessRead, includeDeleted); err != nil {
 			return err
 		} else if seen {
-			return lacksLevel({{ printf "%q" .TypeName }}, key, level.name)
+			return lacksLevel({{ printf "%q" .TypeName }}, key, level.Name)
 		}
 	}
 	return ErrNotFound
@@ -382,7 +318,7 @@ func (r *{{ .ReceiverName }}) requireLevel(ctx context.Context, key any, need st
 {{- end }}
 func (r *{{ .ReceiverName }}) AccessOf(ctx context.Context, id {{ .PrimaryKeyType }}) (RowAccess, error) {
 	{{- if .SQLiteDialect }}
-	key, err := {{ lowerFirst .TypeName }}SQLite.keyArg(id)
+	key, err := {{ lowerFirst .TypeName }}SQLite.KeyArg(id)
 	if err != nil {
 		return RowAccess{}, err
 	}
@@ -463,7 +399,7 @@ func (r *{{ .ReceiverName }}) requireChange(ctx context.Context, key any, update
 {{- end }}
 func (r *{{ $.ReceiverName }}) requireMove(ctx context.Context, key, parent any{{ if $.HasSoftDelete }}, deleted bool{{ end }}) error {
 	{{- if $.SQLiteDialect }}
-	held, err := {{ $v }}.heldValue({{ $type }}Parent.column, parent)
+	held, err := {{ $v }}.HeldValue({{ $type }}Parent.column, parent)
 	if err != nil {
 		return err
 	}
@@ -505,7 +441,7 @@ func (r *{{ .ReceiverName }}) requireShare(ctx context.Context, key any, shared 
 	{{- if .SQLiteDialect }}
 	values := make([]accessValue, len(shared))
 	for i, each := range shared {
-		held, err := {{ $v }}.heldValue(each.name, each.value)
+		held, err := {{ $v }}.HeldValue(each.name, each.value)
 		if err != nil {
 			return err
 		}

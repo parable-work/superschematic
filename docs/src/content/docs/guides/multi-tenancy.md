@@ -91,7 +91,10 @@ export abstract class Issue {
   must be a single `UUID` or `Identity.UUID` column so PostgreSQL RLS policies
   can cast `current_setting('app.tenant_id', true)` to `uuid`. When `hostField`
   is set, it must name a string or string-backed scalar field on the class that
-  is `@unique` or covered by a single-column unique `@index`.
+  is `@unique` or covered by a single-column unique `@index`. The generated DDL
+  also enforces uniqueness on `lower(host)` using the field's SQL column.
+  Before migrating an existing database, resolve any hostnames that differ
+  only in case. Store hostnames in lowercase without a port or trailing dot.
 - **`@tenantMembers()`** marks an empty DB class holding tenant memberships. A
   DB schema declares at most one. Leave the class empty: the loader fills `id`
   (`@key`), `tenant` (`tenant_id`, `Relation<Tenant, { onDelete: "CASCADE" }>`),
@@ -255,7 +258,11 @@ tenant host.
 
 - **`host`**: normalizes the HTTP `Host` header (trims, lowercases, strips
   `:port` and trailing dot, rejects malformed hosts) and looks it up against the
-  `@tenant` table's `hostField`.
+  `@tenant` table's `hostField`. Go middleware caches successful host lookups
+  for up to two seconds. Membership and permission checks still run on each
+  request. To reassign a host, remove its old mapping and wait at least two
+  seconds after that change becomes visible to all readers before assigning
+  the host to another tenant.
 - **`path-prefix`**: extracts the leading tenant key segment (in Go under
   `PathPrefixBase`, defaulting to `"/t/"`, and strips the prefix before
   routing; in TypeScript and Rust from the first path segment) and resolves it

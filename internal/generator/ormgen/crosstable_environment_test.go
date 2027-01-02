@@ -38,9 +38,6 @@ func TestEnvironmentSearchCrossTables(t *testing.T) {
 		if output.CrossTables == nil || output.CrossTables.EnvironmentSearch == "" {
 			t.Fatalf("expected EnvironmentSearch on fixture-search-index-db CrossTables, got %+v", output.CrossTables)
 		}
-		if !output.RequiresSchemaRuntime() {
-			t.Errorf("expected RequiresSchemaRuntime() to be true for search index database")
-		}
 		dir := t.TempDir()
 		if err := WriteORM(output, dir); err != nil {
 			t.Fatalf("write fixture-search-index-db: %v", err)

@@ -12,6 +12,7 @@ import (
 	types "example.com/schemas/types/go/fixture-version-graph-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 func decodeRecipeRefHistoryData(raw []byte) (*types.RecipeRef, error) {
@@ -195,7 +196,7 @@ func resolveRecipeRefOrderBy(order RecipeRefOrderBy, parentAlias, pathPrefix str
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `root_id`, `recipe`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `root_id`, `recipe`, `id`, ``)
 		return resolveRecipeOrderBy(*order.Root, alias, nextPath, desc, state)
 	}
 	if order.ParentRef != nil {
@@ -203,7 +204,7 @@ func resolveRecipeRefOrderBy(order RecipeRefOrderBy, parentAlias, pathPrefix str
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `parent_ref_id`, `recipe_ref`, `id`, `deleted_at`)
+		alias := state.Ensure(nextPath, parentAlias, `parent_ref_id`, `recipe_ref`, `id`, `deleted_at`)
 		return resolveRecipeRefOrderBy(*order.ParentRef, alias, nextPath, desc, state)
 	}
 	if order.BaseCommit != nil {
@@ -211,7 +212,7 @@ func resolveRecipeRefOrderBy(order RecipeRefOrderBy, parentAlias, pathPrefix str
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `base_commit_id`, `recipe_commit`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `base_commit_id`, `recipe_commit`, `id`, ``)
 		return resolveRecipeCommitOrderBy(*order.BaseCommit, alias, nextPath, desc, state)
 	}
 	if order.HeadCommit != nil {
@@ -219,7 +220,7 @@ func resolveRecipeRefOrderBy(order RecipeRefOrderBy, parentAlias, pathPrefix str
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `head_commit_id`, `recipe_commit`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `head_commit_id`, `recipe_commit`, `id`, ``)
 		return resolveRecipeCommitOrderBy(*order.HeadCommit, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -230,8 +231,16 @@ func resolveRecipeRefOrderBy(order RecipeRefOrderBy, parentAlias, pathPrefix str
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildRecipeRefOrderByPlan(orderBy []RecipeRefOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildRecipeRefOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildRecipeRefOrderByTerms(orderBy []RecipeRefOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -241,9 +250,9 @@ func buildRecipeRefOrderByPlan(orderBy []RecipeRefOrderBy, quotedTable string) (
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildRecipeRefOrderByClause builds an ORDER BY clause for RecipeRef.
@@ -1274,19 +1283,46 @@ func (r *RecipeRefRepository) findRelated(ctx context.Context, filter *RecipeRef
 	if err := validateFields(fieldStrings, RecipeRefAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_ref")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildRecipeRefOrderByPlan(opts.OrderBy, `recipe_ref`)
+	orderJoins, terms := buildRecipeRefOrderByTerms(opts.OrderBy, `recipe_ref`)
 	if !opts.IncludeDeleted {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `recipe_ref.deleted_at IS NULL`, orderJoins != "")
 	}
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM recipe_ref%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	read := func(where, order string, values []any, limit int) ([]*types.RecipeRef, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM recipe_ref%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `recipe_ref`, Key: `recipe_ref.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.RecipeRef) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.RecipeRef{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1856,52 +1892,52 @@ func (r *RecipeRefRepository) insertColumns(input *types.RecipeRef) (*types.Reci
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := recipeRefUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"name"`}
-		cell.value = input.Name
-		cell.set = true
+		cell := batchInsertCell{Column: `"name"`}
+		cell.Value = input.Name
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `sealed_at`}
+		cell := batchInsertCell{Column: `sealed_at`}
 		if input.SealedAt != nil {
-			cell.value = time.Time(*input.SealedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.SealedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `created_by`}
-		cell.value = input.CreatedBy.ToUUID()
-		cell.set = true
+		cell := batchInsertCell{Column: `created_by`}
+		cell.Value = input.CreatedBy.ToUUID()
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `updated_by`}
-		cell.value = input.UpdatedBy.ToUUID()
-		cell.set = true
+		cell := batchInsertCell{Column: `updated_by`}
+		cell.Value = input.UpdatedBy.ToUUID()
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `deleted_at`}
+		cell := batchInsertCell{Column: `deleted_at`}
 		if input.DeletedAt != nil {
-			cell.value = time.Time(*input.DeletedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.DeletedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `deleted_by`}
+		cell := batchInsertCell{Column: `deleted_by`}
 		if input.DeletedBy != nil {
-			cell.value = input.DeletedBy.ToUUID()
-			cell.set = true
+			cell.Value = input.DeletedBy.ToUUID()
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -1909,42 +1945,42 @@ func (r *RecipeRefRepository) insertColumns(input *types.RecipeRef) (*types.Reci
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: root (FK: root_id)
 	{
-		cell := batchInsertCell{column: `root_id`}
+		cell := batchInsertCell{Column: `root_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := recipeRefUUIDValue(input.Root.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	// Relationship: parentRef (FK: parent_ref_id)
 	{
-		cell := batchInsertCell{column: `parent_ref_id`}
+		cell := batchInsertCell{Column: `parent_ref_id`}
 		var zeroId types.IdentityUUID
 		if input.ParentRef != nil {
 			if relID, ok := recipeRefUUIDValue(input.ParentRef.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		row = append(row, cell)
 	}
 	// Relationship: baseCommit (FK: base_commit_id)
 	{
-		cell := batchInsertCell{column: `base_commit_id`}
+		cell := batchInsertCell{Column: `base_commit_id`}
 		var zeroId types.IdentityUUID
 		if input.BaseCommit != nil {
 			if relID, ok := recipeRefUUIDValue(input.BaseCommit.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		row = append(row, cell)
 	}
 	// Relationship: headCommit (FK: head_commit_id)
 	{
-		cell := batchInsertCell{column: `head_commit_id`}
+		cell := batchInsertCell{Column: `head_commit_id`}
 		var zeroId types.IdentityUUID
 		if input.HeadCommit != nil {
 			if relID, ok := recipeRefUUIDValue(input.HeadCommit.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		row = append(row, cell)
@@ -1956,69 +1992,69 @@ func (r *RecipeRefRepository) insertColumns(input *types.RecipeRef) (*types.Reci
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *RecipeRefRepository) updateSets(ctx context.Context, update *RecipeRefUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Name != nil {
-		out.set(`"name" = $%d`, `recipe_ref."name"`, `$%d`, *update.Name)
+		out.Set(`"name" = $%d`, `recipe_ref."name"`, `$%d`, *update.Name)
 	}
 	if update.SealedAt != nil && update.SealedAtSetNull {
 		return nil, fmt.Errorf("sealed_at cannot be updated with both value and null assignment")
 	}
 	if update.SealedAtSetNull {
-		out.setNull(`sealed_at = NULL`, `recipe_ref.sealed_at`, `NULL`)
+		out.SetNull(`sealed_at = NULL`, `recipe_ref.sealed_at`, `NULL`)
 	} else if update.SealedAt != nil {
-		out.set(`sealed_at = $%d`, `recipe_ref.sealed_at`, `$%d`, time.Time(*update.SealedAt))
+		out.Set(`sealed_at = $%d`, `recipe_ref.sealed_at`, `$%d`, time.Time(*update.SealedAt))
 	}
 	// Handle relationship foreign key: root
 	if update.RootID != nil {
-		out.set(`root_id = $%d`, `recipe_ref.root_id`, `$%d`, update.RootID.ToUUID())
+		out.Set(`root_id = $%d`, `recipe_ref.root_id`, `$%d`, update.RootID.ToUUID())
 	}
 	// Handle relationship foreign key: parentRef
 	if update.ParentRefID != nil && update.ParentRefIDSetNull {
 		return nil, fmt.Errorf("parent_ref_id cannot be updated with both value and null assignment")
 	}
 	if update.ParentRefIDSetNull {
-		out.setNull(`parent_ref_id = NULL`, `recipe_ref.parent_ref_id`, `NULL`)
+		out.SetNull(`parent_ref_id = NULL`, `recipe_ref.parent_ref_id`, `NULL`)
 	} else if update.ParentRefID != nil {
-		out.set(`parent_ref_id = $%d`, `recipe_ref.parent_ref_id`, `$%d`, update.ParentRefID.ToUUID())
+		out.Set(`parent_ref_id = $%d`, `recipe_ref.parent_ref_id`, `$%d`, update.ParentRefID.ToUUID())
 	}
 	// Handle relationship foreign key: baseCommit
 	if update.BaseCommitID != nil && update.BaseCommitIDSetNull {
 		return nil, fmt.Errorf("base_commit_id cannot be updated with both value and null assignment")
 	}
 	if update.BaseCommitIDSetNull {
-		out.setNull(`base_commit_id = NULL`, `recipe_ref.base_commit_id`, `NULL`)
+		out.SetNull(`base_commit_id = NULL`, `recipe_ref.base_commit_id`, `NULL`)
 	} else if update.BaseCommitID != nil {
-		out.set(`base_commit_id = $%d`, `recipe_ref.base_commit_id`, `$%d`, update.BaseCommitID.ToUUID())
+		out.Set(`base_commit_id = $%d`, `recipe_ref.base_commit_id`, `$%d`, update.BaseCommitID.ToUUID())
 	}
 	// Handle relationship foreign key: headCommit
 	if update.HeadCommitID != nil && update.HeadCommitIDSetNull {
 		return nil, fmt.Errorf("head_commit_id cannot be updated with both value and null assignment")
 	}
 	if update.HeadCommitIDSetNull {
-		out.setNull(`head_commit_id = NULL`, `recipe_ref.head_commit_id`, `NULL`)
+		out.SetNull(`head_commit_id = NULL`, `recipe_ref.head_commit_id`, `NULL`)
 	} else if update.HeadCommitID != nil {
-		out.set(`head_commit_id = $%d`, `recipe_ref.head_commit_id`, `$%d`, update.HeadCommitID.ToUUID())
+		out.Set(`head_commit_id = $%d`, `recipe_ref.head_commit_id`, `$%d`, update.HeadCommitID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	// Restoring without a patch keeps the original stamps.
-	if mode != restoreUpdate || out.assigned > 0 {
-		out.clauses = append(out.clauses, "updated_at = statement_timestamp()")
+	if mode != restoreUpdate || out.Assigned > 0 {
+		out.Clauses = append(out.Clauses, "updated_at = statement_timestamp()")
 		if update.UpdatedBy != nil {
-			out.values = append(out.values, *update.UpdatedBy)
-			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+			out.Values = append(out.Values, *update.UpdatedBy)
+			out.Clauses = append(out.Clauses, fmt.Sprintf("updated_by = $%d", len(out.Values)))
 		} else if HasUserID(ctx) {
-			out.values = append(out.values, GetUserID(ctx))
-			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+			out.Values = append(out.Values, GetUserID(ctx))
+			out.Clauses = append(out.Clauses, fmt.Sprintf("updated_by = $%d", len(out.Values)))
 		}
 	}
 	if mode == restoreUpdate {
-		out.clauses = append(out.clauses, `deleted_at = NULL`, `deleted_by = NULL`)
+		out.Clauses = append(out.Clauses, `deleted_at = NULL`, `deleted_by = NULL`)
 	}
 	return out, nil
 }
@@ -2284,9 +2320,9 @@ func (r *RecipeRefRepository) upsertRow(ctx context.Context, input *types.Recipe
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -2499,7 +2535,7 @@ func (r *RecipeRefRepository) upsertBatches(ctx context.Context, inputs []*types
 		matched := make([]*UpsertResult[*types.RecipeRef], len(prepared))
 		for n, row := range returned {
 			text, ok := recipeRefKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of RecipeRef wrote a row whose %s no input holds", string(on))
 			}
@@ -2791,9 +2827,12 @@ func (r *RecipeRefRepository) updateOne(ctx context.Context, id types.IdentityUU
 	if update == nil {
 		update = &RecipeRefUpdate{}
 	}
+	invalid := func(err error) (*types.RecipeRef, error) {
+		return nil, err
+	}
 	// A restore is a delete undone, so it asks for who does it as one does.
 	if restore && !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+		return invalid(ErrNoUserInContext)
 	}
 	mode := singleUpdate
 	if restore {
@@ -2801,11 +2840,11 @@ func (r *RecipeRefRepository) updateOne(ctx context.Context, id types.IdentityUU
 	}
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -2827,7 +2866,6 @@ func (r *RecipeRefRepository) updateOne(ctx context.Context, id types.IdentityUU
 	} else {
 		query += " AND deleted_at IS NULL"
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "root_id", "parent_ref_id", "base_commit_id", "head_commit_id", "name", "sealed_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by", "_version"`
 
@@ -2860,7 +2898,7 @@ func (r *RecipeRefRepository) UpdateMany(ctx context.Context, filter *RecipeRefF
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -2902,7 +2940,6 @@ func (r *RecipeRefRepository) DeleteOne(ctx context.Context, id types.IdentityUU
 	}
 	query := `UPDATE recipe_ref SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND deleted_at IS NULL`
 	queryArgs := []interface{}{time.Now(), GetUserID(ctx), id.ToUUID()}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
@@ -2930,7 +2967,6 @@ func (r *RecipeRefRepository) DeleteOneIfVersion(ctx context.Context, id types.I
 	}
 	query := `UPDATE recipe_ref SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND _version = $4 AND deleted_at IS NULL`
 	queryArgs := []interface{}{time.Now(), GetUserID(ctx), id.ToUUID(), expectedVersion}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
@@ -2985,7 +3021,6 @@ func (r *RecipeRefRepository) DeleteMany(ctx context.Context, filter *RecipeRefF
 func (r *RecipeRefRepository) HardDeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := historyActorCTE + `DELETE FROM recipe_ref USING history_actor WHERE id = $2`
 	queryArgs := []interface{}{historyActor(ctx), id.ToUUID()}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {

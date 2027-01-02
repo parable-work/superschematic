@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // RefundRepository provides database operations for Refund
@@ -814,7 +815,7 @@ func resolveRefundOrderBy(order RefundOrderBy, parentAlias, pathPrefix string, i
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `order_id`, `"order"`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `order_id`, `"order"`, `id`, ``)
 		return resolveOrderOrderBy(*order.Order, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -825,8 +826,16 @@ func resolveRefundOrderBy(order RefundOrderBy, parentAlias, pathPrefix string, i
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildRefundOrderByPlan(orderBy []RefundOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildRefundOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildRefundOrderByTerms(orderBy []RefundOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -836,9 +845,9 @@ func buildRefundOrderByPlan(orderBy []RefundOrderBy, quotedTable string) (string
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildRefundOrderByClause builds an ORDER BY clause for Refund.
@@ -1166,16 +1175,43 @@ func (r *RefundRepository) findRelated(ctx context.Context, filter *RefundFilter
 	if err := validateFields(fieldStrings, RefundAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "refund")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildRefundOrderByPlan(opts.OrderBy, `refund`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM refund%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildRefundOrderByTerms(opts.OrderBy, `refund`)
+	read := func(where, order string, values []any, limit int) ([]*types.Refund, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM refund%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `refund`, Key: `refund.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Refund) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Refund{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1577,100 +1613,100 @@ func (r *RefundRepository) insertColumns(input *types.Refund) (*types.Refund, []
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := refundUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `amount_cents`}
-		cell.value = input.AmountCents
-		cell.set = true
+		cell := batchInsertCell{Column: `amount_cents`}
+		cell.Value = input.AmountCents
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `reason`}
-		cell.value = input.Reason
-		cell.set = true
+		cell := batchInsertCell{Column: `reason`}
+		cell.Value = input.Reason
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `payments_due`}
+		cell := batchInsertCell{Column: `payments_due`}
 		if input.PaymentsDue != nil {
-			cell.value = *input.PaymentsDue
-			cell.set = true
+			cell.Value = *input.PaymentsDue
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `payments_authorized`}
+		cell := batchInsertCell{Column: `payments_authorized`}
 		if input.PaymentsAuthorized != nil {
-			cell.value = *input.PaymentsAuthorized
-			cell.set = true
+			cell.Value = *input.PaymentsAuthorized
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `payments_captured`}
+		cell := batchInsertCell{Column: `payments_captured`}
 		if input.PaymentsCaptured != nil {
-			cell.value = *input.PaymentsCaptured
-			cell.set = true
+			cell.Value = *input.PaymentsCaptured
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `payments_refunded`}
+		cell := batchInsertCell{Column: `payments_refunded`}
 		if input.PaymentsRefunded != nil {
-			cell.value = *input.PaymentsRefunded
-			cell.set = true
+			cell.Value = *input.PaymentsRefunded
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `payments_outstanding`}
+		cell := batchInsertCell{Column: `payments_outstanding`}
 		if input.PaymentsOutstanding != nil {
-			cell.value = *input.PaymentsOutstanding
-			cell.set = true
+			cell.Value = *input.PaymentsOutstanding
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `payments_overpaid`}
+		cell := batchInsertCell{Column: `payments_overpaid`}
 		if input.PaymentsOverpaid != nil {
-			cell.value = *input.PaymentsOverpaid
-			cell.set = true
+			cell.Value = *input.PaymentsOverpaid
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `payments_currency`}
+		cell := batchInsertCell{Column: `payments_currency`}
 		if !reflect.ValueOf(input.PaymentsCurrency).IsZero() {
-			cell.value = input.PaymentsCurrency
-			cell.set = true
+			cell.Value = input.PaymentsCurrency
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `payments_state`}
+		cell := batchInsertCell{Column: `payments_state`}
 		if !reflect.ValueOf(input.PaymentsState).IsZero() {
-			cell.value = input.PaymentsState
-			cell.set = true
+			cell.Value = input.PaymentsState
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `status`}
-		cell.value = input.Status
-		cell.set = true
+		cell := batchInsertCell{Column: `status`}
+		cell.Value = input.Status
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `status_entered_at`}
+		cell := batchInsertCell{Column: `status_entered_at`}
 		if input.StatusEnteredAt != nil {
-			cell.value = time.Time(*input.StatusEnteredAt)
-			cell.set = true
+			cell.Value = time.Time(*input.StatusEnteredAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -1678,10 +1714,10 @@ func (r *RefundRepository) insertColumns(input *types.Refund) (*types.Refund, []
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: order (FK: order_id)
 	{
-		cell := batchInsertCell{column: `order_id`}
+		cell := batchInsertCell{Column: `order_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := refundUUIDValue(input.Order.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -1692,22 +1728,22 @@ func (r *RefundRepository) insertColumns(input *types.Refund) (*types.Refund, []
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *RefundRepository) updateSets(ctx context.Context, update *RefundUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.AmountCents != nil {
-		out.set(`amount_cents = $%d`, `refund.amount_cents`, `$%d`, *update.AmountCents)
+		out.Set(`amount_cents = $%d`, `refund.amount_cents`, `$%d`, *update.AmountCents)
 	}
 	if update.Reason != nil {
-		out.set(`reason = $%d`, `refund.reason`, `$%d`, *update.Reason)
+		out.Set(`reason = $%d`, `refund.reason`, `$%d`, *update.Reason)
 	}
 	// Handle relationship foreign key: order
 	if update.OrderID != nil {
-		out.set(`order_id = $%d`, `refund.order_id`, `$%d`, update.OrderID.ToUUID())
+		out.Set(`order_id = $%d`, `refund.order_id`, `$%d`, update.OrderID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1913,9 +1949,9 @@ func (r *RefundRepository) upsertRow(ctx context.Context, input *types.Refund, o
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -2045,7 +2081,7 @@ func (r *RefundRepository) upsertBatches(ctx context.Context, inputs []*types.Re
 		matched := make([]*UpsertResult[*types.Refund], len(prepared))
 		for n, row := range returned {
 			text, ok := refundKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Refund wrote a row whose %s no input holds", string(on))
 			}
@@ -2265,7 +2301,7 @@ func (r *RefundRepository) UpdateMany(ctx context.Context, filter *RefundFilter,
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 var safeIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -611,6 +612,16 @@ func (s *PostgresStore) SnapshotTableKeys(ctx context.Context, table TablePlan, 
 	return queryKeys(ctx, tx, query, rootID)
 }
 
+// postgresKeys binds one array in PostgreSQL text format. In pk = ANY($1)
+// the server infers the array type from the unmodified key column, even
+// for a manifest written before a schema change. Sending []string directly
+// would ask pgx to encode each Go string as a native UUID, integer, etc.
+// Let pgx handle array escaping and keep the result a bound parameter.
+func postgresKeys(keys []string) (string, error) {
+	encoded, err := pgtype.NewMap().Encode(pgtype.TextArrayOID, pgtype.TextFormatCode, keys, nil)
+	return string(encoded), err
+}
+
 func (s *PostgresStore) PurgeDBChunk(ctx context.Context, requestID string, payload DBChunkPayload, referenceTables []string, children []TablePlan) ([]LateRows, error) {
 	if len(payload.Keys) == 0 {
 		return nil, nil
@@ -624,6 +635,10 @@ func (s *PostgresStore) PurgeDBChunk(ctx context.Context, requestID string, payl
 		return nil, err
 	}
 
+	keys, err := postgresKeys(payload.Keys)
+	if err != nil {
+		return nil, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -655,8 +670,8 @@ func (s *PostgresStore) PurgeDBChunk(ctx context.Context, requestID string, payl
 			sets = append(sets, c+" = NULL")
 		}
 		if len(sets) > 0 {
-			q := fmt.Sprintf(`UPDATE %s SET %s WHERE %s::text = ANY($1::text[])`, tbl, strings.Join(sets, ", "), pkCol)
-			if _, err := tx.ExecContext(ctx, q, payload.Keys); err != nil {
+			q := fmt.Sprintf(`UPDATE %s SET %s WHERE %s = ANY($1)`, tbl, strings.Join(sets, ", "), pkCol)
+			if _, err := tx.ExecContext(ctx, q, keys); err != nil {
 				return nil, err
 			}
 		}
@@ -665,7 +680,7 @@ func (s *PostgresStore) PurgeDBChunk(ctx context.Context, requestID string, payl
 
 	// A row written since the listing still names one of these: found under
 	// their locks, which a new child's foreign key waits for.
-	late, err := s.lateChildren(ctx, tx, requestID, payload, tbl, pkCol, children)
+	late, err := s.lateChildren(ctx, tx, requestID, keys, tbl, pkCol, children)
 	if err != nil || len(late) > 0 {
 		return late, err
 	}
@@ -680,8 +695,8 @@ func (s *PostgresStore) PurgeDBChunk(ctx context.Context, requestID string, payl
 			}
 			sets = append(sets, c+" = NULL")
 		}
-		q := fmt.Sprintf(`UPDATE %s SET %s WHERE %s::text = ANY($1::text[])`, tbl, strings.Join(sets, ", "), pkCol)
-		if _, err := tx.ExecContext(ctx, q, payload.Keys); err != nil {
+		q := fmt.Sprintf(`UPDATE %s SET %s WHERE %s = ANY($1)`, tbl, strings.Join(sets, ", "), pkCol)
+		if _, err := tx.ExecContext(ctx, q, keys); err != nil {
 			return nil, err
 		}
 	}
@@ -699,8 +714,8 @@ func (s *PostgresStore) PurgeDBChunk(ctx context.Context, requestID string, payl
 	}
 
 	// Delete the rows themselves.
-	delQ := fmt.Sprintf(`DELETE FROM %s WHERE %s::text = ANY($1::text[])`, tbl, pkCol)
-	if _, err := tx.ExecContext(ctx, delQ, payload.Keys); err != nil {
+	delQ := fmt.Sprintf(`DELETE FROM %s WHERE %s = ANY($1)`, tbl, pkCol)
+	if _, err := tx.ExecContext(ctx, delQ, keys); err != nil {
 		return nil, err
 	}
 
@@ -715,8 +730,8 @@ func (s *PostgresStore) PurgeDBChunk(ctx context.Context, requestID string, payl
 		if err != nil {
 			return nil, err
 		}
-		histQ := fmt.Sprintf(`DELETE FROM %s WHERE %s::text = ANY($1::text[])`, ht, pkCol)
-		if _, err := tx.ExecContext(ctx, histQ, payload.Keys); err != nil {
+		histQ := fmt.Sprintf(`DELETE FROM %s WHERE %s = ANY($1)`, ht, pkCol)
+		if _, err := tx.ExecContext(ctx, histQ, keys); err != nil {
 			return nil, err
 		}
 	}
@@ -724,14 +739,14 @@ func (s *PostgresStore) PurgeDBChunk(ctx context.Context, requestID string, payl
 	return nil, tx.Commit()
 }
 
-// lateChildren locks payload's rows and returns the rows of children that name
+// lateChildren locks the rows named by keys and returns the rows of children that name
 // one of them and that requestID's manifest does not list. What it lists is
 // gone by now, or the purge detaches it.
-func (s *PostgresStore) lateChildren(ctx context.Context, tx *sql.Tx, requestID string, payload DBChunkPayload, tbl, pkCol string, children []TablePlan) ([]LateRows, error) {
+func (s *PostgresStore) lateChildren(ctx context.Context, tx *sql.Tx, requestID, keys, tbl, pkCol string, children []TablePlan) ([]LateRows, error) {
 	if len(children) == 0 {
 		return nil, nil
 	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SELECT 1 FROM %s WHERE %s::text = ANY($1::text[]) FOR UPDATE`, tbl, pkCol), payload.Keys); err != nil {
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SELECT 1 FROM %s WHERE %s = ANY($1) FOR UPDATE`, tbl, pkCol), keys); err != nil {
 		return nil, err
 	}
 	var late []LateRows
@@ -756,16 +771,16 @@ func (s *PostgresStore) lateChildren(ctx context.Context, tx *sql.Tx, requestID 
 			return nil, err
 		}
 		q := fmt.Sprintf(`SELECT c.%[1]s::text FROM %[2]s c JOIN %[3]s p ON c.%[4]s = p.%[5]s
-			WHERE p.%[6]s::text = ANY($1::text[]) AND NOT EXISTS (
+			WHERE p.%[6]s = ANY($1) AND NOT EXISTS (
 				SELECT 1 FROM %[7]s m WHERE m.request_id = $2 AND m.store_kind = 'db'
 				  AND m.payload->>'tableName' = $3 AND m.payload->'keys' @> to_jsonb(c.%[1]s::text))
 			ORDER BY 1`, childKey, childTbl, tbl, link, parentKey, pkCol, s.manifests)
-		keys, err := queryKeys(ctx, tx, q, payload.Keys, requestID, child.TableName)
+		childKeys, err := queryKeys(ctx, tx, q, keys, requestID, child.TableName)
 		if err != nil {
 			return nil, err
 		}
-		if len(keys) > 0 {
-			late = append(late, LateRows{Table: child, Keys: keys})
+		if len(childKeys) > 0 {
+			late = append(late, LateRows{Table: child, Keys: childKeys})
 		}
 	}
 	return late, nil
@@ -837,6 +852,10 @@ func (s *PostgresStore) DeleteSearchDocs(ctx context.Context, _ RootRef, docIDs 
 	if len(docIDs) == 0 {
 		return nil
 	}
+	keys, err := postgresKeys(docIDs)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -848,8 +867,8 @@ func (s *PostgresStore) DeleteSearchDocs(ctx context.Context, _ RootRef, docIDs 
 	if _, err := tx.ExecContext(ctx, `SET LOCAL app.erasure_bypass = 'on'`); err != nil {
 		return err
 	}
-	q := fmt.Sprintf(`DELETE FROM %s WHERE id::text = ANY($1::text[])`, s.searchIndex)
-	if _, err := tx.ExecContext(ctx, q, docIDs); err != nil {
+	q := fmt.Sprintf(`DELETE FROM %s WHERE id = ANY($1)`, s.searchIndex)
+	if _, err := tx.ExecContext(ctx, q, keys); err != nil {
 		return err
 	}
 	return tx.Commit()

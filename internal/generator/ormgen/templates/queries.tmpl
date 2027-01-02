@@ -23,6 +23,9 @@ import (
 {{- if .HasTenantQueries }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
 {{- end }}
+{{- if .HasSQLiteQueries }}
+	sqlitert "{{ .Naming.SchemaRuntimeGoModule }}/sqlite"
+{{- end }}
 	types "{{ .TypesModule }}"
 )
 
@@ -166,9 +169,9 @@ const {{ .Const }} = {{ .SQL }}
 const {{ .SQLiteConst }} = {{ .SQLiteSQL }}
 
 // {{ .SQLiteColumnsVar }} maps each result column of {{ .Name }} to its SQLite codec.
-var {{ .SQLiteColumnsVar }} = map[string]*sqliteColumn{
+var {{ .SQLiteColumnsVar }} = map[string]*sqlitert.Column{
 {{- range .SQLiteColumns }}
-	{{ printf "%q" .Column }}: {name: {{ printf "%q" .Column }}, member: {{ printf "%q" .Member }}{{ if .UUID }}, uuid: true{{ end }}{{ if .Timestamp }}, timestamp: true{{ end }}{{ if .Boolean }}, boolean: true{{ end }}{{ if .Interval }}, interval: true{{ end }}{{ if .Numeric }}, numeric: true{{ end }}{{ if .JSON }}, json: true{{ end }}{{ if .JSONNull }}, jsonNull: true{{ end }}{{ if .List }}, list: true{{ end }}},
+	{{ printf "%q" .Column }}: {Name: {{ printf "%q" .Column }}, Member: {{ printf "%q" .Member }}{{ if .UUID }}, UUID: true{{ end }}{{ if .Timestamp }}, Timestamp: true{{ end }}{{ if .Boolean }}, Boolean: true{{ end }}{{ if .Interval }}, Interval: true{{ end }}{{ if .Numeric }}, Numeric: true{{ end }}{{ if .JSON }}, JSON: true{{ end }}{{ if .JSONNull }}, JSONNull: true{{ end }}{{ if .List }}, List: true{{ end }}},
 {{- end }}
 }
 {{- end }}
@@ -177,7 +180,7 @@ var {{ .SQLiteColumnsVar }} = map[string]*sqliteColumn{
 // {{ .AudienceVar }} are the :audience marks of the query {{ .Name }} (#735), by the n of their %A{n}: each table's audience through its alias.
 var {{ .AudienceVar }} = []accessTable{
 {{- range .Audience }}
-	{effective: {{ goRawString .Effective }}, agents: {{ goRawString .Agents }}{{ if .Probe }}, probe: {{ goRawString .Probe }}{{ end }}{{ if .Members }}, members: true{{ end }}{{ if .Public }}, public: true{{ end }}{{ if .Links }}, links: true{{ end }}},
+	{Effective: {{ goRawString .Effective }}, Agents: {{ goRawString .Agents }}{{ if .Probe }}, Probe: {{ goRawString .Probe }}{{ end }}{{ if .Members }}, Members: true{{ end }}{{ if .Public }}, Public: true{{ end }}{{ if .Links }}, Links: true{{ end }}},
 {{- end }}
 }
 {{- end }}
@@ -797,7 +800,7 @@ func querySQLiteTenant(ctx context.Context, text string, marks []queryTenantMark
 
 // querySQLiteValue converts a Go query argument to its SQLite bind value
 // using the same codecs as sqlite.go's table columns.
-func querySQLiteValue(v any, col sqliteColumn) any {
+func querySQLiteValue(v any, col sqlitert.Column) any {
 	if v == nil {
 		return nil
 	}
@@ -808,7 +811,7 @@ func querySQLiteValue(v any, col sqliteColumn) any {
 	if err != nil {
 		return queryBindError{err: err}
 	}
-	cell, err := sqliteCellOf(raw, &col)
+	cell, err := sqlitert.CellOf(raw, &col)
 	if err != nil {
 		return queryBindError{err: err}
 	}
@@ -824,8 +827,8 @@ func querySQLiteText(v string) any {
 }
 
 // scanSQLiteQuery decodes SQLite rows of a declared query into T by matching
-// each result column name to its sqliteColumn definition.
-func scanSQLiteQuery[T any](name string, rows *sql.Rows, cols map[string]*sqliteColumn) ([]T, error) {
+// each result column name to its sqlitert.Column definition.
+func scanSQLiteQuery[T any](name string, rows *sql.Rows, cols map[string]*sqlitert.Column) ([]T, error) {
 	defer rows.Close()
 	names, err := rows.Columns()
 	if err != nil {
@@ -841,18 +844,18 @@ func scanSQLiteQuery[T any](name string, rows *sql.Rows, cols map[string]*sqlite
 		if err := rows.Scan(ptrs...); err != nil {
 			return nil, fmt.Errorf("query %s: %w", name, err)
 		}
-		record := make(sqliteRecord, len(names))
+		record := make(sqlitert.Record, len(names))
 		for i, colName := range names {
 			col, ok := cols[colName]
 			if !ok {
 				return nil, fmt.Errorf("query %s: column %q is no field of %T", name, colName, out)
 			}
-			raw, err := sqliteMemberOf(cells[i], col)
+			raw, err := sqlitert.MemberOf(cells[i], col)
 			if err != nil {
 				return nil, fmt.Errorf("query %s: column %s: %w", name, colName, err)
 			}
 			if raw != nil {
-				record[col.member] = raw
+				record[col.Member] = raw
 			}
 		}
 		data, err := json.Marshal(record)

@@ -61,6 +61,8 @@ CREATE TABLE mcp_task (
   CONSTRAINT ck_mcp_task_status CHECK (status ~ '^(working|input_required|completed|failed|cancelled)$')
 );
 CREATE INDEX idx_mcp_event_log_name_seq ON mcp_event_log USING BTREE ("name", seq);
+CREATE INDEX idx_mcp_event_log_seq ON mcp_event_log USING BTREE (seq);
+CREATE INDEX idx_mcp_event_log_event_id_name ON mcp_event_log USING BTREE (event_id, "name");
 CREATE INDEX idx_mcp_task_caller_id ON mcp_task USING BTREE (caller_subject, id);
 `;
 
@@ -70,6 +72,8 @@ CREATE TABLE "mcp_event_log" ("id" TEXT NOT NULL, "seq" INTEGER NOT NULL, "event
 CREATE TABLE "mcp_event_subscription" ("id" TEXT NOT NULL, "caller_subject" TEXT NOT NULL, "event_name" TEXT NOT NULL, "filter_json" TEXT, "callback_url" TEXT NOT NULL, "secret" TEXT NOT NULL, "expires_at" TEXT NOT NULL, "last_seq" INTEGER DEFAULT 0 NOT NULL, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, PRIMARY KEY ("id"));
 CREATE TABLE "mcp_task" ("id" TEXT NOT NULL, "caller_subject" TEXT NOT NULL, "caller_json" TEXT, "tool_name" TEXT NOT NULL, "operation_key" TEXT NOT NULL, "idempotency_key" TEXT, "arguments_json" TEXT NOT NULL, "status" TEXT NOT NULL, "status_message" TEXT, "input_requests_json" TEXT, "input_responses_json" TEXT, "result_json" TEXT, "error_json" TEXT, "poll_interval_ms" INTEGER DEFAULT 2000 NOT NULL, "expires_at" TEXT NOT NULL, "traceparent" TEXT, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, PRIMARY KEY ("id"));
 CREATE INDEX "idx_mcp_event_log_name_seq" ON "mcp_event_log" ("name", "seq");
+CREATE INDEX "idx_mcp_event_log_seq" ON "mcp_event_log" ("seq");
+CREATE INDEX "idx_mcp_event_log_event_id_name" ON "mcp_event_log" ("event_id", "name");
 CREATE INDEX "idx_mcp_task_caller_id" ON "mcp_task" ("caller_subject", "id");
 `;
 
@@ -264,6 +268,8 @@ CREATE TABLE mcp_task_work_queue (
   created_at TIMESTAMPTZ DEFAULT now() NOT NULL, updated_at TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 CREATE INDEX idx_mcp_event_log_name_seq ON mcp_event_log ("tenant_id", "name", seq);
+CREATE INDEX idx_mcp_event_log_seq ON mcp_event_log ("tenant_id", seq);
+CREATE INDEX idx_mcp_event_log_event_id_name ON mcp_event_log ("tenant_id", event_id, "name");
 CREATE INDEX idx_mcp_task_caller_id ON mcp_task ("tenant_id", caller_subject, id);
 ${['mcp_event_log', 'mcp_event_subscription', 'mcp_event_delivery_queue', 'team_member', 'mcp_task', 'mcp_task_work_queue'].map(tenantIsolation).join('\n')}
 `;
@@ -278,6 +284,8 @@ CREATE TABLE "mcp_task" ("tenant_id" TEXT NOT NULL, "id" TEXT NOT NULL, "caller_
 CREATE TABLE "mcp_task_global" ("id" TEXT NOT NULL, "caller_subject" TEXT NOT NULL, "caller_json" TEXT, "tool_name" TEXT NOT NULL, "operation_key" TEXT NOT NULL, "idempotency_key" TEXT, "arguments_json" TEXT NOT NULL, "status" TEXT NOT NULL, "status_message" TEXT, "input_requests_json" TEXT, "input_responses_json" TEXT, "result_json" TEXT, "error_json" TEXT, "poll_interval_ms" INTEGER DEFAULT 2000 NOT NULL, "expires_at" TEXT NOT NULL, "traceparent" TEXT, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, PRIMARY KEY ("id"));
 CREATE TABLE mcp_task_work_queue ("tenant_id" TEXT NOT NULL, id TEXT DEFAULT (lower(hex(randomblob(16)))) NOT NULL PRIMARY KEY, task_id TEXT NOT NULL, "action" TEXT NOT NULL, state TEXT DEFAULT 'ready' NOT NULL, attempts INTEGER DEFAULT 0 NOT NULL, due_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, claim_expires_at TEXT, claim_token TEXT, last_error TEXT, traceparent TEXT, created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL);
 CREATE INDEX "idx_mcp_event_log_name_seq" ON "mcp_event_log" ("tenant_id", "name", "seq");
+CREATE INDEX "idx_mcp_event_log_seq" ON "mcp_event_log" ("tenant_id", "seq");
+CREATE INDEX "idx_mcp_event_log_event_id_name" ON "mcp_event_log" ("tenant_id", "event_id", "name");
 CREATE INDEX "idx_mcp_task_caller_id" ON "mcp_task" ("tenant_id", "caller_subject", "id");
 `;
 

@@ -250,6 +250,7 @@ import (
 	"testing"
 	"time"
 
+	sqlitert "github.com/parable-work/superschematic/runtime/schema/go/sqlite"
 	_ "modernc.org/sqlite"
 
 	"github.com/parable-work/superschematic/runtime/schema/go/fieldcrypt"
@@ -289,23 +290,23 @@ func TestSQLiteScalarPlan(t *testing.T) {
 	ctx := context.Background()
 	raw, db := openD79SQLite(t)
 	table := counterSQLite
-	if table.plan == nil || table.plan != sqliteScalarPlan[types.Counter]() {
+	if table.Plan == nil || table.Plan != sqlitert.ScalarPlan[types.Counter]() {
 		t.Fatal("no cached scalar plan")
 	}
 	// Compare the native path to the generated wire methods on the very
 	// same rows, including explicit zeroes, a large integer and a timestamp
 	// with a non-UTC offset and sub-millisecond precision.
 	legacy := *table
-	legacy.plan = nil
+	legacy.Plan = nil
 	at := time.Date(2026, 7, 1, 17, 23, 45, 987654321, time.FixedZone("offset", 19800))
 	first := &types.Counter{Label: "", Observed: types.TemporalDateTime(at)}
 	second := &types.Counter{Label: "two", Total: 7, Active: true, Observed: types.TemporalDateTime(at), Expires: &first.Observed}
-	write := func(tab *sqliteTable, row *types.Counter) ([]string, []any) {
-		input, err := tab.inputOf(row)
+	write := func(tab *sqlitert.Table, row *types.Counter) ([]string, []any) {
+		input, err := tab.InputOf(row)
 		if err != nil {
 			t.Fatal(err)
 		}
-		columns, cells, err := tab.cellsOf(input)
+		columns, cells, err := tab.CellsOf(input)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -326,15 +327,15 @@ func TestSQLiteScalarPlan(t *testing.T) {
 			t.Fatalf("bound (%v, %v), want (%v, %v)", cols, cells, wantCols, wantCells)
 		}
 	}
-	read := func(tab *sqliteTable, keep map[string]bool) []*types.Counter {
-		records, err := tab.query(ctx, raw, "SELECT "+tab.st.columns+" FROM "+tab.quoted+" ORDER BY label")
+	read := func(tab *sqlitert.Table, keep map[string]bool) []*types.Counter {
+		records, err := tab.Query(ctx, raw, "SELECT "+tab.Statements.Columns+" FROM "+tab.Quoted+" ORDER BY label")
 		if err != nil || len(records) != 2 {
 			t.Fatalf("read counters: %v, %v", records, err)
 		}
-		if (records[0].value != nil) != (tab.plan != nil) {
+		if (records[0].Value != nil) != (tab.Plan != nil) {
 			t.Fatal("unexpected scan path")
 		}
-		rows, err := sqliteDecodeAll[types.Counter](records, keep)
+		rows, err := sqlitert.DecodeAll[types.Counter](records, keep)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,25 +348,25 @@ func TestSQLiteScalarPlan(t *testing.T) {
 		}
 	}
 	// A NULL in a defaulted column must run the generated decoder.
-	columns := make([]string, len(table.columns))
-	for i, c := range table.columns {
-		columns[i] = c.quoted
-		if c.member == "active" || c.member == "total" {
+	columns := make([]string, len(table.Columns))
+	for i, c := range table.Columns {
+		columns[i] = c.Quoted
+		if c.Member == "active" || c.Member == "total" {
 			columns[i] = "NULL"
 		}
 	}
-	fallback, err := table.query(ctx, raw, "SELECT "+strings.Join(columns, ", ")+" FROM "+table.quoted+" LIMIT 1")
-	if err != nil || len(fallback) != 1 || fallback[0].members == nil {
+	fallback, err := table.Query(ctx, raw, "SELECT "+strings.Join(columns, ", ")+" FROM "+table.Quoted+" LIMIT 1")
+	if err != nil || len(fallback) != 1 || fallback[0].Members == nil {
 		t.Fatalf("expected the default-aware decoder: %+v, %v", fallback, err)
 	}
-	defaulted, err := sqliteDecodeAll[types.Counter](fallback, nil)
+	defaulted, err := sqlitert.DecodeAll[types.Counter](fallback, nil)
 	if err != nil || !defaulted[0].Active || defaulted[0].Total != 5 {
 		t.Fatalf("defaulted counter = %+v, %v", defaulted, err)
 	}
-	for _, tab := range []*sqliteTable{table, &legacy} {
+	for _, tab := range []*sqlitert.Table{table, &legacy} {
 		writes := testing.AllocsPerRun(20, func() { write(tab, created[0]) })
 		reads := testing.AllocsPerRun(20, func() { read(tab, nil) })
-		t.Logf("scalar plan %t: bind one %.0f allocations, query two %.0f allocations", tab.plan != nil, writes, reads)
+		t.Logf("scalar plan %t: bind one %.0f allocations, query two %.0f allocations", tab.Plan != nil, writes, reads)
 	}
 }
 

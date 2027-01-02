@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	types "example.com/schemas/types/go/fixture-references-db"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
+	sqlitert "github.com/parable-work/superschematic/runtime/schema/go/sqlite"
 )
 
 // NoteSQLiteRepository is Note's repository on SQLite (D116), the
@@ -133,39 +135,39 @@ func (f *NoteFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.CreatedAt != nil {
 		if f.CreatedAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`note.created_at = ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`note.created_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`note.created_at > ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`note.created_at >= ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`note.created_at < ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`note.created_at <= ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.CreatedAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.CreatedAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`note.created_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.CreatedAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.CreatedAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`note.created_at <= ?%d`, len(*args)))
 		}
 		if len(f.CreatedAt.In) > 0 {
 			placeholders := make([]string, len(f.CreatedAt.In))
 			for i, value := range f.CreatedAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`note.created_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -173,7 +175,7 @@ func (f *NoteFilter) sqliteConditions(args *[]any) []string {
 		if len(f.CreatedAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.CreatedAt.NotIn))
 			for i, value := range f.CreatedAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(note.created_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -352,11 +354,7 @@ func (f *NoteFilter) sqliteConditions(args *[]any) []string {
 	if f.Not != nil {
 		f.Not.scope = f.scope
 		inner := f.Not.sqliteConditions(args)
-		if len(inner) == 0 {
-			conditions = append(conditions, "FALSE")
-		} else {
-			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
-		}
+		conditions = append(conditions, sqlitert.Not(inner))
 	}
 	// AllOf's filters' conditions are the filter's own, ANDed (D99).
 	for i := range f.AllOf {
@@ -390,65 +388,66 @@ func (f *NoteFilter) sqliteConditions(args *[]any) []string {
 
 // noteSQLite is Note's table on SQLite: its columns, as the row's JSON
 // holds each, and sqlutil's statements.
-var noteSQLite = &sqliteTable{
-	typeName:   "Note",
-	plan:       sqliteScalarPlan[types.Note](),
-	quoted:     `note`,
-	key:        0,
-	softDelete: false,
-	deletedBy:  false,
-	hasVersion: false,
-	columns: []sqliteColumn{
-		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
-		{name: "title", quoted: `"title"`, member: "title"},
-		{name: "owner", quoted: `"owner"`, member: "owner", uuid: true},
-		{name: "created_at", quoted: `"created_at"`, member: "createdAt", timestamp: true, auto: true},
-		{name: "audience", quoted: `"audience"`, member: "audience"},
-		{name: "audience_named", quoted: `"audience_named"`, member: "audienceNamed", uuid: true, list: true, nullZero: true},
-		{name: "agent_access", quoted: `"agent_access"`, member: "agentAccess"},
-		{name: "effective_audience", quoted: `"effective_audience"`, member: "effectiveAudience", uuid: true, list: true, nullZero: true},
-		{name: "effective_agents", quoted: `"effective_agents"`, member: "effectiveAgents"},
+var noteSQLite = &sqlitert.Table{
+	Engine:     &sqliteEngine,
+	TypeName:   "Note",
+	Plan:       sqlitert.ScalarPlan[types.Note](),
+	Quoted:     `note`,
+	Key:        0,
+	SoftDelete: false,
+	DeletedBy:  false,
+	HasVersion: false,
+	Columns: []sqlitert.Column{
+		{Name: "id", Quoted: `"id"`, Member: "id", UUID: true, Key: true},
+		{Name: "title", Quoted: `"title"`, Member: "title"},
+		{Name: "owner", Quoted: `"owner"`, Member: "owner", UUID: true},
+		{Name: "created_at", Quoted: `"created_at"`, Member: "createdAt", Timestamp: true, Auto: true},
+		{Name: "audience", Quoted: `"audience"`, Member: "audience"},
+		{Name: "audience_named", Quoted: `"audience_named"`, Member: "audienceNamed", UUID: true, List: true, NullZero: true},
+		{Name: "agent_access", Quoted: `"agent_access"`, Member: "agentAccess"},
+		{Name: "effective_audience", Quoted: `"effective_audience"`, Member: "effectiveAudience", UUID: true, List: true, NullZero: true},
+		{Name: "effective_agents", Quoted: `"effective_agents"`, Member: "effectiveAgents"},
 	},
-	st: sqliteStatements{
-		columns:             `"id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents"`,
-		qualifiedColumns:    `"note"."id", "note"."title", "note"."owner", "note"."created_at", "note"."audience", "note"."audience_named", "note"."agent_access", "note"."effective_audience", "note"."effective_agents"`,
-		getOne:              `SELECT "id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents" FROM note WHERE id = ?1`,
-		getMany:             `SELECT "id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents" FROM note WHERE id IN (%s)`,
-		live:                ``,
-		liveWhere:           ``,
-		liveCondition:       ``,
-		findOne:             `SELECT %s FROM note%s%s LIMIT 1`,
-		findMany:            `SELECT %s FROM note%s%s%s`,
-		count:               `SELECT COUNT(*) FROM note%s`,
-		page:                `SELECT %s FROM note%s%s LIMIT %d`,
-		pageAfterKey:        `note.id %s %s`,
-		pageAfter:           `(%s, note.id) %s ((SELECT %s FROM note AS page_key WHERE page_key.id = %s), %s)`,
-		pageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM note AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, note.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS note`,
-		pageOrder:           ` ORDER BY %s %s`,
-		pageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
-		pageTiebreak:        `, note.id %s`,
-		pageKeyExists:       `SELECT EXISTS (SELECT 1 FROM note WHERE note.id = ?1)`,
-		insert:              `INSERT INTO note (%s) VALUES (%s) RETURNING %s`,
-		insertMany:          `INSERT INTO note (%s) VALUES %s RETURNING %s`,
-		update:              `UPDATE note SET %s WHERE id = ?%d`,
-		versionFence:        ` AND _version = ?%d`,
-		returning:           ` RETURNING "id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents"`,
-		updateMany:          `UPDATE note SET %s%s`,
-		upsert:              `INSERT INTO note (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents"`,
-		softDelete:          ``,
-		softDeleteIfVersion: ``,
-		softDeleteMany:      ``,
-		delete:              `DELETE FROM note WHERE id = ?1`,
-		deleteIfVersion:     `DELETE FROM note WHERE id = ?1 AND _version = ?2`,
-		deleteMany:          `DELETE FROM note%s`,
-		version:             `SELECT _version FROM note WHERE id = ?1`,
+	Statements: sqlitert.Statements{
+		Columns:             `"id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents"`,
+		QualifiedColumns:    `"note"."id", "note"."title", "note"."owner", "note"."created_at", "note"."audience", "note"."audience_named", "note"."agent_access", "note"."effective_audience", "note"."effective_agents"`,
+		GetOne:              `SELECT "id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents" FROM note WHERE id = ?1`,
+		GetMany:             `SELECT "id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents" FROM note WHERE id IN (%s)`,
+		Live:                ``,
+		LiveWhere:           ``,
+		LiveCondition:       ``,
+		FindOne:             `SELECT %s FROM note%s%s LIMIT 1`,
+		FindMany:            `SELECT %s FROM note%s%s%s`,
+		Count:               `SELECT COUNT(*) FROM note%s`,
+		Page:                `SELECT %s FROM note%s%s LIMIT %d`,
+		PageAfterKey:        `note.id %s %s`,
+		PageAfter:           `(%s, note.id) %s ((SELECT %s FROM note AS page_key WHERE page_key.id = %s), %s)`,
+		PageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM note AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, note.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS note`,
+		PageOrder:           ` ORDER BY %s %s`,
+		PageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
+		PageTiebreak:        `, note.id %s`,
+		PageKeyExists:       `SELECT EXISTS (SELECT 1 FROM note WHERE note.id = ?1)`,
+		Insert:              `INSERT INTO note (%s) VALUES (%s) RETURNING %s`,
+		InsertMany:          `INSERT INTO note (%s) VALUES %s RETURNING %s`,
+		Update:              `UPDATE note SET %s WHERE id = ?%d`,
+		VersionFence:        ` AND _version = ?%d`,
+		Returning:           ` RETURNING "id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents"`,
+		UpdateMany:          `UPDATE note SET %s%s`,
+		Upsert:              `INSERT INTO note (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents"`,
+		SoftDelete:          ``,
+		SoftDeleteIfVersion: ``,
+		SoftDeleteMany:      ``,
+		Delete:              `DELETE FROM note WHERE id = ?1`,
+		DeleteIfVersion:     `DELETE FROM note WHERE id = ?1 AND _version = ?2`,
+		DeleteMany:          `DELETE FROM note%s`,
+		Version:             `SELECT _version FROM note WHERE id = ?1`,
 	},
 }
 
 // noteSQLiteUniqueKeys are the keys an upsert of Note is keyed by on
 // SQLite, as sqlutil writes them (UniqueKey.SQLite).
-var noteSQLiteUniqueKeys = map[NoteUniqueKey]sqliteUniqueKey{
-	NoteUniqueById: {conflict: `(id)`, keep: `id = note.id`, rows: `SELECT "id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents" FROM note WHERE (id) IN (VALUES %s)`, held: ``, columns: []string{`id`}},
+var noteSQLiteUniqueKeys = map[NoteUniqueKey]sqlitert.UniqueKey{
+	NoteUniqueById: {Conflict: `(id)`, Keep: `id = note.id`, Rows: `SELECT "id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents" FROM note WHERE (id) IN (VALUES %s)`, Held: ``, Columns: []string{`id`}},
 }
 
 // q is what the repository reads and writes through: the open
@@ -504,12 +503,12 @@ func noteSQLiteMembers(fields NoteFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *NoteSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields NoteFields, selected bool) ([]*types.Note, error) {
+func (r *NoteSQLiteRepository) decode(ctx context.Context, records []*sqlitert.Row, fields NoteFields, selected bool) ([]*types.Note, error) {
 	var keep map[string]bool
 	if selected {
 		keep = noteSQLiteMembers(fields)
 	}
-	rows, err := sqliteDecodeAll[types.Note](records, keep)
+	rows, err := sqlitert.DecodeAll[types.Note](records, keep)
 	if err != nil {
 		return nil, fmt.Errorf("read Note: %w", err)
 	}
@@ -518,14 +517,14 @@ func (r *NoteSQLiteRepository) decode(ctx context.Context, records []*sqliteRow,
 
 // GetOne retrieves a single Note by ID
 func (r *NoteSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *NoteGetOptions) (*types.Note, error) {
-	key, err := noteSQLite.keyArg(id)
+	key, err := noteSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
 	if err := r.requireReach(ctx, key, false); err != nil {
 		return nil, err
 	}
-	record, err := noteSQLite.one(ctx, r.q(), noteSQLite.st.getOne+noteSQLite.st.live, key)
+	record, err := noteSQLite.One(ctx, r.q(), noteSQLite.Statements.GetOne+noteSQLite.Statements.Live, key)
 	if err != nil {
 		return nil, err
 	}
@@ -533,7 +532,7 @@ func (r *NoteSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUID
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -555,13 +554,13 @@ func (r *NoteSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.Ide
 			continue
 		}
 		seen[id] = true
-		key, err := noteSQLite.keyArg(id)
+		key, err := noteSQLite.KeyArg(id)
 		if err != nil {
 			return nil, err
 		}
 		keys = append(keys, key)
 	}
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	// The access conditions bind their own parameters after the keys
 	// (D156): as many as the caller's audience and grants take.
 	var held []any
@@ -574,13 +573,13 @@ func (r *NoteSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.Ide
 		for i := range args {
 			placeholders[i] = fmt.Sprintf("?%d", i+1)
 		}
-		query := fmt.Sprintf(noteSQLite.st.getMany, strings.Join(placeholders, ", ")) + noteSQLite.st.live
+		query := fmt.Sprintf(noteSQLite.Statements.GetMany, strings.Join(placeholders, ", ")) + noteSQLite.Statements.Live
 		// The rows the caller sees alone, in the same statement: a row the
 		// caller does not see is one that is not there (D156).
 		if conditions := sqliteAccessConditions(ctx, "Note", &args, false); len(conditions) > 0 {
 			query += " AND " + strings.Join(conditions, " AND ")
 		}
-		read, err := noteSQLite.query(ctx, r.q(), query, args...)
+		read, err := noteSQLite.Query(ctx, r.q(), query, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -601,7 +600,7 @@ func (r *NoteSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.Ide
 // where is the WHERE of filter, and the live rows alone unless
 // includeDeleted.
 func (r *NoteSQLiteRepository) where(filter *NoteFilter, args *[]any, includeDeleted bool) string {
-	return noteSQLite.where(filter.sqliteConditions(args), includeDeleted)
+	return noteSQLite.Where(filter.sqliteConditions(args), includeDeleted)
 }
 
 // accessConditions are the filter's conditions, each value appended to
@@ -620,7 +619,7 @@ func (r *NoteSQLiteRepository) accessConditions(ctx context.Context, filter *Not
 // accessWhere is where, kept to what the operation's caller sees, or with
 // write may write.
 func (r *NoteSQLiteRepository) accessWhere(ctx context.Context, filter *NoteFilter, args *[]any, includeDeleted, write bool) string {
-	return noteSQLite.where(r.accessConditions(ctx, filter, args, write), includeDeleted)
+	return noteSQLite.Where(r.accessConditions(ctx, filter, args, write), includeDeleted)
 }
 
 // requireReach returns ErrNotFound unless the row whose key binds as key
@@ -631,7 +630,7 @@ func (r *NoteSQLiteRepository) requireReach(ctx context.Context, key any, write 
 			return err
 		}
 	}
-	return sqliteRequireReach(ctx, r.q(), "Note", noteSQLite.quoted, key, write)
+	return sqliteRequireReach(ctx, r.q(), "Note", noteSQLite.Quoted, key, write)
 }
 
 // requireCreated returns ErrAccessRefused unless a party's or an agent
@@ -645,18 +644,18 @@ func (r *NoteSQLiteRepository) requireCreated(ctx context.Context, q sqliteQueri
 		if row.Id == nil {
 			return fmt.Errorf("Note: %w", ErrAccessRefused)
 		}
-		key, err := noteSQLite.keyArg(*row.Id)
+		key, err := noteSQLite.KeyArg(*row.Id)
 		if err != nil {
 			return err
 		}
 		keys = append(keys, key)
 	}
-	return sqliteRequireCreated(ctx, q, "Note", noteSQLite.quoted, keys)
+	return sqliteRequireCreated(ctx, q, "Note", noteSQLite.Quoted, keys)
 }
 
 // orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
 func (r *NoteSQLiteRepository) orderByPlan(orderBy []NoteOrderBy) (string, string) {
-	return buildNoteOrderByPlan(orderBy, noteSQLite.quoted)
+	return buildNoteOrderByPlan(orderBy, noteSQLite.Quoted)
 }
 
 // FindOne retrieves the first Note matching the filter
@@ -667,11 +666,11 @@ func (r *NoteSQLiteRepository) FindOne(ctx context.Context, filter *NoteFilter, 
 	var args []any
 	where := r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false)
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
-	record, err := noteSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
+	record, err := noteSQLite.FindOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -692,11 +691,37 @@ func (r *NoteSQLiteRepository) findMany(ctx context.Context, partitionBy string,
 	}
 	var args []any
 	where := r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false)
+	if partitionBy != "" && opts.Limit == 0 {
+		// No per-parent cap. Read bounded pages, retaining the key just
+		// long enough to place the next page in the requested order.
+		joins, terms := buildNoteOrderByTerms(opts.OrderBy, noteSQLite.Quoted)
+		fields := opts.Fields
+		fields.Id = true
+		read := func(where, order string, args []any, limit int) ([]*types.Note, error) {
+			records, _, err := noteSQLite.FindMany(ctx, r.q(), joins, where, order, "", args, limit, 0, true)
+			if err != nil {
+				return nil, err
+			}
+			return r.decode(ctx, records, fields, true)
+		}
+		rows, err := ormutil.ReadRelated(ormutil.Relation{
+			Table: noteSQLite.Quoted, Key: `note.id`,
+			Joins: joins, Where: where, Terms: terms, SQLite: true,
+		}, args, read, func(last *types.Note) (any, error) {
+			return noteSQLite.KeyArg(*last.Id)
+		})
+		if !noteSQLiteMembers(opts.Fields)["id"] {
+			for _, row := range rows {
+				row.Id = (types.Note{}).Id
+			}
+		}
+		return rows, len(rows), err
+	}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
 	if partitionBy != "" && orderByClause == "" {
 		orderByClause = " ORDER BY " + `note.id` + " ASC"
 	}
-	records, total, err := noteSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
+	records, total, err := noteSQLite.FindMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -707,7 +732,8 @@ func (r *NoteSQLiteRepository) findMany(ctx context.Context, partitionBy string,
 	return rows, total, nil
 }
 
-// findRelated reads a relation's rows with no count. Its callers set a Limit.
+// findRelated reads a relation's rows with no count. A zero Limit on a
+// has-many relation reads every page.
 func (r *NoteSQLiteRepository) findRelated(ctx context.Context, partitionBy string, filter *NoteFilter, opts *NoteFindOptions) ([]*types.Note, error) {
 	related := *opts
 	related.SkipCount = true
@@ -775,7 +801,7 @@ func (r *NoteSQLiteRepository) FindPage(ctx context.Context, filter *NoteFilter,
 		if _, err := opts.After.arg(); err != nil {
 			return nil, err
 		}
-		key, err := noteSQLite.keyArg(opts.After.Id)
+		key, err := noteSQLite.KeyArg(opts.After.Id)
 		if err != nil {
 			return nil, err
 		}
@@ -784,13 +810,13 @@ func (r *NoteSQLiteRepository) FindPage(ctx context.Context, filter *NoteFilter,
 	var args []any
 	conditions := r.accessConditions(ctx, filter, &args, false)
 	pageKeyTenant := ""
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	var err error
 	if len(terms) == 1 {
-		records, err = noteSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
+		records, err = noteSQLite.Page(ctx, r.q(), conditions, args, sqlitert.Sort{SQL: terms[0].sql, Key: terms[0].key, Nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
 	} else {
-		if noteSQLite.softDelete && !opts.IncludeDeleted {
-			conditions = append(conditions, noteSQLite.st.liveCondition)
+		if noteSQLite.SoftDelete && !opts.IncludeDeleted {
+			conditions = append(conditions, noteSQLite.Statements.LiveCondition)
 		}
 		if after != nil {
 			args = append(args, after)
@@ -800,9 +826,9 @@ func (r *NoteSQLiteRepository) FindPage(ctx context.Context, filter *NoteFilter,
 				if terms[0].desc {
 					cmp = "<"
 				}
-				conditions = append(conditions, fmt.Sprintf(noteSQLite.st.pageAfterKey, cmp, placeholder))
+				conditions = append(conditions, fmt.Sprintf(noteSQLite.Statements.PageAfterKey, cmp, placeholder))
 			} else {
-				conditions = append(conditions, pageMultiAfter(noteSQLite.quoted, `page_key.id`, placeholder, keysetTerms))
+				conditions = append(conditions, pageMultiAfter(noteSQLite.Quoted, `page_key.id`, placeholder, keysetTerms))
 			}
 		}
 		where := ""
@@ -810,9 +836,9 @@ func (r *NoteSQLiteRepository) FindPage(ctx context.Context, filter *NoteFilter,
 			where = " WHERE " + strings.Join(conditions, " AND ")
 		}
 		order := pageMultiOrder(terms, hasKey, `note.id`)
-		records, err = noteSQLite.query(ctx, r.q(), fmt.Sprintf(noteSQLite.st.page, noteSQLite.st.qualifiedColumns, where, order, limit+1), args...)
+		records, err = noteSQLite.Query(ctx, r.q(), fmt.Sprintf(noteSQLite.Statements.Page, noteSQLite.Statements.QualifiedColumns, where, order, limit+1), args...)
 		if err == nil && len(records) == 0 && after != nil && !firstIsKey {
-			existsRows, existsErr := r.q().QueryContext(ctx, noteSQLite.st.pageKeyExists, after)
+			existsRows, existsErr := r.q().QueryContext(ctx, noteSQLite.Statements.PageKeyExists, after)
 			if existsErr != nil {
 				return nil, sqliteFailure(existsErr)
 			}
@@ -858,7 +884,7 @@ func (r *NoteSQLiteRepository) QueryRows(ctx context.Context, query string, args
 	if err := refuseLinkWrite(ctx, "Note"); err != nil {
 		return nil, err
 	}
-	records, err := noteSQLite.query(ctx, r.q(), query, args...)
+	records, err := noteSQLite.Query(ctx, r.q(), query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query Note rows: %w", err)
 	}
@@ -888,17 +914,17 @@ func (r *NoteSQLiteRepository) CreateOne(ctx context.Context, input *types.Note)
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
-	record, err := noteSQLite.inputOf(input)
+	record, err := noteSQLite.InputOf(input)
 	if err != nil {
 		return nil, fmt.Errorf("create Note: %w", err)
 	}
 	var rows []*types.Note
 	create := func(q sqliteQuerier) error {
-		written, err := noteSQLite.insert(ctx, q, record)
+		written, err := noteSQLite.Insert(ctx, q, record)
 		if err != nil {
 			return err
 		}
-		if rows, err = r.decode(ctx, []*sqliteRow{written}, NoteFields{}, false); err != nil {
+		if rows, err = r.decode(ctx, []*sqlitert.Row{written}, NoteFields{}, false); err != nil {
 			return err
 		}
 		return r.requireCreated(ctx, q, rows)
@@ -917,7 +943,7 @@ func (r *NoteSQLiteRepository) CreateOne(ctx context.Context, input *types.Note)
 // CreateMany inserts the rows in the inputs' order and returns them, in one
 // transaction: a statement per run of consecutive rows that write the same
 // columns, since a VALUES list on SQLite takes no DEFAULT, of at most 4095
-// rows, as many as SQLite binds the parameters of (sqliteTable.insertMany).
+// rows, as many as SQLite binds the parameters of (sqlitert.Table.InsertMany).
 func (r *NoteSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.Note) ([]*types.Note, error) {
 	if err := refuseLinkWrite(ctx, "Note"); err != nil {
 		return nil, err
@@ -926,19 +952,19 @@ func (r *NoteSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.N
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]*sqliteRow, len(inputs))
+	records := make([]*sqlitert.Row, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
 		}
-		record, err := noteSQLite.inputOf(input)
+		record, err := noteSQLite.InputOf(input)
 		if err != nil {
 			return nil, fmt.Errorf("create Note %d: %w", i, err)
 		}
 		records[i] = record
 	}
 	err := r.within(ctx, func(q sqliteQuerier) error {
-		written, err := noteSQLite.insertMany(ctx, q, records, 4095)
+		written, err := noteSQLite.InsertMany(ctx, q, records, 4095)
 		if err != nil {
 			return err
 		}
@@ -968,7 +994,7 @@ func (r *NoteSQLiteRepository) sets(update *NoteUpdate, args *[]any) (sets, comp
 		return nil, nil, nil, nil
 	}
 	if update.Title != nil {
-		value, err := noteSQLite.arg(*update.Title, 1)
+		value, err := noteSQLite.Arg(*update.Title, 1)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -977,7 +1003,7 @@ func (r *NoteSQLiteRepository) sets(update *NoteUpdate, args *[]any) (sets, comp
 		compare, next = append(compare, `note.title`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.Owner != nil {
-		value, err := noteSQLite.arg(*update.Owner, 2)
+		value, err := noteSQLite.Arg(*update.Owner, 2)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -986,7 +1012,7 @@ func (r *NoteSQLiteRepository) sets(update *NoteUpdate, args *[]any) (sets, comp
 		compare, next = append(compare, `note."owner"`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.Audience != nil {
-		value, err := noteSQLite.arg(*update.Audience, 4)
+		value, err := noteSQLite.Arg(*update.Audience, 4)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1004,7 +1030,7 @@ func (r *NoteSQLiteRepository) sets(update *NoteUpdate, args *[]any) (sets, comp
 		sets = append(sets, `audience_named = NULL`)
 		compare, next = append(compare, `note.audience_named`), append(next, `NULL`)
 	} else if update.AudienceNamed != nil {
-		value, err := noteSQLite.arg(*update.AudienceNamed, 5)
+		value, err := noteSQLite.Arg(*update.AudienceNamed, 5)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1013,7 +1039,7 @@ func (r *NoteSQLiteRepository) sets(update *NoteUpdate, args *[]any) (sets, comp
 		compare, next = append(compare, `note.audience_named`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.AgentAccess != nil {
-		value, err := noteSQLite.arg(*update.AgentAccess, 6)
+		value, err := noteSQLite.Arg(*update.AgentAccess, 6)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1031,7 +1057,7 @@ func (r *NoteSQLiteRepository) sets(update *NoteUpdate, args *[]any) (sets, comp
 		sets = append(sets, `effective_audience = NULL`)
 		compare, next = append(compare, `note.effective_audience`), append(next, `NULL`)
 	} else if update.EffectiveAudience != nil {
-		value, err := noteSQLite.arg(*update.EffectiveAudience, 7)
+		value, err := noteSQLite.Arg(*update.EffectiveAudience, 7)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1040,7 +1066,7 @@ func (r *NoteSQLiteRepository) sets(update *NoteUpdate, args *[]any) (sets, comp
 		compare, next = append(compare, `note.effective_audience`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.EffectiveAgents != nil {
-		value, err := noteSQLite.arg(*update.EffectiveAgents, 8)
+		value, err := noteSQLite.Arg(*update.EffectiveAgents, 8)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1064,7 +1090,7 @@ func (r *NoteSQLiteRepository) stamped(ctx context.Context, update *NoteUpdate, 
 	if err != nil {
 		return nil, nil, err
 	}
-	sets, args = noteSQLite.stamp(sets, args, by)
+	sets, args = noteSQLite.Stamp(sets, args, by)
 	return sets, args, nil
 }
 
@@ -1208,14 +1234,14 @@ func (r *NoteSQLiteRepository) updateOne(ctx context.Context, id types.IdentityU
 	if len(sets) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
-	key, err := noteSQLite.keyArg(id)
+	key, err := noteSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
 	if err := r.requireReach(ctx, key, true); err != nil {
 		return nil, err
 	}
-	record, err := noteSQLite.update(ctx, r.q(), key, sets, args, version, ops.extraWhere(hasOrdinary))
+	record, err := noteSQLite.Update(ctx, r.q(), key, sets, args, version, ops.extraWhere(hasOrdinary))
 	if err != nil {
 		if ops.hasListOps && err == ErrNotFound {
 			current, getErr := r.GetOne(ctx, id, nil)
@@ -1231,7 +1257,7 @@ func (r *NoteSQLiteRepository) updateOne(ctx context.Context, id types.IdentityU
 		}
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, NoteFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, NoteFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1264,7 +1290,7 @@ func (r *NoteSQLiteRepository) UpdateMany(ctx context.Context, filter *NoteFilte
 		return 0, fmt.Errorf("no fields to update")
 	}
 	where := r.accessWhere(ctx, filter, &args, false, true)
-	n, err := noteSQLite.exec(ctx, r.q(), fmt.Sprintf(noteSQLite.st.updateMany, strings.Join(sets, ", "), where), args...)
+	n, err := noteSQLite.Exec(ctx, r.q(), fmt.Sprintf(noteSQLite.Statements.UpdateMany, strings.Join(sets, ", "), where), args...)
 	if err != nil {
 		return 0, fmt.Errorf("failed to execute update: %w", err)
 	}
@@ -1288,14 +1314,14 @@ func (r *NoteSQLiteRepository) deleteOne(ctx context.Context, id types.IdentityU
 	if err != nil {
 		return err
 	}
-	key, err := noteSQLite.keyArg(id)
+	key, err := noteSQLite.KeyArg(id)
 	if err != nil {
 		return err
 	}
 	if err := r.requireReach(ctx, key, true); err != nil {
 		return err
 	}
-	return noteSQLite.deleteOne(ctx, r.q(), key, by, version)
+	return noteSQLite.DeleteOne(ctx, r.q(), key, by, version)
 }
 
 // DeleteMany deletes the live rows filter finds, and
@@ -1308,7 +1334,7 @@ func (r *NoteSQLiteRepository) DeleteMany(ctx context.Context, filter *NoteFilte
 	if err != nil {
 		return 0, err
 	}
-	return noteSQLite.deleteMany(ctx, r.q(), func(args *[]any) []string { return r.accessConditions(ctx, filter, args, true) }, by)
+	return noteSQLite.DeleteMany(ctx, r.q(), func(args *[]any) []string { return r.accessConditions(ctx, filter, args, true) }, by)
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1343,7 +1369,7 @@ func (r *NoteSQLiteRepository) UpsertOneResult(ctx context.Context, input *types
 			return err
 		}
 		plainUpdate := update
-		record, err := noteSQLite.inputOf(input)
+		record, err := noteSQLite.InputOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert Note: %w", err)
 		}
@@ -1357,15 +1383,15 @@ func (r *NoteSQLiteRepository) UpsertOneResult(ctx context.Context, input *types
 				return err
 			}
 		}
-		upserted, err := noteSQLite.upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
+		upserted, err := noteSQLite.Upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, NoteFields{}, false)
+		rows, err := r.decode(ctx, []*sqlitert.Row{upserted.Record}, NoteFields{}, false)
 		if err != nil {
 			return err
 		}
-		row, status := rows[0], upserted.status
+		row, status := rows[0], upserted.Status
 		out = UpsertResult[*types.Note]{Row: row, Status: status}
 		return nil
 	})
@@ -1378,7 +1404,7 @@ func (r *NoteSQLiteRepository) UpsertOneResult(ctx context.Context, input *types
 // did with it, in the inputs' order (D89): sqlutil's SQLite upsert, a batch
 // of opts.Batch rows or as many as SQLite binds the parameters of, in one
 // transaction, which the rows that hold each batch's keys are read in
-// before and after it (sqliteTable.upsertMany). One whose update names no
+// before and after it (sqlitert.Table.UpsertMany). One whose update names no
 // field updates nothing, and reads each row a key holds back. Two inputs of one batch that hold one key are refused,
 // with Postgres's SQLSTATE 21000, and a key over an expression is refused.
 func (r *NoteSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.Note, on NoteUniqueKey, update NoteFields, opts *UpsertOptions) ([]UpsertResult[*types.Note], error) {
@@ -1412,39 +1438,39 @@ func (r *NoteSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.N
 	// The columns update names, a relation by its key's column.
 	named := noteSQLiteMembers(update)
 	var set []int
-	for i := range noteSQLite.columns {
-		if c := &noteSQLite.columns[i]; named[c.member] && !c.key && !c.auto {
+	for i := range noteSQLite.Columns {
+		if c := &noteSQLite.Columns[i]; named[c.Member] && !c.Key && !c.Auto {
 			set = append(set, i)
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]*sqliteRow, len(inputs))
+		records := make([]*sqlitert.Row, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
 			}
-			record, err := sqliteMembersOf(input)
+			record, err := sqlitert.MembersOf(input)
 			if err != nil {
 				return fmt.Errorf("upsert Note %d: %w", i, err)
 			}
 			records[i] = record
 		}
-		upserted, err := noteSQLite.upsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
+		upserted, err := noteSQLite.UpsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
 			return r.stamped(ctx, nil, sets, args)
 		})
 		if err != nil {
 			return err
 		}
-		written := make([]*sqliteRow, len(upserted))
+		written := make([]*sqlitert.Row, len(upserted))
 		for i, u := range upserted {
-			written[i] = u.record
+			written[i] = u.Record
 		}
 		rows, err := r.decode(ctx, written, NoteFields{}, false)
 		if err != nil {
 			return err
 		}
 		for i, row := range rows {
-			status := upserted[i].status
+			status := upserted[i].Status
 			out = append(out, UpsertResult[*types.Note]{Row: row, Status: status})
 		}
 		return nil

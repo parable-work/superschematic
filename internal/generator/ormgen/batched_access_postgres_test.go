@@ -13,6 +13,7 @@ import (
 // batchedAccessORMCases are the cases batchedAccessORMTest runs over
 // fixture-merge-access-db, by name.
 var batchedAccessORMCases = []string{
+	"Single-row statements check access without a separate probe",
 	"GetManyByIDs reads only the rows the caller sees, in one statement",
 	"a party's CreateMany of a row its grant does not reach is refused, and writes nothing",
 	"CreateMany past the parameters of one statement writes every row, in order, or none",
@@ -160,6 +161,40 @@ func TestBatchedReadsAndWrites(t *testing.T) {
 		}
 		return n
 	}
+
+	t.Run("Single-row statements check access without a separate probe", func(t *testing.T) {
+		key := label(t, "private label", ada, "private")
+		mine, other := asUser(ada), asUser(bob)
+		name := "renamed"
+		change := &LabelUpdate{Name: &name}
+		if _, err := db.Label.GetOne(other, key, nil); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("hidden read: %v, want not found", err)
+		}
+		if _, err := db.Label.UpdateOne(other, key, change); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("hidden update: %v, want not found", err)
+		}
+		if err := db.Label.DeleteOne(other, key); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("hidden delete: %v, want not found", err)
+		}
+		before := counted.n.Load()
+		row, err := db.Label.GetOne(mine, key, nil)
+		if err != nil || row.Name != "private label" {
+			t.Fatalf("read after refused writes: %v, %v", row, err)
+		}
+		updated, err := db.Label.UpdateOne(mine, key, change)
+		if err != nil || updated.Name != name {
+			t.Fatalf("update: %v, %v", updated, err)
+		}
+		if err := db.Label.DeleteOne(mine, key); err != nil {
+			t.Fatal(err)
+		}
+		if ran := counted.n.Load() - before; ran != 3 {
+			t.Errorf("successful GetOne, UpdateOne, DeleteOne ran %d statements, want 3", ran)
+		}
+		if _, err := db.Label.GetOne(mine, key, nil); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("deleted label: %v, want not found", err)
+		}
+	})
 
 	t.Run("GetManyByIDs reads only the rows the caller sees, in one statement", func(t *testing.T) {
 		mine, theirs, open := label(t, "mine", ada, "private"), label(t, "theirs", bob, "private"), label(t, "open", bob, "everyone")

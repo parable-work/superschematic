@@ -29,6 +29,7 @@ import (
 	"time"
 
 	types "example.com/schemas/types/go/fixture-db"
+	sqlitert "github.com/parable-work/superschematic/runtime/schema/go/sqlite"
 	_ "modernc.org/sqlite"
 )
 
@@ -80,7 +81,7 @@ func TestSearchTextFTS5OnSQLite(t *testing.T) {
 	// Verify EXPLAIN QUERY PLAN proves the rewritten >=3-char query uses the
 	// FTS5 trigram virtual table index (not a full table scan with LIKE).
 	baseQuery := "SELECT tenant.id FROM tenant WHERE tenant.search_text LIKE ?1 ESCAPE '\\'"
-	rewritten, rArgs := sqliteRewriteSearch(ctx, rawDB, baseQuery, []any{"%anvil%"})
+	rewritten, rArgs := sqlitert.RewriteSearch(ctx, rawDB, baseQuery, []any{"%anvil%"})
 	if !strings.Contains(rewritten, "tenant_search_fts") || !strings.Contains(rewritten, "MATCH ?1") {
 		t.Fatalf("expected FTS5 rewrite, got sql=%q args=%v", rewritten, rArgs)
 	}
@@ -107,7 +108,7 @@ func TestSearchTextFTS5OnSQLite(t *testing.T) {
 	}
 
 	// Verify <3-code-point query stays on LIKE fallback.
-	shortSQL, shortArgs := sqliteRewriteSearch(ctx, rawDB, baseQuery, []any{"%go%"})
+	shortSQL, shortArgs := sqlitert.RewriteSearch(ctx, rawDB, baseQuery, []any{"%go%"})
 	if shortSQL != baseQuery || len(shortArgs) != 1 || shortArgs[0] != "%go%" {
 		t.Fatalf("short query should stay on LIKE, got sql=%q args=%v", shortSQL, shortArgs)
 	}

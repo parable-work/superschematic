@@ -391,7 +391,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := {{ lowerFirst .Type }}SQLite.keyArg(id)
+		held, err := {{ lowerFirst .Type }}SQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}

@@ -1318,7 +1318,7 @@ func TestGenerateGeoLocationColumns(t *testing.T) {
 	for _, want := range []string{
 		"var tempRoute []pgtype.Point",
 		`copyGeoLocationPoints("route", tempRoute, &result.Route)`,
-		"cell.value = geoLocationPoints(input.Route)",
+		"cell.Value = geoLocationPoints(input.Route)",
 		", geoLocationPoints(*update.Route))",
 	} {
 		if !strings.Contains(repository, want) {
@@ -1386,7 +1386,7 @@ func TestGenerateDurationColumns(t *testing.T) {
 	for _, want := range []string{
 		"func intervalList[T ~int64](durations []T) []time.Duration {",
 		"func copyIntervalElements[T ~int64](field string, values []*time.Duration, dst *[]T) error {",
-		"func unmarshalHistoryInterval(raw []byte) (time.Duration, error) {",
+		"ormutil.UnmarshalHistoryInterval",
 		"func unmarshalHistoryIntervals[T ~int64](raw []byte, dst *[]T, field string) error {",
 	} {
 		if !strings.Contains(utils, want) {
@@ -1395,10 +1395,10 @@ func TestGenerateDurationColumns(t *testing.T) {
 	}
 	repository := read("repository_leg.go")
 	for _, want := range []string{
-		"cell.value = time.Duration(input.Planned)",
-		"cell.value = time.Duration(*input.Delay)",
+		"cell.Value = time.Duration(input.Planned)",
+		"cell.Value = time.Duration(*input.Delay)",
 		", time.Duration(*update.Planned))",
-		"cell.value = intervalList(input.Splits)",
+		"cell.Value = intervalList(input.Splits)",
 		"(*time.Duration)(&result.Planned),",
 		"var tempDelay *time.Duration",
 		"result.Delay = (*types.TemporalDuration)(tempDelay)",
@@ -1411,7 +1411,7 @@ func TestGenerateDurationColumns(t *testing.T) {
 			t.Errorf("repository_leg.go is missing %q", want)
 		}
 	}
-	for _, refused := range []string{"cell.value = input.Planned", "&result.Planned,", "[]*types.TemporalDuration"} {
+	for _, refused := range []string{"cell.Value = input.Planned", "&result.Planned,", "[]*types.TemporalDuration"} {
 		if strings.Contains(repository, refused) {
 			t.Errorf("repository_leg.go has %q, which crosses the scalar's Valuer or Scanner", refused)
 		}
@@ -1439,9 +1439,9 @@ func TestGenerateCreateOnePreservesExplicitPrimaryKey(t *testing.T) {
 	for want, count := range map[string]int{
 		"r.insertColumns(input)":                4,
 		"r.updateSets(ctx, update, ":            3,
-		"cell := batchInsertCell{column: `id`}": 1,
+		"cell := batchInsertCell{Column: `id`}": 1,
 		"if primaryKey, ok := tenantUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {": 1,
-		"cell.value, cell.set = primaryKey.ToUUID(), true":                                     1,
+		"cell.Value, cell.Set = primaryKey.ToUUID(), true":                                     1,
 	} {
 		if got := strings.Count(repo, want); got != count {
 			t.Errorf("repository_tenant.go has %d copies of %q, want %d", got, want, count)
@@ -1899,8 +1899,8 @@ func TestRequiredEnumDefaultAppliesToLocalAndImportedEnums(t *testing.T) {
 	}
 	// Single inserts, batches and upserts share the same enum default.
 	for _, want := range []string{
-		`cell.value = types.OrderStatus("pending")`,
-		`cell.value = types.OrderPriority("normal")`,
+		`cell.Value = types.OrderStatus("pending")`,
+		`cell.Value = types.OrderPriority("normal")`,
 	} {
 		if n := strings.Count(string(source), want); n != 1 {
 			t.Errorf("shared insert should bind each default once, found %d copies of %q", n, want)

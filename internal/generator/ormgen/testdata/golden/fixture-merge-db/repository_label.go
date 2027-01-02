@@ -11,6 +11,7 @@ import (
 	types "example.com/schemas/types/go/fixture-merge-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // LabelRepository provides database operations for Label
@@ -84,7 +85,7 @@ func resolveLabelOrderBy(order LabelOrderBy, parentAlias, pathPrefix string, inh
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `parent_id`, `label`, `id`, `deleted_at`)
+		alias := state.Ensure(nextPath, parentAlias, `parent_id`, `label`, `id`, `deleted_at`)
 		return resolveLabelOrderBy(*order.Parent, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -95,8 +96,16 @@ func resolveLabelOrderBy(order LabelOrderBy, parentAlias, pathPrefix string, inh
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildLabelOrderByPlan(orderBy []LabelOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildLabelOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildLabelOrderByTerms(orderBy []LabelOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -106,9 +115,9 @@ func buildLabelOrderByPlan(orderBy []LabelOrderBy, quotedTable string) (string, 
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildLabelOrderByClause builds an ORDER BY clause for Label.
@@ -462,19 +471,46 @@ func (r *LabelRepository) findRelated(ctx context.Context, filter *LabelFilter, 
 	if err := validateFields(fieldStrings, LabelAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "label")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildLabelOrderByPlan(opts.OrderBy, `label`)
+	orderJoins, terms := buildLabelOrderByTerms(opts.OrderBy, `label`)
 	if !opts.IncludeDeleted {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `label.deleted_at IS NULL`, orderJoins != "")
 	}
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM label%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	read := func(where, order string, values []any, limit int) ([]*types.Label, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM label%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `label`, Key: `label.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Label) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Label{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -853,32 +889,32 @@ func (r *LabelRepository) insertColumns(input *types.Label) (*types.Label, []bat
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := labelUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"name"`}
-		cell.value = input.Name
-		cell.set = true
+		cell := batchInsertCell{Column: `"name"`}
+		cell.Value = input.Name
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `deleted_at`}
+		cell := batchInsertCell{Column: `deleted_at`}
 		if input.DeletedAt != nil {
-			cell.value = time.Time(*input.DeletedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.DeletedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `deleted_by`}
+		cell := batchInsertCell{Column: `deleted_by`}
 		if input.DeletedBy != nil {
-			cell.value = input.DeletedBy.ToUUID()
-			cell.set = true
+			cell.Value = input.DeletedBy.ToUUID()
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -886,11 +922,11 @@ func (r *LabelRepository) insertColumns(input *types.Label) (*types.Label, []bat
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: parent (FK: parent_id)
 	{
-		cell := batchInsertCell{column: `parent_id`}
+		cell := batchInsertCell{Column: `parent_id`}
 		var zeroId types.IdentityUUID
 		if input.Parent != nil {
 			if relID, ok := labelUUIDValue(input.Parent.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		row = append(row, cell)
@@ -902,28 +938,28 @@ func (r *LabelRepository) insertColumns(input *types.Label) (*types.Label, []bat
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *LabelRepository) updateSets(ctx context.Context, update *LabelUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Name != nil {
-		out.set(`"name" = $%d`, `label."name"`, `$%d`, *update.Name)
+		out.Set(`"name" = $%d`, `label."name"`, `$%d`, *update.Name)
 	}
 	// Handle relationship foreign key: parent
 	if update.ParentID != nil && update.ParentIDSetNull {
 		return nil, fmt.Errorf("parent_id cannot be updated with both value and null assignment")
 	}
 	if update.ParentIDSetNull {
-		out.setNull(`parent_id = NULL`, `label.parent_id`, `NULL`)
+		out.SetNull(`parent_id = NULL`, `label.parent_id`, `NULL`)
 	} else if update.ParentID != nil {
-		out.set(`parent_id = $%d`, `label.parent_id`, `$%d`, update.ParentID.ToUUID())
+		out.Set(`parent_id = $%d`, `label.parent_id`, `$%d`, update.ParentID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	if mode == restoreUpdate {
-		out.clauses = append(out.clauses, `deleted_at = NULL`, `deleted_by = NULL`)
+		out.Clauses = append(out.Clauses, `deleted_at = NULL`, `deleted_by = NULL`)
 	}
 	return out, nil
 }
@@ -1141,9 +1177,9 @@ func (r *LabelRepository) upsertRow(ctx context.Context, input *types.Label, on 
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1313,7 +1349,7 @@ func (r *LabelRepository) upsertBatches(ctx context.Context, inputs []*types.Lab
 		matched := make([]*UpsertResult[*types.Label], len(prepared))
 		for n, row := range returned {
 			text, ok := labelKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Label wrote a row whose %s no input holds", string(on))
 			}
@@ -1562,9 +1598,12 @@ func (r *LabelRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	if update == nil {
 		update = &LabelUpdate{}
 	}
+	invalid := func(err error) (*types.Label, error) {
+		return nil, err
+	}
 	// A restore is a delete undone, so it asks for who does it as one does.
 	if restore && !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+		return invalid(ErrNoUserInContext)
 	}
 	mode := singleUpdate
 	if restore {
@@ -1572,11 +1611,11 @@ func (r *LabelRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	}
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1593,7 +1632,6 @@ func (r *LabelRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	} else {
 		query += " AND deleted_at IS NULL"
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "name", "parent_id", "deleted_at", "deleted_by"`
 
@@ -1623,7 +1661,7 @@ func (r *LabelRepository) UpdateMany(ctx context.Context, filter *LabelFilter, u
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1665,7 +1703,6 @@ func (r *LabelRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) 
 	}
 	query := `UPDATE label SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND deleted_at IS NULL`
 	queryArgs := []interface{}{time.Now(), GetUserID(ctx), id.ToUUID()}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
@@ -1719,7 +1756,6 @@ func (r *LabelRepository) DeleteMany(ctx context.Context, filter *LabelFilter) (
 func (r *LabelRepository) HardDeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM label WHERE id = $1`
 	queryArgs := []interface{}{id.ToUUID()}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {

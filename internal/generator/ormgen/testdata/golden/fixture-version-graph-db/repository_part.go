@@ -13,6 +13,7 @@ import (
 	types "example.com/schemas/types/go/fixture-version-graph-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 func decodePartHistoryData(raw []byte) (*types.Part, error) {
@@ -157,7 +158,7 @@ func resolvePartOrderBy(order PartOrderBy, parentAlias, pathPrefix string, inher
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
 		return resolveRecipeOrderBy(*order.Recipe, alias, nextPath, desc, state)
 	}
 	if order.Ref != nil {
@@ -165,7 +166,7 @@ func resolvePartOrderBy(order PartOrderBy, parentAlias, pathPrefix string, inher
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
+		alias := state.Ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
 		return resolveRecipeRefOrderBy(*order.Ref, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -176,8 +177,16 @@ func resolvePartOrderBy(order PartOrderBy, parentAlias, pathPrefix string, inher
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildPartOrderByPlan(orderBy []PartOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildPartOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildPartOrderByTerms(orderBy []PartOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -187,9 +196,9 @@ func buildPartOrderByPlan(orderBy []PartOrderBy, quotedTable string) (string, st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildPartOrderByClause builds an ORDER BY clause for Part.
@@ -906,16 +915,43 @@ func (r *PartRepository) findRelated(ctx context.Context, filter *PartFilter, op
 	if err := validateFields(fieldStrings, PartAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `recipe_part`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM recipe_part%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildPartOrderByTerms(opts.OrderBy, `recipe_part`)
+	read := func(where, order string, values []any, limit int) ([]*types.Part, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM recipe_part%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `recipe_part`, Key: `recipe_part.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Part) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Part{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1327,64 +1363,64 @@ func (r *PartRepository) insertColumns(input *types.Part) (*types.Part, []batchI
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := partUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `parent_key`}
+		cell := batchInsertCell{Column: `parent_key`}
 		if input.ParentKey != nil {
-			cell.value = input.ParentKey.ToUUID()
-			cell.set = true
+			cell.Value = input.ParentKey.ToUUID()
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `rank`}
-		cell.value = input.Rank
-		cell.set = true
+		cell := batchInsertCell{Column: `rank`}
+		cell.Value = input.Rank
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `heading`}
-		cell.value = input.Heading
-		cell.set = true
+		cell := batchInsertCell{Column: `heading`}
+		cell.Value = input.Heading
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `entity_key`}
+		cell := batchInsertCell{Column: `entity_key`}
 		if !reflect.ValueOf(input.EntityKey).IsZero() {
-			cell.value = input.EntityKey.ToUUID()
-			cell.set = true
+			cell.Value = input.EntityKey.ToUUID()
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `deleted_on_ref`}
-		cell.value = input.DeletedOnRef
-		cell.set = true
+		cell := batchInsertCell{Column: `deleted_on_ref`}
+		cell.Value = input.DeletedOnRef
+		cell.Set = true
 		row = append(row, cell)
 	}
 
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: recipe (FK: recipe_id)
 	{
-		cell := batchInsertCell{column: `recipe_id`}
+		cell := batchInsertCell{Column: `recipe_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := partUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	// Relationship: ref (FK: ref_id)
 	{
-		cell := batchInsertCell{column: `ref_id`}
+		cell := batchInsertCell{Column: `ref_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := partUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -1395,40 +1431,40 @@ func (r *PartRepository) insertColumns(input *types.Part) (*types.Part, []batchI
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *PartRepository) updateSets(ctx context.Context, update *PartUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.ParentKey != nil && update.ParentKeySetNull {
 		return nil, fmt.Errorf("parent_key cannot be updated with both value and null assignment")
 	}
 	if update.ParentKeySetNull {
-		out.setNull(`parent_key = NULL`, `recipe_part.parent_key`, `NULL`)
+		out.SetNull(`parent_key = NULL`, `recipe_part.parent_key`, `NULL`)
 	} else if update.ParentKey != nil {
-		out.set(`parent_key = $%d`, `recipe_part.parent_key`, `$%d`, (*update.ParentKey).ToUUID())
+		out.Set(`parent_key = $%d`, `recipe_part.parent_key`, `$%d`, (*update.ParentKey).ToUUID())
 	}
 	if update.Rank != nil {
-		out.set(`rank = $%d`, `recipe_part.rank`, `$%d`, *update.Rank)
+		out.Set(`rank = $%d`, `recipe_part.rank`, `$%d`, *update.Rank)
 	}
 	if update.Heading != nil {
-		out.set(`heading = $%d`, `recipe_part.heading`, `$%d`, *update.Heading)
+		out.Set(`heading = $%d`, `recipe_part.heading`, `$%d`, *update.Heading)
 	}
 	if update.EntityKey != nil {
-		out.set(`entity_key = $%d`, `recipe_part.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
+		out.Set(`entity_key = $%d`, `recipe_part.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
 	}
 	if update.DeletedOnRef != nil {
-		out.set(`deleted_on_ref = $%d`, `recipe_part.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
+		out.Set(`deleted_on_ref = $%d`, `recipe_part.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
 	}
 	// Handle relationship foreign key: recipe
 	if update.RecipeID != nil {
-		out.set(`recipe_id = $%d`, `recipe_part.recipe_id`, `$%d`, update.RecipeID.ToUUID())
+		out.Set(`recipe_id = $%d`, `recipe_part.recipe_id`, `$%d`, update.RecipeID.ToUUID())
 	}
 	// Handle relationship foreign key: ref
 	if update.RefID != nil {
-		out.set(`ref_id = $%d`, `recipe_part.ref_id`, `$%d`, update.RefID.ToUUID())
+		out.Set(`ref_id = $%d`, `recipe_part.ref_id`, `$%d`, update.RefID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1667,9 +1703,9 @@ func (r *PartRepository) upsertRow(ctx context.Context, input *types.Part, on Pa
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1860,7 +1896,7 @@ func (r *PartRepository) upsertBatches(ctx context.Context, inputs []*types.Part
 		matched := make([]*UpsertResult[*types.Part], len(prepared))
 		for n, row := range returned {
 			text, ok := partKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Part wrote a row whose %s no input holds", string(on))
 			}
@@ -2127,14 +2163,17 @@ func (r *PartRepository) updateOne(ctx context.Context, id types.IdentityUUID, u
 	if update == nil {
 		update = &PartUpdate{}
 	}
+	invalid := func(err error) (*types.Part, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -2151,7 +2190,6 @@ func (r *PartRepository) updateOne(ctx context.Context, id types.IdentityUUID, u
 		values = append(values, *expectedVersion)
 		query += fmt.Sprintf(" AND _version = $%d", paramNum)
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version"`
 
@@ -2184,7 +2222,7 @@ func (r *PartRepository) UpdateMany(ctx context.Context, filter *PartFilter, upd
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -2217,13 +2255,13 @@ func (r *PartRepository) UpdateMany(ctx context.Context, filter *PartFilter, upd
 // DeleteOne permanently deletes a single Part record by ID
 func (r *PartRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM recipe_part WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
@@ -2242,7 +2280,6 @@ func (r *PartRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) e
 func (r *PartRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
 	query := `DELETE FROM recipe_part WHERE id = $1 AND _version = $2`
 	queryArgs := []interface{}{id.ToUUID(), expectedVersion}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {

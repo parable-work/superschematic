@@ -466,7 +466,7 @@ func (r *{{ .Name }}) sharedChange(ctx context.Context, key string, change shari
 {{- if .Bind }}
 	bound := {{ .Bind }}
 {{- else }}
-	bound, err := {{ lowerFirst .Table.TypeName }}SQLite.keyArg(id)
+	bound, err := {{ lowerFirst .Table.TypeName }}SQLite.KeyArg(id)
 	if err != nil {
 		return err
 	}

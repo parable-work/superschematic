@@ -210,10 +210,8 @@ type ORMOutput struct {
 	ClearHistoryActor string
 
 	// HasEncryptedFields is a schema with an Encrypted<T> field (D85): it
-	// writes encrypted.go, the Database takes Options (WithFieldKeys), and
-	// go.mod requires the schema runtime, whose fieldcrypt package seals
-	// and opens the envelopes. SchemaRuntimeReplacePath is that module's
-	// replace target, relative to the output directory; empty omits it.
+	// writes encrypted.go and the Database takes Options (WithFieldKeys).
+	// The schema runtime's fieldcrypt package seals and opens the envelopes.
 	HasEncryptedFields      bool
 	HasTypedEncryptedFields bool
 	// QueryPackage is go.orm_query_package = "on": query.go
@@ -224,7 +222,10 @@ type ORMOutput struct {
 
 	// HasMergeable is true when a table implements Mergeable (D147):
 	// merge.go then holds each one's MergeInto.
-	HasMergeable             bool
+	HasMergeable bool
+
+	// Every ORM imports the schema runtime for shared repository helpers.
+	// The local replace target is relative to the generated module.
 	SchemaRuntimeReplacePath string
 
 	// DefaultLimit is the rows a read or a Reencrypt batch takes unless
@@ -2373,10 +2374,8 @@ func SetReplacePaths(output *ORMOutput, paths naming.LocalPaths, outputDir strin
 			return fmt.Errorf("version-graph binding replace path: %w", err)
 		}
 	}
-	if output.RequiresSchemaRuntime() || output.HasTenancy {
-		if output.SchemaRuntimeReplacePath, err = naming.RelPath(outputDir, paths.SchemaRuntimeGo); err != nil {
-			return fmt.Errorf("schema runtime replace path: %w", err)
-		}
+	if output.SchemaRuntimeReplacePath, err = naming.RelPath(outputDir, paths.SchemaRuntimeGo); err != nil {
+		return fmt.Errorf("schema runtime replace path: %w", err)
 	}
 	if output.HasTenancy || output.ConformanceTrace {
 		if output.HTTPRuntimeReplacePath, err = naming.RelPath(outputDir, paths.HTTPRuntimeGo); err != nil {
@@ -2391,19 +2390,12 @@ func SetReplacePaths(output *ORMOutput, paths naming.LocalPaths, outputDir strin
 	return nil
 }
 
-// SetReleasePins keeps the pins (naming.Naming.ReleasePins) of the runtime
-// modules the ORM reaches: the scalar library, the schema IR and, when the
-// schema has a version graph, the version-graph binding, when it has an
-// encrypted field, the schema runtime, and when a table's fields are
-// behaviors, the rules module. go.mod requires each pinned module at its
-// pin and replaces every version of it with that pin.
+// SetReleasePins pins every direct runtime dependency at the release's
+// version, including the schema runtime used by plain repositories.
 func SetReleasePins(output *ORMOutput, pins naming.Pins) {
-	modules := []string{output.Naming.ScalarGoModule, output.Naming.SchemaIRGoModule}
+	modules := []string{output.Naming.ScalarGoModule, output.Naming.SchemaIRGoModule, output.Naming.SchemaRuntimeGoModule}
 	if len(output.VersionGraphs) > 0 {
 		modules = append(modules, output.Naming.VersionGraphGoModule)
-	}
-	if output.RequiresSchemaRuntime() || output.HasTenancy {
-		modules = append(modules, output.Naming.SchemaRuntimeGoModule)
 	}
 	if output.HasTenancy || output.ConformanceTrace {
 		modules = append(modules, output.Naming.HTTPRuntimeGoModule)

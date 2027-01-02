@@ -89,6 +89,8 @@ func logFields() ([]*ir.FieldDef, []ir.IndexDef) {
 	}
 	indexes := []ir.IndexDef{
 		{Name: "name_seq", Keys: ir.IndexKeys("name", "seq")},
+		{Name: "seq", Keys: ir.IndexKeys("seq")},
+		{Name: "event_id_name", Keys: ir.IndexKeys("eventId", "name")},
 		{Name: "created_at", Keys: ir.IndexKeys("createdAt")},
 	}
 	return fields, indexes

@@ -24,6 +24,8 @@ DROP INDEX IF EXISTS idx_mcp_event_subscription_event_expires CASCADE;
 DROP INDEX IF EXISTS idx_mcp_event_subscription_caller CASCADE;
 DROP INDEX IF EXISTS idx_mcp_event_subscription_owner_created CASCADE;
 DROP INDEX IF EXISTS idx_mcp_event_log_name_seq CASCADE;
+DROP INDEX IF EXISTS idx_mcp_event_log_seq CASCADE;
+DROP INDEX IF EXISTS idx_mcp_event_log_event_id_name CASCADE;
 DROP INDEX IF EXISTS idx_mcp_event_log_created_at CASCADE;
 DROP INDEX IF EXISTS idx_delivery_notice CASCADE;
 DROP INDEX IF EXISTS idx_delivery_provider_message CASCADE;

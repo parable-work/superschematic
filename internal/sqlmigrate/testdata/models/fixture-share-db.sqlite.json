@@ -4168,6 +4168,17 @@
           "type": "TEXT"
         }
       ],
+      "indexes": [
+        {
+          "columns": [
+            "host"
+          ],
+          "expression": "lower(host)",
+          "method": "BTREE",
+          "name": "uq_workspace_tenant_host_lower",
+          "unique": true
+        }
+      ],
       "kind": "entity",
       "name": "workspace",
       "origin": "Workspace",

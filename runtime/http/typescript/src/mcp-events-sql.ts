@@ -470,21 +470,23 @@ export class SqlMcpEventStore implements McpEventSet {
     const cast = (type: string) => (pg ? `?::${type}` : '?');
     // Each tenant's seqs are its own: its publishes take its lock.
     if (pg) await tx.query('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [`superschematic_mcp_events\u001f${this.log.table}${tenantId !== undefined ? `\u001f${tenantId}` : ''}`]);
-    // A retried write of one occurrence finds it, and writes nothing.
-    const found = await tx.query(
-      `SELECT ${l.seq}, ${l.createdAt}, CAST(${l.payloadJson} AS TEXT) AS ${l.payloadJson} FROM ${this.lt} WHERE ${l.eventId} = ${cast('uuid')} AND ${l.name} = ?${own.and} LIMIT 1`,
-      [eventKey, name, ...own.values]
-    );
     const n = this.log.columns;
-    if (found.rows.length > 0) {
-      const row = found.rows[0]!;
-      return { eventId: wireId(EVENT_PREFIX, eventKey), name, timestamp: timestampOf(millisOf(row[n.createdAt])), data: jsonOf(row[n.payloadJson]) ?? null, cursor: String(numberOf(row[n.seq])) };
+    if (options.eventId) {
+      // A retried write of one occurrence finds it, and writes nothing.
+      const found = await tx.query(
+        `SELECT ${l.seq}, ${l.createdAt}, CAST(${l.payloadJson} AS TEXT) AS ${l.payloadJson} FROM ${this.lt} WHERE ${l.eventId} = ${cast('uuid')} AND ${l.name} = ?${own.and} LIMIT 1`,
+        [eventKey, name, ...own.values]
+      );
+      if (found.rows.length > 0) {
+        const row = found.rows[0]!;
+        return { eventId: wireId(EVENT_PREFIX, eventKey), name, timestamp: timestampOf(millisOf(row[n.createdAt])), data: jsonOf(row[n.payloadJson]) ?? null, cursor: String(numberOf(row[n.seq])) };
+      }
     }
     // The next seq of the tenant's log, and the tenant's column.
     const inserted = await tx.query(
       `INSERT INTO ${this.lt} (${l.id}, ${l.seq}, ${l.eventId}, ${l.name}, ${l.subjectTable}, ${l.subjectKey}, ${l.payloadJson}, ${l.createdAt}${own.column}) ` +
-        `SELECT ${cast('uuid')}, COALESCE(MAX(${l.seq}), 0) + 1, ${cast('uuid')}, ${cast('text')}, ${cast('text')}, ${cast('text')}, ${cast('jsonb')}, ${cast('timestamptz')}${own.column ? `, ${cast('uuid')}` : ''} FROM ${this.lt}${own.where} RETURNING ${l.seq}`,
-      [id, eventKey, name, options.subjectTable ?? '', options.subjectKey ?? '', jsonText(data ?? null), timestampOf(createdAtMs), ...own.values, ...own.values]
+        `SELECT ${cast('uuid')}, COALESCE((SELECT ${l.seq} FROM ${this.lt}${own.where} ORDER BY ${l.seq} DESC LIMIT 1), 0) + 1, ${cast('uuid')}, ${cast('text')}, ${cast('text')}, ${cast('text')}, ${cast('jsonb')}, ${cast('timestamptz')}${own.column ? `, ${cast('uuid')}` : ''} RETURNING ${l.seq}`,
+      [id, ...own.values, eventKey, name, options.subjectTable ?? '', options.subjectKey ?? '', jsonText(data ?? null), timestampOf(createdAtMs), ...own.values]
     );
     const seq = numberOf(inserted.rows[0]?.[n.seq]);
     for (const step of this.retentionSteps(name, nowMs, tx.dialect, tenantId)) {
@@ -754,7 +756,7 @@ export class SqlMcpEventStore implements McpEventSet {
   private async bounds(tenantId: string | undefined): Promise<{ readonly max: number; readonly min?: number }> {
     const l = this.l;
     const own = ownTenant(this.lTenant, tenantId);
-    const found = await this.sql.query(`SELECT MAX(${l.seq}) AS max_seq, MIN(${l.seq}) AS min_seq FROM ${this.lt}${own.where}`, own.values, scopeOf(tenantId));
+    const found = await this.sql.query(`SELECT (SELECT ${l.seq} FROM ${this.lt}${own.where} ORDER BY ${l.seq} DESC LIMIT 1) AS max_seq, (SELECT ${l.seq} FROM ${this.lt}${own.where} ORDER BY ${l.seq} LIMIT 1) AS min_seq`, [...own.values, ...own.values], scopeOf(tenantId));
     const row = found.rows[0];
     const max = row?.max_seq;
     if (max === null || max === undefined) return { max: 0 };
@@ -797,10 +799,10 @@ export class SqlMcpEventStore implements McpEventSet {
     // The newest seq of the log, of the tenant's log, or of each row's tenant's.
     const newest =
       t === undefined
-        ? `(SELECT MAX(${l.seq}) FROM ${this.lt})`
+        ? `(SELECT ${l.seq} FROM ${this.lt} ORDER BY ${l.seq} DESC LIMIT 1)`
         : tenantId !== undefined
-          ? `(SELECT MAX(${l.seq}) FROM ${this.lt} WHERE ${t} = ?)`
-          : `(SELECT MAX(latest.${l.seq}) FROM ${this.lt} latest WHERE latest.${t} = ${this.lt}.${t})`;
+          ? `(SELECT ${l.seq} FROM ${this.lt} WHERE ${t} = ? ORDER BY ${l.seq} DESC LIMIT 1)`
+          : `(SELECT latest.${l.seq} FROM ${this.lt} latest WHERE latest.${t} = ${this.lt}.${t} ORDER BY latest.${l.seq} DESC LIMIT 1)`;
     const retention = perEvent(this.options.retentionSeconds, name, DEFAULT_MCP_EVENT_RETENTION_SECONDS);
     const steps: McpSqlStep[] = [
       {

@@ -31,529 +31,54 @@ package orm
 // column's default, and an enum with a schema default writes that default.
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 	"time"
 
 	types "example.com/schemas/types/go/fixture-queue-db"
 	scalars "github.com/parable-work/superscalar/go"
+	sqlitert "github.com/parable-work/superschematic/runtime/schema/go/sqlite"
 )
 
-// SQLiteExecer is what an enqueue on SQLite writes through: the caller's
-// *sql.Tx, so the message commits with the writes that caused it, or a
-// *sql.DB or *sql.Conn, which commits it alone.
-type SQLiteExecer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
+// SQLiteExecer is what an enqueue writes through on SQLite. A *sql.Tx
+// commits the message with its writes. A *sql.DB or *sql.Conn commits it alone.
+type SQLiteExecer interface{ sqlitert.Execer }
 
-// sqliteQueueField is a field of a queue's message and its column on
-// SQLite: the member of the message's JSON it is, and how its column holds
-// it.
-type sqliteQueueField struct {
-	name, column string
-	// json is a JSON value its column holds as text; list a list its
-	// column holds as a JSON array.
-	json, list bool
-	// def is the schema's default of an enum, which an unset member
-	// writes.
-	def string
-	// defaultNow is a Default<T, "now"> field (D88), whose empty or zero
-	// time value leaves the column to the database's clock.
-	defaultNow bool
-	// uuid, timestamp, boolean, interval and numeric mark a column, or each
-	// element of a list, that holds a UUID, a timestamp, a boolean, a duration
-	// or a NUMERIC decimal.
-	uuid, timestamp, boolean, interval, numeric bool
-}
-
-// sqliteQueueTable is a queue's table on SQLite, its arguments, its fields
-// and its statements.
-type sqliteQueueTable struct {
-	name       string
-	retries    int
-	backoff    time.Duration
-	maxBackoff time.Duration
-	retain     time.Duration
-	fields     []sqliteQueueField
-	statements queueStatements
-}
-
-// sqliteClaimed is a claimed row: its ID, the claim's token, the attempt,
-// optional W3C traceparent, and the message as its JSON.
-type sqliteClaimed struct {
-	id, token   string
-	attempt     int
-	traceparent string
-	message     []byte
-}
-
-// insert writes msg into the table through tx: each member its JSON sets
-// writes its column, and each it leaves unset takes the column's default,
-// or an enum's schema default. A message with a delay is due that long
-// after the database's clock: it writes due_at first, as the statements'
-// dueIn of the delay's seconds.
-func (t sqliteQueueTable) insert(ctx context.Context, tx SQLiteExecer, msg any, delay time.Duration) error {
-	if delay < 0 {
-		return fmt.Errorf("enqueue on %s: the delay is %s; it is zero or more", t.name, delay)
-	}
-	members, err := sqliteMembers(msg)
+func sqliteQueueUUID(text string) (string, error) {
+	id, err := scalars.ParseUUID(text)
 	if err != nil {
-		return fmt.Errorf("enqueue on %s: %w", t.name, err)
+		return "", err
 	}
-	var columns, placeholders []string
-	var values []any
-	if delay > 0 {
-		columns, placeholders, values = []string{"due_at"}, []string{t.statements.dueIn}, []any{delay.Seconds()}
-	}
-	for _, f := range t.fields {
-		value, set := members[f.name]
-		if !set || sqliteUnset(value, f) {
-			if f.def == "" {
-				continue
-			}
-			value = f.def
-		}
-		column, err := sqliteColumnValue(value, f)
-		if err != nil {
-			return fmt.Errorf("enqueue on %s: field %s: %w", t.name, f.name, err)
-		}
-		columns = append(columns, f.column)
-		values = append(values, column)
-		placeholders = append(placeholders, "?"+strconv.Itoa(len(values)))
-	}
-	if tp := enqueueTraceparent(ctx); tp != "" {
-		columns = append(columns, "traceparent")
-		values = append(values, tp)
-		placeholders = append(placeholders, "?"+strconv.Itoa(len(values)))
-	}
-	query := t.statements.insert + " DEFAULT VALUES"
-	if len(columns) > 0 {
-		query = t.statements.insert + " (" + strings.Join(columns, ", ") + ") VALUES (" + strings.Join(placeholders, ", ") + ")"
-	}
-	if t.statements.conflict != "" {
-		query += " " + t.statements.conflict
-	}
-	if _, err := tx.ExecContext(ctx, query, values...); err != nil {
-		return fmt.Errorf("enqueue on %s: %w", t.name, err)
-	}
-	return nil
-}
-
-// claim reads whether a message is due, so an idle poll takes no write
-// lock, and when one is marks dead each message whose last attempt's claim
-// expired, then claims up to n due messages for lease, each with its
-// message's JSON. A row whose columns do not read it fails alone, recording
-// Unreadable and why.
-func (t sqliteQueueTable) claim(ctx context.Context, db *sql.DB, n int, lease time.Duration) ([]sqliteClaimed, error) {
-	if n <= 0 {
-		return nil, nil
-	}
-	var one int
-	switch err := db.QueryRowContext(ctx, t.statements.due).Scan(&one); {
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, nil
-	case err != nil:
-		return nil, fmt.Errorf("claim on %s: %w", t.name, err)
-	}
-	if _, err := db.ExecContext(ctx, t.statements.expire, t.retries); err != nil {
-		return nil, fmt.Errorf("claim on %s: %w", t.name, err)
-	}
-	rows, err := db.QueryContext(ctx, t.statements.claim, n, lease.Seconds())
-	if err != nil {
-		return nil, fmt.Errorf("claim on %s: %w", t.name, err)
-	}
-	defer rows.Close()
-	var claims []sqliteClaimed
-	var unreadable []*queueUnreadable
-	for rows.Next() {
-		var c sqliteClaimed
-		var attempt int64
-		var traceparent sql.NullString
-		columns := make([]any, len(t.fields))
-		dest := []any{&c.id, &c.token, &attempt}
-		for i := range columns {
-			dest = append(dest, &columns[i])
-		}
-		dest = append(dest, &traceparent)
-		if err := rows.Scan(dest...); err != nil {
-			return nil, fmt.Errorf("claim on %s: %w", t.name, err)
-		}
-		c.attempt = int(attempt)
-		if traceparent.Valid {
-			c.traceparent = traceparent.String
-		}
-		if c.message, err = t.messageOf(c.id, columns); err != nil {
-			unreadable = append(unreadable, &queueUnreadable{id: c.id, token: c.token, err: err})
-			continue
-		}
-		claims = append(claims, c)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("claim on %s: %w", t.name, err)
-	}
-	_ = rows.Close()
-	for _, u := range unreadable {
-		t.unreadable(ctx, db, u)
-	}
-	return claims, nil
-}
-
-// messageOf is a claimed row's columns as its message's JSON.
-func (t sqliteQueueTable) messageOf(id string, columns []any) ([]byte, error) {
-	members := map[string]any{}
-	for i, f := range t.fields {
-		value, err := sqliteMemberValue(columns[i], f)
-		if err != nil {
-			return nil, fmt.Errorf("message %s field %s: %w", id, f.name, err)
-		}
-		if value != nil {
-			members[f.name] = value
-		}
-	}
-	data, err := json.Marshal(members)
-	if err != nil {
-		return nil, fmt.Errorf("message %s: %w", id, err)
-	}
-	return data, nil
-}
-
-// unreadable fails a claimed message that did not read, alone: a failure
-// to record that leaves it to its lease.
-func (t sqliteQueueTable) unreadable(ctx context.Context, db *sql.DB, u *queueUnreadable) {
-	_, _ = t.fail(ctx, db, u.id, u.token, Unreadable+": "+u.err.Error())
-}
-
-// fail records cause on a claimed message and makes it due again after the
-// backoff, doubled for each attempt before and capped at the maximum
-// backoff, or marks it dead when its retries are spent. It reports whether
-// the message is dead.
-func (t sqliteQueueTable) fail(ctx context.Context, db *sql.DB, id, token, cause string) (bool, error) {
-	var state string
-	err := db.QueryRowContext(ctx, t.statements.fail, id, token, t.retries, int64(t.backoff/time.Second), cause, int64(t.maxBackoff/time.Second)).Scan(&state)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("fail message %s on %s: %w", id, t.name, ErrClaimLost)
-	}
-	if err != nil {
-		return false, fmt.Errorf("fail message %s on %s: %w", id, t.name, err)
-	}
-	return state == "dead", nil
-}
-
-// prune deletes up to limit messages done for the retention or longer, and
-// returns how many it deleted. It never deletes a dead message.
-func (t sqliteQueueTable) prune(ctx context.Context, db *sql.DB, limit int) (int, error) {
-	if limit <= 0 {
-		return 0, nil
-	}
-	result, err := db.ExecContext(ctx, t.statements.prune, int64(t.retain/time.Second), limit)
-	if err != nil {
-		return 0, fmt.Errorf("prune %s: %w", t.name, err)
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("prune %s: %w", t.name, err)
-	}
-	return int(n), nil
-}
-
-// nextDue reads how long until the first ready message that is not due
-// yet falls due, by the database's clock, and reports false when none
-// waits (D145).
-func (t sqliteQueueTable) nextDue(ctx context.Context, db *sql.DB) (time.Duration, bool, error) {
-	if t.statements.nextDue == "" {
-		return 0, false, nil
-	}
-	var seconds sql.NullFloat64
-	if err := db.QueryRowContext(ctx, t.statements.nextDue).Scan(&seconds); err != nil {
-		return 0, false, fmt.Errorf("read when the next message of %s is due: %w", t.name, err)
-	}
-	if !seconds.Valid {
-		return 0, false, nil
-	}
-	if seconds.Float64 <= 0 {
-		return 0, true, nil
-	}
-	return time.Duration(seconds.Float64 * float64(time.Second)), true, nil
-}
-
-// update runs statement, which changes the message id while token claims
-// it.
-func (t sqliteQueueTable) update(ctx context.Context, db *sql.DB, what, statement, id, token string, args ...any) error {
-	result, err := db.ExecContext(ctx, statement, append([]any{id, token}, args...)...)
-	if err != nil {
-		return fmt.Errorf("%s message %s on %s: %w", what, id, t.name, err)
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("%s message %s on %s: %w", what, id, t.name, err)
-	}
-	if n == 0 {
-		return fmt.Errorf("%s message %s on %s: %w", what, id, t.name, ErrClaimLost)
-	}
-	return nil
-}
-
-// sqliteMembers is a message's JSON form as its members, each number kept
-// as written.
-func sqliteMembers(msg any) (map[string]any, error) {
-	data, err := json.Marshal(msg)
-	if err != nil {
-		return nil, err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var members map[string]any
-	if err := decoder.Decode(&members); err != nil {
-		return nil, err
-	}
-	return members, nil
-}
-
-// sqliteUnset reports whether a member is unset: null, an enum with a
-// default set to the empty string, as the Go ORM reads its zero value, or
-// a Default<T, "now"> field set to the empty string or Go's zero time.
-func sqliteUnset(value any, f sqliteQueueField) bool {
-	if value == nil {
-		return true
-	}
-	text, ok := value.(string)
-	if !ok {
-		return false
-	}
-	if f.def != "" && text == "" {
-		return true
-	}
-	if f.defaultNow {
-		if text == "" {
-			return true
-		}
-		if f.timestamp {
-			at, err := time.Parse(time.RFC3339Nano, text)
-			return err == nil && at.IsZero()
-		}
-	}
-	return false
-}
-
-// sqliteColumnValue is what a member a message sets writes to its column.
-func sqliteColumnValue(value any, f sqliteQueueField) (any, error) {
-	switch {
-	case f.json:
-		data, err := json.Marshal(value)
-		return string(data), err
-	case f.list:
-		elements, ok := value.([]any)
-		if !ok {
-			return nil, fmt.Errorf("%v is no list", value)
-		}
-		out := make([]any, len(elements))
-		for i, element := range elements {
-			converted, err := sqliteElement(element, f)
-			if err != nil {
-				return nil, fmt.Errorf("element %d: %w", i, err)
-			}
-			out[i] = converted
-		}
-		data, err := json.Marshal(out)
-		return string(data), err
-	}
-	converted, err := sqliteElement(value, f)
-	if err != nil {
-		return nil, err
-	}
-	switch v := converted.(type) {
-	case bool:
-		if v {
-			return int64(1), nil
-		}
-		return int64(0), nil
-	case json.Number:
-		if i, err := v.Int64(); err == nil {
-			return i, nil
-		}
-		return v.Float64()
-	}
-	return converted, nil
-}
-
-// sqliteElement is a value, or an element of a list, in the form SQLite
-// holds it: a UUID's lowercase text, a timestamp in RFC 3339 in UTC, a
-// duration's canonical text, or the value.
-func sqliteElement(value any, f sqliteQueueField) (any, error) {
-	text, isText := value.(string)
-	switch {
-	case f.uuid && isText:
-		// A UUID's JSON is its base62; its column holds it hyphenated.
-		id, err := scalars.ParseUUID(text)
-		if err != nil {
-			return nil, err
-		}
-		return id.ToUUID().String(), nil
-	case f.timestamp && isText:
-		at, err := time.Parse(time.RFC3339Nano, text)
-		if err != nil {
-			return nil, err
-		}
-		return at.UTC().Format(time.RFC3339Nano), nil
-	case f.interval && isText:
-		d, err := time.ParseDuration(text)
-		if err != nil {
-			return nil, err
-		}
-		return canonicalDuration(d), nil
-	case f.numeric:
-		return sqliteCanonicalDecimal(value)
-	case f.boolean:
-		if _, ok := value.(bool); !ok {
-			return nil, fmt.Errorf("%v is no boolean", value)
-		}
-	}
-	return value, nil
-}
-
-// sqliteCanonicalDecimal validates and canonicalizes a decimal value for a
-// NUMERIC column on SQLite.
-func sqliteCanonicalDecimal(value any) (string, error) {
-	var raw string
-	switch v := value.(type) {
-	case string:
-		raw = v
-	case json.Number:
-		raw = v.String()
-	case int64:
-		raw = strconv.FormatInt(v, 10)
-	case float64:
-		raw = strconv.FormatFloat(v, 'f', -1, 64)
-	default:
-		return "", fmt.Errorf("%v is no decimal", value)
-	}
-	return scalars.ParseGenericDecimal(raw)
-}
-
-// sqliteMemberValue is a column's value as the member of the message's
-// JSON: a JSON value or list as the JSON its text holds, a boolean as true
-// or false, a decimal as its canonical text, nil for NULL, and any other as
-// SQLite holds it.
-func sqliteMemberValue(column any, f sqliteQueueField) (any, error) {
-	if column == nil {
-		return nil, nil
-	}
-	if raw, ok := column.([]byte); ok {
-		column = string(raw)
-	}
-	switch {
-	case f.json:
-		text, ok := column.(string)
-		if !ok || !json.Valid([]byte(text)) {
-			return nil, fmt.Errorf("the column holds no JSON: %v", column)
-		}
-		return json.RawMessage(text), nil
-	case f.list:
-		text, ok := column.(string)
-		if !ok || !json.Valid([]byte(text)) {
-			return nil, fmt.Errorf("the column holds no JSON: %v", column)
-		}
-		if f.numeric {
-			dec := json.NewDecoder(strings.NewReader(text))
-			dec.UseNumber()
-			var elements []any
-			if err := dec.Decode(&elements); err != nil {
-				return nil, fmt.Errorf("the column holds no JSON list: %w", err)
-			}
-			for i, element := range elements {
-				if element == nil {
-					continue
-				}
-				canonical, err := sqliteCanonicalDecimal(element)
-				if err != nil {
-					return nil, fmt.Errorf("element %d: %w", i, err)
-				}
-				elements[i] = canonical
-			}
-			return elements, nil
-		}
-		return json.RawMessage(text), nil
-	case f.boolean:
-		switch v := column.(type) {
-		case int64:
-			return v != 0, nil
-		case bool:
-			return v, nil
-		}
-		return nil, fmt.Errorf("the column holds no boolean: %v", column)
-	case f.numeric:
-		return sqliteCanonicalDecimal(column)
-	}
-	return column, nil
-}
-
-// canonicalDuration is a duration in the scalar core's canonical text, as
-// the TypeScript and Rust clients write it: under a second, the largest of
-// ms, us and ns that holds it whole (500ms, 250us); from a second, hours and
-// minutes when there are any, then seconds with their fraction (1h30m0s,
-// 1m30s, 1.5s); 0s for zero.
-func canonicalDuration(d time.Duration) string {
-	if d == 0 {
-		return "0s"
-	}
-	sign := ""
-	rest := uint64(d)
-	if d < 0 {
-		sign, rest = "-", uint64(-d)
-	}
-	const second = uint64(time.Second)
-	if rest < second {
-		switch {
-		case rest%uint64(time.Millisecond) == 0:
-			return sign + strconv.FormatUint(rest/uint64(time.Millisecond), 10) + "ms"
-		case rest%uint64(time.Microsecond) == 0:
-			return sign + strconv.FormatUint(rest/uint64(time.Microsecond), 10) + "us"
-		}
-		return sign + strconv.FormatUint(rest, 10) + "ns"
-	}
-	hours := rest / uint64(time.Hour)
-	rest %= uint64(time.Hour)
-	minutes := rest / uint64(time.Minute)
-	rest %= uint64(time.Minute)
-	seconds := strconv.FormatUint(rest/second, 10)
-	if fraction := rest % second; fraction != 0 {
-		seconds += "." + strings.TrimRight(fmt.Sprintf("%09d", fraction), "0")
-	}
-	switch {
-	case hours > 0:
-		return fmt.Sprintf("%s%dh%dm%ss", sign, hours, minutes, seconds)
-	case minutes > 0:
-		return fmt.Sprintf("%s%dm%ss", sign, minutes, seconds)
-	}
-	return sign + seconds + "s"
+	return id.ToUUID().String(), nil
 }
 
 // orderChangedSQLiteQueue is the table of the queue OrderChanged on SQLite.
-var orderChangedSQLiteQueue = sqliteQueueTable{
-	name:       `order_changed_queue`,
-	retries:    5,
-	backoff:    30 * time.Second,
-	maxBackoff: 3600 * time.Second,
-	retain:     604800 * time.Second,
-	fields: []sqliteQueueField{
-		{name: "orderId", column: `order_id`, uuid: true},
-		{name: "lineId", column: `line_id`, uuid: true},
-		{name: "priority", column: `priority`, def: "low"},
+var orderChangedSQLiteQueue = sqlitert.Queue{
+	UUIDText:     sqliteQueueUUID,
+	DecimalText:  scalars.ParseGenericDecimal,
+	Traceparent:  enqueueTraceparent,
+	ErrClaimLost: ErrClaimLost,
+	Unreadable:   Unreadable,
+	Name:         `order_changed_queue`,
+	Retries:      5,
+	Backoff:      30 * time.Second,
+	MaxBackoff:   3600 * time.Second,
+	Retain:       604800 * time.Second,
+	Fields: []sqlitert.Column{
+		{Member: "orderId", Quoted: `order_id`, UUID: true},
+		{Member: "lineId", Quoted: `line_id`, UUID: true},
+		{Member: "priority", Quoted: `priority`, EnumDefault: "low"},
 	},
-	statements: queueStatements{
-		insert:   `INSERT INTO order_changed_queue`,
-		dueIn:    `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
-		conflict: `ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-		expire: `UPDATE order_changed_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
+	Statements: sqlitert.QueueStatements{
+		Insert:   `INSERT INTO order_changed_queue`,
+		DueIn:    `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
+		Conflict: `ON CONFLICT (order_id) WHERE state = 'ready' DO UPDATE SET line_id = excluded.line_id, priority = excluded.priority, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		Expire: `UPDATE order_changed_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts > ?1`,
-		claim: `UPDATE order_changed_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
+		Claim: `UPDATE order_changed_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
   claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?2) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id IN (
   SELECT m.id FROM order_changed_queue AS m
@@ -564,27 +89,27 @@ WHERE id IN (
   LIMIT ?1
 )
 RETURNING id, claim_token, attempts, order_id, line_id, priority, traceparent`,
-		complete: `UPDATE order_changed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Complete: `UPDATE order_changed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		fail: `UPDATE order_changed_queue SET
+		Fail: `UPDATE order_changed_queue SET
   state = CASE WHEN attempts > ?3 THEN 'dead' WHEN EXISTS (SELECT 1 FROM order_changed_queue AS p WHERE p.order_id = order_changed_queue.order_id AND p.state = 'ready') THEN 'done' ELSE 'ready' END,
   due_at = CASE WHEN attempts > ?3 OR EXISTS (SELECT 1 FROM order_changed_queue AS p WHERE p.order_id = order_changed_queue.order_id AND p.state = 'ready') THEN due_at ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (COALESCE(MIN(?4 * (1 << MIN(attempts - 1, 40)), ?6), ?4 * (1 << MIN(attempts - 1, 40)))) || ' seconds') END,
   last_error = ?5, claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'
 RETURNING state`,
-		extend: `UPDATE order_changed_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Extend: `UPDATE order_changed_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		release: `UPDATE order_changed_queue SET state = CASE WHEN EXISTS (SELECT 1 FROM order_changed_queue AS p WHERE p.order_id = order_changed_queue.order_id AND p.state = 'ready') THEN 'done' ELSE 'ready' END,
+		Release: `UPDATE order_changed_queue SET state = CASE WHEN EXISTS (SELECT 1 FROM order_changed_queue AS p WHERE p.order_id = order_changed_queue.order_id AND p.state = 'ready') THEN 'done' ELSE 'ready' END,
   attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		prune: `DELETE FROM order_changed_queue WHERE id IN (
+		Prune: `DELETE FROM order_changed_queue WHERE id IN (
   SELECT id FROM order_changed_queue
   WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?1) || ' seconds')
   ORDER BY updated_at
   LIMIT ?2
 )`,
-		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM order_changed_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-		due: `SELECT 1 FROM order_changed_queue AS m
+		NextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM order_changed_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		Due: `SELECT 1 FROM order_changed_queue AS m
 WHERE ((m.state = 'ready' AND m.due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (m.state = 'claimed' AND m.claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
     AND NOT EXISTS (SELECT 1 FROM order_changed_queue AS o WHERE o.order_id = m.order_id AND o.id <> m.id
       AND (o.state = 'claimed' OR (m.state = 'ready' AND o.state = 'ready' AND (o.due_at, o.id) < (m.due_at, m.id))))
@@ -596,14 +121,14 @@ LIMIT 1`,
 // tx, the caller's transaction: the message is due once tx commits, and
 // never if it rolls back.
 func EnqueueOrderChangedSQLite(ctx context.Context, tx SQLiteExecer, msg *types.OrderChanged) error {
-	return orderChangedSQLiteQueue.insert(ctx, tx, msg, 0)
+	return orderChangedSQLiteQueue.Insert(ctx, tx, msg, 0)
 }
 
 // EnqueueOrderChangedSQLiteIn writes msg into the queue OrderChanged on SQLite as
 // EnqueueOrderChangedSQLite does, due once delay has passed by the database's
 // clock (D80), as EnqueueOrderChangedIn does on Postgres.
 func EnqueueOrderChangedSQLiteIn(ctx context.Context, tx SQLiteExecer, msg *types.OrderChanged, delay time.Duration) error {
-	return orderChangedSQLiteQueue.insert(ctx, tx, msg, delay)
+	return orderChangedSQLiteQueue.Insert(ctx, tx, msg, delay)
 }
 
 // OrderChangedSQLiteQueue claims the messages of the queue OrderChanged on SQLite for
@@ -620,16 +145,16 @@ func NewOrderChangedSQLiteQueue(db *sql.DB) *OrderChangedSQLiteQueue {
 // Claim claims up to n due messages for lease, each read from its JSON form
 // as the types read it; one that does not read it fails alone.
 func (q *OrderChangedSQLiteQueue) Claim(ctx context.Context, n int, lease time.Duration) ([]OrderChangedClaim, error) {
-	rows, err := orderChangedSQLiteQueue.claim(ctx, q.db, n, lease)
+	rows, err := orderChangedSQLiteQueue.Claim(ctx, q.db, n, lease)
 	if err != nil {
 		return nil, err
 	}
 	claims := make([]OrderChangedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := OrderChangedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
-		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
+		claim := OrderChangedClaim{ID: row.ID, Token: row.Token, Attempt: row.Attempt, Traceparent: row.Traceparent}
+		if err := json.Unmarshal(row.Message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
-			orderChangedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
+			orderChangedSQLiteQueue.FailUnreadable(ctx, q.db, row.ID, row.Token, fmt.Errorf("message %s: %w", row.ID, err))
 			continue
 		}
 		claims = append(claims, claim)
@@ -639,7 +164,7 @@ func (q *OrderChangedSQLiteQueue) Claim(ctx context.Context, n int, lease time.D
 
 // Complete marks the message id, which token claims, done.
 func (q *OrderChangedSQLiteQueue) Complete(ctx context.Context, id, token string) error {
-	return orderChangedSQLiteQueue.update(ctx, q.db, "complete", orderChangedSQLiteQueue.statements.complete, id, token)
+	return orderChangedSQLiteQueue.Update(ctx, q.db, "complete", orderChangedSQLiteQueue.Statements.Complete, id, token)
 }
 
 // Fail records cause on the message id, which token claims, and makes it
@@ -647,24 +172,24 @@ func (q *OrderChangedSQLiteQueue) Complete(ctx context.Context, id, token string
 // the maximum backoff, or dead when its retries are spent. It reports
 // whether the message is dead.
 func (q *OrderChangedSQLiteQueue) Fail(ctx context.Context, id, token, cause string) (bool, error) {
-	return orderChangedSQLiteQueue.fail(ctx, q.db, id, token, cause)
+	return orderChangedSQLiteQueue.Fail(ctx, q.db, id, token, cause)
 }
 
 // Extend holds the message id, which token claims, for lease from now.
 func (q *OrderChangedSQLiteQueue) Extend(ctx context.Context, id, token string, lease time.Duration) error {
-	return orderChangedSQLiteQueue.update(ctx, q.db, "extend", orderChangedSQLiteQueue.statements.extend, id, token, lease.Seconds())
+	return orderChangedSQLiteQueue.Update(ctx, q.db, "extend", orderChangedSQLiteQueue.Statements.Extend, id, token, lease.Seconds())
 }
 
 // Release gives the message id, which token claims, back, due at once.
 func (q *OrderChangedSQLiteQueue) Release(ctx context.Context, id, token string) error {
-	return orderChangedSQLiteQueue.update(ctx, q.db, "release", orderChangedSQLiteQueue.statements.release, id, token)
+	return orderChangedSQLiteQueue.Update(ctx, q.db, "release", orderChangedSQLiteQueue.Statements.Release, id, token)
 }
 
 // Prune deletes up to limit messages done for the queue's retention or
 // longer, the oldest first, and returns how many it deleted. It never
 // deletes a dead message.
 func (q *OrderChangedSQLiteQueue) Prune(ctx context.Context, limit int) (int, error) {
-	return orderChangedSQLiteQueue.prune(ctx, q.db, limit)
+	return orderChangedSQLiteQueue.Prune(ctx, q.db, limit)
 }
 
 // NextDue reports how long until the first ready message that is not due
@@ -672,32 +197,37 @@ func (q *OrderChangedSQLiteQueue) Prune(ctx context.Context, limit int) (int, er
 // worker in drain mode that found the queue idle waits for one due within
 // its horizon instead of exiting (D145).
 func (q *OrderChangedSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
-	return orderChangedSQLiteQueue.nextDue(ctx, q.db)
+	return orderChangedSQLiteQueue.NextDue(ctx, q.db)
 }
 
 // orderPlacedSQLiteQueue is the table of the queue OrderPlaced on SQLite.
-var orderPlacedSQLiteQueue = sqliteQueueTable{
-	name:       `order_placed_queue`,
-	retries:    3,
-	backoff:    60 * time.Second,
-	maxBackoff: 200 * time.Second,
-	retain:     3600 * time.Second,
-	fields: []sqliteQueueField{
-		{name: "orderId", column: `order_id`, uuid: true},
-		{name: "placedAt", column: `placed_at`, timestamp: true},
-		{name: "priority", column: `priority`, def: "low"},
-		{name: "quantity", column: `quantity`},
-		{name: "note", column: `note`},
-		{name: "shipTo", column: `ship_to`, json: true},
-		{name: "tags", column: `tags`, list: true},
+var orderPlacedSQLiteQueue = sqlitert.Queue{
+	UUIDText:     sqliteQueueUUID,
+	DecimalText:  scalars.ParseGenericDecimal,
+	Traceparent:  enqueueTraceparent,
+	ErrClaimLost: ErrClaimLost,
+	Unreadable:   Unreadable,
+	Name:         `order_placed_queue`,
+	Retries:      3,
+	Backoff:      60 * time.Second,
+	MaxBackoff:   200 * time.Second,
+	Retain:       3600 * time.Second,
+	Fields: []sqlitert.Column{
+		{Member: "orderId", Quoted: `order_id`, UUID: true},
+		{Member: "placedAt", Quoted: `placed_at`, Timestamp: true},
+		{Member: "priority", Quoted: `priority`, EnumDefault: "low"},
+		{Member: "quantity", Quoted: `quantity`},
+		{Member: "note", Quoted: `note`},
+		{Member: "shipTo", Quoted: `ship_to`, JSON: true},
+		{Member: "tags", Quoted: `tags`, List: true},
 	},
-	statements: queueStatements{
-		insert: `INSERT INTO order_placed_queue`,
-		dueIn:  `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
-		expire: `UPDATE order_placed_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
+	Statements: sqlitert.QueueStatements{
+		Insert: `INSERT INTO order_placed_queue`,
+		DueIn:  `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
+		Expire: `UPDATE order_placed_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts > ?1`,
-		claim: `UPDATE order_placed_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
+		Claim: `UPDATE order_placed_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
   claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?2) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id IN (
   SELECT id FROM order_placed_queue
@@ -706,26 +236,26 @@ WHERE id IN (
   LIMIT ?1
 )
 RETURNING id, claim_token, attempts, order_id, placed_at, priority, quantity, note, ship_to, tags, traceparent`,
-		complete: `UPDATE order_placed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Complete: `UPDATE order_placed_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		fail: `UPDATE order_placed_queue SET
+		Fail: `UPDATE order_placed_queue SET
   state = CASE WHEN attempts > ?3 THEN 'dead' ELSE 'ready' END,
   due_at = CASE WHEN attempts > ?3 THEN due_at ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (COALESCE(MIN(?4 * (1 << MIN(attempts - 1, 40)), ?6), ?4 * (1 << MIN(attempts - 1, 40)))) || ' seconds') END,
   last_error = ?5, claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'
 RETURNING state`,
-		extend: `UPDATE order_placed_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Extend: `UPDATE order_placed_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		release: `UPDATE order_placed_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Release: `UPDATE order_placed_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		prune: `DELETE FROM order_placed_queue WHERE id IN (
+		Prune: `DELETE FROM order_placed_queue WHERE id IN (
   SELECT id FROM order_placed_queue
   WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?1) || ' seconds')
   ORDER BY updated_at
   LIMIT ?2
 )`,
-		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM order_placed_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-		due: `SELECT 1 FROM order_placed_queue
+		NextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM order_placed_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		Due: `SELECT 1 FROM order_placed_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,
 	},
@@ -735,14 +265,14 @@ LIMIT 1`,
 // tx, the caller's transaction: the message is due once tx commits, and
 // never if it rolls back.
 func EnqueueOrderPlacedSQLite(ctx context.Context, tx SQLiteExecer, msg *types.OrderPlaced) error {
-	return orderPlacedSQLiteQueue.insert(ctx, tx, msg, 0)
+	return orderPlacedSQLiteQueue.Insert(ctx, tx, msg, 0)
 }
 
 // EnqueueOrderPlacedSQLiteIn writes msg into the queue OrderPlaced on SQLite as
 // EnqueueOrderPlacedSQLite does, due once delay has passed by the database's
 // clock (D80), as EnqueueOrderPlacedIn does on Postgres.
 func EnqueueOrderPlacedSQLiteIn(ctx context.Context, tx SQLiteExecer, msg *types.OrderPlaced, delay time.Duration) error {
-	return orderPlacedSQLiteQueue.insert(ctx, tx, msg, delay)
+	return orderPlacedSQLiteQueue.Insert(ctx, tx, msg, delay)
 }
 
 // OrderPlacedSQLiteQueue claims the messages of the queue OrderPlaced on SQLite for
@@ -759,16 +289,16 @@ func NewOrderPlacedSQLiteQueue(db *sql.DB) *OrderPlacedSQLiteQueue {
 // Claim claims up to n due messages for lease, each read from its JSON form
 // as the types read it; one that does not read it fails alone.
 func (q *OrderPlacedSQLiteQueue) Claim(ctx context.Context, n int, lease time.Duration) ([]OrderPlacedClaim, error) {
-	rows, err := orderPlacedSQLiteQueue.claim(ctx, q.db, n, lease)
+	rows, err := orderPlacedSQLiteQueue.Claim(ctx, q.db, n, lease)
 	if err != nil {
 		return nil, err
 	}
 	claims := make([]OrderPlacedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := OrderPlacedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
-		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
+		claim := OrderPlacedClaim{ID: row.ID, Token: row.Token, Attempt: row.Attempt, Traceparent: row.Traceparent}
+		if err := json.Unmarshal(row.Message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
-			orderPlacedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
+			orderPlacedSQLiteQueue.FailUnreadable(ctx, q.db, row.ID, row.Token, fmt.Errorf("message %s: %w", row.ID, err))
 			continue
 		}
 		claims = append(claims, claim)
@@ -778,7 +308,7 @@ func (q *OrderPlacedSQLiteQueue) Claim(ctx context.Context, n int, lease time.Du
 
 // Complete marks the message id, which token claims, done.
 func (q *OrderPlacedSQLiteQueue) Complete(ctx context.Context, id, token string) error {
-	return orderPlacedSQLiteQueue.update(ctx, q.db, "complete", orderPlacedSQLiteQueue.statements.complete, id, token)
+	return orderPlacedSQLiteQueue.Update(ctx, q.db, "complete", orderPlacedSQLiteQueue.Statements.Complete, id, token)
 }
 
 // Fail records cause on the message id, which token claims, and makes it
@@ -786,24 +316,24 @@ func (q *OrderPlacedSQLiteQueue) Complete(ctx context.Context, id, token string)
 // the maximum backoff, or dead when its retries are spent. It reports
 // whether the message is dead.
 func (q *OrderPlacedSQLiteQueue) Fail(ctx context.Context, id, token, cause string) (bool, error) {
-	return orderPlacedSQLiteQueue.fail(ctx, q.db, id, token, cause)
+	return orderPlacedSQLiteQueue.Fail(ctx, q.db, id, token, cause)
 }
 
 // Extend holds the message id, which token claims, for lease from now.
 func (q *OrderPlacedSQLiteQueue) Extend(ctx context.Context, id, token string, lease time.Duration) error {
-	return orderPlacedSQLiteQueue.update(ctx, q.db, "extend", orderPlacedSQLiteQueue.statements.extend, id, token, lease.Seconds())
+	return orderPlacedSQLiteQueue.Update(ctx, q.db, "extend", orderPlacedSQLiteQueue.Statements.Extend, id, token, lease.Seconds())
 }
 
 // Release gives the message id, which token claims, back, due at once.
 func (q *OrderPlacedSQLiteQueue) Release(ctx context.Context, id, token string) error {
-	return orderPlacedSQLiteQueue.update(ctx, q.db, "release", orderPlacedSQLiteQueue.statements.release, id, token)
+	return orderPlacedSQLiteQueue.Update(ctx, q.db, "release", orderPlacedSQLiteQueue.Statements.Release, id, token)
 }
 
 // Prune deletes up to limit messages done for the queue's retention or
 // longer, the oldest first, and returns how many it deleted. It never
 // deletes a dead message.
 func (q *OrderPlacedSQLiteQueue) Prune(ctx context.Context, limit int) (int, error) {
-	return orderPlacedSQLiteQueue.prune(ctx, q.db, limit)
+	return orderPlacedSQLiteQueue.Prune(ctx, q.db, limit)
 }
 
 // NextDue reports how long until the first ready message that is not due
@@ -811,26 +341,31 @@ func (q *OrderPlacedSQLiteQueue) Prune(ctx context.Context, limit int) (int, err
 // worker in drain mode that found the queue idle waits for one due within
 // its horizon instead of exiting (D145).
 func (q *OrderPlacedSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
-	return orderPlacedSQLiteQueue.nextDue(ctx, q.db)
+	return orderPlacedSQLiteQueue.NextDue(ctx, q.db)
 }
 
 // pingSQLiteQueue is the table of the queue Ping on SQLite.
-var pingSQLiteQueue = sqliteQueueTable{
-	name:       `ping_queue`,
-	retries:    5,
-	backoff:    30 * time.Second,
-	maxBackoff: 3600 * time.Second,
-	retain:     0 * time.Second,
-	fields: []sqliteQueueField{
-		{name: "sentAt", column: `sent_at`, timestamp: true},
+var pingSQLiteQueue = sqlitert.Queue{
+	UUIDText:     sqliteQueueUUID,
+	DecimalText:  scalars.ParseGenericDecimal,
+	Traceparent:  enqueueTraceparent,
+	ErrClaimLost: ErrClaimLost,
+	Unreadable:   Unreadable,
+	Name:         `ping_queue`,
+	Retries:      5,
+	Backoff:      30 * time.Second,
+	MaxBackoff:   3600 * time.Second,
+	Retain:       0 * time.Second,
+	Fields: []sqlitert.Column{
+		{Member: "sentAt", Quoted: `sent_at`, Timestamp: true},
 	},
-	statements: queueStatements{
-		insert: `INSERT INTO ping_queue`,
-		dueIn:  `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
-		expire: `UPDATE ping_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
+	Statements: sqlitert.QueueStatements{
+		Insert: `INSERT INTO ping_queue`,
+		DueIn:  `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
+		Expire: `UPDATE ping_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts > ?1`,
-		claim: `UPDATE ping_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
+		Claim: `UPDATE ping_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
   claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?2) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id IN (
   SELECT id FROM ping_queue
@@ -839,26 +374,26 @@ WHERE id IN (
   LIMIT ?1
 )
 RETURNING id, claim_token, attempts, sent_at, traceparent`,
-		complete: `DELETE FROM ping_queue
+		Complete: `DELETE FROM ping_queue
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		fail: `UPDATE ping_queue SET
+		Fail: `UPDATE ping_queue SET
   state = CASE WHEN attempts > ?3 THEN 'dead' ELSE 'ready' END,
   due_at = CASE WHEN attempts > ?3 THEN due_at ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (COALESCE(MIN(?4 * (1 << MIN(attempts - 1, 40)), ?6), ?4 * (1 << MIN(attempts - 1, 40)))) || ' seconds') END,
   last_error = ?5, claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'
 RETURNING state`,
-		extend: `UPDATE ping_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Extend: `UPDATE ping_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		release: `UPDATE ping_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Release: `UPDATE ping_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		prune: `DELETE FROM ping_queue WHERE id IN (
+		Prune: `DELETE FROM ping_queue WHERE id IN (
   SELECT id FROM ping_queue
   WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?1) || ' seconds')
   ORDER BY updated_at
   LIMIT ?2
 )`,
-		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM ping_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-		due: `SELECT 1 FROM ping_queue
+		NextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM ping_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		Due: `SELECT 1 FROM ping_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,
 	},
@@ -868,14 +403,14 @@ LIMIT 1`,
 // tx, the caller's transaction: the message is due once tx commits, and
 // never if it rolls back.
 func EnqueuePingSQLite(ctx context.Context, tx SQLiteExecer, msg *types.Ping) error {
-	return pingSQLiteQueue.insert(ctx, tx, msg, 0)
+	return pingSQLiteQueue.Insert(ctx, tx, msg, 0)
 }
 
 // EnqueuePingSQLiteIn writes msg into the queue Ping on SQLite as
 // EnqueuePingSQLite does, due once delay has passed by the database's
 // clock (D80), as EnqueuePingIn does on Postgres.
 func EnqueuePingSQLiteIn(ctx context.Context, tx SQLiteExecer, msg *types.Ping, delay time.Duration) error {
-	return pingSQLiteQueue.insert(ctx, tx, msg, delay)
+	return pingSQLiteQueue.Insert(ctx, tx, msg, delay)
 }
 
 // PingSQLiteQueue claims the messages of the queue Ping on SQLite for
@@ -892,16 +427,16 @@ func NewPingSQLiteQueue(db *sql.DB) *PingSQLiteQueue {
 // Claim claims up to n due messages for lease, each read from its JSON form
 // as the types read it; one that does not read it fails alone.
 func (q *PingSQLiteQueue) Claim(ctx context.Context, n int, lease time.Duration) ([]PingClaim, error) {
-	rows, err := pingSQLiteQueue.claim(ctx, q.db, n, lease)
+	rows, err := pingSQLiteQueue.Claim(ctx, q.db, n, lease)
 	if err != nil {
 		return nil, err
 	}
 	claims := make([]PingClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := PingClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
-		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
+		claim := PingClaim{ID: row.ID, Token: row.Token, Attempt: row.Attempt, Traceparent: row.Traceparent}
+		if err := json.Unmarshal(row.Message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
-			pingSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
+			pingSQLiteQueue.FailUnreadable(ctx, q.db, row.ID, row.Token, fmt.Errorf("message %s: %w", row.ID, err))
 			continue
 		}
 		claims = append(claims, claim)
@@ -912,7 +447,7 @@ func (q *PingSQLiteQueue) Claim(ctx context.Context, n int, lease time.Duration)
 // Complete marks the message id, which token claims, done: it is deleted,
 // since the queue keeps no done message.
 func (q *PingSQLiteQueue) Complete(ctx context.Context, id, token string) error {
-	return pingSQLiteQueue.update(ctx, q.db, "complete", pingSQLiteQueue.statements.complete, id, token)
+	return pingSQLiteQueue.Update(ctx, q.db, "complete", pingSQLiteQueue.Statements.Complete, id, token)
 }
 
 // Fail records cause on the message id, which token claims, and makes it
@@ -920,24 +455,24 @@ func (q *PingSQLiteQueue) Complete(ctx context.Context, id, token string) error 
 // the maximum backoff, or dead when its retries are spent. It reports
 // whether the message is dead.
 func (q *PingSQLiteQueue) Fail(ctx context.Context, id, token, cause string) (bool, error) {
-	return pingSQLiteQueue.fail(ctx, q.db, id, token, cause)
+	return pingSQLiteQueue.Fail(ctx, q.db, id, token, cause)
 }
 
 // Extend holds the message id, which token claims, for lease from now.
 func (q *PingSQLiteQueue) Extend(ctx context.Context, id, token string, lease time.Duration) error {
-	return pingSQLiteQueue.update(ctx, q.db, "extend", pingSQLiteQueue.statements.extend, id, token, lease.Seconds())
+	return pingSQLiteQueue.Update(ctx, q.db, "extend", pingSQLiteQueue.Statements.Extend, id, token, lease.Seconds())
 }
 
 // Release gives the message id, which token claims, back, due at once.
 func (q *PingSQLiteQueue) Release(ctx context.Context, id, token string) error {
-	return pingSQLiteQueue.update(ctx, q.db, "release", pingSQLiteQueue.statements.release, id, token)
+	return pingSQLiteQueue.Update(ctx, q.db, "release", pingSQLiteQueue.Statements.Release, id, token)
 }
 
 // Prune deletes up to limit messages done for the queue's retention or
 // longer, the oldest first, and returns how many it deleted. It never
 // deletes a dead message.
 func (q *PingSQLiteQueue) Prune(ctx context.Context, limit int) (int, error) {
-	return pingSQLiteQueue.prune(ctx, q.db, limit)
+	return pingSQLiteQueue.Prune(ctx, q.db, limit)
 }
 
 // NextDue reports how long until the first ready message that is not due
@@ -945,28 +480,33 @@ func (q *PingSQLiteQueue) Prune(ctx context.Context, limit int) (int, error) {
 // worker in drain mode that found the queue idle waits for one due within
 // its horizon instead of exiting (D145).
 func (q *PingSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
-	return pingSQLiteQueue.nextDue(ctx, q.db)
+	return pingSQLiteQueue.NextDue(ctx, q.db)
 }
 
 // stockCheckedSQLiteQueue is the table of the queue StockChecked on SQLite.
-var stockCheckedSQLiteQueue = sqliteQueueTable{
-	name:       `stock_checked_queue`,
-	retries:    5,
-	backoff:    30 * time.Second,
-	maxBackoff: 3600 * time.Second,
-	retain:     604800 * time.Second,
-	fields: []sqliteQueueField{
-		{name: "sku", column: `sku`},
-		{name: "quantity", column: `quantity`},
+var stockCheckedSQLiteQueue = sqlitert.Queue{
+	UUIDText:     sqliteQueueUUID,
+	DecimalText:  scalars.ParseGenericDecimal,
+	Traceparent:  enqueueTraceparent,
+	ErrClaimLost: ErrClaimLost,
+	Unreadable:   Unreadable,
+	Name:         `stock_checked_queue`,
+	Retries:      5,
+	Backoff:      30 * time.Second,
+	MaxBackoff:   3600 * time.Second,
+	Retain:       604800 * time.Second,
+	Fields: []sqlitert.Column{
+		{Member: "sku", Quoted: `sku`},
+		{Member: "quantity", Quoted: `quantity`},
 	},
-	statements: queueStatements{
-		insert:   `INSERT INTO stock_checked_queue`,
-		dueIn:    `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
-		conflict: `ON CONFLICT (sku) WHERE state = 'ready' DO NOTHING`,
-		expire: `UPDATE stock_checked_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
+	Statements: sqlitert.QueueStatements{
+		Insert:   `INSERT INTO stock_checked_queue`,
+		DueIn:    `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
+		Conflict: `ON CONFLICT (sku) WHERE state = 'ready' DO NOTHING`,
+		Expire: `UPDATE stock_checked_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts > ?1`,
-		claim: `UPDATE stock_checked_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
+		Claim: `UPDATE stock_checked_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
   claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?2) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id IN (
   SELECT id FROM stock_checked_queue
@@ -975,27 +515,27 @@ WHERE id IN (
   LIMIT ?1
 )
 RETURNING id, claim_token, attempts, sku, quantity, traceparent`,
-		complete: `UPDATE stock_checked_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Complete: `UPDATE stock_checked_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		fail: `UPDATE stock_checked_queue SET
+		Fail: `UPDATE stock_checked_queue SET
   state = CASE WHEN attempts > ?3 THEN 'dead' WHEN EXISTS (SELECT 1 FROM stock_checked_queue AS p WHERE p.sku = stock_checked_queue.sku AND p.state = 'ready') THEN 'done' ELSE 'ready' END,
   due_at = CASE WHEN attempts > ?3 OR EXISTS (SELECT 1 FROM stock_checked_queue AS p WHERE p.sku = stock_checked_queue.sku AND p.state = 'ready') THEN due_at ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (COALESCE(MIN(?4 * (1 << MIN(attempts - 1, 40)), ?6), ?4 * (1 << MIN(attempts - 1, 40)))) || ' seconds') END,
   last_error = ?5, claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'
 RETURNING state`,
-		extend: `UPDATE stock_checked_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Extend: `UPDATE stock_checked_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		release: `UPDATE stock_checked_queue SET state = CASE WHEN EXISTS (SELECT 1 FROM stock_checked_queue AS p WHERE p.sku = stock_checked_queue.sku AND p.state = 'ready') THEN 'done' ELSE 'ready' END,
+		Release: `UPDATE stock_checked_queue SET state = CASE WHEN EXISTS (SELECT 1 FROM stock_checked_queue AS p WHERE p.sku = stock_checked_queue.sku AND p.state = 'ready') THEN 'done' ELSE 'ready' END,
   attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		prune: `DELETE FROM stock_checked_queue WHERE id IN (
+		Prune: `DELETE FROM stock_checked_queue WHERE id IN (
   SELECT id FROM stock_checked_queue
   WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?1) || ' seconds')
   ORDER BY updated_at
   LIMIT ?2
 )`,
-		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM stock_checked_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-		due: `SELECT 1 FROM stock_checked_queue
+		NextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM stock_checked_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		Due: `SELECT 1 FROM stock_checked_queue
 WHERE (state = 'ready' AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 LIMIT 1`,
 	},
@@ -1005,14 +545,14 @@ LIMIT 1`,
 // tx, the caller's transaction: the message is due once tx commits, and
 // never if it rolls back.
 func EnqueueStockCheckedSQLite(ctx context.Context, tx SQLiteExecer, msg *types.StockChecked) error {
-	return stockCheckedSQLiteQueue.insert(ctx, tx, msg, 0)
+	return stockCheckedSQLiteQueue.Insert(ctx, tx, msg, 0)
 }
 
 // EnqueueStockCheckedSQLiteIn writes msg into the queue StockChecked on SQLite as
 // EnqueueStockCheckedSQLite does, due once delay has passed by the database's
 // clock (D80), as EnqueueStockCheckedIn does on Postgres.
 func EnqueueStockCheckedSQLiteIn(ctx context.Context, tx SQLiteExecer, msg *types.StockChecked, delay time.Duration) error {
-	return stockCheckedSQLiteQueue.insert(ctx, tx, msg, delay)
+	return stockCheckedSQLiteQueue.Insert(ctx, tx, msg, delay)
 }
 
 // StockCheckedSQLiteQueue claims the messages of the queue StockChecked on SQLite for
@@ -1029,16 +569,16 @@ func NewStockCheckedSQLiteQueue(db *sql.DB) *StockCheckedSQLiteQueue {
 // Claim claims up to n due messages for lease, each read from its JSON form
 // as the types read it; one that does not read it fails alone.
 func (q *StockCheckedSQLiteQueue) Claim(ctx context.Context, n int, lease time.Duration) ([]StockCheckedClaim, error) {
-	rows, err := stockCheckedSQLiteQueue.claim(ctx, q.db, n, lease)
+	rows, err := stockCheckedSQLiteQueue.Claim(ctx, q.db, n, lease)
 	if err != nil {
 		return nil, err
 	}
 	claims := make([]StockCheckedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := StockCheckedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
-		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
+		claim := StockCheckedClaim{ID: row.ID, Token: row.Token, Attempt: row.Attempt, Traceparent: row.Traceparent}
+		if err := json.Unmarshal(row.Message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
-			stockCheckedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
+			stockCheckedSQLiteQueue.FailUnreadable(ctx, q.db, row.ID, row.Token, fmt.Errorf("message %s: %w", row.ID, err))
 			continue
 		}
 		claims = append(claims, claim)
@@ -1048,7 +588,7 @@ func (q *StockCheckedSQLiteQueue) Claim(ctx context.Context, n int, lease time.D
 
 // Complete marks the message id, which token claims, done.
 func (q *StockCheckedSQLiteQueue) Complete(ctx context.Context, id, token string) error {
-	return stockCheckedSQLiteQueue.update(ctx, q.db, "complete", stockCheckedSQLiteQueue.statements.complete, id, token)
+	return stockCheckedSQLiteQueue.Update(ctx, q.db, "complete", stockCheckedSQLiteQueue.Statements.Complete, id, token)
 }
 
 // Fail records cause on the message id, which token claims, and makes it
@@ -1056,24 +596,24 @@ func (q *StockCheckedSQLiteQueue) Complete(ctx context.Context, id, token string
 // the maximum backoff, or dead when its retries are spent. It reports
 // whether the message is dead.
 func (q *StockCheckedSQLiteQueue) Fail(ctx context.Context, id, token, cause string) (bool, error) {
-	return stockCheckedSQLiteQueue.fail(ctx, q.db, id, token, cause)
+	return stockCheckedSQLiteQueue.Fail(ctx, q.db, id, token, cause)
 }
 
 // Extend holds the message id, which token claims, for lease from now.
 func (q *StockCheckedSQLiteQueue) Extend(ctx context.Context, id, token string, lease time.Duration) error {
-	return stockCheckedSQLiteQueue.update(ctx, q.db, "extend", stockCheckedSQLiteQueue.statements.extend, id, token, lease.Seconds())
+	return stockCheckedSQLiteQueue.Update(ctx, q.db, "extend", stockCheckedSQLiteQueue.Statements.Extend, id, token, lease.Seconds())
 }
 
 // Release gives the message id, which token claims, back, due at once.
 func (q *StockCheckedSQLiteQueue) Release(ctx context.Context, id, token string) error {
-	return stockCheckedSQLiteQueue.update(ctx, q.db, "release", stockCheckedSQLiteQueue.statements.release, id, token)
+	return stockCheckedSQLiteQueue.Update(ctx, q.db, "release", stockCheckedSQLiteQueue.Statements.Release, id, token)
 }
 
 // Prune deletes up to limit messages done for the queue's retention or
 // longer, the oldest first, and returns how many it deleted. It never
 // deletes a dead message.
 func (q *StockCheckedSQLiteQueue) Prune(ctx context.Context, limit int) (int, error) {
-	return stockCheckedSQLiteQueue.prune(ctx, q.db, limit)
+	return stockCheckedSQLiteQueue.Prune(ctx, q.db, limit)
 }
 
 // NextDue reports how long until the first ready message that is not due
@@ -1081,29 +621,34 @@ func (q *StockCheckedSQLiteQueue) Prune(ctx context.Context, limit int) (int, er
 // worker in drain mode that found the queue idle waits for one due within
 // its horizon instead of exiting (D145).
 func (q *StockCheckedSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
-	return stockCheckedSQLiteQueue.nextDue(ctx, q.db)
+	return stockCheckedSQLiteQueue.NextDue(ctx, q.db)
 }
 
 // stockMovedSQLiteQueue is the table of the queue StockMoved on SQLite.
-var stockMovedSQLiteQueue = sqliteQueueTable{
-	name:       `stock_moved_queue`,
-	retries:    5,
-	backoff:    30 * time.Second,
-	maxBackoff: 3600 * time.Second,
-	retain:     604800 * time.Second,
-	fields: []sqliteQueueField{
-		{name: "warehouse", column: `warehouse`},
-		{name: "sku", column: `sku`},
-		{name: "quantity", column: `quantity`},
+var stockMovedSQLiteQueue = sqlitert.Queue{
+	UUIDText:     sqliteQueueUUID,
+	DecimalText:  scalars.ParseGenericDecimal,
+	Traceparent:  enqueueTraceparent,
+	ErrClaimLost: ErrClaimLost,
+	Unreadable:   Unreadable,
+	Name:         `stock_moved_queue`,
+	Retries:      5,
+	Backoff:      30 * time.Second,
+	MaxBackoff:   3600 * time.Second,
+	Retain:       604800 * time.Second,
+	Fields: []sqlitert.Column{
+		{Member: "warehouse", Quoted: `warehouse`},
+		{Member: "sku", Quoted: `sku`},
+		{Member: "quantity", Quoted: `quantity`},
 	},
-	statements: queueStatements{
-		insert:   `INSERT INTO stock_moved_queue`,
-		dueIn:    `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
-		conflict: `ON CONFLICT (warehouse, sku) WHERE state = 'ready' DO UPDATE SET quantity = excluded.quantity, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-		expire: `UPDATE stock_moved_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
+	Statements: sqlitert.QueueStatements{
+		Insert:   `INSERT INTO stock_moved_queue`,
+		DueIn:    `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
+		Conflict: `ON CONFLICT (warehouse, sku) WHERE state = 'ready' DO UPDATE SET quantity = excluded.quantity, due_at = excluded.due_at, attempts = 0, last_error = NULL, traceparent = excluded.traceparent, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		Expire: `UPDATE stock_moved_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts > ?1`,
-		claim: `UPDATE stock_moved_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
+		Claim: `UPDATE stock_moved_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
   claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?2) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id IN (
   SELECT m.id FROM stock_moved_queue AS m
@@ -1114,27 +659,27 @@ WHERE id IN (
   LIMIT ?1
 )
 RETURNING id, claim_token, attempts, warehouse, sku, quantity, traceparent`,
-		complete: `UPDATE stock_moved_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Complete: `UPDATE stock_moved_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		fail: `UPDATE stock_moved_queue SET
+		Fail: `UPDATE stock_moved_queue SET
   state = CASE WHEN attempts > ?3 THEN 'dead' WHEN EXISTS (SELECT 1 FROM stock_moved_queue AS p WHERE p.warehouse = stock_moved_queue.warehouse AND p.sku = stock_moved_queue.sku AND p.state = 'ready') THEN 'done' ELSE 'ready' END,
   due_at = CASE WHEN attempts > ?3 OR EXISTS (SELECT 1 FROM stock_moved_queue AS p WHERE p.warehouse = stock_moved_queue.warehouse AND p.sku = stock_moved_queue.sku AND p.state = 'ready') THEN due_at ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (COALESCE(MIN(?4 * (1 << MIN(attempts - 1, 40)), ?6), ?4 * (1 << MIN(attempts - 1, 40)))) || ' seconds') END,
   last_error = ?5, claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'
 RETURNING state`,
-		extend: `UPDATE stock_moved_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Extend: `UPDATE stock_moved_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		release: `UPDATE stock_moved_queue SET state = CASE WHEN EXISTS (SELECT 1 FROM stock_moved_queue AS p WHERE p.warehouse = stock_moved_queue.warehouse AND p.sku = stock_moved_queue.sku AND p.state = 'ready') THEN 'done' ELSE 'ready' END,
+		Release: `UPDATE stock_moved_queue SET state = CASE WHEN EXISTS (SELECT 1 FROM stock_moved_queue AS p WHERE p.warehouse = stock_moved_queue.warehouse AND p.sku = stock_moved_queue.sku AND p.state = 'ready') THEN 'done' ELSE 'ready' END,
   attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		prune: `DELETE FROM stock_moved_queue WHERE id IN (
+		Prune: `DELETE FROM stock_moved_queue WHERE id IN (
   SELECT id FROM stock_moved_queue
   WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?1) || ' seconds')
   ORDER BY updated_at
   LIMIT ?2
 )`,
-		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM stock_moved_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-		due: `SELECT 1 FROM stock_moved_queue AS m
+		NextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM stock_moved_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		Due: `SELECT 1 FROM stock_moved_queue AS m
 WHERE ((m.state = 'ready' AND m.due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (m.state = 'claimed' AND m.claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
     AND NOT EXISTS (SELECT 1 FROM stock_moved_queue AS o WHERE o.warehouse = m.warehouse AND o.sku = m.sku AND o.id <> m.id
       AND (o.state = 'claimed' OR (m.state = 'ready' AND o.state = 'ready' AND (o.due_at, o.id) < (m.due_at, m.id))))
@@ -1146,14 +691,14 @@ LIMIT 1`,
 // tx, the caller's transaction: the message is due once tx commits, and
 // never if it rolls back.
 func EnqueueStockMovedSQLite(ctx context.Context, tx SQLiteExecer, msg *types.StockMoved) error {
-	return stockMovedSQLiteQueue.insert(ctx, tx, msg, 0)
+	return stockMovedSQLiteQueue.Insert(ctx, tx, msg, 0)
 }
 
 // EnqueueStockMovedSQLiteIn writes msg into the queue StockMoved on SQLite as
 // EnqueueStockMovedSQLite does, due once delay has passed by the database's
 // clock (D80), as EnqueueStockMovedIn does on Postgres.
 func EnqueueStockMovedSQLiteIn(ctx context.Context, tx SQLiteExecer, msg *types.StockMoved, delay time.Duration) error {
-	return stockMovedSQLiteQueue.insert(ctx, tx, msg, delay)
+	return stockMovedSQLiteQueue.Insert(ctx, tx, msg, delay)
 }
 
 // StockMovedSQLiteQueue claims the messages of the queue StockMoved on SQLite for
@@ -1170,16 +715,16 @@ func NewStockMovedSQLiteQueue(db *sql.DB) *StockMovedSQLiteQueue {
 // Claim claims up to n due messages for lease, each read from its JSON form
 // as the types read it; one that does not read it fails alone.
 func (q *StockMovedSQLiteQueue) Claim(ctx context.Context, n int, lease time.Duration) ([]StockMovedClaim, error) {
-	rows, err := stockMovedSQLiteQueue.claim(ctx, q.db, n, lease)
+	rows, err := stockMovedSQLiteQueue.Claim(ctx, q.db, n, lease)
 	if err != nil {
 		return nil, err
 	}
 	claims := make([]StockMovedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := StockMovedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
-		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
+		claim := StockMovedClaim{ID: row.ID, Token: row.Token, Attempt: row.Attempt, Traceparent: row.Traceparent}
+		if err := json.Unmarshal(row.Message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
-			stockMovedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
+			stockMovedSQLiteQueue.FailUnreadable(ctx, q.db, row.ID, row.Token, fmt.Errorf("message %s: %w", row.ID, err))
 			continue
 		}
 		claims = append(claims, claim)
@@ -1189,7 +734,7 @@ func (q *StockMovedSQLiteQueue) Claim(ctx context.Context, n int, lease time.Dur
 
 // Complete marks the message id, which token claims, done.
 func (q *StockMovedSQLiteQueue) Complete(ctx context.Context, id, token string) error {
-	return stockMovedSQLiteQueue.update(ctx, q.db, "complete", stockMovedSQLiteQueue.statements.complete, id, token)
+	return stockMovedSQLiteQueue.Update(ctx, q.db, "complete", stockMovedSQLiteQueue.Statements.Complete, id, token)
 }
 
 // Fail records cause on the message id, which token claims, and makes it
@@ -1197,24 +742,24 @@ func (q *StockMovedSQLiteQueue) Complete(ctx context.Context, id, token string) 
 // the maximum backoff, or dead when its retries are spent. It reports
 // whether the message is dead.
 func (q *StockMovedSQLiteQueue) Fail(ctx context.Context, id, token, cause string) (bool, error) {
-	return stockMovedSQLiteQueue.fail(ctx, q.db, id, token, cause)
+	return stockMovedSQLiteQueue.Fail(ctx, q.db, id, token, cause)
 }
 
 // Extend holds the message id, which token claims, for lease from now.
 func (q *StockMovedSQLiteQueue) Extend(ctx context.Context, id, token string, lease time.Duration) error {
-	return stockMovedSQLiteQueue.update(ctx, q.db, "extend", stockMovedSQLiteQueue.statements.extend, id, token, lease.Seconds())
+	return stockMovedSQLiteQueue.Update(ctx, q.db, "extend", stockMovedSQLiteQueue.Statements.Extend, id, token, lease.Seconds())
 }
 
 // Release gives the message id, which token claims, back, due at once.
 func (q *StockMovedSQLiteQueue) Release(ctx context.Context, id, token string) error {
-	return stockMovedSQLiteQueue.update(ctx, q.db, "release", stockMovedSQLiteQueue.statements.release, id, token)
+	return stockMovedSQLiteQueue.Update(ctx, q.db, "release", stockMovedSQLiteQueue.Statements.Release, id, token)
 }
 
 // Prune deletes up to limit messages done for the queue's retention or
 // longer, the oldest first, and returns how many it deleted. It never
 // deletes a dead message.
 func (q *StockMovedSQLiteQueue) Prune(ctx context.Context, limit int) (int, error) {
-	return stockMovedSQLiteQueue.prune(ctx, q.db, limit)
+	return stockMovedSQLiteQueue.Prune(ctx, q.db, limit)
 }
 
 // NextDue reports how long until the first ready message that is not due
@@ -1222,27 +767,32 @@ func (q *StockMovedSQLiteQueue) Prune(ctx context.Context, limit int) (int, erro
 // worker in drain mode that found the queue idle waits for one due within
 // its horizon instead of exiting (D145).
 func (q *StockMovedSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
-	return stockMovedSQLiteQueue.nextDue(ctx, q.db)
+	return stockMovedSQLiteQueue.NextDue(ctx, q.db)
 }
 
 // syncRequestedSQLiteQueue is the table of the queue SyncRequested on SQLite.
-var syncRequestedSQLiteQueue = sqliteQueueTable{
-	name:       `sync_requested_queue`,
-	retries:    5,
-	backoff:    30 * time.Second,
-	maxBackoff: 3600 * time.Second,
-	retain:     604800 * time.Second,
-	fields: []sqliteQueueField{
-		{name: "accountId", column: `account_id`, uuid: true},
-		{name: "reason", column: `reason`},
+var syncRequestedSQLiteQueue = sqlitert.Queue{
+	UUIDText:     sqliteQueueUUID,
+	DecimalText:  scalars.ParseGenericDecimal,
+	Traceparent:  enqueueTraceparent,
+	ErrClaimLost: ErrClaimLost,
+	Unreadable:   Unreadable,
+	Name:         `sync_requested_queue`,
+	Retries:      5,
+	Backoff:      30 * time.Second,
+	MaxBackoff:   3600 * time.Second,
+	Retain:       604800 * time.Second,
+	Fields: []sqlitert.Column{
+		{Member: "accountId", Quoted: `account_id`, UUID: true},
+		{Member: "reason", Quoted: `reason`},
 	},
-	statements: queueStatements{
-		insert: `INSERT INTO sync_requested_queue`,
-		dueIn:  `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
-		expire: `UPDATE sync_requested_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
+	Statements: sqlitert.QueueStatements{
+		Insert: `INSERT INTO sync_requested_queue`,
+		DueIn:  `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?1) || ' seconds')`,
+		Expire: `UPDATE sync_requested_queue SET state = 'dead', claim_token = NULL, claim_expires_at = NULL,
   last_error = 'the claim of its last attempt expired before its handler finished', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE state = 'claimed' AND claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND attempts > ?1`,
-		claim: `UPDATE sync_requested_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
+		Claim: `UPDATE sync_requested_queue SET state = 'claimed', attempts = attempts + 1, claim_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
   claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?2) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id IN (
   SELECT m.id FROM sync_requested_queue AS m
@@ -1253,26 +803,26 @@ WHERE id IN (
   LIMIT ?1
 )
 RETURNING id, claim_token, attempts, account_id, reason, traceparent`,
-		complete: `UPDATE sync_requested_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Complete: `UPDATE sync_requested_queue SET state = 'done', claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		fail: `UPDATE sync_requested_queue SET
+		Fail: `UPDATE sync_requested_queue SET
   state = CASE WHEN attempts > ?3 THEN 'dead' ELSE 'ready' END,
   due_at = CASE WHEN attempts > ?3 THEN due_at ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (COALESCE(MIN(?4 * (1 << MIN(attempts - 1, 40)), ?6), ?4 * (1 << MIN(attempts - 1, 40)))) || ' seconds') END,
   last_error = ?5, claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'
 RETURNING state`,
-		extend: `UPDATE sync_requested_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Extend: `UPDATE sync_requested_queue SET claim_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || (?3) || ' seconds'), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		release: `UPDATE sync_requested_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		Release: `UPDATE sync_requested_queue SET state = 'ready', attempts = MAX(attempts - 1, 0), claim_token = NULL, claim_expires_at = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = ?1 AND claim_token = ?2 AND state = 'claimed'`,
-		prune: `DELETE FROM sync_requested_queue WHERE id IN (
+		Prune: `DELETE FROM sync_requested_queue WHERE id IN (
   SELECT id FROM sync_requested_queue
   WHERE state = 'done' AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?1) || ' seconds')
   ORDER BY updated_at
   LIMIT ?2
 )`,
-		nextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM sync_requested_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-		due: `SELECT 1 FROM sync_requested_queue AS m
+		NextDue: `SELECT (julianday(min(due_at)) - julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) * 86400.0 FROM sync_requested_queue WHERE state = 'ready' AND due_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		Due: `SELECT 1 FROM sync_requested_queue AS m
 WHERE ((m.state = 'ready' AND m.due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) OR (m.state = 'claimed' AND m.claim_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
     AND NOT EXISTS (SELECT 1 FROM sync_requested_queue AS o WHERE o.account_id = m.account_id AND o.id <> m.id
       AND (o.state = 'claimed' OR (m.state = 'ready' AND o.state = 'ready' AND (o.due_at, o.id) < (m.due_at, m.id))))
@@ -1284,14 +834,14 @@ LIMIT 1`,
 // tx, the caller's transaction: the message is due once tx commits, and
 // never if it rolls back.
 func EnqueueSyncRequestedSQLite(ctx context.Context, tx SQLiteExecer, msg *types.SyncRequested) error {
-	return syncRequestedSQLiteQueue.insert(ctx, tx, msg, 0)
+	return syncRequestedSQLiteQueue.Insert(ctx, tx, msg, 0)
 }
 
 // EnqueueSyncRequestedSQLiteIn writes msg into the queue SyncRequested on SQLite as
 // EnqueueSyncRequestedSQLite does, due once delay has passed by the database's
 // clock (D80), as EnqueueSyncRequestedIn does on Postgres.
 func EnqueueSyncRequestedSQLiteIn(ctx context.Context, tx SQLiteExecer, msg *types.SyncRequested, delay time.Duration) error {
-	return syncRequestedSQLiteQueue.insert(ctx, tx, msg, delay)
+	return syncRequestedSQLiteQueue.Insert(ctx, tx, msg, delay)
 }
 
 // SyncRequestedSQLiteQueue claims the messages of the queue SyncRequested on SQLite for
@@ -1308,16 +858,16 @@ func NewSyncRequestedSQLiteQueue(db *sql.DB) *SyncRequestedSQLiteQueue {
 // Claim claims up to n due messages for lease, each read from its JSON form
 // as the types read it; one that does not read it fails alone.
 func (q *SyncRequestedSQLiteQueue) Claim(ctx context.Context, n int, lease time.Duration) ([]SyncRequestedClaim, error) {
-	rows, err := syncRequestedSQLiteQueue.claim(ctx, q.db, n, lease)
+	rows, err := syncRequestedSQLiteQueue.Claim(ctx, q.db, n, lease)
 	if err != nil {
 		return nil, err
 	}
 	claims := make([]SyncRequestedClaim, 0, len(rows))
 	for _, row := range rows {
-		claim := SyncRequestedClaim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
-		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
+		claim := SyncRequestedClaim{ID: row.ID, Token: row.Token, Attempt: row.Attempt, Traceparent: row.Traceparent}
+		if err := json.Unmarshal(row.Message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
-			syncRequestedSQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})
+			syncRequestedSQLiteQueue.FailUnreadable(ctx, q.db, row.ID, row.Token, fmt.Errorf("message %s: %w", row.ID, err))
 			continue
 		}
 		claims = append(claims, claim)
@@ -1327,7 +877,7 @@ func (q *SyncRequestedSQLiteQueue) Claim(ctx context.Context, n int, lease time.
 
 // Complete marks the message id, which token claims, done.
 func (q *SyncRequestedSQLiteQueue) Complete(ctx context.Context, id, token string) error {
-	return syncRequestedSQLiteQueue.update(ctx, q.db, "complete", syncRequestedSQLiteQueue.statements.complete, id, token)
+	return syncRequestedSQLiteQueue.Update(ctx, q.db, "complete", syncRequestedSQLiteQueue.Statements.Complete, id, token)
 }
 
 // Fail records cause on the message id, which token claims, and makes it
@@ -1335,24 +885,24 @@ func (q *SyncRequestedSQLiteQueue) Complete(ctx context.Context, id, token strin
 // the maximum backoff, or dead when its retries are spent. It reports
 // whether the message is dead.
 func (q *SyncRequestedSQLiteQueue) Fail(ctx context.Context, id, token, cause string) (bool, error) {
-	return syncRequestedSQLiteQueue.fail(ctx, q.db, id, token, cause)
+	return syncRequestedSQLiteQueue.Fail(ctx, q.db, id, token, cause)
 }
 
 // Extend holds the message id, which token claims, for lease from now.
 func (q *SyncRequestedSQLiteQueue) Extend(ctx context.Context, id, token string, lease time.Duration) error {
-	return syncRequestedSQLiteQueue.update(ctx, q.db, "extend", syncRequestedSQLiteQueue.statements.extend, id, token, lease.Seconds())
+	return syncRequestedSQLiteQueue.Update(ctx, q.db, "extend", syncRequestedSQLiteQueue.Statements.Extend, id, token, lease.Seconds())
 }
 
 // Release gives the message id, which token claims, back, due at once.
 func (q *SyncRequestedSQLiteQueue) Release(ctx context.Context, id, token string) error {
-	return syncRequestedSQLiteQueue.update(ctx, q.db, "release", syncRequestedSQLiteQueue.statements.release, id, token)
+	return syncRequestedSQLiteQueue.Update(ctx, q.db, "release", syncRequestedSQLiteQueue.Statements.Release, id, token)
 }
 
 // Prune deletes up to limit messages done for the queue's retention or
 // longer, the oldest first, and returns how many it deleted. It never
 // deletes a dead message.
 func (q *SyncRequestedSQLiteQueue) Prune(ctx context.Context, limit int) (int, error) {
-	return syncRequestedSQLiteQueue.prune(ctx, q.db, limit)
+	return syncRequestedSQLiteQueue.Prune(ctx, q.db, limit)
 }
 
 // NextDue reports how long until the first ready message that is not due
@@ -1360,5 +910,5 @@ func (q *SyncRequestedSQLiteQueue) Prune(ctx context.Context, limit int) (int, e
 // worker in drain mode that found the queue idle waits for one due within
 // its horizon instead of exiting (D145).
 func (q *SyncRequestedSQLiteQueue) NextDue(ctx context.Context) (time.Duration, bool, error) {
-	return syncRequestedSQLiteQueue.nextDue(ctx, q.db)
+	return syncRequestedSQLiteQueue.NextDue(ctx, q.db)
 }

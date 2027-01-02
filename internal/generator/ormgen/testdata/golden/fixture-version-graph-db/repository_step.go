@@ -14,6 +14,7 @@ import (
 	types "example.com/schemas/types/go/fixture-version-graph-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 func decodeStepHistoryData(raw []byte) (*types.Step, error) {
@@ -195,7 +196,7 @@ func resolveStepOrderBy(order StepOrderBy, parentAlias, pathPrefix string, inher
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
 		return resolveRecipeOrderBy(*order.Recipe, alias, nextPath, desc, state)
 	}
 	if order.Ref != nil {
@@ -203,7 +204,7 @@ func resolveStepOrderBy(order StepOrderBy, parentAlias, pathPrefix string, inher
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
+		alias := state.Ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
 		return resolveRecipeRefOrderBy(*order.Ref, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -214,8 +215,16 @@ func resolveStepOrderBy(order StepOrderBy, parentAlias, pathPrefix string, inher
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildStepOrderByPlan(orderBy []StepOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildStepOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildStepOrderByTerms(orderBy []StepOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -225,9 +234,9 @@ func buildStepOrderByPlan(orderBy []StepOrderBy, quotedTable string) (string, st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildStepOrderByClause builds an ORDER BY clause for Step.
@@ -995,16 +1004,43 @@ func (r *StepRepository) findRelated(ctx context.Context, filter *StepFilter, op
 	if err := validateFields(fieldStrings, StepAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "step")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildStepOrderByPlan(opts.OrderBy, `step`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM step%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildStepOrderByTerms(opts.OrderBy, `step`)
+	read := func(where, order string, values []any, limit int) ([]*types.Step, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM step%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `step`, Key: `step.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Step) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Step{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1455,86 +1491,86 @@ func (r *StepRepository) insertColumns(input *types.Step) (*types.Step, []batchI
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := stepUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `position`}
-		cell.value = input.Position
-		cell.set = true
+		cell := batchInsertCell{Column: `position`}
+		cell.Value = input.Position
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `instruction`}
-		cell.value = input.Instruction
-		cell.set = true
+		cell := batchInsertCell{Column: `instruction`}
+		cell.Value = input.Instruction
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `timings`}
+		cell := batchInsertCell{Column: `timings`}
 		jsonValue, err := marshalJSONFieldValue(input.Timings)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal JSON field timings: %w", err)
 		}
-		cell.value = jsonValue
-		cell.set = true
+		cell.Value = jsonValue
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `scratch`}
+		cell := batchInsertCell{Column: `scratch`}
 		if !reflect.ValueOf(input.Scratch).IsZero() {
-			cell.value = input.Scratch
-			cell.set = true
+			cell.Value = input.Scratch
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `created_by`}
-		cell.value = input.CreatedBy.ToUUID()
-		cell.set = true
+		cell := batchInsertCell{Column: `created_by`}
+		cell.Value = input.CreatedBy.ToUUID()
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `updated_by`}
-		cell.value = input.UpdatedBy.ToUUID()
-		cell.set = true
+		cell := batchInsertCell{Column: `updated_by`}
+		cell.Value = input.UpdatedBy.ToUUID()
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `entity_key`}
+		cell := batchInsertCell{Column: `entity_key`}
 		if !reflect.ValueOf(input.EntityKey).IsZero() {
-			cell.value = input.EntityKey.ToUUID()
-			cell.set = true
+			cell.Value = input.EntityKey.ToUUID()
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `deleted_on_ref`}
-		cell.value = input.DeletedOnRef
-		cell.set = true
+		cell := batchInsertCell{Column: `deleted_on_ref`}
+		cell.Value = input.DeletedOnRef
+		cell.Set = true
 		row = append(row, cell)
 	}
 
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: recipe (FK: recipe_id)
 	{
-		cell := batchInsertCell{column: `recipe_id`}
+		cell := batchInsertCell{Column: `recipe_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := stepUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	// Relationship: ref (FK: ref_id)
 	{
-		cell := batchInsertCell{column: `ref_id`}
+		cell := batchInsertCell{Column: `ref_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := stepUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -1545,58 +1581,58 @@ func (r *StepRepository) insertColumns(input *types.Step) (*types.Step, []batchI
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *StepRepository) updateSets(ctx context.Context, update *StepUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Position != nil {
-		out.set(`position = $%d`, `step.position`, `$%d`, *update.Position)
+		out.Set(`position = $%d`, `step.position`, `$%d`, *update.Position)
 	}
 	if update.Instruction != nil {
-		out.set(`instruction = $%d`, `step.instruction`, `$%d`, *update.Instruction)
+		out.Set(`instruction = $%d`, `step.instruction`, `$%d`, *update.Instruction)
 	}
 	if update.Timings != nil {
 		jsonValueTimings, err := marshalJSONFieldValue(*update.Timings)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field timings: %w", err)
 		}
-		out.set(`timings = $%d`, `step.timings`, `$%d`, jsonValueTimings)
+		out.Set(`timings = $%d`, `step.timings`, `$%d`, jsonValueTimings)
 	}
 	if update.Scratch != nil && update.ScratchSetNull {
 		return nil, fmt.Errorf("scratch cannot be updated with both value and null assignment")
 	}
 	if update.ScratchSetNull {
-		out.setNull(`scratch = NULL`, `step.scratch`, `NULL`)
+		out.SetNull(`scratch = NULL`, `step.scratch`, `NULL`)
 	} else if update.Scratch != nil {
-		out.set(`scratch = $%d`, `step.scratch`, `$%d`, *update.Scratch)
+		out.Set(`scratch = $%d`, `step.scratch`, `$%d`, *update.Scratch)
 	}
 	if update.EntityKey != nil {
-		out.set(`entity_key = $%d`, `step.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
+		out.Set(`entity_key = $%d`, `step.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
 	}
 	if update.DeletedOnRef != nil {
-		out.set(`deleted_on_ref = $%d`, `step.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
+		out.Set(`deleted_on_ref = $%d`, `step.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
 	}
 	// Handle relationship foreign key: recipe
 	if update.RecipeID != nil {
-		out.set(`recipe_id = $%d`, `step.recipe_id`, `$%d`, update.RecipeID.ToUUID())
+		out.Set(`recipe_id = $%d`, `step.recipe_id`, `$%d`, update.RecipeID.ToUUID())
 	}
 	// Handle relationship foreign key: ref
 	if update.RefID != nil {
-		out.set(`ref_id = $%d`, `step.ref_id`, `$%d`, update.RefID.ToUUID())
+		out.Set(`ref_id = $%d`, `step.ref_id`, `$%d`, update.RefID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	// Restoring without a patch keeps the original stamps.
-	if mode != restoreUpdate || out.assigned > 0 {
-		out.clauses = append(out.clauses, "updated_at = statement_timestamp()")
+	if mode != restoreUpdate || out.Assigned > 0 {
+		out.Clauses = append(out.Clauses, "updated_at = statement_timestamp()")
 		if update.UpdatedBy != nil {
-			out.values = append(out.values, *update.UpdatedBy)
-			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+			out.Values = append(out.Values, *update.UpdatedBy)
+			out.Clauses = append(out.Clauses, fmt.Sprintf("updated_by = $%d", len(out.Values)))
 		} else if HasUserID(ctx) {
-			out.values = append(out.values, GetUserID(ctx))
-			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+			out.Values = append(out.Values, GetUserID(ctx))
+			out.Clauses = append(out.Clauses, fmt.Sprintf("updated_by = $%d", len(out.Values)))
 		}
 	}
 	return out, nil
@@ -1856,9 +1892,9 @@ func (r *StepRepository) upsertRow(ctx context.Context, input *types.Step, on St
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -2074,7 +2110,7 @@ func (r *StepRepository) upsertBatches(ctx context.Context, inputs []*types.Step
 		matched := make([]*UpsertResult[*types.Step], len(prepared))
 		for n, row := range returned {
 			text, ok := stepKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Step wrote a row whose %s no input holds", string(on))
 			}
@@ -2344,14 +2380,17 @@ func (r *StepRepository) updateOne(ctx context.Context, id types.IdentityUUID, u
 	if update == nil {
 		update = &StepUpdate{}
 	}
+	invalid := func(err error) (*types.Step, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -2368,7 +2407,6 @@ func (r *StepRepository) updateOne(ctx context.Context, id types.IdentityUUID, u
 		values = append(values, *expectedVersion)
 		query += fmt.Sprintf(" AND _version = $%d", paramNum)
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "recipe_id", "position", "instruction", "timings", "scratch", "created_at", "created_by", "updated_at", "updated_by", "entity_key", "ref_id", "deleted_on_ref", "_version"`
 
@@ -2401,7 +2439,7 @@ func (r *StepRepository) UpdateMany(ctx context.Context, filter *StepFilter, upd
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -2436,7 +2474,6 @@ func (r *StepRepository) UpdateMany(ctx context.Context, filter *StepFilter, upd
 func (r *StepRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := historyActorCTE + `DELETE FROM step USING history_actor WHERE id = $2`
 	queryArgs := []interface{}{historyActor(ctx), id.ToUUID()}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
@@ -2465,7 +2502,6 @@ func (r *StepRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) e
 func (r *StepRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
 	query := historyActorCTE + `DELETE FROM step USING history_actor WHERE id = $2 AND _version = $3`
 	queryArgs := []interface{}{historyActor(ctx), id.ToUUID(), expectedVersion}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {

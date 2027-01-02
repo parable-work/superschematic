@@ -10,6 +10,7 @@ import (
 	types "example.com/schemas/types/go/fixture-merge-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // LabelNoteRepository provides database operations for LabelNote
@@ -87,7 +88,7 @@ func resolveLabelNoteOrderBy(order LabelNoteOrderBy, parentAlias, pathPrefix str
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `label_id`, `label`, `id`, `deleted_at`)
+		alias := state.Ensure(nextPath, parentAlias, `label_id`, `label`, `id`, `deleted_at`)
 		return resolveLabelOrderBy(*order.Label, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -98,8 +99,16 @@ func resolveLabelNoteOrderBy(order LabelNoteOrderBy, parentAlias, pathPrefix str
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildLabelNoteOrderByPlan(orderBy []LabelNoteOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildLabelNoteOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildLabelNoteOrderByTerms(orderBy []LabelNoteOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -109,9 +118,9 @@ func buildLabelNoteOrderByPlan(orderBy []LabelNoteOrderBy, quotedTable string) (
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildLabelNoteOrderByClause builds an ORDER BY clause for LabelNote.
@@ -439,16 +448,43 @@ func (r *LabelNoteRepository) findRelated(ctx context.Context, filter *LabelNote
 	if err := validateFields(fieldStrings, LabelNoteAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "label_note")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildLabelNoteOrderByPlan(opts.OrderBy, `label_note`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM label_note%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildLabelNoteOrderByTerms(opts.OrderBy, `label_note`)
+	read := func(where, order string, values []any, limit int) ([]*types.LabelNote, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM label_note%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `label_note`, Key: `label_note.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.LabelNote) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.LabelNote{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -816,30 +852,30 @@ func (r *LabelNoteRepository) insertColumns(input *types.LabelNote) (*types.Labe
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := labelNoteUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `text`}
-		cell.value = input.Text
-		cell.set = true
+		cell := batchInsertCell{Column: `text`}
+		cell.Value = input.Text
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `revision`}
-		cell.value = input.Revision
-		cell.set = true
+		cell := batchInsertCell{Column: `revision`}
+		cell.Value = input.Revision
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `updated_by`}
+		cell := batchInsertCell{Column: `updated_by`}
 		if input.UpdatedBy != nil {
-			cell.value = input.UpdatedBy.ToUUID()
-			cell.set = true
+			cell.Value = input.UpdatedBy.ToUUID()
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -847,10 +883,10 @@ func (r *LabelNoteRepository) insertColumns(input *types.LabelNote) (*types.Labe
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: label (FK: label_id)
 	{
-		cell := batchInsertCell{column: `label_id`}
+		cell := batchInsertCell{Column: `label_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := labelNoteUUIDValue(input.Label.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -861,36 +897,36 @@ func (r *LabelNoteRepository) insertColumns(input *types.LabelNote) (*types.Labe
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *LabelNoteRepository) updateSets(ctx context.Context, update *LabelNoteUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Text != nil {
-		out.set(`text = $%d`, `label_note.text`, `$%d`, *update.Text)
+		out.Set(`text = $%d`, `label_note.text`, `$%d`, *update.Text)
 	}
 	if update.Revision != nil {
-		out.set(`revision = $%d`, `label_note.revision`, `$%d`, *update.Revision)
+		out.Set(`revision = $%d`, `label_note.revision`, `$%d`, *update.Revision)
 	}
 	// Handle relationship foreign key: label
 	if update.LabelID != nil {
-		out.set(`label_id = $%d`, `label_note.label_id`, `$%d`, update.LabelID.ToUUID())
+		out.Set(`label_id = $%d`, `label_note.label_id`, `$%d`, update.LabelID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	// Restoring without a patch keeps the original stamps.
-	if mode != restoreUpdate || out.assigned > 0 {
-		out.clauses = append(out.clauses, "updated_at = statement_timestamp()")
+	if mode != restoreUpdate || out.Assigned > 0 {
+		out.Clauses = append(out.Clauses, "updated_at = statement_timestamp()")
 		if update.UpdatedBy != nil {
-			out.values = append(out.values, *update.UpdatedBy)
-			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+			out.Values = append(out.Values, *update.UpdatedBy)
+			out.Clauses = append(out.Clauses, fmt.Sprintf("updated_by = $%d", len(out.Values)))
 		} else if HasUserID(ctx) {
-			out.values = append(out.values, GetUserID(ctx))
-			out.clauses = append(out.clauses, fmt.Sprintf("updated_by = $%d", len(out.values)))
+			out.Values = append(out.Values, GetUserID(ctx))
+			out.Clauses = append(out.Clauses, fmt.Sprintf("updated_by = $%d", len(out.Values)))
 		}
 	}
-	out.clauses = append(out.clauses, fenceBumps(labelNoteFences, out.clauses)...)
+	out.Clauses = append(out.Clauses, fenceBumps(labelNoteFences, out.Clauses)...)
 	return out, nil
 }
 
@@ -1113,9 +1149,9 @@ func (r *LabelNoteRepository) upsertRow(ctx context.Context, input *types.LabelN
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1300,7 +1336,7 @@ func (r *LabelNoteRepository) upsertBatches(ctx context.Context, inputs []*types
 		matched := make([]*UpsertResult[*types.LabelNote], len(prepared))
 		for n, row := range returned {
 			text, ok := labelNoteKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of LabelNote wrote a row whose %s no input holds", string(on))
 			}
@@ -1584,14 +1620,17 @@ func (r *LabelNoteRepository) updateOne(ctx context.Context, id types.IdentityUU
 	if update == nil {
 		update = &LabelNoteUpdate{}
 	}
+	invalid := func(err error) (*types.LabelNote, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	if fence != nil && !fenceAssigned(setClauses, fence.column) {
 		setClauses = append(setClauses, fence.bump)
@@ -1611,7 +1650,6 @@ func (r *LabelNoteRepository) updateOne(ctx context.Context, id types.IdentityUU
 		values = append(values, fence.value)
 		query += fmt.Sprintf(fence.where, paramNum)
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "label_id", "text", "revision", "updated_at", "updated_by"`
 
@@ -1647,7 +1685,7 @@ func (r *LabelNoteRepository) UpdateMany(ctx context.Context, filter *LabelNoteF
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1680,13 +1718,13 @@ func (r *LabelNoteRepository) UpdateMany(ctx context.Context, filter *LabelNoteF
 // DeleteOne permanently deletes a single LabelNote record by ID
 func (r *LabelNoteRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM label_note WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

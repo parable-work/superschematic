@@ -3,6 +3,7 @@ package ormgen
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -12,7 +13,7 @@ import (
 
 // TestWriteORMReleaseGolden: in a project whose naming file has no
 // [paths], the ORM module a release writes for a schema with a version
-// graph requires the scalar library, the schema IR and the version-graph
+// graph requires the scalar library, schema IR, schema runtime and version-graph
 // binding at the release's pins and replaces every version of each with
 // its pin, so it resolves from the module proxy on its own (D47, amended).
 // Regenerate with:
@@ -50,5 +51,38 @@ func TestWriteORMReleaseGolden(t *testing.T) {
 	}
 	if string(got) != string(want) {
 		t.Errorf("go.mod differs from %s (run with -update to accept):\n%s", golden, got)
+	}
+}
+
+// A schema with no optional features still uses the runtime helpers.
+func TestPlainORMRequiresSchemaRuntime(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		output := generateFixture(t, "fixture-db")
+		paths := naming.LocalPaths{}
+		root := t.TempDir()
+		if local {
+			paths.SchemaRuntimeGo = filepath.Join(root, "schema-runtime")
+		}
+		dir := filepath.Join(root, "orm")
+		if err := SetReplacePaths(output, paths, dir); err != nil {
+			t.Fatal(err)
+		}
+		SetReleasePins(output, output.Naming.ReleasePins(paths, release.Release{Version: "1.2.3"}))
+		if err := WriteORM(output, dir); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		module := output.Naming.SchemaRuntimeGoModule
+		target := module + " v1.2.3"
+		if local {
+			target = "../schema-runtime"
+		}
+		text := string(raw)
+		if !strings.Contains(text, "\n\t"+module+" v") || !strings.Contains(text, module+" => "+target) {
+			t.Errorf("local=%t, want a direct requirement for %s and replacement %s in %s", local, module, target, text)
+		}
 	}
 }

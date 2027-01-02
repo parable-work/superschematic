@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // TaskRepository provides database operations for Task
@@ -475,8 +476,16 @@ func resolveTaskOrderBy(order TaskOrderBy, parentAlias, pathPrefix string, inher
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildTaskOrderByPlan(orderBy []TaskOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildTaskOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildTaskOrderByTerms(orderBy []TaskOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -486,9 +495,9 @@ func buildTaskOrderByPlan(orderBy []TaskOrderBy, quotedTable string) (string, st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildTaskOrderByClause builds an ORDER BY clause for Task.
@@ -728,16 +737,43 @@ func (r *TaskRepository) findRelated(ctx context.Context, filter *TaskFilter, op
 	if err := validateFields(fieldStrings, TaskAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "task")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildTaskOrderByPlan(opts.OrderBy, `task`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM task%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildTaskOrderByTerms(opts.OrderBy, `task`)
+	read := func(where, order string, values []any, limit int) ([]*types.Task, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM task%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `task`, Key: `task.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Task) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Task{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1066,32 +1102,32 @@ func (r *TaskRepository) insertColumns(input *types.Task) (*types.Task, []batchI
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := taskUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `title`}
-		cell.value = input.Title
-		cell.set = true
+		cell := batchInsertCell{Column: `title`}
+		cell.Value = input.Title
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `lane`}
+		cell := batchInsertCell{Column: `lane`}
 		if !reflect.ValueOf(input.Lane).IsZero() {
-			cell.value = input.Lane
-			cell.set = true
+			cell.Value = input.Lane
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `rank`}
+		cell := batchInsertCell{Column: `rank`}
 		if !reflect.ValueOf(input.Rank).IsZero() {
-			cell.value = input.Rank
-			cell.set = true
+			cell.Value = input.Rank
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -1104,23 +1140,23 @@ func (r *TaskRepository) insertColumns(input *types.Task) (*types.Task, []batchI
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *TaskRepository) updateSets(ctx context.Context, update *TaskUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Title != nil {
-		out.set(`title = $%d`, `task.title`, `$%d`, *update.Title)
+		out.Set(`title = $%d`, `task.title`, `$%d`, *update.Title)
 	}
 	if update.Lane != nil && update.LaneSetNull {
 		return nil, fmt.Errorf("lane cannot be updated with both value and null assignment")
 	}
 	if update.LaneSetNull {
-		out.setNull(`lane = NULL`, `task.lane`, `NULL`)
+		out.SetNull(`lane = NULL`, `task.lane`, `NULL`)
 	} else if update.Lane != nil {
-		out.set(`lane = $%d`, `task.lane`, `$%d`, *update.Lane)
+		out.Set(`lane = $%d`, `task.lane`, `$%d`, *update.Lane)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1266,9 +1302,9 @@ func (r *TaskRepository) upsertRow(ctx context.Context, input *types.Task, on Ta
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1393,7 +1429,7 @@ func (r *TaskRepository) upsertBatches(ctx context.Context, inputs []*types.Task
 		matched := make([]*UpsertResult[*types.Task], len(prepared))
 		for n, row := range returned {
 			text, ok := taskKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Task wrote a row whose %s no input holds", string(on))
 			}
@@ -1613,7 +1649,7 @@ func (r *TaskRepository) UpdateMany(ctx context.Context, filter *TaskFilter, upd
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")

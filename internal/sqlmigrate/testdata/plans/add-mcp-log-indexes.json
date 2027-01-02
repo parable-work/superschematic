@@ -1,0 +1,37 @@
+{
+  "dialect": "postgres",
+  "from": "09892718f95f76417fa6e755f31d03a348e3694fe086c945f9fde276c39c08fe",
+  "hash": "47d6349dd7bf43eb0ccb52f01c7be0bfc2dff5bbb74e2c8dcb9a544edfb35f55",
+  "service": "fixture-webhook-endpoints-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_mcp_event_log_event_id_name"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_mcp_event_log_event_id_name ON mcp_event_log USING BTREE (event_id, \"name\")"
+      ],
+      "subject": "table/mcp_event_log/index/idx_mcp_event_log_event_id_name",
+      "transactional": false
+    },
+    {
+      "index": 2,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_mcp_event_log_seq"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_mcp_event_log_seq ON mcp_event_log USING BTREE (seq)"
+      ],
+      "subject": "table/mcp_event_log/index/idx_mcp_event_log_seq",
+      "transactional": false
+    }
+  ],
+  "to": "b9668d3de3e39536af9fc9dc02c2f382162a6e093b254d870e1c9bd7625a1a0e",
+  "toModel": null,
+  "version": 1
+}

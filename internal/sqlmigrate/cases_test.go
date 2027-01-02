@@ -1453,6 +1453,14 @@ var planCases = []planCase{
 		noSeed:     "the fixture's tables are the behaviors' core's to write",
 		noConverge: "the wake table is the database's and stays, so the database holds a schema and a table the new version's create.sql does not create",
 		optsBefore: behaviorWake("coordination")},
+	// A populated event log gains indexes for the cursor and retry checks.
+	{name: "add-mcp-log-indexes", base: filepath.Join(sqlgenFixtures, "fixture-webhook-endpoints-db"),
+		before: func(s *ir.Schema) {
+			log := s.MCPEventsPart(ir.MCPEventsPartLog)
+			log.Indexes = slices.DeleteFunc(log.Indexes, func(idx ir.IndexDef) bool {
+				return idx.Name == "seq" || idx.Name == "event_id_name"
+			})
+		}},
 	// A subscriptions table that starts to keep webhook endpoints (#821):
 	// its columns and the two indexes the endpoints and their logs are read
 	// by, with every subscription kept as one.

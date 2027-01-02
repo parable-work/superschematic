@@ -65,6 +65,8 @@ CREATE INDEX "idx_mcp_event_delivery_queue_updated_at" ON "mcp_event_delivery_qu
 CREATE INDEX "idx_mcp_event_log_created_at" ON "mcp_event_log" ("created_at");
 
 CREATE INDEX "idx_mcp_event_log_name_seq" ON "mcp_event_log" ("name", "seq");
+CREATE INDEX "idx_mcp_event_log_seq" ON "mcp_event_log" ("seq");
+CREATE INDEX "idx_mcp_event_log_event_id_name" ON "mcp_event_log" ("event_id", "name");
 
 CREATE INDEX "idx_mcp_event_subscription_caller" ON "mcp_event_subscription" ("caller_subject");
 

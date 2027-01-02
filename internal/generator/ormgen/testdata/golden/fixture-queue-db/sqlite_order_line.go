@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	types "example.com/schemas/types/go/fixture-queue-db"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
+	sqlitert "github.com/parable-work/superschematic/runtime/schema/go/sqlite"
 )
 
 // OrderLineSQLiteRepository is OrderLine's repository on SQLite (D116), the
@@ -239,11 +241,7 @@ func (f *OrderLineFilter) sqliteConditions(args *[]any) []string {
 	// a null among them none.
 	if f.Not != nil {
 		inner := f.Not.sqliteConditions(args)
-		if len(inner) == 0 {
-			conditions = append(conditions, "FALSE")
-		} else {
-			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
-		}
+		conditions = append(conditions, sqlitert.Not(inner))
 	}
 	// AllOf's filters' conditions are the filter's own, ANDed (D99).
 	for i := range f.AllOf {
@@ -275,61 +273,62 @@ func (f *OrderLineFilter) sqliteConditions(args *[]any) []string {
 
 // orderLineSQLite is OrderLine's table on SQLite: its columns, as the row's JSON
 // holds each, and sqlutil's statements.
-var orderLineSQLite = &sqliteTable{
-	typeName:   "OrderLine",
-	plan:       sqliteScalarPlan[types.OrderLine](),
-	quoted:     `order_line`,
-	key:        0,
-	softDelete: false,
-	deletedBy:  false,
-	hasVersion: false,
-	columns: []sqliteColumn{
-		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
-		{name: "order_id", quoted: `"order_id"`, member: "order", relationKey: "id", references: "order", probe: `SELECT 1 FROM "order" WHERE id = ?1`, uuid: true},
-		{name: "product_id", quoted: `"product_id"`, member: "product", relationKey: "id", references: "product", probe: `SELECT 1 FROM product WHERE id = ?1`, uuid: true},
-		{name: "quantity", quoted: `"quantity"`, member: "quantity"},
-		{name: "note", quoted: `"note"`, member: "note", nullZero: true},
+var orderLineSQLite = &sqlitert.Table{
+	Engine:     &sqliteEngine,
+	TypeName:   "OrderLine",
+	Plan:       sqlitert.ScalarPlan[types.OrderLine](),
+	Quoted:     `order_line`,
+	Key:        0,
+	SoftDelete: false,
+	DeletedBy:  false,
+	HasVersion: false,
+	Columns: []sqlitert.Column{
+		{Name: "id", Quoted: `"id"`, Member: "id", UUID: true, Key: true},
+		{Name: "order_id", Quoted: `"order_id"`, Member: "order", RelationKey: "id", References: "order", Probe: `SELECT 1 FROM "order" WHERE id = ?1`, UUID: true},
+		{Name: "product_id", Quoted: `"product_id"`, Member: "product", RelationKey: "id", References: "product", Probe: `SELECT 1 FROM product WHERE id = ?1`, UUID: true},
+		{Name: "quantity", Quoted: `"quantity"`, Member: "quantity"},
+		{Name: "note", Quoted: `"note"`, Member: "note", NullZero: true},
 	},
-	st: sqliteStatements{
-		columns:             `"id", "order_id", "product_id", "quantity", "note"`,
-		qualifiedColumns:    `"order_line"."id", "order_line"."order_id", "order_line"."product_id", "order_line"."quantity", "order_line"."note"`,
-		getOne:              `SELECT "id", "order_id", "product_id", "quantity", "note" FROM order_line WHERE id = ?1`,
-		getMany:             `SELECT "id", "order_id", "product_id", "quantity", "note" FROM order_line WHERE id IN (%s)`,
-		live:                ``,
-		liveWhere:           ``,
-		liveCondition:       ``,
-		findOne:             `SELECT %s FROM order_line%s%s LIMIT 1`,
-		findMany:            `SELECT %s FROM order_line%s%s%s`,
-		count:               `SELECT COUNT(*) FROM order_line%s`,
-		page:                `SELECT %s FROM order_line%s%s LIMIT %d`,
-		pageAfterKey:        `order_line.id %s %s`,
-		pageAfter:           `(%s, order_line.id) %s ((SELECT %s FROM order_line AS page_key WHERE page_key.id = %s), %s)`,
-		pageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM order_line AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, order_line.id AS _page_key FROM order_line WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, order_line.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, order_line.id AS _page_key FROM order_line WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, order_line.id AS _page_key FROM order_line WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS order_line`,
-		pageOrder:           ` ORDER BY %s %s`,
-		pageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
-		pageTiebreak:        `, order_line.id %s`,
-		pageKeyExists:       `SELECT EXISTS (SELECT 1 FROM order_line WHERE order_line.id = ?1)`,
-		insert:              `INSERT INTO order_line (%s) VALUES (%s) RETURNING %s`,
-		insertMany:          `INSERT INTO order_line (%s) VALUES %s RETURNING %s`,
-		update:              `UPDATE order_line SET %s WHERE id = ?%d`,
-		versionFence:        ` AND _version = ?%d`,
-		returning:           ` RETURNING "id", "order_id", "product_id", "quantity", "note"`,
-		updateMany:          `UPDATE order_line SET %s%s`,
-		upsert:              `INSERT INTO order_line (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "order_id", "product_id", "quantity", "note"`,
-		softDelete:          ``,
-		softDeleteIfVersion: ``,
-		softDeleteMany:      ``,
-		delete:              `DELETE FROM order_line WHERE id = ?1`,
-		deleteIfVersion:     `DELETE FROM order_line WHERE id = ?1 AND _version = ?2`,
-		deleteMany:          `DELETE FROM order_line%s`,
-		version:             `SELECT _version FROM order_line WHERE id = ?1`,
+	Statements: sqlitert.Statements{
+		Columns:             `"id", "order_id", "product_id", "quantity", "note"`,
+		QualifiedColumns:    `"order_line"."id", "order_line"."order_id", "order_line"."product_id", "order_line"."quantity", "order_line"."note"`,
+		GetOne:              `SELECT "id", "order_id", "product_id", "quantity", "note" FROM order_line WHERE id = ?1`,
+		GetMany:             `SELECT "id", "order_id", "product_id", "quantity", "note" FROM order_line WHERE id IN (%s)`,
+		Live:                ``,
+		LiveWhere:           ``,
+		LiveCondition:       ``,
+		FindOne:             `SELECT %s FROM order_line%s%s LIMIT 1`,
+		FindMany:            `SELECT %s FROM order_line%s%s%s`,
+		Count:               `SELECT COUNT(*) FROM order_line%s`,
+		Page:                `SELECT %s FROM order_line%s%s LIMIT %d`,
+		PageAfterKey:        `order_line.id %s %s`,
+		PageAfter:           `(%s, order_line.id) %s ((SELECT %s FROM order_line AS page_key WHERE page_key.id = %s), %s)`,
+		PageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM order_line AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, order_line.id AS _page_key FROM order_line WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, order_line.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, order_line.id AS _page_key FROM order_line WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, order_line.id AS _page_key FROM order_line WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS order_line`,
+		PageOrder:           ` ORDER BY %s %s`,
+		PageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
+		PageTiebreak:        `, order_line.id %s`,
+		PageKeyExists:       `SELECT EXISTS (SELECT 1 FROM order_line WHERE order_line.id = ?1)`,
+		Insert:              `INSERT INTO order_line (%s) VALUES (%s) RETURNING %s`,
+		InsertMany:          `INSERT INTO order_line (%s) VALUES %s RETURNING %s`,
+		Update:              `UPDATE order_line SET %s WHERE id = ?%d`,
+		VersionFence:        ` AND _version = ?%d`,
+		Returning:           ` RETURNING "id", "order_id", "product_id", "quantity", "note"`,
+		UpdateMany:          `UPDATE order_line SET %s%s`,
+		Upsert:              `INSERT INTO order_line (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "order_id", "product_id", "quantity", "note"`,
+		SoftDelete:          ``,
+		SoftDeleteIfVersion: ``,
+		SoftDeleteMany:      ``,
+		Delete:              `DELETE FROM order_line WHERE id = ?1`,
+		DeleteIfVersion:     `DELETE FROM order_line WHERE id = ?1 AND _version = ?2`,
+		DeleteMany:          `DELETE FROM order_line%s`,
+		Version:             `SELECT _version FROM order_line WHERE id = ?1`,
 	},
 }
 
 // orderLineSQLiteUniqueKeys are the keys an upsert of OrderLine is keyed by on
 // SQLite, as sqlutil writes them (UniqueKey.SQLite).
-var orderLineSQLiteUniqueKeys = map[OrderLineUniqueKey]sqliteUniqueKey{
-	OrderLineUniqueById: {conflict: `(id)`, keep: `id = order_line.id`, rows: `SELECT "id", "order_id", "product_id", "quantity", "note" FROM order_line WHERE (id) IN (VALUES %s)`, held: ``, columns: []string{`id`}},
+var orderLineSQLiteUniqueKeys = map[OrderLineUniqueKey]sqlitert.UniqueKey{
+	OrderLineUniqueById: {Conflict: `(id)`, Keep: `id = order_line.id`, Rows: `SELECT "id", "order_id", "product_id", "quantity", "note" FROM order_line WHERE (id) IN (VALUES %s)`, Held: ``, Columns: []string{`id`}},
 }
 
 // q is what the repository reads and writes through: the open
@@ -373,12 +372,12 @@ func orderLineSQLiteMembers(fields OrderLineFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *OrderLineSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields OrderLineFields, selected bool) ([]*types.OrderLine, error) {
+func (r *OrderLineSQLiteRepository) decode(ctx context.Context, records []*sqlitert.Row, fields OrderLineFields, selected bool) ([]*types.OrderLine, error) {
 	var keep map[string]bool
 	if selected {
 		keep = orderLineSQLiteMembers(fields)
 	}
-	rows, err := sqliteDecodeAll[types.OrderLine](records, keep)
+	rows, err := sqlitert.DecodeAll[types.OrderLine](records, keep)
 	if err != nil {
 		return nil, fmt.Errorf("read OrderLine: %w", err)
 	}
@@ -485,11 +484,11 @@ func (r *OrderLineSQLiteRepository) hydrate(ctx context.Context, rows []*types.O
 
 // GetOne retrieves a single OrderLine by ID
 func (r *OrderLineSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *OrderLineGetOptions) (*types.OrderLine, error) {
-	key, err := orderLineSQLite.keyArg(id)
+	key, err := orderLineSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
-	record, err := orderLineSQLite.one(ctx, r.q(), orderLineSQLite.st.getOne+orderLineSQLite.st.live, key)
+	record, err := orderLineSQLite.One(ctx, r.q(), orderLineSQLite.Statements.GetOne+orderLineSQLite.Statements.Live, key)
 	if err != nil {
 		return nil, err
 	}
@@ -497,7 +496,7 @@ func (r *OrderLineSQLiteRepository) GetOne(ctx context.Context, id types.Identit
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -519,13 +518,13 @@ func (r *OrderLineSQLiteRepository) GetManyByIDs(ctx context.Context, ids []type
 			continue
 		}
 		seen[id] = true
-		key, err := orderLineSQLite.keyArg(id)
+		key, err := orderLineSQLite.KeyArg(id)
 		if err != nil {
 			return nil, err
 		}
 		keys = append(keys, key)
 	}
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -533,8 +532,8 @@ func (r *OrderLineSQLiteRepository) GetManyByIDs(ctx context.Context, ids []type
 		for i := range args {
 			placeholders[i] = fmt.Sprintf("?%d", i+1)
 		}
-		query := fmt.Sprintf(orderLineSQLite.st.getMany, strings.Join(placeholders, ", ")) + orderLineSQLite.st.live
-		read, err := orderLineSQLite.query(ctx, r.q(), query, args...)
+		query := fmt.Sprintf(orderLineSQLite.Statements.GetMany, strings.Join(placeholders, ", ")) + orderLineSQLite.Statements.Live
+		read, err := orderLineSQLite.Query(ctx, r.q(), query, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -555,12 +554,12 @@ func (r *OrderLineSQLiteRepository) GetManyByIDs(ctx context.Context, ids []type
 // where is the WHERE of filter, and the live rows alone unless
 // includeDeleted.
 func (r *OrderLineSQLiteRepository) where(filter *OrderLineFilter, args *[]any, includeDeleted bool) string {
-	return orderLineSQLite.where(filter.sqliteConditions(args), includeDeleted)
+	return orderLineSQLite.Where(filter.sqliteConditions(args), includeDeleted)
 }
 
 // orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
 func (r *OrderLineSQLiteRepository) orderByPlan(orderBy []OrderLineOrderBy) (string, string) {
-	return buildOrderLineOrderByPlan(orderBy, orderLineSQLite.quoted)
+	return buildOrderLineOrderByPlan(orderBy, orderLineSQLite.Quoted)
 }
 
 // FindOne retrieves the first OrderLine matching the filter
@@ -571,11 +570,11 @@ func (r *OrderLineSQLiteRepository) FindOne(ctx context.Context, filter *OrderLi
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
-	record, err := orderLineSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
+	record, err := orderLineSQLite.FindOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -596,11 +595,37 @@ func (r *OrderLineSQLiteRepository) findMany(ctx context.Context, partitionBy st
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
+	if partitionBy != "" && opts.Limit == 0 {
+		// No per-parent cap. Read bounded pages, retaining the key just
+		// long enough to place the next page in the requested order.
+		joins, terms := buildOrderLineOrderByTerms(opts.OrderBy, orderLineSQLite.Quoted)
+		fields := opts.Fields
+		fields.Id = true
+		read := func(where, order string, args []any, limit int) ([]*types.OrderLine, error) {
+			records, _, err := orderLineSQLite.FindMany(ctx, r.q(), joins, where, order, "", args, limit, 0, true)
+			if err != nil {
+				return nil, err
+			}
+			return r.decode(ctx, records, fields, true)
+		}
+		rows, err := ormutil.ReadRelated(ormutil.Relation{
+			Table: orderLineSQLite.Quoted, Key: `order_line.id`,
+			Joins: joins, Where: where, Terms: terms, SQLite: true,
+		}, args, read, func(last *types.OrderLine) (any, error) {
+			return orderLineSQLite.KeyArg(*last.Id)
+		})
+		if !orderLineSQLiteMembers(opts.Fields)["id"] {
+			for _, row := range rows {
+				row.Id = (types.OrderLine{}).Id
+			}
+		}
+		return rows, len(rows), err
+	}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
 	if partitionBy != "" && orderByClause == "" {
 		orderByClause = " ORDER BY " + `order_line.id` + " ASC"
 	}
-	records, total, err := orderLineSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
+	records, total, err := orderLineSQLite.FindMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -611,7 +636,8 @@ func (r *OrderLineSQLiteRepository) findMany(ctx context.Context, partitionBy st
 	return rows, total, nil
 }
 
-// findRelated reads a relation's rows with no count. Its callers set a Limit.
+// findRelated reads a relation's rows with no count. A zero Limit on a
+// has-many relation reads every page.
 func (r *OrderLineSQLiteRepository) findRelated(ctx context.Context, partitionBy string, filter *OrderLineFilter, opts *OrderLineFindOptions) ([]*types.OrderLine, error) {
 	related := *opts
 	related.SkipCount = true
@@ -679,7 +705,7 @@ func (r *OrderLineSQLiteRepository) FindPage(ctx context.Context, filter *OrderL
 		if _, err := opts.After.arg(); err != nil {
 			return nil, err
 		}
-		key, err := orderLineSQLite.keyArg(opts.After.Id)
+		key, err := orderLineSQLite.KeyArg(opts.After.Id)
 		if err != nil {
 			return nil, err
 		}
@@ -688,13 +714,13 @@ func (r *OrderLineSQLiteRepository) FindPage(ctx context.Context, filter *OrderL
 	var args []any
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	var err error
 	if len(terms) == 1 {
-		records, err = orderLineSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
+		records, err = orderLineSQLite.Page(ctx, r.q(), conditions, args, sqlitert.Sort{SQL: terms[0].sql, Key: terms[0].key, Nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
 	} else {
-		if orderLineSQLite.softDelete && !opts.IncludeDeleted {
-			conditions = append(conditions, orderLineSQLite.st.liveCondition)
+		if orderLineSQLite.SoftDelete && !opts.IncludeDeleted {
+			conditions = append(conditions, orderLineSQLite.Statements.LiveCondition)
 		}
 		if after != nil {
 			args = append(args, after)
@@ -704,9 +730,9 @@ func (r *OrderLineSQLiteRepository) FindPage(ctx context.Context, filter *OrderL
 				if terms[0].desc {
 					cmp = "<"
 				}
-				conditions = append(conditions, fmt.Sprintf(orderLineSQLite.st.pageAfterKey, cmp, placeholder))
+				conditions = append(conditions, fmt.Sprintf(orderLineSQLite.Statements.PageAfterKey, cmp, placeholder))
 			} else {
-				conditions = append(conditions, pageMultiAfter(orderLineSQLite.quoted, `page_key.id`, placeholder, keysetTerms))
+				conditions = append(conditions, pageMultiAfter(orderLineSQLite.Quoted, `page_key.id`, placeholder, keysetTerms))
 			}
 		}
 		where := ""
@@ -714,9 +740,9 @@ func (r *OrderLineSQLiteRepository) FindPage(ctx context.Context, filter *OrderL
 			where = " WHERE " + strings.Join(conditions, " AND ")
 		}
 		order := pageMultiOrder(terms, hasKey, `order_line.id`)
-		records, err = orderLineSQLite.query(ctx, r.q(), fmt.Sprintf(orderLineSQLite.st.page, orderLineSQLite.st.qualifiedColumns, where, order, limit+1), args...)
+		records, err = orderLineSQLite.Query(ctx, r.q(), fmt.Sprintf(orderLineSQLite.Statements.Page, orderLineSQLite.Statements.QualifiedColumns, where, order, limit+1), args...)
 		if err == nil && len(records) == 0 && after != nil && !firstIsKey {
-			existsRows, existsErr := r.q().QueryContext(ctx, orderLineSQLite.st.pageKeyExists, after)
+			existsRows, existsErr := r.q().QueryContext(ctx, orderLineSQLite.Statements.PageKeyExists, after)
 			if existsErr != nil {
 				return nil, sqliteFailure(existsErr)
 			}
@@ -759,7 +785,7 @@ func (r *OrderLineSQLiteRepository) FindPage(ctx context.Context, filter *OrderL
 // order; the SQL is run verbatim without appending automatic @audience or
 // soft-delete predicates.
 func (r *OrderLineSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.OrderLine, error) {
-	records, err := orderLineSQLite.query(ctx, r.q(), query, args...)
+	records, err := orderLineSQLite.Query(ctx, r.q(), query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query OrderLine rows: %w", err)
 	}
@@ -784,15 +810,15 @@ func (r *OrderLineSQLiteRepository) CreateOne(ctx context.Context, input *types.
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
-	record, err := orderLineSQLite.inputOf(input)
+	record, err := orderLineSQLite.InputOf(input)
 	if err != nil {
 		return nil, fmt.Errorf("create OrderLine: %w", err)
 	}
-	written, err := orderLineSQLite.insert(ctx, r.q(), record)
+	written, err := orderLineSQLite.Insert(ctx, r.q(), record)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{written}, OrderLineFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{written}, OrderLineFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -802,25 +828,25 @@ func (r *OrderLineSQLiteRepository) CreateOne(ctx context.Context, input *types.
 // CreateMany inserts the rows in the inputs' order and returns them, in one
 // transaction: a statement per run of consecutive rows that write the same
 // columns, since a VALUES list on SQLite takes no DEFAULT, of at most 6552
-// rows, as many as SQLite binds the parameters of (sqliteTable.insertMany).
+// rows, as many as SQLite binds the parameters of (sqlitert.Table.InsertMany).
 func (r *OrderLineSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.OrderLine) ([]*types.OrderLine, error) {
 	out := make([]*types.OrderLine, 0, len(inputs))
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]*sqliteRow, len(inputs))
+	records := make([]*sqlitert.Row, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
 		}
-		record, err := orderLineSQLite.inputOf(input)
+		record, err := orderLineSQLite.InputOf(input)
 		if err != nil {
 			return nil, fmt.Errorf("create OrderLine %d: %w", i, err)
 		}
 		records[i] = record
 	}
 	err := r.within(ctx, func(q sqliteQuerier) error {
-		written, err := orderLineSQLite.insertMany(ctx, q, records, 6552)
+		written, err := orderLineSQLite.InsertMany(ctx, q, records, 6552)
 		if err != nil {
 			return err
 		}
@@ -845,7 +871,7 @@ func (r *OrderLineSQLiteRepository) sets(update *OrderLineUpdate, args *[]any) (
 		return nil, nil, nil, nil
 	}
 	if update.OrderID != nil {
-		value, err := orderLineSQLite.arg(*update.OrderID, 1)
+		value, err := orderLineSQLite.Arg(*update.OrderID, 1)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -860,7 +886,7 @@ func (r *OrderLineSQLiteRepository) sets(update *OrderLineUpdate, args *[]any) (
 		sets = append(sets, `product_id = NULL`)
 		compare, next = append(compare, `order_line.product_id`), append(next, `NULL`)
 	} else if update.ProductID != nil {
-		value, err := orderLineSQLite.arg(*update.ProductID, 2)
+		value, err := orderLineSQLite.Arg(*update.ProductID, 2)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -869,7 +895,7 @@ func (r *OrderLineSQLiteRepository) sets(update *OrderLineUpdate, args *[]any) (
 		compare, next = append(compare, `order_line.product_id`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.Quantity != nil {
-		value, err := orderLineSQLite.arg(*update.Quantity, 3)
+		value, err := orderLineSQLite.Arg(*update.Quantity, 3)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -884,7 +910,7 @@ func (r *OrderLineSQLiteRepository) sets(update *OrderLineUpdate, args *[]any) (
 		sets = append(sets, `note = NULL`)
 		compare, next = append(compare, `order_line.note`), append(next, `NULL`)
 	} else if update.Note != nil {
-		value, err := orderLineSQLite.arg(*update.Note, 4)
+		value, err := orderLineSQLite.Arg(*update.Note, 4)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -908,7 +934,7 @@ func (r *OrderLineSQLiteRepository) stamped(ctx context.Context, update *OrderLi
 	if err != nil {
 		return nil, nil, err
 	}
-	sets, args = orderLineSQLite.stamp(sets, args, by)
+	sets, args = orderLineSQLite.Stamp(sets, args, by)
 	return sets, args, nil
 }
 
@@ -929,15 +955,15 @@ func (r *OrderLineSQLiteRepository) updateOne(ctx context.Context, id types.Iden
 	if len(sets) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
-	key, err := orderLineSQLite.keyArg(id)
+	key, err := orderLineSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
-	record, err := orderLineSQLite.update(ctx, r.q(), key, sets, args, version, "")
+	record, err := orderLineSQLite.Update(ctx, r.q(), key, sets, args, version, "")
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, OrderLineFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, OrderLineFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -959,7 +985,7 @@ func (r *OrderLineSQLiteRepository) UpdateMany(ctx context.Context, filter *Orde
 		return 0, fmt.Errorf("no fields to update")
 	}
 	where := r.where(filter, &args, false)
-	n, err := orderLineSQLite.exec(ctx, r.q(), fmt.Sprintf(orderLineSQLite.st.updateMany, strings.Join(sets, ", "), where), args...)
+	n, err := orderLineSQLite.Exec(ctx, r.q(), fmt.Sprintf(orderLineSQLite.Statements.UpdateMany, strings.Join(sets, ", "), where), args...)
 	if err != nil {
 		return 0, fmt.Errorf("failed to execute update: %w", err)
 	}
@@ -983,11 +1009,11 @@ func (r *OrderLineSQLiteRepository) deleteOne(ctx context.Context, id types.Iden
 	if err != nil {
 		return err
 	}
-	key, err := orderLineSQLite.keyArg(id)
+	key, err := orderLineSQLite.KeyArg(id)
 	if err != nil {
 		return err
 	}
-	return orderLineSQLite.deleteOne(ctx, r.q(), key, by, version)
+	return orderLineSQLite.DeleteOne(ctx, r.q(), key, by, version)
 }
 
 // DeleteMany deletes the live rows filter finds, and
@@ -997,7 +1023,7 @@ func (r *OrderLineSQLiteRepository) DeleteMany(ctx context.Context, filter *Orde
 	if err != nil {
 		return 0, err
 	}
-	return orderLineSQLite.deleteMany(ctx, r.q(), filter.sqliteConditions, by)
+	return orderLineSQLite.DeleteMany(ctx, r.q(), filter.sqliteConditions, by)
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1023,7 +1049,7 @@ func (r *OrderLineSQLiteRepository) UpsertOneResult(ctx context.Context, input *
 			return err
 		}
 		plainUpdate := update
-		record, err := orderLineSQLite.inputOf(input)
+		record, err := orderLineSQLite.InputOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert OrderLine: %w", err)
 		}
@@ -1037,15 +1063,15 @@ func (r *OrderLineSQLiteRepository) UpsertOneResult(ctx context.Context, input *
 				return err
 			}
 		}
-		upserted, err := orderLineSQLite.upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
+		upserted, err := orderLineSQLite.Upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, OrderLineFields{}, false)
+		rows, err := r.decode(ctx, []*sqlitert.Row{upserted.Record}, OrderLineFields{}, false)
 		if err != nil {
 			return err
 		}
-		row, status := rows[0], upserted.status
+		row, status := rows[0], upserted.Status
 		out = UpsertResult[*types.OrderLine]{Row: row, Status: status}
 		return nil
 	})
@@ -1058,7 +1084,7 @@ func (r *OrderLineSQLiteRepository) UpsertOneResult(ctx context.Context, input *
 // did with it, in the inputs' order (D89): sqlutil's SQLite upsert, a batch
 // of opts.Batch rows or as many as SQLite binds the parameters of, in one
 // transaction, which the rows that hold each batch's keys are read in
-// before and after it (sqliteTable.upsertMany). One whose update names no
+// before and after it (sqlitert.Table.UpsertMany). One whose update names no
 // field updates nothing, and reads each row a key holds back. Two inputs of one batch that hold one key are refused,
 // with Postgres's SQLSTATE 21000, and a key over an expression is refused.
 func (r *OrderLineSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.OrderLine, on OrderLineUniqueKey, update OrderLineFields, opts *UpsertOptions) ([]UpsertResult[*types.OrderLine], error) {
@@ -1083,39 +1109,39 @@ func (r *OrderLineSQLiteRepository) UpsertMany(ctx context.Context, inputs []*ty
 	// The columns update names, a relation by its key's column.
 	named := orderLineSQLiteMembers(update)
 	var set []int
-	for i := range orderLineSQLite.columns {
-		if c := &orderLineSQLite.columns[i]; named[c.member] && !c.key && !c.auto {
+	for i := range orderLineSQLite.Columns {
+		if c := &orderLineSQLite.Columns[i]; named[c.Member] && !c.Key && !c.Auto {
 			set = append(set, i)
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]*sqliteRow, len(inputs))
+		records := make([]*sqlitert.Row, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
 			}
-			record, err := sqliteMembersOf(input)
+			record, err := sqlitert.MembersOf(input)
 			if err != nil {
 				return fmt.Errorf("upsert OrderLine %d: %w", i, err)
 			}
 			records[i] = record
 		}
-		upserted, err := orderLineSQLite.upsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
+		upserted, err := orderLineSQLite.UpsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
 			return r.stamped(ctx, nil, sets, args)
 		})
 		if err != nil {
 			return err
 		}
-		written := make([]*sqliteRow, len(upserted))
+		written := make([]*sqlitert.Row, len(upserted))
 		for i, u := range upserted {
-			written[i] = u.record
+			written[i] = u.Record
 		}
 		rows, err := r.decode(ctx, written, OrderLineFields{}, false)
 		if err != nil {
 			return err
 		}
 		for i, row := range rows {
-			status := upserted[i].status
+			status := upserted[i].Status
 			out = append(out, UpsertResult[*types.OrderLine]{Row: row, Status: status})
 		}
 		return nil

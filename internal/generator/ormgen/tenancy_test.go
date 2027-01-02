@@ -398,7 +398,7 @@ func TestTenancyORMGenerationAndSQLiteExecution(t *testing.T) {
 	for _, want := range []string{
 		"func (r *DocumentRepository) requireTenant(",
 		"inTransaction(ctx, r.database(), nil,",
-		"batchInsertCell{column: `\"tenant_id\"`, value: tenantID, set: true}",
+		"batchInsertCell{Column: `\"tenant_id\"`, Value: tenantID, Set: true}",
 		`AND "tenant_id" = $%d`,
 	} {
 		if !strings.Contains(docSrc, want) {

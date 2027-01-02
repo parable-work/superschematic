@@ -168,7 +168,7 @@ func TestArrayOfArraysJSONUnionDecoder(t *testing.T) {
 	}
 }
 
-// TestArrayOfArraysJSONCodec compiles the generated utils.go (stdlib only)
+// TestArrayOfArraysJSONCodec compiles the generated utils.go
 // and checks the T[][] encoder: a nil outer list is written as [], like any
 // required list, and so is a nil inner one, ragged lists keep their
 // shape, the caller's value is not modified, and the JSON decoder reads every
@@ -192,14 +192,12 @@ func TestArrayOfArraysJSONCodec(t *testing.T) {
 			t.Fatalf("remove %s: %v", entry.Name(), err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(outDir, "go.mod"), []byte("module arraysofarraystest\n\ngo "+goutil.GoVersion+"\n"), 0o644); err != nil {
-		t.Fatalf("write go.mod: %v", err)
-	}
+	writeUtilsModule(t, outDir)
 	if err := os.WriteFile(filepath.Join(outDir, "codec_test.go"), []byte(arrayOfArraysCodecPackageTest), 0o644); err != nil {
 		t.Fatalf("write codec_test.go: %v", err)
 	}
 
-	cmd := exec.Command("go", "test", ".", "-count=1", "-run", "TestArrayOfArrays")
+	cmd := exec.Command("go", "test", "-mod=mod", ".", "-count=1", "-run", "TestArrayOfArrays")
 	cmd.Dir = outDir
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=go"+goutil.GoVersion)
 	if out, err := cmd.CombinedOutput(); err != nil {

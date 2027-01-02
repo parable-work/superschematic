@@ -11,6 +11,7 @@ import (
 	types "example.com/schemas/types/go/fixture-queries-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // LineItemRepository provides database operations for LineItem
@@ -90,7 +91,7 @@ func resolveLineItemOrderBy(order LineItemOrderBy, parentAlias, pathPrefix strin
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `account_id`, `account`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `account_id`, `account`, `id`, ``)
 		return resolveAccountOrderBy(*order.Account, alias, nextPath, desc, state)
 	}
 	if order.Category != nil {
@@ -98,7 +99,7 @@ func resolveLineItemOrderBy(order LineItemOrderBy, parentAlias, pathPrefix strin
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `category_id`, `category`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `category_id`, `category`, `id`, ``)
 		return resolveCategoryOrderBy(*order.Category, alias, nextPath, desc, state)
 	}
 	if order.TransferGroup != nil {
@@ -106,7 +107,7 @@ func resolveLineItemOrderBy(order LineItemOrderBy, parentAlias, pathPrefix strin
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `transfer_group_id`, `transfer_group`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `transfer_group_id`, `transfer_group`, `id`, ``)
 		return resolveTransferGroupOrderBy(*order.TransferGroup, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -117,8 +118,16 @@ func resolveLineItemOrderBy(order LineItemOrderBy, parentAlias, pathPrefix strin
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildLineItemOrderByPlan(orderBy []LineItemOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildLineItemOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildLineItemOrderByTerms(orderBy []LineItemOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -128,9 +137,9 @@ func buildLineItemOrderByPlan(orderBy []LineItemOrderBy, quotedTable string) (st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildLineItemOrderByClause builds an ORDER BY clause for LineItem.
@@ -634,16 +643,43 @@ func (r *LineItemRepository) findRelated(ctx context.Context, filter *LineItemFi
 	if err := validateFields(fieldStrings, LineItemAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "line_item")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildLineItemOrderByPlan(opts.OrderBy, `line_item`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM line_item%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildLineItemOrderByTerms(opts.OrderBy, `line_item`)
+	read := func(where, order string, values []any, limit int) ([]*types.LineItem, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM line_item%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `line_item`, Key: `line_item.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.LineItem) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.LineItem{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1097,60 +1133,60 @@ func (r *LineItemRepository) insertColumns(input *types.LineItem) (*types.LineIt
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := lineItemUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"date"`}
-		cell.value = time.Time(input.Date)
-		cell.set = true
+		cell := batchInsertCell{Column: `"date"`}
+		cell.Value = time.Time(input.Date)
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"name"`}
-		cell.value = input.Name
-		cell.set = true
+		cell := batchInsertCell{Column: `"name"`}
+		cell.Value = input.Name
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `amount`}
-		cell.value = input.Amount
-		cell.set = true
+		cell := batchInsertCell{Column: `amount`}
+		cell.Value = input.Amount
+		cell.Set = true
 		row = append(row, cell)
 	}
 
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: account (FK: account_id)
 	{
-		cell := batchInsertCell{column: `account_id`}
+		cell := batchInsertCell{Column: `account_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := lineItemUUIDValue(input.Account.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	// Relationship: category (FK: category_id)
 	{
-		cell := batchInsertCell{column: `category_id`}
+		cell := batchInsertCell{Column: `category_id`}
 		var zeroId types.IdentityUUID
 		if input.Category != nil {
 			if relID, ok := lineItemUUIDValue(input.Category.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		row = append(row, cell)
 	}
 	// Relationship: transferGroup (FK: transfer_group_id)
 	{
-		cell := batchInsertCell{column: `transfer_group_id`}
+		cell := batchInsertCell{Column: `transfer_group_id`}
 		var zeroId types.IdentityUUID
 		if input.TransferGroup != nil {
 			if relID, ok := lineItemUUIDValue(input.TransferGroup.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		row = append(row, cell)
@@ -1162,43 +1198,43 @@ func (r *LineItemRepository) insertColumns(input *types.LineItem) (*types.LineIt
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *LineItemRepository) updateSets(ctx context.Context, update *LineItemUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Date != nil {
-		out.set(`"date" = $%d`, `line_item."date"`, `$%d`, time.Time(*update.Date))
+		out.Set(`"date" = $%d`, `line_item."date"`, `$%d`, time.Time(*update.Date))
 	}
 	if update.Name != nil {
-		out.set(`"name" = $%d`, `line_item."name"`, `$%d`, *update.Name)
+		out.Set(`"name" = $%d`, `line_item."name"`, `$%d`, *update.Name)
 	}
 	if update.Amount != nil {
-		out.set(`amount = $%d`, `line_item.amount`, `$%d`, *update.Amount)
+		out.Set(`amount = $%d`, `line_item.amount`, `$%d`, *update.Amount)
 	}
 	// Handle relationship foreign key: account
 	if update.AccountID != nil {
-		out.set(`account_id = $%d`, `line_item.account_id`, `$%d`, update.AccountID.ToUUID())
+		out.Set(`account_id = $%d`, `line_item.account_id`, `$%d`, update.AccountID.ToUUID())
 	}
 	// Handle relationship foreign key: category
 	if update.CategoryID != nil && update.CategoryIDSetNull {
 		return nil, fmt.Errorf("category_id cannot be updated with both value and null assignment")
 	}
 	if update.CategoryIDSetNull {
-		out.setNull(`category_id = NULL`, `line_item.category_id`, `NULL`)
+		out.SetNull(`category_id = NULL`, `line_item.category_id`, `NULL`)
 	} else if update.CategoryID != nil {
-		out.set(`category_id = $%d`, `line_item.category_id`, `$%d`, update.CategoryID.ToUUID())
+		out.Set(`category_id = $%d`, `line_item.category_id`, `$%d`, update.CategoryID.ToUUID())
 	}
 	// Handle relationship foreign key: transferGroup
 	if update.TransferGroupID != nil && update.TransferGroupIDSetNull {
 		return nil, fmt.Errorf("transfer_group_id cannot be updated with both value and null assignment")
 	}
 	if update.TransferGroupIDSetNull {
-		out.setNull(`transfer_group_id = NULL`, `line_item.transfer_group_id`, `NULL`)
+		out.SetNull(`transfer_group_id = NULL`, `line_item.transfer_group_id`, `NULL`)
 	} else if update.TransferGroupID != nil {
-		out.set(`transfer_group_id = $%d`, `line_item.transfer_group_id`, `$%d`, update.TransferGroupID.ToUUID())
+		out.Set(`transfer_group_id = $%d`, `line_item.transfer_group_id`, `$%d`, update.TransferGroupID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1429,9 +1465,9 @@ func (r *LineItemRepository) upsertRow(ctx context.Context, input *types.LineIte
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1614,7 +1650,7 @@ func (r *LineItemRepository) upsertBatches(ctx context.Context, inputs []*types.
 		matched := make([]*UpsertResult[*types.LineItem], len(prepared))
 		for n, row := range returned {
 			text, ok := lineItemKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of LineItem wrote a row whose %s no input holds", string(on))
 			}
@@ -1848,14 +1884,17 @@ func (r *LineItemRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 	if update == nil {
 		update = &LineItemUpdate{}
 	}
+	invalid := func(err error) (*types.LineItem, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1867,7 +1906,6 @@ func (r *LineItemRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "date", "name", "amount", "account_id", "category_id", "transfer_group_id"`
 
@@ -1897,7 +1935,7 @@ func (r *LineItemRepository) UpdateMany(ctx context.Context, filter *LineItemFil
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1930,13 +1968,13 @@ func (r *LineItemRepository) UpdateMany(ctx context.Context, filter *LineItemFil
 // DeleteOne permanently deletes a single LineItem record by ID
 func (r *LineItemRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM line_item WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

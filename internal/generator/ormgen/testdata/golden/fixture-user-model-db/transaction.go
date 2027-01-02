@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 /*
@@ -89,24 +90,21 @@ func (db *Database) TransactionWith(ctx context.Context, opts TxOptions, fn func
 	if err != nil {
 		return err
 	}
-	tx, err := db.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
-			panic(p)
-		}
-	}()
+	return db.runTransaction(ctx, func(ctx context.Context) (pgx.Tx, error) {
+		return db.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
+	}, func(tx pgx.Tx, commit *txCommit) error {
+		return fn(db.txOf(tx, 0, commit))
+	})
+}
+
+// runTransaction supplies the tenant, commit hooks and signal buffer
+// shared by Transaction, TransactionWith and repository-owned writes.
+func (db *Database) runTransaction(ctx context.Context, begin func(context.Context) (pgx.Tx, error), fn func(pgx.Tx, *txCommit) error) error {
 	commit := &txCommit{}
-	if err := fn(db.txOf(tx, 0, commit)); err != nil {
-		if rbErr := tx.Rollback(ctx); rbErr != nil {
-			return rollbackErrorWithContextCause(rbErr, err)
-		}
-		return err
-	}
-	return commitTx(ctx, tx, commit)
+	hooks := ormutil.TxHooks{Commit: &commit.Commit}
+	return ormutil.Transaction(ctx, begin, hooks, func(tx pgx.Tx) error {
+		return fn(tx, commit)
+	})
 }
 
 // Transaction executes fn within a transaction nested in tx, a savepoint
@@ -117,41 +115,24 @@ func (db *Database) TransactionWith(ctx context.Context, opts TxOptions, fn func
 // transaction commits, and a rollback to the savepoint keeps them (D166).
 func (tx *Tx) Transaction(ctx context.Context, fn func(TxInterface) error) error {
 	savepoint := fmt.Sprintf("sp_%d", tx.depth+1)
-	if _, err := tx.tx.Exec(ctx, fmt.Sprintf("SAVEPOINT %s", savepoint)); err != nil {
-		return fmt.Errorf("failed to begin savepoint: %w", err)
-	}
-	if err := fn(tx.db.txOf(tx.tx, tx.depth+1, tx.commit)); err != nil {
-		if _, rbErr := tx.tx.Exec(ctx, fmt.Sprintf("ROLLBACK TO SAVEPOINT %s", savepoint)); rbErr != nil {
-			return fmt.Errorf("failed to roll back to savepoint: %w (original error: %v)", rbErr, err)
-		}
-		if _, rlErr := tx.tx.Exec(ctx, fmt.Sprintf("RELEASE SAVEPOINT %s", savepoint)); rlErr != nil {
-			return fmt.Errorf("failed to release savepoint: %w (original error: %v)", rlErr, err)
-		}
-		return err
-	}
-	if _, err := tx.tx.Exec(ctx, fmt.Sprintf("RELEASE SAVEPOINT %s", savepoint)); err != nil {
-		return fmt.Errorf("failed to release savepoint: %w", err)
-	}
-	return nil
+	var undo func()
+	return ormutil.Savepoint(ctx, tx.tx,
+		fmt.Sprintf("SAVEPOINT %s", savepoint),
+		fmt.Sprintf("ROLLBACK TO SAVEPOINT %s", savepoint),
+		fmt.Sprintf("RELEASE SAVEPOINT %s", savepoint),
+		undo, func() error { return fn(tx.db.txOf(tx.tx, tx.depth+1, tx.commit)) })
 }
 
 // CommitHook is work that runs once after a transaction commits (D166).
 // Several writes of the transaction can add to one hook
 // (Tx.AfterCommitHook).
-type CommitHook interface {
-	AfterCommit(ctx context.Context)
-}
+type CommitHook = ormutil.CommitHook
 
 // txCommit is what a transaction runs after it commits, and how long its
 // COMMIT took. Every Tx of one transaction, its savepoints' among them,
 // holds the same txCommit.
 type txCommit struct {
-	// after holds the functions AfterCommit added, in order.
-	after []func(context.Context)
-	// hooks holds the hooks AfterCommitHook added, by key.
-	hooks map[any]CommitHook
-	// duration is how long the COMMIT took, zero until it commits.
-	duration time.Duration
+	ormutil.Commit
 }
 
 // AfterCommit adds fn to the functions that run after the transaction
@@ -163,7 +144,7 @@ type txCommit struct {
 // to read what the transaction wrote. fn cannot fail the transaction: the
 // commit is done when it runs.
 func (tx *Tx) AfterCommit(fn func(context.Context)) {
-	tx.commit.after = append(tx.commit.after, fn)
+	tx.commit.Add(fn)
 }
 
 // AfterCommitHook returns the hook the transaction holds under key (D166).
@@ -172,16 +153,7 @@ func (tx *Tx) AfterCommit(fn func(context.Context)) {
 // transaction adds its part to the one hook, so the side effect runs once
 // for the commit, not once for each write.
 func (tx *Tx) AfterCommitHook(key any, newHook func() CommitHook) CommitHook {
-	if hook, held := tx.commit.hooks[key]; held {
-		return hook
-	}
-	hook := newHook()
-	if tx.commit.hooks == nil {
-		tx.commit.hooks = map[any]CommitHook{}
-	}
-	tx.commit.hooks[key] = hook
-	tx.AfterCommit(hook.AfterCommit)
-	return hook
+	return tx.commit.Hook(key, newHook)
 }
 
 // CommitDuration is how long the transaction's COMMIT took (D166): the
@@ -189,19 +161,5 @@ func (tx *Tx) AfterCommitHook(key any, newHook func() CommitHook) CommitHook {
 // write of the commit record. A function AfterCommit added reads it to
 // measure the commit. It is zero before the commit.
 func (tx *Tx) CommitDuration() time.Duration {
-	return tx.commit.duration
-}
-
-// commitTx commits tx, records in commit how long the COMMIT took, and runs
-// commit's functions in the order AfterCommit added them, with ctx.
-func commitTx(ctx context.Context, tx pgx.Tx, commit *txCommit) error {
-	started := time.Now()
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit transaction: %w", err)
-	}
-	commit.duration = time.Since(started)
-	for _, fn := range commit.after {
-		fn(ctx)
-	}
-	return nil
+	return tx.commit.Duration()
 }

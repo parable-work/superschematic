@@ -12,6 +12,7 @@ import (
 	types "example.com/schemas/types/go/fixture-fenced-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // ParcelRepository provides database operations for Parcel
@@ -91,8 +92,16 @@ func resolveParcelOrderBy(order ParcelOrderBy, parentAlias, pathPrefix string, i
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildParcelOrderByPlan(orderBy []ParcelOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildParcelOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildParcelOrderByTerms(orderBy []ParcelOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -102,9 +111,9 @@ func buildParcelOrderByPlan(orderBy []ParcelOrderBy, quotedTable string) (string
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildParcelOrderByClause builds an ORDER BY clause for Parcel.
@@ -344,16 +353,43 @@ func (r *ParcelRepository) findRelated(ctx context.Context, filter *ParcelFilter
 	if err := validateFields(fieldStrings, ParcelAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "parcel")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildParcelOrderByPlan(opts.OrderBy, `parcel`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM parcel%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildParcelOrderByTerms(opts.OrderBy, `parcel`)
+	read := func(where, order string, values []any, limit int) ([]*types.Parcel, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM parcel%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `parcel`, Key: `parcel.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Parcel) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Parcel{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -665,37 +701,37 @@ func (r *ParcelRepository) insertColumns(input *types.Parcel) (*types.Parcel, []
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := parcelUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `tracking_code`}
-		cell.value = input.TrackingCode
-		cell.set = true
+		cell := batchInsertCell{Column: `tracking_code`}
+		cell.Value = input.TrackingCode
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `weight_grams`}
-		cell.value = input.WeightGrams
-		cell.set = true
+		cell := batchInsertCell{Column: `weight_grams`}
+		cell.Value = input.WeightGrams
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `note`}
+		cell := batchInsertCell{Column: `note`}
 		if !reflect.ValueOf(input.Note).IsZero() {
-			cell.value = input.Note
-			cell.set = true
+			cell.Value = input.Note
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `version`}
-		cell.value = input.Version
-		cell.set = true
+		cell := batchInsertCell{Column: `version`}
+		cell.Value = input.Version
+		cell.Set = true
 		row = append(row, cell)
 	}
 
@@ -707,32 +743,32 @@ func (r *ParcelRepository) insertColumns(input *types.Parcel) (*types.Parcel, []
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *ParcelRepository) updateSets(ctx context.Context, update *ParcelUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.TrackingCode != nil {
-		out.set(`tracking_code = $%d`, `parcel.tracking_code`, `$%d`, *update.TrackingCode)
+		out.Set(`tracking_code = $%d`, `parcel.tracking_code`, `$%d`, *update.TrackingCode)
 	}
 	if update.WeightGrams != nil {
-		out.set(`weight_grams = $%d`, `parcel.weight_grams`, `$%d`, *update.WeightGrams)
+		out.Set(`weight_grams = $%d`, `parcel.weight_grams`, `$%d`, *update.WeightGrams)
 	}
 	if update.Note != nil && update.NoteSetNull {
 		return nil, fmt.Errorf("note cannot be updated with both value and null assignment")
 	}
 	if update.NoteSetNull {
-		out.setNull(`note = NULL`, `parcel.note`, `NULL`)
+		out.SetNull(`note = NULL`, `parcel.note`, `NULL`)
 	} else if update.Note != nil {
-		out.set(`note = $%d`, `parcel.note`, `$%d`, *update.Note)
+		out.Set(`note = $%d`, `parcel.note`, `$%d`, *update.Note)
 	}
 	if update.Version != nil {
-		out.set(`version = $%d`, `parcel.version`, `$%d`, *update.Version)
+		out.Set(`version = $%d`, `parcel.version`, `$%d`, *update.Version)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
-	out.clauses = append(out.clauses, fenceBumps(parcelFences, out.clauses)...)
+	out.Clauses = append(out.Clauses, fenceBumps(parcelFences, out.Clauses)...)
 	return out, nil
 }
 
@@ -952,9 +988,9 @@ func (r *ParcelRepository) upsertRow(ctx context.Context, input *types.Parcel, o
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1130,7 +1166,7 @@ func (r *ParcelRepository) upsertBatches(ctx context.Context, inputs []*types.Pa
 		matched := make([]*UpsertResult[*types.Parcel], len(prepared))
 		for n, row := range returned {
 			text, ok := parcelKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Parcel wrote a row whose %s no input holds", string(on))
 			}
@@ -1411,14 +1447,17 @@ func (r *ParcelRepository) updateOne(ctx context.Context, id types.IdentityUUID,
 	if update == nil {
 		update = &ParcelUpdate{}
 	}
+	invalid := func(err error) (*types.Parcel, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	if fence != nil && !fenceAssigned(setClauses, fence.column) {
 		setClauses = append(setClauses, fence.bump)
@@ -1438,7 +1477,6 @@ func (r *ParcelRepository) updateOne(ctx context.Context, id types.IdentityUUID,
 		values = append(values, fence.value)
 		query += fmt.Sprintf(fence.where, paramNum)
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "tracking_code", "weight_grams", "note", "version"`
 
@@ -1474,7 +1512,7 @@ func (r *ParcelRepository) UpdateMany(ctx context.Context, filter *ParcelFilter,
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1507,13 +1545,13 @@ func (r *ParcelRepository) UpdateMany(ctx context.Context, filter *ParcelFilter,
 // DeleteOne permanently deletes a single Parcel record by ID
 func (r *ParcelRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM parcel WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "6b8f0e85dc00e0f7195e8f3614b074a6b8b842933984fdb1826571a90b8e426d",
-  "hash": "c32554bcd78170f9178fcaf55b7e08cdf7df698e79611a3262c493e7aa0513c6",
+  "from": "95af39d0c2692bab7576fb686eac49e3f380de5dea48d7da2c6f76009ca86973",
+  "hash": "7527d61076aa74a91ec790bd75b618474f1611c49f01b2d6460f0079db07cb04",
   "service": "fixture-webhook-endpoints-db",
   "steps": [
     {
@@ -101,7 +101,7 @@
       "transactional": false
     }
   ],
-  "to": "09892718f95f76417fa6e755f31d03a348e3694fe086c945f9fde276c39c08fe",
+  "to": "b9668d3de3e39536af9fc9dc02c2f382162a6e093b254d870e1c9bd7625a1a0e",
   "toModel": null,
   "version": 1
 }

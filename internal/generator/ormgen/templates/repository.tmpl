@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 {{- end }}
 	types "{{ .TypesModule }}"
+	"{{ .SchemaRuntimeGoModule }}/ormutil"
 {{- if .HasBehaviors }}
 	rules "{{ .RulesGoModule }}"
 {{- end }}
@@ -671,7 +672,7 @@ func resolve{{ .TypeName }}OrderBy(order {{ .TypeName }}OrderBy, parentAlias, pa
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, {{ goRawString .QuotedColumn }}, {{ goRawString .TargetTable }}, {{ goRawString .TargetKey }}, {{ goRawString .TargetDeletedAt }})
+		alias := state.Ensure(nextPath, parentAlias, {{ goRawString .QuotedColumn }}, {{ goRawString .TargetTable }}, {{ goRawString .TargetKey }}, {{ goRawString .TargetDeletedAt }})
 		return resolve{{ .Target }}OrderBy(*order.{{ .OrderGoField }}, alias, nextPath, desc, state)
 	}
 	{{- end }}
@@ -683,8 +684,16 @@ func resolve{{ .TypeName }}OrderBy(order {{ .TypeName }}OrderBy, parentAlias, pa
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func build{{ .TypeName }}OrderByPlan(orderBy []{{ .TypeName }}OrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := build{{ .TypeName }}OrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func build{{ .TypeName }}OrderByTerms(orderBy []{{ .TypeName }}OrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -694,9 +703,9 @@ func build{{ .TypeName }}OrderByPlan(orderBy []{{ .TypeName }}OrderBy, quotedTab
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // build{{ .TypeName }}OrderByClause builds an ORDER BY clause for {{ .TypeName }}.
@@ -1432,6 +1441,16 @@ func (r *{{ .Name }}) accessWhere(ctx context.Context, filter *{{ .TypeName }}Fi
 	return " WHERE " + strings.Join(conditions, " AND ")
 }
 
+// accessAnd holds a statement already filtered by key to this operation's
+// reach. Check reach separately only to classify a failed write (D156).
+func (r *{{ .Name }}) accessAnd(ctx context.Context, args *[]any, write bool) string {
+	conditions := AccessConditions(ctx, {{ printf "%q" .TypeName }}, args, len(*args), write)
+	if len(conditions) == 0 {
+		return ""
+	}
+	return " AND " + strings.Join(conditions, " AND ")
+}
+
 {{ if .HasLevels -}}
 {{ template "requireLevel" . }}
 {{- else -}}
@@ -1661,16 +1680,6 @@ func (r *{{ .Name }}) GetOne(ctx context.Context, id {{ .PrimaryKeyType }}, opts
 	if tenantErr != nil {
 		return nil, tenantErr
 	}
-	if r.tx == nil {
-		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*types.{{ .TypeName }}, error) {
-			return (&{{ .Name }}{tx: tx, txDB: r.database()}).GetOne(ctx, id, opts)
-		})
-	}
-	{{- end }}
-	{{- if $.HeldByAccess }}
-	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, false); err != nil {
-		return nil, err
-	}
 	{{- end }}
 	var fields {{ .TypeName }}Fields
 	if opts != nil {
@@ -1697,6 +1706,9 @@ func (r *{{ .Name }}) GetOne(ctx context.Context, id {{ .PrimaryKeyType }}, opts
 		query += fmt.Sprintf({{ goRawString .SQL.TenantAnd }}, len(queryArgs))
 	}
 	{{- end }}
+	{{- if $.HeldByAccess }}
+	query += r.accessAnd(ctx, &queryArgs, false)
+	{{- end }}
 	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
@@ -1708,11 +1720,6 @@ func (r *{{ .Name }}) GetManyByIDs(ctx context.Context, ids []{{ .LookupKeyType 
 	ctx, _, _, tenantErr := r.requireTenant(ctx, false)
 	if tenantErr != nil {
 		return nil, tenantErr
-	}
-	if r.tx == nil {
-		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (map[{{ .LookupKeyType }}]*types.{{ .TypeName }}, error) {
-			return (&{{ .Name }}{tx: tx, txDB: r.database()}).GetManyByIDs(ctx, ids)
-		})
 	}
 	{{- end }}
 	resultMap := make(map[{{ .LookupKeyType }}]*types.{{ .TypeName }}, len(ids))
@@ -1740,6 +1747,13 @@ func (r *{{ .Name }}) GetManyByIDs(ctx context.Context, ids []{{ .LookupKeyType 
 	most := {{ maxParameters }} - 1
 	{{- else }}
 	most := {{ maxParameters }}
+	{{- end }}
+	{{- if .TenantScoped }}
+	if r.tx == nil && len(uniqueIDs) > most {
+		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (map[{{ .LookupKeyType }}]*types.{{ .TypeName }}, error) {
+			return (&{{ .Name }}{tx: tx, txDB: r.database()}).GetManyByIDs(ctx, uniqueIDs)
+		})
+	}
 	{{- end }}
 	for start := 0; start < len(uniqueIDs); start += most {
 		read, err := r.getManyByIDs(ctx, uniqueIDs[start:min(start+most, len(uniqueIDs))])
@@ -1786,10 +1800,7 @@ func (r *{{ .Name }}) getManyByIDs(ctx context.Context, uniqueIDs []{{ .LookupKe
 
 	// The rows the caller sees alone, in the same statement: a row the
 	// caller does not see is one that is not there (D156).
-	paramNum := len(args)
-	if conditions := accessConditions(ctx, {{ printf "%q" .TypeName }}, &args, &paramNum, false); len(conditions) > 0 {
-		query += " AND " + strings.Join(conditions, " AND ")
-	}
+	query += r.accessAnd(ctx, &args, false)
 	{{- end }}
 
 	// Execute query
@@ -1798,7 +1809,11 @@ func (r *{{ .Name }}) getManyByIDs(ctx context.Context, uniqueIDs []{{ .LookupKe
 	if r.tx != nil {
 		rows, err = r.tx.Query(ctx, query, args...)
 	} else {
+		{{- if .TenantScoped }}
+		rows, err = r.db.queryTenant(ctx, query, args...)
+		{{- else }}
 		rows, err = r.db.pool.Query(ctx, query, args...)
+		{{- end }}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute query: %w", err)
@@ -1843,11 +1858,6 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	ctx, tenantID, hasTenant, tenantErr := r.requireTenant(ctx, false)
 	if tenantErr != nil {
 		return nil, tenantErr
-	}
-	if r.tx == nil {
-		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*types.{{ .TypeName }}, error) {
-			return (&{{ .Name }}{tx: tx, txDB: r.database()}).FindOne(ctx, filter, opts)
-		})
 	}
 	{{- end }}
 	if opts == nil {
@@ -1947,7 +1957,7 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	if tenantErr != nil {
 		return nil, 0, tenantErr
 	}
-	if r.tx == nil {
+	if r.tx == nil && opts != nil && {{ if .FindWithTotal }}opts.WithTotal{{ else }}!opts.SkipCount{{ end }} {
 		type findManyOut struct {
 			rows  []*types.{{ .TypeName }}
 			total int
@@ -2109,11 +2119,6 @@ func (r *{{ .Name }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 	if tenantErr != nil {
 		return nil, tenantErr
 	}
-	if r.tx == nil {
-		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) ([]*types.{{ .TypeName }}, error) {
-			return (&{{ .Name }}{tx: tx, txDB: r.database()}).findRelated(ctx, filter, opts)
-		})
-	}
 	{{- end }}
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
@@ -2121,6 +2126,11 @@ func (r *{{ .Name }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 	fieldStrings := {{ lowerFirst .TypeName }}FieldStrings(opts.Fields)
 	if err := validateFields(fieldStrings, {{ .TypeName }}AllowedFields); err != nil {
 		return nil, err
+	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "{{ .PrimaryKeyCol }}")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "{{ .PrimaryKeyCol }}")
 	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "{{ .TableName }}")
 	if selectFields == "" {
@@ -2147,15 +2157,37 @@ func (r *{{ .Name }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 		}
 	}
 	{{- end }}
-	orderJoins, orderByClause := build{{ .TypeName }}OrderByPlan(opts.OrderBy, `{{ .QuotedTableName }}`)
+	orderJoins, terms := build{{ .TypeName }}OrderByTerms(opts.OrderBy, `{{ .QuotedTableName }}`)
 	{{- if .ReadsLive }}
 	if !opts.IncludeDeleted {
 		whereClause = appendLiveWhere(whereClause, {{ printf "%q" .SQL.LiveWhere }}, {{ printf "%q" .SQL.Live }}, {{ goRawString .SQL.LiveCondition }}, orderJoins != "")
 	}
 	{{- end }}
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields{{ if .FindWithTotal }}, 0{{ end }}{{ if .VectorFields }}, nil{{ end }})
+	read := func(where, order string, values []any, limit int) ([]*types.{{ .TypeName }}, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields{{ if .FindWithTotal }}, 0{{ end }}{{ if .VectorFields }}, nil{{ end }})
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: {{ goRawString .QuotedTableName }}, Key: {{ goRawString .QualifiedKey }},
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.{{ .TypeName }}) (any, error) {
+		key := {{ if .PrimaryKeyIsPointer }}*{{ end }}last.{{ toGoName .PrimaryKeyField }}
+		return key{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.{{ toGoName .PrimaryKeyField }} = (types.{{ .TypeName }}{}).{{ toGoName .PrimaryKeyField }}
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -2173,11 +2205,6 @@ func (r *{{ .Name }}) findRelatedPerParent(ctx context.Context, partitionBy stri
 	ctx, tenantID, hasTenant, tenantErr := r.requireTenant(ctx, false)
 	if tenantErr != nil {
 		return nil, tenantErr
-	}
-	if r.tx == nil {
-		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) ([]*types.{{ .TypeName }}, error) {
-			return (&{{ .Name }}{tx: tx, txDB: r.database()}).findRelatedPerParent(ctx, partitionBy, perParentLimit, filter, opts)
-		})
 	}
 	{{- end }}
 	if opts == nil || opts.Fields.IsZero() {
@@ -2281,6 +2308,23 @@ func {{ lowerFirst .TypeName }}FieldStrings(fields {{ .TypeName }}Fields) []stri
 // which it appends, row by row (D84).
 {{- end }}
 func (r *{{ .Name }}) findRows(ctx context.Context, method, query string, args []interface{}, fieldStrings []string, fields {{ .TypeName }}Fields{{ if .FindWithTotal }}, refuseOver int{{ end }}{{ if .VectorFields }}, distances *[]float64{{ end }}) ([]*types.{{ .TypeName }}, error) {
+	{{- if and .TenantScoped .Relationships }}
+	// Hydration can read additional tables. Keep the same tenant setting
+	// and transaction across the entire graph, including unscoped edges.
+	if r.tx == nil && (
+		{{- range $rel := .Relationships }}
+		{{- if $rel.IsArray }}
+		fields.{{ toGoName $rel.FieldName }}Nested != nil ||
+		{{- else }}
+		fields.{{ toGoName $rel.FieldName }} || {{ if $rel.NestedByPointer }}(fields.{{ toGoName $rel.FieldName }}Nested != nil && !fields.{{ toGoName $rel.FieldName }}Nested.IsZero()){{ else }}!fields.{{ toGoName $rel.FieldName }}Nested.IsZero(){{ end }} ||
+		{{- end }}
+		{{- end }}
+		false) {
+		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) ([]*types.{{ .TypeName }}, error) {
+			return (&{{ .Name }}{tx: tx, txDB: r.database()}).findRows(ctx, method, query, args, fieldStrings, fields{{ if .FindWithTotal }}, refuseOver{{ end }}{{ if .VectorFields }}, distances{{ end }})
+		})
+	}
+	{{- end }}
 	// Resolve the projection once per query. A key needed for hydration,
 	// decryption or pagination may follow the explicitly selected columns.
 	var projection []int
@@ -2303,7 +2347,11 @@ func (r *{{ .Name }}) findRows(ctx context.Context, method, query string, args [
 	if r.tx != nil {
 		rows, err = r.tx.Query(ctx, query, args...)
 	} else {
+		{{- if .TenantScoped }}
+		rows, err = r.db.queryTenant(ctx, query, args...)
+		{{- else }}
 		rows, err = r.db.pool.Query(ctx, query, args...)
+		{{- end }}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute query: %w", err)
@@ -2667,7 +2715,6 @@ func (r *{{ .Name }}) hydrateHasMany(ctx context.Context, results []*types.{{ .T
 					Fields:         childFields,
 					OrderBy:        fields.{{ toGoName $rel.FieldName }}OrderBy,
 					IncludeDeleted: fields.{{ toGoName $rel.FieldName }}IncludeDeleted,
-					Limit:          1000000,
 				}
 				var (
 					children []*types.{{ $rel.TargetType }}
@@ -2738,7 +2785,7 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	if tenantErr != nil {
 		return nil, tenantErr
 	}
-	if r.tx == nil {
+	if r.tx == nil && opts != nil && opts.After != nil {
 		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*{{ .TypeName }}Page, error) {
 			return (&{{ .Name }}{tx: tx, txDB: r.database()}).FindPage(ctx, filter, opts)
 		})
@@ -2987,17 +3034,17 @@ func (r *{{ .Name }}) insertColumns(input *types.{{ .TypeName }}{{ if .TenantSco
 	{{- end }}
 	var row []batchInsertCell
 	{{- if .TenantScoped }}
-	row = append(row, batchInsertCell{column: `"{{ .SQL.TenantColumn }}"`, value: tenantID, set: true})
+	row = append(row, batchInsertCell{Column: `"{{ .SQL.TenantColumn }}"`, Value: tenantID, Set: true})
 	{{- end }}
 	{{- range .Fields }}
 	{{- if and .IsPrimaryKey $.PrimaryKeyIsUUID }}
 	// Primary key: {{ .Name }}. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `{{ .QuotedDBName }}`}
+		cell := batchInsertCell{Column: `{{ .QuotedDBName }}`}
 		var zeroPrimaryKey {{ $.UUIDGoType }}
 		if primaryKey, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName .Name }}); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -3005,22 +3052,22 @@ func (r *{{ .Name }}) insertColumns(input *types.{{ .TypeName }}{{ if .TenantSco
 	{{- if and .IsEncrypted $.UseSealedValues }}
 	// Encrypted field: {{ .Name }}
 	{
-		cell := batchInsertCell{column: `{{ .QuotedDBName }}`}
+		cell := batchInsertCell{Column: `{{ .QuotedDBName }}`}
 		if sealedVals.{{ toGoName .Name }}Set {
-			cell.value, cell.set = sealedVals.{{ toGoName .Name }}, true
+			cell.Value, cell.Set = sealedVals.{{ toGoName .Name }}, true
 		}
 		row = append(row, cell)
 		{{- if .HasBlindIndex }}
-		bidxCell := batchInsertCell{column: `{{ .QuotedBlindIndexDBName }}`}
+		bidxCell := batchInsertCell{Column: `{{ .QuotedBlindIndexDBName }}`}
 		if sealedVals.{{ toGoName .Name }}Set {
-			bidxCell.value, bidxCell.set = sealedVals.{{ toGoName .Name }}Bidx, true
+			bidxCell.Value, bidxCell.Set = sealedVals.{{ toGoName .Name }}Bidx, true
 		}
 		row = append(row, bidxCell)
 		{{- end }}
 	}
 	{{- else }}
 	{
-		cell := batchInsertCell{column: `{{ .QuotedDBName }}`}
+		cell := batchInsertCell{Column: `{{ .QuotedDBName }}`}
 		{{- $required := and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
 		{{- if not $required }}
 		{{- if .OptionalNilCheck }}
@@ -3034,16 +3081,16 @@ func (r *{{ .Name }}) insertColumns(input *types.{{ .TypeName }}{{ if .TenantSco
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 			}
-			cell.value = jsonValue
+			cell.Value = jsonValue
 			{{- else if and $required .EnumDefault }}
-			cell.value = input.{{ toGoName .Name }}
+			cell.Value = input.{{ toGoName .Name }}
 			if input.{{ toGoName .Name }} == "" {
-				cell.value = {{ .GoType }}({{ printf "%q" .EnumDefault }})
+				cell.Value = {{ .GoType }}({{ printf "%q" .EnumDefault }})
 			}
 			{{- else }}
-			cell.value = {{ template "columnArgument" (.At "input") }}
+			cell.Value = {{ template "columnArgument" (.At "input") }}
 			{{- end }}
-			cell.set = true
+			cell.Set = true
 		{{- if not $required }}
 		}
 		{{- end }}
@@ -3058,16 +3105,16 @@ func (r *{{ .Name }}) insertColumns(input *types.{{ .TypeName }}{{ if .TenantSco
 	{{- if not $rel.IsArray }}
 	// Relationship: {{ $rel.FieldName }} (FK: {{ $rel.DBColumnName }})
 	{
-		cell := batchInsertCell{column: `{{ $rel.QuotedDBColumn }}`}
+		cell := batchInsertCell{Column: `{{ $rel.QuotedDBColumn }}`}
 		var zeroId {{ $.UUIDGoType }}
 		{{- if $rel.IsRequired }}
 		if relID, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName $rel.FieldName }}.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		{{- else }}
 		if input.{{ toGoName $rel.FieldName }} != nil {
 			if relID, ok := {{ lowerFirst $.TypeName }}UUIDValue(input.{{ toGoName $rel.FieldName }}.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		{{- end }}
@@ -3083,7 +3130,7 @@ func (r *{{ .Name }}) insertColumns(input *types.{{ .TypeName }}{{ if .TenantSco
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *{{ .Name }}) updateSets(ctx context.Context, update *{{ .TypeName }}Update, mode updateMode, values []any{{ if .UseSealedValues }}, sealedVals {{ lowerFirst .TypeName }}SealedValues{{ end }}) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	{{- range .Fields }}
 	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) (not .IsOwned) }}
 	{{- if .IsIDList }}
@@ -3099,33 +3146,33 @@ func (r *{{ .Name }}) updateSets(ctx context.Context, update *{{ .TypeName }}Upd
 			return nil, fmt.Errorf("{{ .DBName }} cannot be updated with both replacement and Add/Remove list operations")
 		}
 		listAdd{{ toGoName .Name }}, listRemove{{ toGoName .Name }} := dedupeListOp(update.{{ toGoName .Name }}Add, update.{{ toGoName .Name }}Remove)
-		out.hasListOps = true
+		out.HasListOps = true
 		var addIdx, rmIdx int
 		if len(listRemove{{ toGoName .Name }}) > 0 {
-			rmIdx = len(out.values) + 1
-			out.values = append(out.values, uuidListOpArgs(listRemove{{ toGoName .Name }}))
-			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf({{ goRawString $.Clauses.ListRemoveChanged }}, {{ goRawString .QuotedDBName }}, rmIdx))
+			rmIdx = len(out.Values) + 1
+			out.Values = append(out.Values, uuidListOpArgs(listRemove{{ toGoName .Name }}))
+			out.ListChangedGuards = append(out.ListChangedGuards, fmt.Sprintf({{ goRawString $.Clauses.ListRemoveChanged }}, {{ goRawString .QuotedDBName }}, rmIdx))
 		}
 		if len(listAdd{{ toGoName .Name }}) > 0 {
-			addIdx = len(out.values) + 1
-			out.values = append(out.values, uuidListOpArgs(listAdd{{ toGoName .Name }}))
-			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf({{ goRawString $.Clauses.ListAddChanged }}, addIdx, {{ goRawString .QuotedDBName }}))
+			addIdx = len(out.Values) + 1
+			out.Values = append(out.Values, uuidListOpArgs(listAdd{{ toGoName .Name }}))
+			out.ListChangedGuards = append(out.ListChangedGuards, fmt.Sprintf({{ goRawString $.Clauses.ListAddChanged }}, addIdx, {{ goRawString .QuotedDBName }}))
 		}
 		switch {
 		case addIdx > 0 && rmIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf({{ goRawString $.Clauses.ListPatchSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx, addIdx, {{ goRawString .QuotedDBName }}))
+			out.Clauses = append(out.Clauses, fmt.Sprintf({{ goRawString $.Clauses.ListPatchSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx, addIdx, {{ goRawString .QuotedDBName }}))
 			if update.{{ toGoName .Name }}Max != nil && *update.{{ toGoName .Name }}Max > 0 {
-				out.values = append(out.values, *update.{{ toGoName .Name }}Max)
-				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf({{ goRawString $.Clauses.ListPatchWithinMax }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx, addIdx, {{ goRawString .QuotedDBName }}, len(out.values)))
+				out.Values = append(out.Values, *update.{{ toGoName .Name }}Max)
+				out.ListMaxGuards = append(out.ListMaxGuards, fmt.Sprintf({{ goRawString $.Clauses.ListPatchWithinMax }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx, addIdx, {{ goRawString .QuotedDBName }}, len(out.Values)))
 			}
 		case addIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf({{ goRawString $.Clauses.ListAddSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, addIdx, {{ goRawString .QuotedDBName }}))
+			out.Clauses = append(out.Clauses, fmt.Sprintf({{ goRawString $.Clauses.ListAddSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, addIdx, {{ goRawString .QuotedDBName }}))
 			if update.{{ toGoName .Name }}Max != nil && *update.{{ toGoName .Name }}Max > 0 {
-				out.values = append(out.values, *update.{{ toGoName .Name }}Max)
-				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf({{ goRawString $.Clauses.ListAddWithinMax }}, {{ goRawString .QuotedDBName }}, addIdx, {{ goRawString .QuotedDBName }}, len(out.values)))
+				out.Values = append(out.Values, *update.{{ toGoName .Name }}Max)
+				out.ListMaxGuards = append(out.ListMaxGuards, fmt.Sprintf({{ goRawString $.Clauses.ListAddWithinMax }}, {{ goRawString .QuotedDBName }}, addIdx, {{ goRawString .QuotedDBName }}, len(out.Values)))
 			}
 		case rmIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf({{ goRawString $.Clauses.ListRemoveSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx))
+			out.Clauses = append(out.Clauses, fmt.Sprintf({{ goRawString $.Clauses.ListRemoveSet }}, {{ goRawString .QuotedDBName }}, {{ goRawString .QuotedDBName }}, rmIdx))
 		}
 		{{- else }}
 		return nil, fmt.Errorf("UpdateMany does not support Add/Remove list operations on {{ .DBName }}; use UpdateOne")
@@ -3137,28 +3184,28 @@ func (r *{{ .Name }}) updateSets(ctx context.Context, update *{{ .TypeName }}Upd
 		return nil, fmt.Errorf("{{ .DBName }} cannot be updated with both value and null assignment")
 	}
 	if update.{{ toGoName .Name }}SetNull {
-		out.setNull({{ goRawString .SQL.SetNull }}, {{ goRawString .SQL.Compared }}, {{ goRawString $.Clauses.Null }})
+		out.SetNull({{ goRawString .SQL.SetNull }}, {{ goRawString .SQL.Compared }}, {{ goRawString $.Clauses.Null }})
 		{{- if .HasBlindIndex }}
-		out.clauses = append(out.clauses, {{ printf "%q" (printf "%s = NULL" .QuotedBlindIndexDBName) }})
+		out.Clauses = append(out.Clauses, {{ printf "%q" (printf "%s = NULL" .QuotedBlindIndexDBName) }})
 		{{- end }}
 	} else if update.{{ toGoName .Name }} != nil {
 	{{- else }}
 	if update.{{ toGoName .Name }} != nil {
 	{{- end }}
 		{{- if and .IsEncrypted $.UseSealedValues }}
-		out.set({{ template "assignmentSQL" .SQL }}, sealedVals.{{ toGoName .Name }})
+		out.Set({{ template "assignmentSQL" .SQL }}, sealedVals.{{ toGoName .Name }})
 		{{- if .HasBlindIndex }}
-		out.clauses = append(out.clauses, fmt.Sprintf({{ printf "%q" (printf "%s = $%%d" .QuotedBlindIndexDBName) }}, len(out.values) + 1))
-		out.values = append(out.values, sealedVals.{{ toGoName .Name }}Bidx)
+		out.Clauses = append(out.Clauses, fmt.Sprintf({{ printf "%q" (printf "%s = $%%d" .QuotedBlindIndexDBName) }}, len(out.Values) + 1))
+		out.Values = append(out.Values, sealedVals.{{ toGoName .Name }}Bidx)
 		{{- end }}
 		{{- else if .IsJSONField }}
 		jsonValue{{ toGoName .Name }}, err := {{ .JSONEncodeCall (printf "*update.%s" (toGoName .Name)) }}
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
 		}
-		out.set({{ template "assignmentSQL" .SQL }}, jsonValue{{ toGoName .Name }})
+		out.Set({{ template "assignmentSQL" .SQL }}, jsonValue{{ toGoName .Name }})
 		{{- else }}
-		out.set({{ template "assignmentSQL" .SQL }}, {{ template "columnArgument" .UpdateMember }})
+		out.Set({{ template "assignmentSQL" .SQL }}, {{ template "columnArgument" .UpdateMember }})
 		{{- end }}
 	}
 	{{- end }}
@@ -3172,40 +3219,40 @@ func (r *{{ .Name }}) updateSets(ctx context.Context, update *{{ .TypeName }}Upd
 		return nil, fmt.Errorf("{{ .DBColumnName }} cannot be updated with both value and null assignment")
 	}
 	if update.{{ toGoName .FieldName }}IDSetNull {
-		out.setNull({{ goRawString .SQL.SetNull }}, {{ goRawString .SQL.Compared }}, {{ goRawString $.Clauses.Null }})
+		out.SetNull({{ goRawString .SQL.SetNull }}, {{ goRawString .SQL.Compared }}, {{ goRawString $.Clauses.Null }})
 	} else if update.{{ toGoName .FieldName }}ID != nil {
 	{{- else }}
 	if update.{{ toGoName .FieldName }}ID != nil {
 	{{- end }}
-		out.set({{ template "assignmentSQL" .SQL }}, update.{{ toGoName .FieldName }}ID.ToUUID())
+		out.Set({{ template "assignmentSQL" .SQL }}, update.{{ toGoName .FieldName }}ID.ToUUID())
 	}
 	{{- end }}
 	{{- end }}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	{{- if and .RestoresRow .HasUpdatableIDLists }}
-	if mode == restoreUpdate && out.hasListOps {
+	if mode == restoreUpdate && out.HasListOps {
 		return nil, fmt.Errorf("Restore does not support Add/Remove list operations; use UpdateOne once the {{ .TypeName }} is restored")
 	}
 	{{- end }}
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate{{ if not .UpsertsThroughCore }} && out.assigned == 0{{ end }} {
+	if mode == conflictUpdate{{ if not .UpsertsThroughCore }} && out.Assigned == 0{{ end }} {
 		return out, nil
 	}
 	{{- if or (.HasField "updatedAt") (.HasField "updatedBy") }}
 	// Restoring without a patch keeps the original stamps.
-	if mode != restoreUpdate || out.assigned > 0 {
+	if mode != restoreUpdate || out.Assigned > 0 {
 		{{- if .HasField "updatedAt" }}
-		out.clauses = append(out.clauses, {{ printf "%q" (filled .SQL.UpdatedAt) }})
+		out.Clauses = append(out.Clauses, {{ printf "%q" (filled .SQL.UpdatedAt) }})
 		{{- end }}
 		{{- if .HasField "updatedBy" }}
 		if update.UpdatedBy != nil {
-			out.values = append(out.values, *update.UpdatedBy)
-			out.clauses = append(out.clauses, fmt.Sprintf({{ printf "%q" .SQL.UpdatedBy }}, len(out.values)))
+			out.Values = append(out.Values, *update.UpdatedBy)
+			out.Clauses = append(out.Clauses, fmt.Sprintf({{ printf "%q" .SQL.UpdatedBy }}, len(out.Values)))
 		} else if HasUserID(ctx) {
-			out.values = append(out.values, GetUserID(ctx))
-			out.clauses = append(out.clauses, fmt.Sprintf({{ printf "%q" .SQL.UpdatedBy }}, len(out.values)))
+			out.Values = append(out.Values, GetUserID(ctx))
+			out.Clauses = append(out.Clauses, fmt.Sprintf({{ printf "%q" .SQL.UpdatedBy }}, len(out.Values)))
 		}{{ if .RequireUpdatedBy }} else {
 			return nil, ErrNoUserInContext
 		}{{ end }}
@@ -3214,11 +3261,11 @@ func (r *{{ .Name }}) updateSets(ctx context.Context, update *{{ .TypeName }}Upd
 	{{- end }}
 	{{- if .RestoresRow }}
 	if mode == restoreUpdate {
-		out.clauses = append(out.clauses, {{ range .Fields }}{{ if eq .Name "deletedAt" }}{{ goRawString .SQL.SetNull }}{{ end }}{{ end }}{{ if .HasDeletedBy }}, {{ range .Fields }}{{ if eq .Name "deletedBy" }}{{ goRawString .SQL.SetNull }}{{ end }}{{ end }}{{ end }})
+		out.Clauses = append(out.Clauses, {{ range .Fields }}{{ if eq .Name "deletedAt" }}{{ goRawString .SQL.SetNull }}{{ end }}{{ end }}{{ if .HasDeletedBy }}, {{ range .Fields }}{{ if eq .Name "deletedBy" }}{{ goRawString .SQL.SetNull }}{{ end }}{{ end }}{{ end }})
 	}
 	{{- end }}
 	{{- if .Fences }}
-	out.clauses = append(out.clauses, fenceBumps({{ lowerFirst .TypeName }}Fences, out.clauses)...)
+	out.Clauses = append(out.Clauses, fenceBumps({{ lowerFirst .TypeName }}Fences, out.Clauses)...)
 	{{- end }}
 	return out, nil
 }
@@ -3834,9 +3881,9 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	{{- if .UpsertsThroughCore }}
 	// sets is whether update sets a field, whose update of the row the key
 	// holds runs through the core's update, as UpdateOne's does (D104).
@@ -4169,7 +4216,7 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 				if exprKeys[n] != nil {
 					text, ok = *exprKeys[n], true
 				}
-				i := matcher.take(text, ok)
+				i := matcher.Take(text, ok)
 				if i < 0 {
 					return nil, fmt.Errorf("orm: UpsertMany of {{ .TypeName }} wrote a row whose %s no input holds", string(on))
 				}
@@ -4226,7 +4273,7 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 			matcher := newUpsertMatcher(keys, set)
 			for n, row := range returned {
 				text, ok := {{ lowerFirst .TypeName }}KeyOf(on, row)
-				i := matcher.take(text, ok)
+				i := matcher.Take(text, ok)
 				if i < 0 {
 					return nil, fmt.Errorf("orm: UpsertMany of {{ .TypeName }} wrote a row whose %s no input holds", string(on))
 				}
@@ -4287,7 +4334,7 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 		matched := make([]*UpsertResult[*types.{{ .TypeName }}], len(prepared))
 		for n, row := range returned {
 			text, ok := {{ lowerFirst .TypeName }}KeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of {{ .TypeName }} wrote a row whose %s no input holds", string(on))
 			}
@@ -5258,33 +5305,46 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	}
 	{{- end }}
 	{{- if $.HeldByAccess }}
-	{{- if and .HasLevels .RestoresRow }}
-	if err := r.requireLevel(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, accessNeed(true), restore); err != nil {
-	{{- else }}
-	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
-	{{- end }}
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
 		return nil, err
 	}
+	// Preserve access error precedence if validation stops the write or
+	// the statement misses (including a list no-op or version mismatch).
+	writeAccess := func() error {
+		{{- if and .HasLevels .RestoresRow }}
+		return r.requireLevel(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, accessNeed(true), restore)
+		{{- else }}
+		return r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true)
+		{{- end }}
+	}
 	{{- end }}
+	invalid := func(err error) (*types.{{ .TypeName }}, error) {
+		{{- if $.HeldByAccess }}
+		if accessErr := writeAccess(); accessErr != nil {
+			return nil, accessErr
+		}
+		{{- end }}
+		return nil, err
+	}
 	{{- if .RestoresRow }}
 	// A restore is a delete undone, so it asks for who does it as one does.
 	if restore && !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+		return invalid(ErrNoUserInContext)
 	}
 	{{- end }}
 	{{- if .AudienceWrites }}
 	if err := r.requireChange(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, update{{ if .HasSoftDelete }}, {{ if .RestoresRow }}restore{{ else }}false{{ end }}{{ end }}); err != nil {
-		return nil, err
+		return invalid(err)
 	}
 	{{- end }}
 	{{- if .GenericJSONListFields }}
 	if err := refuseNull{{ .TypeName }}UpdateGenericJSONElements(update); err != nil {
-		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
+		return invalid(fmt.Errorf("update {{ .TypeName }}: %w", err))
 	}
 	{{- end }}
 	{{- if .RichTextFields }}
 	if err := refuse{{ .TypeName }}UpdateDocuments(update); err != nil {
-		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
+		return invalid(fmt.Errorf("update {{ .TypeName }}: %w", err))
 	}
 	{{- end }}
 	{{- if .EncryptedFields }}
@@ -5292,12 +5352,12 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- if .UseSealedValues }}
 	sealedVals, sealErr := r.sealUpdateValues(id, update)
 	if sealErr != nil {
-		return nil, fmt.Errorf("update {{ .TypeName }}: %w", sealErr)
+		return invalid(fmt.Errorf("update {{ .TypeName }}: %w", sealErr))
 	}
 	{{- else }}
 	sealedUpdate, sealErr := r.sealUpdate(id, update)
 	if sealErr != nil {
-		return nil, fmt.Errorf("update {{ .TypeName }}: %w", sealErr)
+		return invalid(fmt.Errorf("update {{ .TypeName }}: %w", sealErr))
 	}
 	update = sealedUpdate
 	{{- end }}
@@ -5310,11 +5370,11 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- end }}
 	assignments, setErr := r.updateSets(ctx, update, mode, nil{{ if .UseSealedValues }}, sealedVals{{ end }})
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	{{- if .FenceCAS }}
 	if fence != nil && !fenceAssigned(setClauses, fence.column) {
@@ -5322,8 +5382,8 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	}
 	{{- end }}
 	{{- if .HasUpdatableIDLists }}
-	hasOrdinary, hasListOps := assignments.hasOrdinary, assignments.hasListOps
-	listChangedGuards, listMaxGuards := assignments.listChangedGuards, assignments.listMaxGuards
+	hasOrdinary, hasListOps := assignments.HasOrdinary, assignments.HasListOps
+	listChangedGuards, listMaxGuards := assignments.ListChangedGuards, assignments.ListMaxGuards
 	{{- end }}
 	paramNum := len(values)
 
@@ -5379,6 +5439,9 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	}
 	{{- end }}
 
+	{{- if $.HeldByAccess }}
+	query += r.accessAnd(ctx, &values, true)
+	{{- end }}
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += {{ goRawString .SQL.Returning }}
 
@@ -5393,6 +5456,11 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	result, err := r.scanReturned(row, nil)
 	if err != nil {
 		if err == pgx.ErrNoRows {
+			{{- if $.HeldByAccess }}
+			if accessErr := writeAccess(); accessErr != nil {
+				return nil, accessErr
+			}
+			{{- end }}
 			{{- if .HasUpdatableIDLists }}
 			if hasListOps {
 				current, getErr := r.GetOne(ctx, id, nil)
@@ -5519,7 +5587,7 @@ func (r *{{ .Name }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -5609,11 +5677,16 @@ func (r *{{ .Name }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 	}
 	{{- end }}
 	{{- if $.HeldByAccess }}
-	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
 		return err
 	}
 	{{- end }}
 	if !HasUserID(ctx) {
+		{{- if $.HeldByAccess }}
+		if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+			return err
+		}
+		{{- end }}
 		return ErrNoUserInContext
 	}
 
@@ -5631,6 +5704,9 @@ func (r *{{ .Name }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 	}
 	{{- end }}
 
+	{{- if $.HeldByAccess }}
+	query += r.accessAnd(ctx, &queryArgs, true)
+	{{- end }}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
@@ -5643,6 +5719,11 @@ func (r *{{ .Name }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 	}
 
 	if result.RowsAffected() == 0 {
+		{{- if $.HeldByAccess }}
+		if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+			return err
+		}
+		{{- end }}
 		return ErrNotFound
 	}
 	{{- if .SearchQueue }}
@@ -5672,11 +5753,16 @@ func (r *{{ .Name }}) DeleteOneIfVersion(ctx context.Context, id {{ .PrimaryKeyT
 	}
 	{{- end }}
 	{{- if $.HeldByAccess }}
-	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
 		return err
 	}
 	{{- end }}
 	if !HasUserID(ctx) {
+		{{- if $.HeldByAccess }}
+		if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+			return err
+		}
+		{{- end }}
 		return ErrNoUserInContext
 	}
 
@@ -5694,6 +5780,9 @@ func (r *{{ .Name }}) DeleteOneIfVersion(ctx context.Context, id {{ .PrimaryKeyT
 	}
 	{{- end }}
 
+	{{- if $.HeldByAccess }}
+	query += r.accessAnd(ctx, &queryArgs, true)
+	{{- end }}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
@@ -5706,6 +5795,11 @@ func (r *{{ .Name }}) DeleteOneIfVersion(ctx context.Context, id {{ .PrimaryKeyT
 	}
 
 	if result.RowsAffected() == 0 {
+		{{- if $.HeldByAccess }}
+		if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+			return err
+		}
+		{{- end }}
 		return r.versionMiss(ctx, id{{ if .RestoresRow }}, false{{ end }})
 	}
 	{{- if .SearchQueue }}
@@ -5821,15 +5915,6 @@ func (r *{{ .Name }}) HardDeleteOne(ctx context.Context, id {{ .PrimaryKeyType }
 		return err
 	}
 	{{- end }}
-	{{- if $.HeldByAccess }}
-	{{- if .HasLevels }}
-	if err := r.requireLevel(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, accessEdit, true); err != nil {
-	{{- else }}
-	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
-	{{- end }}
-		return err
-	}
-	{{- end }}
 	{{- if .HistoryActorCol }}
 	query := historyActorCTE + {{ goRawString .SQL.Delete }}
 	queryArgs := []interface{}{historyActor(ctx), id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}}
@@ -5844,6 +5929,9 @@ func (r *{{ .Name }}) HardDeleteOne(ctx context.Context, id {{ .PrimaryKeyType }
 	}
 	{{- end }}
 
+	{{- if $.HeldByAccess }}
+	query += r.accessAnd(ctx, &queryArgs, true)
+	{{- end }}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
@@ -5861,6 +5949,15 @@ func (r *{{ .Name }}) HardDeleteOne(ctx context.Context, id {{ .PrimaryKeyType }
 	}
 
 	if result.RowsAffected() == 0 {
+		{{- if $.HeldByAccess }}
+		{{- if .HasLevels }}
+		if err := r.requireLevel(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, accessEdit, true); err != nil {
+		{{- else }}
+		if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+		{{- end }}
+			return err
+		}
+		{{- end }}
 		return ErrNotFound
 	}
 	{{- if .ChangeQueue }}
@@ -5896,13 +5993,17 @@ func (r *{{ .Name }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 	}
 	{{- end }}
 	{{- if $.HeldByAccess }}
-	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
 		return err
 	}
 	{{- end }}
 	{{- if .HistoryActorCol }}
 	query := historyActorCTE + {{ goRawString .SQL.Delete }}
 	queryArgs := []interface{}{historyActor(ctx), id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}}
+	{{- else }}
+	query := {{ goRawString .SQL.Delete }}
+	queryArgs := []interface{}{id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}}
+	{{- end }}
 	{{- if .TenantScoped }}
 	if hasTenant {
 		queryArgs = append(queryArgs, tenantID)
@@ -5910,47 +6011,31 @@ func (r *{{ .Name }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) e
 	}
 	{{- end }}
 
+	{{- if $.HeldByAccess }}
+	query += r.accessAnd(ctx, &queryArgs, true)
+	{{- end }}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
 		result, err = r.tx.Exec(ctx, query, queryArgs...)
+		{{- if .HistoryActorCol }}
 		if err == nil {
 			err = clearHistoryActor(ctx, r.tx)
 		}
+		{{- end }}
 	} else {
 		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
-	{{- else }}
-	query := {{ goRawString .SQL.Delete }}
-	{{- if .TenantScoped }}
-	queryArgs := []interface{}{id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}}
-	if hasTenant {
-		queryArgs = append(queryArgs, tenantID)
-		query += fmt.Sprintf({{ goRawString .SQL.TenantAnd }}, len(queryArgs))
-	}
-	{{- end }}
-
-	var result pgconn.CommandTag
-	var err error
-	if r.tx != nil {
-		{{- if .TenantScoped }}
-		result, err = r.tx.Exec(ctx, query, queryArgs...)
-		{{- else }}
-		result, err = r.tx.Exec(ctx, query, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }})
-		{{- end }}
-	} else {
-		{{- if .TenantScoped }}
-		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
-		{{- else }}
-		result, err = r.db.pool.Exec(ctx, query, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }})
-		{{- end }}
-	}
-	{{- end }}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
 	}
 
 	if result.RowsAffected() == 0 {
+		{{- if $.HeldByAccess }}
+		if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+			return err
+		}
+		{{- end }}
 		return ErrNotFound
 	}
 	{{- if .SearchQueue }}
@@ -5980,7 +6065,7 @@ func (r *{{ .Name }}) DeleteOneIfVersion(ctx context.Context, id {{ .PrimaryKeyT
 	}
 	{{- end }}
 	{{- if $.HeldByAccess }}
-	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+	if err := refuseLinkWrite(ctx, {{ printf "%q" .TypeName }}); err != nil {
 		return err
 	}
 	{{- end }}
@@ -5998,6 +6083,9 @@ func (r *{{ .Name }}) DeleteOneIfVersion(ctx context.Context, id {{ .PrimaryKeyT
 	}
 	{{- end }}
 
+	{{- if $.HeldByAccess }}
+	query += r.accessAnd(ctx, &queryArgs, true)
+	{{- end }}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
@@ -6015,6 +6103,11 @@ func (r *{{ .Name }}) DeleteOneIfVersion(ctx context.Context, id {{ .PrimaryKeyT
 	}
 
 	if result.RowsAffected() == 0 {
+		{{- if $.HeldByAccess }}
+		if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+			return err
+		}
+		{{- end }}
 		return r.versionMiss(ctx, id)
 	}
 	{{- if .SearchQueue }}
@@ -7862,7 +7955,7 @@ func (r *{{ $.Name }}) requireParentKeys(ctx context.Context, keys ...any) error
 // principals, none of which the members' id is (refuseMembers, #1360).
 var {{ .MembersFields }} = []membersField{
 	{{- range .MembersFieldList }}
-	{ {{- printf "%q" .Member }}, []string{ {{- range $i, $f := .Fields }}{{ if $i }}, {{ end }}{{ printf "%q" $f }}{{ end -}} }},
+	{Member: {{ printf "%q" .Member }}, Fields: []string{ {{- range $i, $f := .Fields }}{{ if $i }}, {{ end }}{{ printf "%q" $f }}{{ end -}} }},
 	{{- end }}
 }
 {{- end }}

@@ -427,7 +427,7 @@ func (s *SQLEventStore) Publish(ctx context.Context, req PublishRequest) (EventO
 	if err := s.appender.lock(ctx, r, tenant); err != nil {
 		return EventOccurrence{}, err
 	}
-	n, appended, err := s.appender.append(ctx, r, now, logEntry{tenant: tenant, name: req.Name, eventID: eventID, subjectTable: req.SubjectTable, subjectKey: req.SubjectKey, data: req.Data, at: at})
+	n, appended, err := s.appender.append(ctx, r, now, logEntry{tenant: tenant, name: req.Name, eventID: eventID, generated: req.EventID == "", subjectTable: req.SubjectTable, subjectKey: req.SubjectKey, data: req.Data, at: at})
 	if err != nil {
 		return EventOccurrence{}, err
 	}
@@ -452,16 +452,29 @@ func (s *SQLEventStore) bounds(ctx context.Context, tenant string) (low, high in
 	return s.logBounds(ctx, s.log, tenant)
 }
 
-// logBounds are the lowest and highest seq of the log t, as bounds reads
-// them.
-func (s sqlStore) logBounds(ctx context.Context, t sqlTable, tenant string) (low, high int64, err error) {
-	var lo, hi any
+// logEdge returns a single indexed lookup, NULL when the log is empty.
+// Keep both edges in one statement so they share a snapshot.
+func (t sqlTable) logEdge(tenant string, newest bool) (string, []any) {
 	where, args := "", []any(nil)
 	if t.tenant != "" {
 		where, args = " WHERE "+t.tenant+" = ?", []any{tenant}
 	}
+	order := " ASC"
+	if newest {
+		order = " DESC"
+	}
+	seq := t.c("seq")
+	return "(SELECT " + seq + " FROM " + t.name + where + " ORDER BY " + seq + order + " LIMIT 1)", args
+}
+
+// logBounds are the lowest and highest seq of the log t, as bounds reads
+// them.
+func (s sqlStore) logBounds(ctx context.Context, t sqlTable, tenant string) (low, high int64, err error) {
+	var lo, hi any
+	first, firstArgs := t.logEdge(tenant, false)
+	last, lastArgs := t.logEdge(tenant, true)
 	err = s.within(ctx, t.tenant != "", tenant, func(q querier) error {
-		return s.queryRow(ctx, q, "SELECT MIN("+t.c("seq")+"), MAX("+t.c("seq")+") FROM "+t.name+where, args...).Scan(&lo, &hi)
+		return s.queryRow(ctx, q, "SELECT "+first+", "+last, append(firstArgs, lastArgs...)...).Scan(&lo, &hi)
 	})
 	if err != nil {
 		return 0, 0, err

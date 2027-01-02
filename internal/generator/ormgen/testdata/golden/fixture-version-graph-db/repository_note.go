@@ -13,6 +13,7 @@ import (
 	types "example.com/schemas/types/go/fixture-version-graph-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 func decodeNoteHistoryData(raw []byte) (*types.Note, error) {
@@ -149,7 +150,7 @@ func resolveNoteOrderBy(order NoteOrderBy, parentAlias, pathPrefix string, inher
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
 		return resolveRecipeOrderBy(*order.Recipe, alias, nextPath, desc, state)
 	}
 	if order.Ref != nil {
@@ -157,7 +158,7 @@ func resolveNoteOrderBy(order NoteOrderBy, parentAlias, pathPrefix string, inher
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
+		alias := state.Ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
 		return resolveRecipeRefOrderBy(*order.Ref, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -168,8 +169,16 @@ func resolveNoteOrderBy(order NoteOrderBy, parentAlias, pathPrefix string, inher
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildNoteOrderByPlan(orderBy []NoteOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildNoteOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildNoteOrderByTerms(orderBy []NoteOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -179,9 +188,9 @@ func buildNoteOrderByPlan(orderBy []NoteOrderBy, quotedTable string) (string, st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildNoteOrderByClause builds an ORDER BY clause for Note.
@@ -898,16 +907,43 @@ func (r *NoteRepository) findRelated(ctx context.Context, filter *NoteFilter, op
 	if err := validateFields(fieldStrings, NoteAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "note")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildNoteOrderByPlan(opts.OrderBy, `note`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM note%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildNoteOrderByTerms(opts.OrderBy, `note`)
+	read := func(where, order string, values []any, limit int) ([]*types.Note, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM note%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `note`, Key: `note.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Note) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Note{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1314,58 +1350,58 @@ func (r *NoteRepository) insertColumns(input *types.Note) (*types.Note, []batchI
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := noteUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `reply_to`}
+		cell := batchInsertCell{Column: `reply_to`}
 		if input.ReplyTo != nil {
-			cell.value = input.ReplyTo.ToUUID()
-			cell.set = true
+			cell.Value = input.ReplyTo.ToUUID()
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `body`}
-		cell.value = input.Body
-		cell.set = true
+		cell := batchInsertCell{Column: `body`}
+		cell.Value = input.Body
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `entity_key`}
+		cell := batchInsertCell{Column: `entity_key`}
 		if !reflect.ValueOf(input.EntityKey).IsZero() {
-			cell.value = input.EntityKey.ToUUID()
-			cell.set = true
+			cell.Value = input.EntityKey.ToUUID()
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `deleted_on_ref`}
-		cell.value = input.DeletedOnRef
-		cell.set = true
+		cell := batchInsertCell{Column: `deleted_on_ref`}
+		cell.Value = input.DeletedOnRef
+		cell.Set = true
 		row = append(row, cell)
 	}
 
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: recipe (FK: recipe_id)
 	{
-		cell := batchInsertCell{column: `recipe_id`}
+		cell := batchInsertCell{Column: `recipe_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := noteUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	// Relationship: ref (FK: ref_id)
 	{
-		cell := batchInsertCell{column: `ref_id`}
+		cell := batchInsertCell{Column: `ref_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := noteUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -1376,37 +1412,37 @@ func (r *NoteRepository) insertColumns(input *types.Note) (*types.Note, []batchI
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *NoteRepository) updateSets(ctx context.Context, update *NoteUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.ReplyTo != nil && update.ReplyToSetNull {
 		return nil, fmt.Errorf("reply_to cannot be updated with both value and null assignment")
 	}
 	if update.ReplyToSetNull {
-		out.setNull(`reply_to = NULL`, `note.reply_to`, `NULL`)
+		out.SetNull(`reply_to = NULL`, `note.reply_to`, `NULL`)
 	} else if update.ReplyTo != nil {
-		out.set(`reply_to = $%d`, `note.reply_to`, `$%d`, (*update.ReplyTo).ToUUID())
+		out.Set(`reply_to = $%d`, `note.reply_to`, `$%d`, (*update.ReplyTo).ToUUID())
 	}
 	if update.Body != nil {
-		out.set(`body = $%d`, `note.body`, `$%d`, *update.Body)
+		out.Set(`body = $%d`, `note.body`, `$%d`, *update.Body)
 	}
 	if update.EntityKey != nil {
-		out.set(`entity_key = $%d`, `note.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
+		out.Set(`entity_key = $%d`, `note.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
 	}
 	if update.DeletedOnRef != nil {
-		out.set(`deleted_on_ref = $%d`, `note.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
+		out.Set(`deleted_on_ref = $%d`, `note.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
 	}
 	// Handle relationship foreign key: recipe
 	if update.RecipeID != nil {
-		out.set(`recipe_id = $%d`, `note.recipe_id`, `$%d`, update.RecipeID.ToUUID())
+		out.Set(`recipe_id = $%d`, `note.recipe_id`, `$%d`, update.RecipeID.ToUUID())
 	}
 	// Handle relationship foreign key: ref
 	if update.RefID != nil {
-		out.set(`ref_id = $%d`, `note.ref_id`, `$%d`, update.RefID.ToUUID())
+		out.Set(`ref_id = $%d`, `note.ref_id`, `$%d`, update.RefID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1643,9 +1679,9 @@ func (r *NoteRepository) upsertRow(ctx context.Context, input *types.Note, on No
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1831,7 +1867,7 @@ func (r *NoteRepository) upsertBatches(ctx context.Context, inputs []*types.Note
 		matched := make([]*UpsertResult[*types.Note], len(prepared))
 		for n, row := range returned {
 			text, ok := noteKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Note wrote a row whose %s no input holds", string(on))
 			}
@@ -2098,14 +2134,17 @@ func (r *NoteRepository) updateOne(ctx context.Context, id types.IdentityUUID, u
 	if update == nil {
 		update = &NoteUpdate{}
 	}
+	invalid := func(err error) (*types.Note, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -2122,7 +2161,6 @@ func (r *NoteRepository) updateOne(ctx context.Context, id types.IdentityUUID, u
 		values = append(values, *expectedVersion)
 		query += fmt.Sprintf(" AND _version = $%d", paramNum)
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "recipe_id", "reply_to", "body", "entity_key", "ref_id", "deleted_on_ref", "_version"`
 
@@ -2155,7 +2193,7 @@ func (r *NoteRepository) UpdateMany(ctx context.Context, filter *NoteFilter, upd
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -2188,13 +2226,13 @@ func (r *NoteRepository) UpdateMany(ctx context.Context, filter *NoteFilter, upd
 // DeleteOne permanently deletes a single Note record by ID
 func (r *NoteRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM note WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
@@ -2213,7 +2251,6 @@ func (r *NoteRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) e
 func (r *NoteRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
 	query := `DELETE FROM note WHERE id = $1 AND _version = $2`
 	queryArgs := []interface{}{id.ToUUID(), expectedVersion}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {

@@ -13,7 +13,6 @@ import (
 {{- if .VersionGraphs }}
 	"reflect"
 {{- end }}
-	"slices"
 {{- if .VersionGraphs }}
 	"strings"
 	"sync"
@@ -24,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	types "{{ .TypesModule }}"
+	"{{ .Naming.SchemaRuntimeGoModule }}/ormutil"
 {{- if .VersionGraphs }}
 	versiongraph "{{ .Naming.VersionGraphGoModule }}"
 	"{{ .Naming.VersionGraphGoModule }}/canonical"
@@ -250,22 +250,82 @@ func (db *Database) tenantCtx(ctx context.Context) context.Context {
 	return ctx
 }
 
-// applyTxTenant sets Postgres transaction-local tenant GUC settings so RLS
-// policies evaluate against the active tenant or system bypass without ever
-// leaking across pgxpool connections (#923).
-func applyTxTenant(ctx context.Context, tx pgx.Tx) error {
+// tenantSetting is shared by explicit transactions and single-read batches.
+// Always use transaction-local settings: a pooled connection can serve a
+// different tenant (or a caller with no bypass) immediately afterwards.
+func tenantSetting(ctx context.Context) (query string, args []any, name string) {
 	if tc, ok := tenancy.FromContext(ctx); ok {
-		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tc.TenantID()); err != nil {
-			return fmt.Errorf("failed to set tenant context: %w", err)
-		}
-		return nil
+		return "SELECT set_config('app.tenant_id', $1, true)", []any{tc.TenantID()}, "context"
 	}
 	if tenancy.IsSystemBypass(ctx) {
-		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_bypass', 'on', true)"); err != nil {
-			return fmt.Errorf("failed to set tenant bypass: %w", err)
+		return "SELECT set_config('app.tenant_bypass', 'on', true)", nil, "bypass"
+	}
+	return "", nil, ""
+}
+
+func applyTxTenant(ctx context.Context, tx pgx.Tx) error {
+	query, args, name := tenantSetting(ctx)
+	if query != "" {
+		if _, err := tx.Exec(ctx, query, args...); err != nil {
+			return fmt.Errorf("failed to set tenant %s: %w", name, err)
 		}
 	}
 	return nil
+}
+
+// queryTenant runs both statements in SendBatch's implicit transaction.
+// Its final Sync ends the transaction even on error. No explicit BEGIN can
+// strand a tenant setting on the pool connection after a failed read.
+func (db *Database) queryTenant(ctx context.Context, query string, args ...any) (pgx.Rows, error) {
+	set, values, name := tenantSetting(ctx)
+	if set == "" {
+		return nil, ErrNoTenantInContext
+	}
+	var batch pgx.Batch
+	batch.Queue(set, values...)
+	batch.Queue(query, args...)
+	results := db.pool.SendBatch(ctx, &batch)
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
+		return nil, fmt.Errorf("failed to set tenant %s: %w", name, err)
+	}
+	rows, err := results.Query()
+	if err != nil {
+		_ = results.Close()
+		return nil, err
+	}
+	return &tenantRows{Rows: rows, batch: results}, nil
+}
+
+// tenantRows releases the batch on exhaustion or early close (including
+// scan failures). Err must also report a failure at the transaction end.
+type tenantRows struct {
+	pgx.Rows
+	batch pgx.BatchResults
+	err error
+}
+
+func (r *tenantRows) Close() {
+	if r.batch != nil {
+		r.Rows.Close()
+		r.err = r.batch.Close()
+		r.batch = nil
+	}
+}
+
+func (r *tenantRows) Next() bool {
+	if r.Rows.Next() {
+		return true
+	}
+	r.Close()
+	return false
+}
+
+func (r *tenantRows) Err() error {
+	if err := r.Rows.Err(); err != nil {
+		return err
+	}
+	return r.err
 }
 
 // WithinTenant runs fn in a transaction that names the tenant of ctx, or the
@@ -316,64 +376,16 @@ func (tx *Tx) Get{{ .TypeName }}ReadOnlyRepository() ReadOnly{{ .TypeName }}Repo
 }
 {{- end }}
 
-// rollbackErrorWithContextCause is the error of a transaction whose rollback
-// failed after its function failed with callbackErr. A rollback on a
-// cancelled or expired context fails too, and its error need not wrap the
-// context's, so the error joins context.Canceled or
-// context.DeadlineExceeded when callbackErr is one: errors.Is then finds
-// why the transaction stopped.
-func rollbackErrorWithContextCause(rollbackErr, callbackErr error) error {
-	err := fmt.Errorf("failed to rollback transaction: %w (original error: %v)", rollbackErr, callbackErr)
-	if errors.Is(callbackErr, context.Canceled) {
-		err = errors.Join(err, context.Canceled)
-	}
-	if errors.Is(callbackErr, context.DeadlineExceeded) {
-		err = errors.Join(err, context.DeadlineExceeded)
-	}
-	return err
-}
+var rollbackErrorWithContextCause = ormutil.RollbackErrorWithContextCause
 
 // Transaction executes a function within a database transaction. It commits
 // when fn returns nil, then runs the functions the transaction's
 // AfterCommit added (D166), and rolls back when fn returns an error or
 // panics, which runs none of them.
 func (db *Database) Transaction(ctx context.Context, fn func(TxInterface) error) error {
-	{{- if .HasTenancy }}
-	ctx = db.tenantCtx(ctx)
-	{{- end }}
-	tx, err := db.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	{{- if .HasTenancy }}
-	if err := applyTxTenant(ctx, tx); err != nil {
-		_ = tx.Rollback(ctx)
-		return err
-	}
-	{{- end }}
-
-	commit := &txCommit{}
-	{{- if .BehaviorSignals }}
-	defer holdSignals(tx, commit)()
-	{{- end }}
-	txWrapper := db.txOf(tx, 0, commit)
-
-	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
-			panic(p)
-		}
-	}()
-
-	if err := fn(txWrapper); err != nil {
-		if rbErr := tx.Rollback(ctx); rbErr != nil {
-			return rollbackErrorWithContextCause(rbErr, err)
-		}
-		return err
-	}
-
-	// The functions AfterCommit added run after the commit (D166).
-	return commitTx(ctx, tx, commit)
+	return db.runTransaction(ctx, db.pool.Begin, func(tx pgx.Tx, commit *txCommit) error {
+		return fn(db.txOf(tx, 0, commit))
+	})
 }
 
 // ReadOnly returns the reads of the Database that ReadReplica returns: the
@@ -657,32 +669,10 @@ func (e *ListLimitError) Unwrap() error {
 }
 {{- if .HasUpdatableIDLists }}
 
-// dedupeListOp deduplicates add in order and drops any item present in add from
-// remove (and deduplicates remove), so add wins and the two slices are disjoint (#814).
 func dedupeListOp[T comparable](add, remove []T) ([]T, []T) {
-	var dedupAdd []T
-	addSet := make(map[T]struct{}, len(add))
-	for _, v := range add {
-		if _, ok := addSet[v]; ok {
-			continue
-		}
-		addSet[v] = struct{}{}
-		dedupAdd = append(dedupAdd, v)
-	}
-	var effRemove []T
-	removeSet := make(map[T]struct{}, len(remove))
-	for _, v := range remove {
-		if _, inAdd := addSet[v]; inAdd {
-			continue
-		}
-		if _, seen := removeSet[v]; seen {
-			continue
-		}
-		removeSet[v] = struct{}{}
-		effRemove = append(effRemove, v)
-	}
-	return dedupAdd, effRemove
+	return ormutil.DedupeListOp(add, remove)
 }
+
 {{- end }}
 {{- if .HasPlainUpdatableIDLists }}
 
@@ -696,34 +686,10 @@ func uuidListOpArgs(ids []{{ .UUIDGoType }}) [][16]byte {
 	return out
 }
 
-// listOpDelta evaluates a disjoint (dedupAdd, effRemove) delta against current,
-// returning the resulting length, number of newly added entries, and whether
-// the list changed (#814).
 func listOpDelta[T comparable](current, dedupAdd, effRemove []T) (afterLen, added int, changed bool) {
-	removeSet := make(map[T]struct{}, len(effRemove))
-	for _, v := range effRemove {
-		removeSet[v] = struct{}{}
-	}
-	keptSet := make(map[T]struct{}, len(current))
-	keptLen := 0
-	for _, v := range current {
-		if _, rm := removeSet[v]; rm {
-			changed = true
-			continue
-		}
-		keptSet[v] = struct{}{}
-		keptLen++
-	}
-	for _, v := range dedupAdd {
-		if _, exists := keptSet[v]; exists {
-			continue
-		}
-		keptSet[v] = struct{}{}
-		added++
-		changed = true
-	}
-	return keptLen + added, added, changed
+	return ormutil.ListOpDelta(current, dedupAdd, effRemove)
 }
+
 {{- end }}
 {{- if .HasBehaviorCoreIDLists }}
 
@@ -741,31 +707,19 @@ func uuidWireStrings(ids []{{ .UUIDGoType }}) []string {
 }
 {{- end }}
 
-// uniqueViolationCode is the Postgres SQLSTATE unique_violation: an insert or
-// an update broke a unique constraint or a unique index.
-const uniqueViolationCode = "23505"
-
 // UniqueViolation returns the Postgres error that err wraps when it is a
 // unique_violation (SQLSTATE 23505), through %w and errors.Join. Read its
 // TableName or ConstraintName to tell which rule refused the write. Use
 // IsUniqueViolation when the constraint name is enough.
 func UniqueViolation(err error) (*pgconn.PgError, bool) {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolationCode {
-		return pgErr, true
-	}
-	return nil, false
+	return ormutil.UniqueViolation(err)
 }
 
 // IsUniqueViolation reports whether err wraps a Postgres unique_violation
 // (SQLSTATE 23505). With constraint names, it also requires that the
 // violated constraint or index is one of them.
 func IsUniqueViolation(err error, constraints ...string) bool {
-	pgErr, ok := UniqueViolation(err)
-	if !ok {
-		return false
-	}
-	return len(constraints) == 0 || slices.Contains(constraints, pgErr.ConstraintName)
+	return ormutil.IsUniqueViolation(err, constraints...)
 }
 {{- if .Checks }}
 
@@ -1018,36 +972,17 @@ func (s graphSession) runGraph(ctx context.Context, runtime *graphRuntime, walkC
 	if s.parent != nil {
 		begin = s.parent
 	}
-	tx, err := begin.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
+	hooks := ormutil.TxHooks{OnError: graphError}
 	{{- if .HasTenancy }}
 	// A savepoint inherits the tenant set by the outer transaction.
 	if s.parent == nil {
-		if err := applyTxTenant(ctx, tx); err != nil {
-			_ = tx.Rollback(ctx)
-			return err
-		}
+		hooks.Setup = applyTxTenant
 	}
 	{{- end }}
-	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
-			panic(p)
-		}
-	}()
-	e := runtime.engine.WithStorage(runtime.adapter.Storage(postgres.Pgx(tx))).WithWalkCeiling(walkCeiling)
-	if err := fn(tx, e, uuidText(GetUserID(ctx))); err != nil {
-		if rbErr := tx.Rollback(ctx); rbErr != nil {
-			return rollbackErrorWithContextCause(rbErr, err)
-		}
-		return graphError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit transaction: %w", err)
-	}
-	return nil
+	return ormutil.Transaction(ctx, begin.Begin, hooks, func(tx pgx.Tx) error {
+		e := runtime.engine.WithStorage(runtime.adapter.Storage(postgres.Pgx(tx))).WithWalkCeiling(walkCeiling)
+		return fn(tx, e, uuidText(GetUserID(ctx)))
+	})
 }
 
 // sweepGraph runs fn with the graph's engine over the ORM's pool, at
