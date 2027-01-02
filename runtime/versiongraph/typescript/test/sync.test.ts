@@ -22,6 +22,7 @@ import {
 } from "../dist/engine.js";
 import { init, initSync, type Descriptor, type TreeInput, type VersionGraph } from "../dist/index.js";
 import { descriptor } from "./postgres.js";
+import { operations } from "./replay.js";
 
 const wasmBytes = readFileSync(new URL("../dist/superschematic_versiongraph.wasm", import.meta.url));
 
@@ -115,6 +116,22 @@ test("initSync takes init's options: parse and stringify replace the JSON codec"
 test("initSync's core gives init's results", async () => {
   const graph = await init(wasmBytes);
   expect(initSync().contentHash(input)).toEqual(graph.contentHash(input));
+});
+
+test("Engine.create accepts an existing core and copies retain the runtime class", async () => {
+  const graph = initSync();
+  const storage = asyncStorage({}, []);
+  const instantiate = spyOn(WebAssembly, "instantiate");
+  try {
+    const engine = await Engine.create(descriptor, storage, { core: graph });
+    expect(engine).toBeInstanceOf(Engine);
+    expect(engine.withStorage(storage).withWalkCeiling(1)).toBeInstanceOf(Engine);
+    expect(instantiate).not.toHaveBeenCalled();
+    expect(await Engine.create(descriptor, storage)).toBeInstanceOf(Engine);
+    expect(instantiate).toHaveBeenCalledTimes(1);
+  } finally {
+    instantiate.mockRestore();
+  }
 });
 
 const actor = "Cook";
@@ -308,10 +325,7 @@ const refusals: Record<string, { args: unknown[]; error: string }> = {
 type Operations = Record<string, (...args: unknown[]) => unknown>;
 
 test("a refused actor or id opens no transaction: Engine rejects and SyncEngine throws, for every operation", async () => {
-  const operations = Object.getOwnPropertyNames(Engine.prototype).filter(
-    (name) => !["constructor", "withStorage", "withWalkCeiling", "runSweeper"].includes(name),
-  );
-  expect(Object.keys(refusals).sort()).toEqual(operations.sort());
+  expect(Object.keys(refusals).sort()).toEqual([...operations].sort());
   const syncTransactions = { count: 0 };
   const sync = new SyncEngine(initSync(), descriptor, syncStorage({}, [], syncTransactions)) as unknown as Operations;
   const asyncTransactions = { count: 0 };

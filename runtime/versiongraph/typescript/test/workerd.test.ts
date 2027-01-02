@@ -4,7 +4,7 @@
 // external import, emits zero node: imports in the metafile, and instantiates the core
 // synchronously and asynchronously (including facade orderKeys) from the statically
 // imported WebAssembly.Module.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -23,8 +23,8 @@ test("workerd exports bundle without node: imports and default init/initSync/fac
       join(workDir, "entry.ts"),
       [
         "export { init, initSync, VersionGraphError, WASM_FILE } from '@superschematic/versiongraph';",
-        "export { Engine } from '@superschematic/versiongraph/engine';",
-        "export { orderKeys, VersionGraphFacade } from '@superschematic/versiongraph/facade';",
+        "export { Engine, VersionGraphError as EngineError } from '@superschematic/versiongraph/engine';",
+        "export { orderKeys, VersionGraphFacade, VersionGraphError as FacadeError } from '@superschematic/versiongraph/facade';",
         "export { pgPool } from '@superschematic/versiongraph/postgres';",
       ].join("\n") + "\n",
     );
@@ -44,6 +44,13 @@ test("workerd exports bundle without node: imports and default init/initSync/fac
     expect(result.success).toBe(true);
     expect(readdirSync(outDir).sort()).toEqual(["main.js", "main.js.map"]);
 
+    // Check the input graph before tree shaking: even a re-export through
+    // the Node entry would otherwise disappear from the final bundle.
+    const inputs = Object.keys(result.metafile?.inputs ?? {});
+    for (const entry of ["workerd", "workerd-engine", "workerd-facade"]) {
+      expect(inputs.some((path) => path.endsWith("dist/" + entry + ".js"))).toBe(true);
+    }
+    expect(inputs.some((path) => path.endsWith("dist/index.js"))).toBe(false);
     const allImports = Object.values(result.metafile?.inputs ?? {}).flatMap((input) => input.imports ?? []);
     const externalPaths = allImports.filter((imp) => imp.external).map((imp) => imp.path);
     expect(externalPaths).toEqual([`./${WASM_FILE}`]);
@@ -65,17 +72,38 @@ test("workerd exports bundle without node: imports and default init/initSync/fac
     const runnablePath = join(outDir, "runnable.mjs");
     writeFileSync(runnablePath, main.replaceAll(`./${WASM_FILE}`, "./wasm-stub.mjs"));
 
-    const bundled = (await import(runnablePath)) as {
-      init(): Promise<{ orderKeys(input: { before: null; after: null; count: number }): { keys: string[] } }>;
-      initSync(): { orderKeys(input: { before: null; after: null; count: number }): { keys: string[] } };
-      orderKeys(before: null, after: null, count: number): Promise<string[]>;
-    };
+    const bundled = (await import(runnablePath)) as typeof import("../dist/workerd.js") &
+      Pick<typeof import("../dist/workerd-engine.js"), "Engine"> &
+      Pick<typeof import("../dist/workerd-facade.js"), "orderKeys" | "VersionGraphFacade"> & {
+        EngineError: typeof import("../dist/workerd.js").VersionGraphError;
+        FacadeError: typeof import("../dist/workerd.js").VersionGraphError;
+      };
+    expect(bundled.EngineError).toBe(bundled.VersionGraphError);
+    expect(bundled.FacadeError).toBe(bundled.VersionGraphError);
+    const descriptor = readFileSync(new URL("../../testdata/fixture/recipe.json", import.meta.url), "utf8");
+    const storage = { transact: () => Promise.reject(new Error("no database")) };
+    const engine = await bundled.Engine.create(descriptor, storage);
+    expect(engine.withStorage(storage).withWalkCeiling(1)).toBeInstanceOf(bundled.Engine);
+    const facade = new bundled.VersionGraphFacade(
+      { descriptor: JSON.parse(descriptor), schemaEpoch: 1, snapshotEvery: 3, historyActorSetting: "", kinds: {} },
+      storage,
+    );
     const syncKeys = bundled.initSync().orderKeys({ before: null, after: null, count: 3 }).keys;
     const asyncKeys = (await bundled.init()).orderKeys({ before: null, after: null, count: 3 }).keys;
-    const facadeKeys = await bundled.orderKeys(null, null, 3);
     expect(syncKeys).toHaveLength(3);
     expect(asyncKeys).toEqual(syncKeys);
-    expect(facadeKeys).toEqual(syncKeys);
+
+    // The facade and the free function share one lazy load. A rejected
+    // load must not poison the next request in the Worker.
+    const instantiate = spyOn(WebAssembly, "instantiate").mockRejectedValueOnce(new Error("load failed"));
+    try {
+      await expect(bundled.orderKeys(null, null, 3)).rejects.toThrow("load failed");
+      const keys = await Promise.all([facade.orderKeys(null, null, 3), bundled.orderKeys(null, null, 3)]);
+      expect(keys).toEqual([syncKeys, syncKeys]);
+      expect(instantiate).toHaveBeenCalledTimes(2);
+    } finally {
+      instantiate.mockRestore();
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

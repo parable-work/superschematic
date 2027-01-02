@@ -3,18 +3,6 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CONTRACT } from './rules-contract.testing';
 
-/*
-The behaviors' core's JSON contract (D103), which rules.ts's Core* types
-copy, held to the Rust types it is a copy of: superschematic-rules writes a
-value of each type, every member present and every variant of each enum
-(`UPDATE_RULES_CONTRACT=1 cargo test -p superschematic-rules --test
-contract_vectors` in runtime/engine/rust), and rules-contract.testing.ts
-writes the same values out as the Core* types type them, every member of
-each present and every variant of each union, which tsc holds to the types.
-A member or a variant the Rust contract gains, loses or renames fails the
-comparison here or tsc until rules.ts copies it.
-*/
-
 interface Fixture {
   readonly values: Readonly<Record<string, readonly unknown[]>>;
 }
@@ -23,11 +11,11 @@ const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('../../testdata/ru
 
 describe("the behaviors' core's contract", () => {
   test('the fixture and the Core* values name the same types', () => {
-    expect(Object.keys(fixture.values).sort()).toEqual(Object.keys(CONTRACT).sort());
+    expect(Object.keys(fixture.values).map(name => name.replace(/^Core/, '')).sort()).toEqual(Object.keys(CONTRACT).sort());
   });
 
   test.each(Object.keys(CONTRACT))('%s is the Rust type as serde writes it', name => {
-    expect(fixture.values[name]).toEqual(CONTRACT[name as keyof typeof CONTRACT] as readonly unknown[]);
+    expect(fixture.values[`Core${name}`]).toEqual(CONTRACT[name as keyof typeof CONTRACT] as readonly unknown[]);
   });
 
   test('tsc holds the values to the Core* types', () => {

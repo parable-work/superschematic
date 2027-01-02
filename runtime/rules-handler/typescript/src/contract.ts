@@ -1,3 +1,6 @@
+import type { Caller, Refusal, RowChange, SubRow, SharedRow, SubRowChange, SharedRowChange } from './core-contract.js';
+export type { Caller, Refusal, RowChange, SubRow, SharedRow, SubRowChange, SharedRowChange };
+
 // The JSON the handler's module reads and writes
 // (runtime/engine/rust/rules-handler-wasm/src/lib.rs states each document,
 // and runtime/engine/rust/rules-handler/src/store.rs and handler.rs each
@@ -20,54 +23,10 @@ export type Document = Record<string, unknown>;
 /** A JSON object a request carries: a row's fields, a patch, each use's parameters or preconditions by use id. */
 export type Fields = Record<string, unknown>;
 
-/**
- * Who makes a request: a subject and the permissions it holds; whether it
- * is a service's own principal standing in for no end user; and the
- * subject it acts for (D77), which Provenance records.
- */
-export interface Caller {
-  subject: string;
-  permissions?: string[];
-  standsIn?: boolean;
-  actingFor?: string;
-  /** What the caller is (D156): user, party, agent or extension; absent reads as user. */
-  kind?: string;
-  /** The kind of the subject it acts for; absent reads as user. */
-  actingForKind?: string;
-  /** The Agent whose run the caller is (D158, D200). */
-  agent?: string;
-  /** The ids of the teams the caller belongs to (#735), which an audience may name (D156). */
-  teams?: string[];
-  /** How the host verified the caller for this call (D200), which an Approvals requirement's proof reads. */
-  assurance?: { signedInAt?: number; userVerified?: boolean };
-  /** The channel kind the call came over (D157, #606), which Comments records as a message's via; absent for a call over the API. */
-  channel?: string;
-}
-
-/** A refused request, shaped as the engine's errors are (D58). */
-export interface Refusal {
-  /** What a client branches on: not_found, forbidden, conflict, busy, ... */
-  code: string;
-  /** The HTTP status the code answers with. */
-  status: number;
-  /** The engine's class for it: EngineError, BehaviorVetoError, StoredRowsError, Error, ... */
-  class: string;
-  message: string;
-  details?: JsonObject;
-}
-
 /** One term of a list's sort: a field, and whether it descends. */
 export interface Sort {
   field: string;
   desc?: boolean;
-}
-
-/** A write of a row its table's change queue holds (D103): what it did, when, and the row before and after. */
-export interface RowChange {
-  write: 'create' | 'update' | 'delete' | string;
-  at: number;
-  before?: { own?: JsonObject; owned?: Record<string, JsonObject> };
-  after?: { own?: JsonObject; owned?: Record<string, JsonObject> };
 }
 
 /**
@@ -196,19 +155,6 @@ export interface StoredRow {
   owned: unknown;
 }
 
-/** A sub-table row: its key and its values, a null among them left out. */
-export interface SubRow {
-  key: string;
-  values: unknown;
-}
-
-/** A row of a use's shared table, with its version. */
-export interface SharedRow {
-  key: string;
-  values: unknown;
-  version: number;
-}
-
 /** A store's answer to one read, of the variant the read asks for. */
 export type StoreAnswer =
   | { live: Version[] }
@@ -219,15 +165,6 @@ export type StoreAnswer =
   | { tableSubRows: { id: string; row: SubRow }[] }
   | { sharedRow: SharedRow | null }
   | { armed: { at: number; payload: unknown } | null };
-
-/** What happens to a sub-table row. */
-export type SubRowChange = { kind: 'insert'; values: JsonObject } | { kind: 'update'; values: JsonObject } | { kind: 'delete' };
-
-/** What happens to a row of a shared table: a delete, as an update, is held to the version read (D147). */
-export type SharedRowChange =
-  | { kind: 'insert'; values: JsonObject }
-  | { kind: 'update'; expectedVersion: number; values: JsonObject }
-  | { kind: 'delete'; expectedVersion: number };
 
 /** One write of a unit. A store applies a unit's writes in order, all of them or none. */
 export type StoreWrite =

@@ -2921,8 +2921,10 @@ version = "0.0.0"
 name = "superschematic-rules"
 version = "0.0.0"
 dependencies = [
+ "heck 0.5.0",
  "serde",
  "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]
