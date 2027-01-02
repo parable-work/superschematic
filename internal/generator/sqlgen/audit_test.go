@@ -48,10 +48,10 @@ func auditTestSchema() *ir.Schema {
 			},
 		},
 		Scalars: map[string]*ir.ScalarDef{
-			"Identity.UUID":     {Name: "Identity.UUID"},
-			"Temporal.DateTime": {Name: "Temporal.DateTime"},
-			"Generic.Int64":     {Name: "Generic.Int64"},
-			"Generic.JSON":      {Name: "Generic.JSON"},
+			"Identity.UUID":     {Name: "Identity.UUID", TypeMappings: map[string]string{"sql": "UUID"}},
+			"Temporal.DateTime": {Name: "Temporal.DateTime", TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}},
+			"Generic.Int64":     {Name: "Generic.Int64", TypeMappings: map[string]string{"sql": "BIGINT"}},
+			"Generic.JSON":      {Name: "Generic.JSON", TypeMappings: map[string]string{"sql": "JSONB"}},
 		},
 	}
 	access.Expand(schema)

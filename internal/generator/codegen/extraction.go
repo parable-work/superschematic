@@ -39,10 +39,9 @@ func WrapArray[T any](elem T, depth int, wrap func(T) T) T {
 // FieldNameMapper converts a schema field name to the target naming convention.
 type FieldNameMapper func(name string) string
 
-// PrimitiveTypeMapper maps a host-language primitive (and the scalar name,
-// for context) to a target language type. Used as the fallback when a scalar
-// has no TypeMappings entry for the target language.
-type PrimitiveTypeMapper func(primitive ir.LanguagePrimitive, scalarName string) string
+// PrimitiveTypeMapper maps a scalar's language primitive and declared traits
+// to a target type when the scalar has no mapping for the target language.
+type PrimitiveTypeMapper func(primitive ir.LanguagePrimitive, traits ScalarTraits) string
 
 // ScalarPostProcessor allows language-specific post-processing of scalar info.
 type ScalarPostProcessor func(scalar *ScalarInfo, scalarDef *ir.ScalarDef)
@@ -108,11 +107,11 @@ func ExtractScalars(schema *ir.Schema, config ExtractionConfig) []ScalarInfo {
 			scalar.TargetType = mapping
 		}
 
+		scalar.Traits = BuildScalarTraits(scalarDef, tokens, scalar.TargetType)
 		if scalar.TargetType == "" && config.PrimitiveMapper != nil {
-			scalar.TargetType = config.PrimitiveMapper(scalarDef.LanguagePrimitive, scalarDef.Name)
+			scalar.TargetType = config.PrimitiveMapper(scalarDef.LanguagePrimitive, scalar.Traits)
 		}
 
-		scalar.Traits = BuildScalarTraits(scalarDef, tokens, scalar.TargetType)
 		if config.ScalarPostProcessor != nil {
 			config.ScalarPostProcessor(&scalar, scalarDef)
 		}

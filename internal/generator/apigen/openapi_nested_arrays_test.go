@@ -100,7 +100,7 @@ func TestArraysOfArraysOutsideRequestBodies(t *testing.T) {
 	}
 	newSchema := func(op *ir.FieldDef) *ir.Schema {
 		schema := ir.NewSchema("nested-contract", ir.SchemaKindAPI)
-		schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString}
+		schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
 		schema.Types["Point"] = &ir.TypeDef{Name: "Point", Role: ir.RoleAPIInput, Fields: []*ir.FieldDef{
 			{Name: "x", TypeRef: ir.TypeRef{Name: "number"}, Required: true},
 		}}

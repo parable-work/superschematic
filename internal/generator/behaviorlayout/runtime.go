@@ -94,7 +94,7 @@ func plainTableOf(td *ir.TypeDef, model *sqlutil.TableModel) (*Table, error) {
 	for _, c := range model.Columns {
 		if c.Key {
 			t.Key = Column{Field: c.Field, Column: c.Name, Type: keyType(c)}
-			t.Key.Convert = ConvertOf(t.Key.Type)
+			t.Key.Convert = ConvertOf(t.Key.Type, c.Scalar)
 		}
 	}
 	if t.Key.Column == "" {
@@ -123,10 +123,10 @@ func runtimeOwnColumns(schema *ir.Schema, model *sqlutil.TableModel) []Column {
 					}
 				}
 			}
-			column.Convert = ConvertOf(column.Type)
+			column.Convert = ConvertOf(column.Type, schema.Scalars[column.Type])
 			own = append(own, column)
 		default:
-			own = append(own, Column{Field: c.Field, Column: c.Name, Type: c.Def.TypeRef.Name, Convert: convertOfRef(c.Def.TypeRef)})
+			own = append(own, Column{Field: c.Field, Column: c.Name, Type: c.Def.TypeRef.Name, Convert: convertOfRef(c.Def.TypeRef, c.Scalar)})
 		}
 	}
 	return own

@@ -325,3 +325,24 @@ for call, field in [
 assert len(calls) == before, calls[before:]
 server.shutdown()
 `
+
+func TestScalarDefinitionsControlPythonTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		primitive ir.LanguagePrimitive
+		sql, want string
+	}{
+		{"Custom.Int", ir.LanguageString, "TEXT", "str"},
+		{"Custom.Label", ir.LanguageNumber, "BIGINT", "int"},
+		{"Custom.Ratio", ir.LanguageNumber, "DOUBLE PRECISION", "float"},
+		{"Custom.Enabled", ir.LanguageBoolean, "BOOLEAN", "bool"},
+	} {
+		def := &ir.ScalarDef{Name: tc.name, LanguagePrimitive: tc.primitive, TypeMappings: map[string]string{"sql": tc.sql}}
+		if got := pythonParamType(apigen.Param{Type: tc.name, Scalar: def}); got != tc.want {
+			t.Errorf("%s parameter: got %s, want %s", tc.name, got, tc.want)
+		}
+		if got := pythonOutputType(apigen.EndpointInfo{OutputType: tc.name, OutputScalar: def}); got != tc.want {
+			t.Errorf("%s response: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}

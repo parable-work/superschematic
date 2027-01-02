@@ -56,7 +56,7 @@ func (checks *behaviorChecks) waitlistProblem(td *ir.TypeDef, ref ir.BehaviorRef
 	for _, field := range []string{cfg.Claimant, link + "Id"} {
 		class, _, column, fd := fields.classify(field, false)
 		if class != fieldOwn || column.List || !slices.Contains(subjectTypes, column.Type) ||
-			unread(column, fd) != "" || (fd != nil && (fd.TypeRef.IsArray || fd.TypeRef.IsMap)) {
+			checks.unread(column, fd) != "" || (fd != nil && (fd.TypeRef.IsArray || fd.TypeRef.IsMap)) {
 			return fmt.Sprintf("%q must be a readable own field of type %s", field, subjectTypesNamed())
 		}
 	}

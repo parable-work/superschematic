@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/ormdef"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -146,17 +147,18 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 // Postgres's, its words the FTS5 table beside the index in place of the
 // weighed document, and its key's type SQLite's. body is its Body there.
 func sqliteSearchable(postgres string, body []string) (string, error) {
-	var s ormSearchable
+	var s ormdef.Searchable
 	if err := json.Unmarshal([]byte(postgres), &s); err != nil {
 		return "", fmt.Errorf("its search definition does not read: %v", err)
 	}
-	s.Document = ""
-	s.Config = ""
-	s.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable(sqlutil.Unquote(s.Index)))
-	s.KeyType = "text"
-	s.Body = body
-	s.IndexAudience = &ormSearchIndexAudience{Contains: sqlutil.SQLiteAudienceContains, Placeholder: sqlutil.SQLiteAudiencePlaceholder}
-	data, err := json.Marshal(s)
+	out := s.SQLite(body, ormdef.TypeScript)
+	// TypeScript has always emitted the FTS5 members before the source columns.
+	data, err := json.Marshal(struct {
+		ormdef.SearchIndex
+		ormdef.SQLiteIndex
+		ormdef.SearchColumns
+		ormdef.SearchTenant
+	}{out.SearchIndex, out.SQLiteIndex, out.SearchColumns, out.SearchTenant})
 	if err != nil {
 		return "", err
 	}

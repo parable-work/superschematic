@@ -286,7 +286,9 @@ func describe(schema *ir.Schema, root, td *ir.TypeDef, sqlTypes map[string]strin
 			member.RootColumn = column
 			kind.Root = column
 			kind.Excluded = append(kind.Excluded, column)
-		case isAudit(fd.Name):
+		case IsAuditField(fd.Name) && fd.Name != sqlutil.AuditDeletedAt && fd.Name != sqlutil.AuditDeletedBy:
+			// D17 excludes creation and update metadata from content by
+			// default. Deletion fields follow the regular conflict rules.
 			if column != kind.Author {
 				kind.Excluded = append(kind.Excluded, column)
 			}
@@ -350,8 +352,8 @@ func ScalarClass(schema *ir.Schema, name string) (string, error) {
 // comes from its own SQL type.
 func valueClass(schema *ir.Schema, fd *ir.FieldDef, sqlTypes map[string]string) (string, error) {
 	ref := fd.TypeRef
-	if target := schema.Types[ref.Name]; target != nil && isTable(target) && !fd.JsonField && !ref.IsArray && !ref.IsMap {
-		key := keyField(target)
+	if target := RelationTarget(schema, fd); target != nil {
+		key := sqlutil.KeyFieldOf(target)
 		if key == nil {
 			return "", fmt.Errorf("the relation to %s needs a key field", target.Name)
 		}
@@ -529,32 +531,20 @@ func jsonNoun(schema *ir.Schema, name, holds string) string {
 // hasColumn reports whether fd is a column of its table: every field but a
 // list of relations, which a join or the other table holds.
 func hasColumn(schema *ir.Schema, fd *ir.FieldDef) bool {
-	target := schema.Types[fd.TypeRef.Name]
-	return target == nil || !isTable(target) || fd.JsonField || fd.TypeRef.IsMap || !fd.TypeRef.IsArray
+	return !fd.TypeRef.IsArray || !sqlutil.IsTableRelation(schema, fd)
 }
 
-func isTable(td *ir.TypeDef) bool {
-	return td.Role == ir.RoleDBTable && !td.JsonField
-}
-
-// keyField is a table's @key field, else its field named id.
-func keyField(td *ir.TypeDef) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd.Key {
-			return fd
-		}
+// RelationTarget is the table fd is a to-one relation to, or nil.
+func RelationTarget(schema *ir.Schema, fd *ir.FieldDef) *ir.TypeDef {
+	if fd.TypeRef.IsArray || !sqlutil.IsTableRelation(schema, fd) {
+		return nil
 	}
-	for _, fd := range td.Fields {
-		if fd.Name == "id" {
-			return fd
-		}
-	}
-	return nil
+	return schema.Types[fd.TypeRef.Name]
 }
 
 // keyColumn is the column of a table's key.
 func keyColumn(schema *ir.Schema, td *ir.TypeDef) string {
-	if key := keyField(td); key != nil {
+	if key := sqlutil.KeyFieldOf(td); key != nil {
 		return Column(schema, key)
 	}
 	return "id"
@@ -566,14 +556,4 @@ func keyColumn(schema *ir.Schema, td *ir.TypeDef) string {
 // it (D85).
 func Column(schema *ir.Schema, fd *ir.FieldDef) string {
 	return sqlutil.ColumnNameIn(schema, fd)
-}
-
-// isAudit reports whether a field is one of the audit fields D17 leaves out
-// of a member's content without a decorator.
-func isAudit(name string) bool {
-	switch name {
-	case "createdAt", "createdBy", "updatedAt", "updatedBy":
-		return true
-	}
-	return false
 }

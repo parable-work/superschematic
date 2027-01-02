@@ -38,7 +38,7 @@ func validateDefaultValues(schema *ir.Schema, externalEnums map[string]*ir.EnumD
 				// Default<T, "now"> on a date or time is the time of the
 				// insert, which no value is (D88); verification holds
 				// where it may stand.
-				nowDefault := !field.TypeRef.IsArray && !field.TypeRef.IsMap && codegen.IsDefaultNow(field.TypeRef.Name, field.Default)
+				nowDefault := !field.TypeRef.IsArray && !field.TypeRef.IsMap && codegen.IsDefaultNow(field.TypeRef.Name, field.Default, schema.Scalars[field.TypeRef.Name])
 				if field.Default != nil && !nowDefault {
 					check(name+"."+field.Name, field.TypeRef, field.ValueRules, *field.Default)
 				}

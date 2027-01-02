@@ -100,7 +100,7 @@ func TestJSONKindDefaults(t *testing.T) {
 			field := ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: "string", IsArray: tc.kind == JSONArray, IsMap: tc.kind == JSONObject}, JsonField: true, Required: true, Default: &tc.text,
 				ValueRules: ir.ValueRules{ValidateListMin: tc.listMin, ValidateListMax: tc.listMax}}
 			_, err := JSONKindDefault(tc.text, tc.kind, tc.listMin, tc.listMax)
-			got, ok := ColumnDefault(&field, "JSONB", false, tc.kind)
+			got, ok := ColumnDefault(&field, "JSONB", nil, tc.kind)
 			if tc.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) || ok {
 					t.Fatalf("the default %s gives %v and %q, want the refusal %q", tc.text, err, got, tc.refusal)
@@ -111,7 +111,7 @@ func TestJSONKindDefaults(t *testing.T) {
 				t.Fatalf("the default %s is %q (%v), want %q", tc.text, got, err, tc.want)
 			}
 			field.Required = false
-			if got, ok := ColumnDefault(&field, "JSONB", false, tc.kind); ok {
+			if got, ok := ColumnDefault(&field, "JSONB", nil, tc.kind); ok {
 				t.Errorf("an optional field's column defaults to %s", got)
 			}
 		})

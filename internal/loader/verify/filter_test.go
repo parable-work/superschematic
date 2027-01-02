@@ -39,7 +39,7 @@ func filterSchema(fields []string, edit func(op *ir.FieldDef, item *ir.TypeDef))
 
 func filterFindings(schema *ir.Schema, in Input) []string {
 	r := &Result{}
-	schema.Scalars["Temporal.Date"] = &ir.ScalarDef{Name: "Temporal.Date", LanguagePrimitive: ir.LanguageString}
+	schema.Scalars["Temporal.Date"] = &ir.ScalarDef{Name: "Temporal.Date", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "DATE"}}
 	schema.Scalars["Generic.Decimal"] = &ir.ScalarDef{Name: "Generic.Decimal", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "NUMERIC"}}
 	schema.Scalars["Temporal.Duration"] = &ir.ScalarDef{Name: "Temporal.Duration", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "INTERVAL"}}
 	schema.Types["CustomerView"] = &ir.TypeDef{Name: "CustomerView", Role: ir.RoleAPIView}

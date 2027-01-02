@@ -1707,6 +1707,9 @@ func enqueueShip(s *ir.Schema, on []string, fields ...string) {
 func noticeWork(s *ir.Schema) {
 	s.Types["NoticeWork"] = &ir.TypeDef{Name: "NoticeWork", Role: ir.RoleEmbeddedStruct, Queue: &ir.QueueDef{}, Notifier: &ir.NotifierDef{Part: ir.NotifierDispatch}}
 	notifications.Expand(s)
+	if err := loader.HydrateScalars(s, registry.New(naming.Default()).Scalars()); err != nil {
+		panic(err)
+	}
 }
 
 // raiseOrder has a change of Order's fields, on an insert or an update,

@@ -226,6 +226,6 @@ func planField(schema *ir.Schema, f *ir.FieldDef, sqlTypes map[string]string, co
 	if enum := schema.Enums[ref.Name]; enum != nil && f.Required && !ref.IsArray && !ref.IsMap && f.Default != nil {
 		field.Default = *f.Default
 	}
-	field.DefaultNow = f.Required && !ref.IsArray && !ref.IsMap && codegen.IsDefaultNow(ref.Name, f.Default)
+	field.DefaultNow = f.Required && !ref.IsArray && !ref.IsMap && codegen.IsDefaultNow(ref.Name, f.Default, schema.Scalars[ref.Name])
 	return field, ""
 }

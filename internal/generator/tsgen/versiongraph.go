@@ -37,31 +37,11 @@ type VersionGraphInfo struct {
 	Ordered string
 }
 
-// VersionGraphKindInfo is one member kind of a graph: its descriptor name,
-// the tree member and the type that holds its rows, and its columns.
-type VersionGraphKindInfo struct {
-	Kind     string // descriptor kind name, e.g. "step"
-	Member   string // tree member, the type name in lowerCamel case, e.g. "step"
-	TypeName string // member type, e.g. "Step"
+// VersionGraphKindInfo describes one kind of a typed version graph.
+type VersionGraphKindInfo = graphdesc.FacadeKind
 
-	// Columns are every column of the kind's rows, with the field of the
-	// typed value that holds each.
-	Columns []VersionGraphColumnInfo
-}
-
-// VersionGraphColumnInfo is one column of a kind's canonical rows and the
-// typed field it holds.
-type VersionGraphColumnInfo struct {
-	Column string // column name, e.g. "step_key"
-	Field  string // typed field, e.g. "stepKey"
-	// RelationKey is, for a to-one relation, the target's key field: the
-	// field holds an object whose key field is the column's value.
-	RelationKey string
-	// Write is set for a column a typed upsert writes: every column but the
-	// row id, the version, the ref, the root, the tombstone and the audit
-	// columns, which the engine and its adapter write.
-	Write bool
-}
+// VersionGraphColumnInfo pairs a canonical column with its typed field.
+type VersionGraphColumnInfo = graphdesc.FacadeColumn
 
 // versionGraphs builds the facade of every graph schema declares, each with
 // importPermission, the DB service's, as its import permission.
@@ -87,7 +67,7 @@ func versionGraphs(schema *ir.Schema, importPermission string) ([]VersionGraphIn
 		}
 		var ordered []string
 		for i, member := range g.Members {
-			kind, err := versionGraphKind(schema, member, g.Descriptor.Kinds[i])
+			kind, err := g.FacadeKind(schema, i, codegen.LowerFirst(member.Type.Name), graphdesc.VersionColumn)
 			if err != nil {
 				return nil, fmt.Errorf("tsgen: version graph %s: %w", g.Name, err)
 			}
@@ -103,74 +83,6 @@ func versionGraphs(schema *ir.Schema, importPermission string) ([]VersionGraphIn
 		graphs = append(graphs, vg)
 	}
 	return graphs, nil
-}
-
-// versionGraphKind lists a member's columns in field order, and the version
-// column, which the loader adds to the table rather than to the type.
-func versionGraphKind(schema *ir.Schema, member graphdesc.Member, described graphdesc.Kind) (VersionGraphKindInfo, error) {
-	td := member.Type
-	kind := VersionGraphKindInfo{
-		Kind:     member.Kind,
-		Member:   codegen.LowerFirst(td.Name),
-		TypeName: td.Name,
-	}
-	seen := map[string]bool{}
-	for _, fd := range td.Fields {
-		column := graphdesc.Column(schema, fd)
-		if _, ok := described.Columns[column]; !ok {
-			// A list of relations, which a join or the other table holds.
-			continue
-		}
-		seen[column] = true
-		info := VersionGraphColumnInfo{Column: column, Field: fd.Name}
-		if target := schema.Types[fd.TypeRef.Name]; target != nil && target.Role == ir.RoleDBTable && !target.JsonField &&
-			!fd.JsonField && !fd.TypeRef.IsArray && !fd.TypeRef.IsMap {
-			key := keyFieldName(target)
-			if key == "" {
-				return VersionGraphKindInfo{}, fmt.Errorf("%s.%s: the relation to %s needs a key field", td.Name, fd.Name, target.Name)
-			}
-			info.RelationKey = key
-		}
-		switch {
-		case fd.Key, fd.InternalMetadata, isAuditField(fd.Name):
-			// The adapter mints a row id for each ref's row, and writes the
-			// version and the audit columns.
-		case column == member.RootColumn, column == graphdesc.RefColumn, column == graphdesc.TombstoneColumn:
-			// The engine writes the root, the ref and the tombstone.
-		default:
-			info.Write = true
-		}
-		kind.Columns = append(kind.Columns, info)
-	}
-	if !seen[described.Version] {
-		kind.Columns = append(kind.Columns, VersionGraphColumnInfo{Column: described.Version, Field: described.Version})
-	}
-	return kind, nil
-}
-
-// keyFieldName is a table's @key field, else its field named id, or "".
-func keyFieldName(td *ir.TypeDef) string {
-	for _, fd := range td.Fields {
-		if fd.Key {
-			return fd.Name
-		}
-	}
-	for _, fd := range td.Fields {
-		if fd.Name == "id" {
-			return fd.Name
-		}
-	}
-	return ""
-}
-
-// isAuditField reports whether a field is an audit field the adapter
-// writes, as the ORM generator names them.
-func isAuditField(name string) bool {
-	switch name {
-	case "createdAt", "createdBy", "updatedAt", "updatedBy", "deletedAt", "deletedBy":
-		return true
-	}
-	return false
 }
 
 // SetVersionGraphLibSpec computes the package.json dependency spec for the

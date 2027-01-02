@@ -50,7 +50,7 @@ func (checks *behaviorChecks) checkChecklistConfig(td *ir.TypeDef, ref ir.Behavi
 	for _, name := range slices.Sorted(maps.Keys(config.Items)) {
 		for _, field := range config.Items[name].ResetOn {
 			class, _, column, fd := fields.classify(field, false)
-			if class != fieldOwn || unread(column, fd) != "" {
+			if class != fieldOwn || checks.unread(column, fd) != "" {
 				fail("item %q: resetOn must name a readable own field of %s, got %q", name, td.Name, field)
 				return
 			}

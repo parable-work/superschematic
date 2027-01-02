@@ -66,15 +66,15 @@ func TestTheLayoutRule(t *testing.T) {
 // A date-time is epoch milliseconds in the core; any other type is its
 // value as it is.
 func TestConvertOf(t *testing.T) {
-	if got := ConvertOf("Temporal.DateTime"); got != ConvertEpochMillis {
+	if got := ConvertOf("Temporal.DateTime", nil); got != ConvertEpochMillis {
 		t.Errorf("ConvertOf(Temporal.DateTime) = %q", got)
 	}
 	// A wall date-time names no instant: the core holds its text.
-	if got := ConvertOf("Temporal.LocalDateTime"); got != ConvertLocalDateTime {
+	if got := ConvertOf("Temporal.LocalDateTime", nil); got != ConvertLocalDateTime {
 		t.Errorf("ConvertOf(Temporal.LocalDateTime) = %q", got)
 	}
 	for _, typeName := range []string{"string", "number", "boolean", "Identity.UUID"} {
-		if got := ConvertOf(typeName); got != ConvertNone {
+		if got := ConvertOf(typeName, nil); got != ConvertNone {
 			t.Errorf("ConvertOf(%s) = %q", typeName, got)
 		}
 	}
@@ -151,5 +151,21 @@ func TestLayoutJSON(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"field":""}`), &bad); err == nil {
 		t.Error(`anchor {"field":""} read`)
+	}
+}
+
+func TestConvertOfDeclaredScalar(t *testing.T) {
+	for _, tc := range []struct {
+		name, sql string
+		want      Convert
+	}{
+		{"Custom.DateTime", "TEXT", ConvertNone},
+		{"Custom.UserDateTime", "TIMESTAMP", ConvertLocalDateTime},
+		{"Custom.LocalDateTime", "TIMESTAMPTZ", ConvertEpochMillis},
+	} {
+		def := &ir.ScalarDef{Name: tc.name, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": tc.sql}}
+		if got := ConvertOf(tc.name, def); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

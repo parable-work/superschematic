@@ -406,13 +406,13 @@ func hasColumnDefault(schema *ir.Schema, f *ir.FieldDef, scalarTypes map[string]
 		return true
 	}
 	columnType := sqlutil.ColumnType(schema, f, scalarTypes)
-	if _, ok := policy.ColumnDefault(f, columnType, schema.Scalars[f.TypeRef.Name].IsAnyJSON(), sqlutil.JSONKindIn(schema, f, columnType)); ok {
+	if _, ok := policy.ColumnDefault(f, columnType, schema.Scalars[f.TypeRef.Name], sqlutil.JSONKindIn(schema, f, columnType)); ok {
 		return true
 	}
 	if f.JsonField || f.TypeRef.IsMap || f.TypeRef.IsArrayOfArrays {
 		return false
 	}
-	if !f.TypeRef.IsArray && policy.NowOnEveryRequiredTime && sqlutil.NowDefault(columnType, f.TypeRef.Name) != "" {
+	if !f.TypeRef.IsArray && policy.NowOnEveryRequiredTime && sqlutil.NowDefault(columnType, f.TypeRef.Name, schema.Scalars[f.TypeRef.Name]) != "" {
 		return true
 	}
 	return f.TypeRef.IsArray

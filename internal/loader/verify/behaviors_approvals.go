@@ -63,7 +63,7 @@ func (checks *behaviorChecks) checkApprovalsConfig(td *ir.TypeDef, ref ir.Behavi
 		class, owner, column, fd := fields.classify(name, false)
 		switch class {
 		case fieldOwn:
-			if what := unread(column, fd); what != "" {
+			if what := checks.unread(column, fd); what != "" {
 				fail("gate %q: %s names %q, which is %s", state, member, name, what)
 				return false
 			}

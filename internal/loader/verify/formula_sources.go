@@ -210,7 +210,7 @@ func shaped(ref ir.TypeRef, kind string) string {
 // value is the type of one value of the IR type name as the core holds it.
 func (t sourceTypes) value(name string) string {
 	switch {
-	case behaviorlayout.ConvertOf(name) == behaviorlayout.ConvertEpochMillis:
+	case behaviorlayout.ConvertOf(name, t.schema.Scalars[name]) == behaviorlayout.ConvertEpochMillis:
 		// A generated server's adapter holds an instant as epoch
 		// milliseconds, and the handler as the text toISOString writes.
 		if t.host == RuntimeHost {
@@ -309,7 +309,7 @@ func (t sourceTypes) enum(name string) *ir.EnumDef {
 // runtime/engine/rust/rules-handler) is the same but for an instant, which
 // it takes as it gives one.
 func (t sourceTypes) answer(td *ir.TypeDef, field string) string {
-	if fd := fieldNamedIn(td, field); fd != nil && t.host == RuntimeHost && behaviorlayout.ConvertOf(fd.TypeRef.Name) == behaviorlayout.ConvertEpochMillis {
+	if fd := fieldNamedIn(td, field); fd != nil && t.host == RuntimeHost && behaviorlayout.ConvertOf(fd.TypeRef.Name, t.schema.Scalars[fd.TypeRef.Name]) == behaviorlayout.ConvertEpochMillis {
 		return t.value(fd.TypeRef.Name)
 	}
 	var output struct {

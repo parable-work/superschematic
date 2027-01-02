@@ -337,7 +337,7 @@ func (b *inputShapeBuilder) fillUnionMemberMeta(obj *InputObjectShape, def *ir.T
 			obj.Kinds = append(obj.Kinds, InputFieldKind{Name: key, Kind: ReadNull})
 			continue
 		}
-		if ReadRequired(field) {
+		if ReadRequired(field, b.findScalar) {
 			obj.Required = append(obj.Required, key)
 		}
 		switch {

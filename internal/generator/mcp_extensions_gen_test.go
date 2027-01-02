@@ -54,6 +54,14 @@ func TestSQLGenHandlesMCPTasksAndEventsDBParts(t *testing.T) {
 
 	mcptasks.Expand(schema)
 	mcpevents.Expand(schema)
+	// Expansion registers names only. Supply the mappings the loader
+	// normally hydrates before invoking the SQL generator.
+	for name, sql := range map[string]string{
+		"Generic.JSON": "JSONB", "Generic.Int64": "BIGINT",
+		"Identity.UUID": "UUID", "Temporal.DateTime": "TIMESTAMPTZ",
+	} {
+		schema.Scalars[name].TypeMappings = map[string]string{"sql": sql}
+	}
 
 	// A webhook's signing secret is Encrypted<string>, sealed at rest with
 	// the database's field keys (D85), not a request envelope (D20).

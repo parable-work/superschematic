@@ -24,7 +24,9 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
+	"github.com/parable-work/superschematic/internal/generator/graphdesc"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/ormdef"
 	"github.com/parable-work/superschematic/internal/generator/sharedesc"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -2029,7 +2031,8 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		return nil, err
 	}
 	auditChains := auditChainsOf(schema, tables, repositories)
-	rowFeatures, err := rowFeaturesOf(schema, tables, repositories)
+	definitions := ormdef.NewModel(schema, tables, ormdef.Go)
+	rowFeatures, err := rowFeaturesOf(definitions, repositories)
 	if err != nil {
 		return nil, err
 	}
@@ -2041,7 +2044,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	crossTables, err := crossTablesOf(schema, tables, opts.SQLite)
+	crossTables, err := crossTablesOf(definitions, opts.SQLite)
 	if err != nil {
 		return nil, err
 	}
@@ -2859,7 +2862,7 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 		NullableMapValues:         isMap && !isRequired && !isUnion,
 		IsUnion:                   isUnion,
 		IsPrimaryKey:              fieldDef.Key,
-		IsAuditField:              isAuditField(fieldDef.Name),
+		IsAuditField:              graphdesc.IsAuditField(fieldDef.Name),
 		IsAuditTimestamp:          fieldDef.Name == "createdAt" || fieldDef.Name == "updatedAt",
 		IsAuditUser:               fieldDef.Name == "createdBy" || fieldDef.Name == "updatedBy",
 		IsAuditDeletedAt:          fieldDef.Name == sqlutil.AuditDeletedAt,
@@ -2909,7 +2912,7 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 	field.FilterKind = fieldFilterKind(fieldDef, class)
 	// Default<T, "now"> (D88): the database fills the column in when a
 	// create leaves it unset, its zero value.
-	field.DefaultsToNow = isRequired && !isArray && !isMap && codegen.IsDefaultNow(irType, fieldDef.Default)
+	field.DefaultsToNow = isRequired && !isArray && !isMap && fieldDef.Default != nil && *fieldDef.Default == codegen.DefaultNow && traits.IsNowType()
 
 	nilCheckedJSONScalar := field.IsScalarType && field.IsJSONLike && !field.IsArray
 	nullableComplex := !field.IsRequired && !field.IsArray && !field.IsMap && !field.IsUnion &&
@@ -3410,15 +3413,6 @@ func markNestedCycles(repositories []Repository) {
 			rel.NestedByPointer = !rel.IsArray && reaches(rel.TargetType, repositories[i].TypeName)
 		}
 	}
-}
-
-// isAuditField reports whether name is one of the audit columns.
-func isAuditField(name string) bool {
-	switch name {
-	case "createdAt", "createdBy", "updatedAt", "updatedBy", "deletedAt", "deletedBy":
-		return true
-	}
-	return false
 }
 
 // mapIRToGoType maps a schema type name to the base Go type typegen emits

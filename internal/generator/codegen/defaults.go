@@ -105,12 +105,24 @@ const DefaultNow = "now"
 
 // IsDefaultNow reports whether value, the default of a single field of the
 // named type, is DefaultNow on a date, time or timestamp scalar.
-func IsDefaultNow(typeName string, value *string) bool {
-	if value == nil || *value != DefaultNow {
+func IsDefaultNow(typeName string, value *string, def *ir.ScalarDef) bool {
+	return value != nil && *value == DefaultNow && ScalarTraitsFor(typeName, def).IsNowType()
+}
+
+// IsNowType reports whether "now" means the time of an insert. A local
+// date-time is a wall time and never names that instant.
+func (t ScalarTraits) IsNowType() bool {
+	return t.IsDateTimeLike || t.IsDateLike || t.IsTimeLike
+}
+
+func (field FieldInfo) defaultsToNow() bool {
+	if field.IsArray || field.IsMap || field.Default == nil || *field.Default != DefaultNow {
 		return false
 	}
-	traits := GuessScalarTraits(typeName)
-	return traits.IsDateTimeLike || traits.IsDateLike || traits.IsTimeLike
+	if field.ScalarInfo != nil {
+		return field.ScalarInfo.Traits.IsNowType()
+	}
+	return GuessScalarTraits(field.Type).IsNowType()
 }
 
 // ClassifyDefault determines the literal kind for a field's default value.
@@ -122,7 +134,7 @@ func IsDefaultNow(typeName string, value *string) bool {
 // no literal otherwise: the catalog gives such a scalar the string
 // primitive, but its default is the value, not the text.
 func ClassifyDefault(field FieldInfo, enumLookup EnumLookup) DefaultLiteralKind {
-	if field.Default == nil || (!field.IsArray && !field.IsMap && IsDefaultNow(field.Type, field.Default)) {
+	if field.Default == nil || field.defaultsToNow() {
 		return DefaultLiteralUnknown
 	}
 	if field.IsMap && *field.Default == "{}" {

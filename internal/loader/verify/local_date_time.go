@@ -24,7 +24,7 @@ func checkLocalDateTime(schema *ir.Schema, r *Result) {
 				continue
 			}
 			for _, fd := range td.Fields {
-				if fd == nil || fd.InheritedFrom != "" || !codegen.GuessScalarTraits(fd.TypeRef.Name).IsLocalDateTimeLike {
+				if fd == nil || fd.InheritedFrom != "" || !codegen.ScalarTraitsFor(fd.TypeRef.Name, schema.Scalars[fd.TypeRef.Name]).IsLocalDateTimeLike {
 					continue
 				}
 				where := td.Name + "." + fd.Name

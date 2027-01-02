@@ -128,15 +128,15 @@ func (f *tableFields) classify(name string, createdByIsOwn bool) (fieldClass, st
 // frozen field would change, a required one would read as never given, and
 // a resetOn field would consume nothing. It reads "<what>: the core reads
 // no value of it", after "is" or "which is".
-func unread(column *behaviorlayout.Column, fd *ir.FieldDef) string {
+func (checks *behaviorChecks) unread(column *behaviorlayout.Column, fd *ir.FieldDef) string {
 	switch {
 	case fd == nil:
 		return ""
 	case fd.EncryptedAtRest:
 		return "encrypted at rest: the core reads no value of it"
-	case column != nil && behaviorlayout.ConvertOf(column.Type) == behaviorlayout.ConvertEpochMillis && fd.TypeRef.IsArray:
+	case column != nil && behaviorlayout.ConvertOf(column.Type, checks.schema.Scalars[column.Type]) == behaviorlayout.ConvertEpochMillis && fd.TypeRef.IsArray:
 		return "a list of date-times, which no adapter converts: the core reads no value of it"
-	case column != nil && behaviorlayout.ConvertOf(column.Type) == behaviorlayout.ConvertEpochMillis && fd.TypeRef.IsMap:
+	case column != nil && behaviorlayout.ConvertOf(column.Type, checks.schema.Scalars[column.Type]) == behaviorlayout.ConvertEpochMillis && fd.TypeRef.IsMap:
 		return "a map of date-times, which no adapter converts: the core reads no value of it"
 	}
 	return ""
@@ -148,7 +148,7 @@ func (f *tableFields) unreadFields() []string {
 	var out []string
 	for i := range f.spec {
 		column := &f.spec[i]
-		if why := unread(column, sqlutil.FieldNamed(f.td, column.Field)); why != "" {
+		if why := f.unread(column, sqlutil.FieldNamed(f.td, column.Field)); why != "" {
 			what, _, _ := strings.Cut(why, ":")
 			what, _, _ = strings.Cut(what, ",")
 			out = append(out, column.Field+" ("+what+")")
@@ -207,7 +207,7 @@ func (checks *behaviorChecks) checkConstantsConfig(td *ir.TypeDef, ref ir.Behavi
 	for _, name := range config.Fields {
 		why, column, fd := kept("fields", name)
 		if why == "" && column != nil {
-			if what := unread(column, fd); what != "" {
+			if what := checks.unread(column, fd); what != "" {
 				why = fmt.Sprintf("fields: %s is %s", name, what)
 			}
 		}

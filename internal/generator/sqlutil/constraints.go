@@ -84,12 +84,12 @@ func scalarColumn(field *ir.FieldDef, columnType string) bool {
 // a date, time or timestamp (codegen.DefaultNow, D88) is the time of the
 // insert, NowDefault. A relation with onDelete "SET DEFAULT" carries its
 // Default even when nullable, and a relation targeting a UUID key accepts
-// a canonical hyphenated UUID literal. anyJSON says the field's type is a
-// scalar that holds any JSON value (ir.ScalarDef.IsAnyJSON): a single
+// a canonical hyphenated UUID literal. When the scalar holds any JSON
+// value (ir.ScalarDef.IsAnyJSON), a single
 // required one's V is JSON text, and its JSONB column's DEFAULT the value
 // it parses to, '[]'::jsonb (#1055). A list or a map that a JSON column holds
 // (kind, JSONKindOf) has its default the same way, its keys sorted.
-func ColumnDefault(field *ir.FieldDef, columnType string, anyJSON bool, kind JSONKind) (string, bool) {
+func ColumnDefault(field *ir.FieldDef, columnType string, scalar *ir.ScalarDef, kind JSONKind) (string, bool) {
 	isSetDefaultRel := field.Relation != nil && field.Relation.OnDelete == "SET DEFAULT"
 	if kind != "" && (field.TypeRef.IsArray || field.TypeRef.IsMap) {
 		if field.Default == nil || !field.Required {
@@ -101,7 +101,7 @@ func ColumnDefault(field *ir.FieldDef, columnType string, anyJSON bool, kind JSO
 		}
 		return QuoteLiteral(value) + jsonCast(columnType), true
 	}
-	if anyJSON && field.Default != nil && field.Required && !field.Key && !field.EncryptedAtRest &&
+	if scalar.IsAnyJSON() && field.Default != nil && field.Required && !field.Key && !field.EncryptedAtRest &&
 		!field.TypeRef.IsArray && !field.TypeRef.IsMap {
 		if cast := jsonCast(columnType); cast != "" {
 			if value, ok := codegen.JSONDefault(*field.Default); ok {
@@ -114,8 +114,8 @@ func ColumnDefault(field *ir.FieldDef, columnType string, anyJSON bool, kind JSO
 		return "", false
 	}
 	v := *field.Default
-	if codegen.IsDefaultNow(field.TypeRef.Name, field.Default) {
-		now := NowDefault(columnType, field.TypeRef.Name)
+	if codegen.IsDefaultNow(field.TypeRef.Name, field.Default, scalar) {
+		now := NowDefault(columnType, field.TypeRef.Name, scalar)
 		return now, now != ""
 	}
 	switch {

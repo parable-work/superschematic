@@ -397,7 +397,7 @@ func (checks *behaviorChecks) reactionsSet(reg *registry.Registry, target, heard
 		if use := reactionsNamedState(target, name); use != "" {
 			return fmt.Sprintf("then.set names %s, which is %s's named state (#817): only its transition sets it", name, use)
 		}
-		if why := unread(&field.column, field.field); why != "" {
+		if why := checks.unread(&field.column, field.field); why != "" {
 			return fmt.Sprintf("then.set names %s, which is %s", name, why)
 		}
 		raw := bytes.TrimSpace(set[name])
@@ -431,7 +431,7 @@ func (checks *behaviorChecks) reactionsSet(reg *registry.Registry, target, heard
 			if from == nil {
 				return fmt.Sprintf("then.set.%s reads field %s%s", name, *read.Field, checks.reactionsNotOwn(reg, heard, theirs, *read.Field, "a set reads an own field of the instance the rule heard"))
 			}
-			if why := unread(&from.column, from.field); why != "" {
+			if why := checks.unread(&from.column, from.field); why != "" {
 				return fmt.Sprintf("then.set.%s reads field %s, which is %s", name, *read.Field, why)
 			}
 			if why := reactionsCopies(heard, from, field); why != "" {
@@ -518,7 +518,7 @@ func (checks *behaviorChecks) reactionsNextOf(target *ir.TypeDef, field *reactio
 			}
 			return fmt.Sprintf("then.set.%s.next.%s names %s, which is not a field of %s (%s)", name, member.key, member.name, related.Name, known)
 		}
-		if why := unread(&own.column, own.field); why != "" {
+		if why := checks.unread(&own.column, own.field); why != "" {
 			return fmt.Sprintf("then.set.%s.next.%s names %s, which is %s", name, member.key, member.name, why)
 		}
 		if member.key == "by" && !reactionsOrders(schema, own) {
@@ -668,7 +668,7 @@ func reactionsLiteral(schema *ir.Schema, field *reactionsOwn, raw json.RawMessag
 		fits = ok && n == float64(int64(n))
 		takes = "a whole number"
 	default:
-		convert := behaviorlayout.ConvertOf(name)
+		convert := behaviorlayout.ConvertOf(name, schema.Scalars[name])
 		var form string
 		switch {
 		case convert == behaviorlayout.ConvertEpochMillis:

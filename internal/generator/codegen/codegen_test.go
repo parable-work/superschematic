@@ -80,11 +80,12 @@ func TestExtractScalarsUsesTypeMappingsAndFallback(t *testing.T) {
 	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{
 		Name:              "Temporal.DateTime",
 		LanguagePrimitive: ir.LanguageString,
+		TypeMappings:      map[string]string{"sql": "TIMESTAMPTZ"},
 	}
 
 	scalars := ExtractScalars(schema, ExtractionConfig{
 		Language: "go",
-		PrimitiveMapper: func(p ir.LanguagePrimitive, name string) string {
+		PrimitiveMapper: func(p ir.LanguagePrimitive, traits ScalarTraits) string {
 			if p == ir.LanguageString {
 				return "string"
 			}

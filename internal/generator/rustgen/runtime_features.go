@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/parable-work/superschematic/internal/generator/ormdef"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -28,7 +29,7 @@ type RuntimeFeatures struct {
 
 	// Searchables are the @searchable tables, by their types' names, each
 	// the definition a search and an indexing read.
-	Searchables map[string]*rustSearchable `json:"searchables,omitempty"`
+	Searchables map[string]*ormdef.Searchable `json:"searchables,omitempty"`
 
 	// References are the sub-tables, the targets and the conversations the
 	// references of a row and its backlinks read (D154).
@@ -66,8 +67,9 @@ func RuntimeFeaturesOf(schema *ir.Schema, sqlite bool) (*RuntimeFeatures, error)
 	if err != nil {
 		return nil, err
 	}
+	definitions := ormdef.NewModel(schema, tables, ormdef.Rust)
 	features := &RuntimeFeatures{
-		Queues: map[string]QueueDescriptor{}, Audiences: map[string]RuntimeAudience{}, Searchables: map[string]*rustSearchable{},
+		Queues: map[string]QueueDescriptor{}, Audiences: map[string]RuntimeAudience{}, Searchables: map[string]*ormdef.Searchable{},
 	}
 	read := map[string]bool{}
 	served := map[string]bool{}
@@ -88,7 +90,7 @@ func RuntimeFeaturesOf(schema *ir.Schema, sqlite bool) (*RuntimeFeatures, error)
 			return nil, err
 		}
 		if td.Searchable != nil {
-			searchable, err := searchableOf(schema, td, tables)
+			searchable, err := definitions.Searchable(td)
 			if err != nil {
 				return nil, err
 			}
@@ -100,7 +102,7 @@ func RuntimeFeaturesOf(schema *ir.Schema, sqlite bool) (*RuntimeFeatures, error)
 				if err != nil {
 					return nil, err
 				}
-				searchable = sqliteSearchable(searchable, body)
+				searchable = searchable.SQLite(body, ormdef.Rust)
 			}
 			read[td.Searchable.Queue] = true
 			features.Searchables[td.Name] = searchable
@@ -115,7 +117,7 @@ func RuntimeFeaturesOf(schema *ir.Schema, sqlite bool) (*RuntimeFeatures, error)
 		read[td.Audience.Queue] = true
 		features.Audiences[td.Name] = RuntimeAudience{Queue: td.Audience.Queue, Resolve: resolve}
 	}
-	if features.References, features.Attachments, err = rowFeaturesOf(schema, tables, served); err != nil {
+	if features.References, features.Attachments, err = rowFeaturesOf(definitions, served); err != nil {
 		return nil, err
 	}
 	slices.Sort(features.Released)
