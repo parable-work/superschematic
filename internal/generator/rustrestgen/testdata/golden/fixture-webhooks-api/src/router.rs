@@ -844,11 +844,13 @@ async fn handle_webhook_receive_raw_github_event(
     }
 }
 
+type VerifiedHandler<F> = fn(Arc<RouterState>, http::Request<Bytes>, HashMap<String, String>) -> F;
+
 /// The verifier wraps the complete direct request, including its caller check.
 /// A confirmation check uses the same verifier and stops inside prepare_*.
 async fn dispatch_webhook<F>(
     provider: &str,
-    handler: fn(Arc<RouterState>, http::Request<Bytes>, HashMap<String, String>) -> F,
+    handler: VerifiedHandler<F>,
     state: Arc<RouterState>,
     request: http::Request<Bytes>,
     raw_params: HashMap<String, String>,
