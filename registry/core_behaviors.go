@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"embed"
 	"encoding/json"
+	"maps"
 	"path"
 	"slices"
+	"strings"
 	"sync"
+
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // coreBehaviorFiles holds the declarations of the behaviors the core
@@ -320,11 +325,16 @@ var tableArmsNoDeadlines = map[string]string{
 // (tableArmsNoDeadlines), and the config holds what arms one where a
 // behavior's deadline is its config's (tableArmsByConfig).
 func TableArmsDeadlines(name string, armsDeadlines bool, config json.RawMessage) bool {
-	if !armsDeadlines || tableArmsNoDeadlines[name] != "" {
+	return TableArmsDeadlinesFor(ir.BehaviorRef{Name: name, Config: config}, armsDeadlines)
+}
+
+// TableArmsDeadlinesFor is TableArmsDeadlines for a use in the IR.
+func TableArmsDeadlinesFor(ref ir.BehaviorRef, armsDeadlines bool) bool {
+	if !armsDeadlines || tableArmsNoDeadlines[ref.Name] != "" {
 		return false
 	}
-	if arms, ok := tableArmsByConfig[name]; ok {
-		return arms(config)
+	if arms, ok := tableArmsByConfig[ref.Name]; ok {
+		return arms(ref)
 	}
 	return true
 }
@@ -335,39 +345,24 @@ func TableArmsDeadlines(name string, armsDeadlines bool, config json.RawMessage)
 // so a table whose rules have none keeps no deadline queue, Tree arms its
 // purge when it has a trash, whose purgeAfterDays a delete arms it with, and
 // Revisions its expire when it keeps a revision for some days (#1360).
-var tableArmsByConfig = map[string]func(json.RawMessage) bool{
+var tableArmsByConfig = map[string]func(ir.BehaviorRef) bool{
 	"Reactions": reactionsArmsDeadlines,
 	"Revisions": armsWithMember("keep"),
 	"Tree":      armsWithMember("trash"),
 }
 
 // armsWithMember reports whether a config holds a member.
-func armsWithMember(member string) func(json.RawMessage) bool {
-	return func(config json.RawMessage) bool {
-		var parsed map[string]json.RawMessage
-		if json.Unmarshal(config, &parsed) != nil {
-			return false
-		}
-		value, set := parsed[member]
-		return set && string(value) != "null"
+func armsWithMember(member string) func(ir.BehaviorRef) bool {
+	return func(ref ir.BehaviorRef) bool {
+		return behaviorconfig.Object(ref)[member] != nil
 	}
 }
 
 // reactionsArmsDeadlines reports whether a Reactions config has a rule
-// whose then names each.
-func reactionsArmsDeadlines(config json.RawMessage) bool {
-	var parsed struct {
-		Rules []struct {
-			Then struct {
-				Each json.RawMessage `json:"each"`
-			} `json:"then"`
-		} `json:"rules"`
-	}
-	if json.Unmarshal(config, &parsed) != nil {
-		return false
-	}
-	for _, rule := range parsed.Rules {
-		if len(rule.Then.Each) > 0 && string(rule.Then.Each) != "null" {
+// whose then names each. Like keep and trash, only its presence matters.
+func reactionsArmsDeadlines(ref ir.BehaviorRef) bool {
+	for _, each := range ConfigValues(behaviorconfig.Object(ref), "rules[].then.each") {
+		if each.Value != nil {
 			return true
 		}
 	}
@@ -438,27 +433,21 @@ func (b Behavior) RunsOnTheCore() bool {
 // Per-behavior code, as BehaviorListens is, until step 5 derives it from
 // the behavior's class (D103).
 func BehaviorReads(name string, config json.RawMessage) []string {
-	if name == "Evidence" {
-		var pins struct {
-			Schemas []string `json:"schemas"`
-		}
-		if json.Unmarshal(config, &pins) == nil {
-			return pins.Schemas
-		}
+	return BehaviorReadsFor(ir.BehaviorRef{Name: name, Config: config})
+}
+
+// BehaviorReadsFor is BehaviorReads for a use in the IR.
+func BehaviorReadsFor(ref ir.BehaviorRef) []string {
+	if ref.Name == "Evidence" {
+		pins, _ := behaviorconfig.Read[behaviorconfig.Evidence](ref)
+		// A caller may modify the result. Never expose the cached slice.
+		return slices.Clone(pins.Schemas)
+	}
+	if ref.Name != "Recurrence" || len(ref.Config) == 0 {
 		return nil
 	}
-	if name != "Recurrence" || len(config) == 0 {
-		return nil
-	}
-	var parsed struct {
-		Holidays *struct {
-			Table string `json:"table"`
-		} `json:"holidays"`
-		Relative *struct {
-			Type string `json:"type"`
-		} `json:"relative"`
-	}
-	if json.Unmarshal(config, &parsed) != nil {
+	parsed, ok := behaviorconfig.Read[behaviorconfig.Recurrence](ref)
+	if !ok {
 		return nil
 	}
 	var out []string
@@ -487,56 +476,76 @@ type BehaviorListen struct {
 // order. None for a behavior that is not registered, or a config that does
 // not read. Per-behavior code, as RowOrders is.
 func (r *Registry) BehaviorHears(table, name string, config json.RawMessage) []string {
-	if _, ok := r.Behavior(name); !ok || name != "Formulas" || len(config) == 0 {
+	return r.BehaviorHearsFor(table, ir.BehaviorRef{Name: name, Config: config})
+}
+
+// BehaviorHearsFor is BehaviorHears for a use in the IR.
+func (r *Registry) BehaviorHearsFor(table string, ref ir.BehaviorRef) []string {
+	if _, ok := r.Behavior(ref.Name); !ok || ref.Name != "Formulas" || len(ref.Config) == 0 {
 		return nil
 	}
-	var parsed struct {
-		Lookups json.RawMessage   `json:"lookups"`
-		Before  map[string]string `json:"before"`
-	}
-	if json.Unmarshal(config, &parsed) != nil {
+	parsed, ok := behaviorconfig.Read[behaviorconfig.Formulas](ref)
+	if !ok {
+		// A malformed lookups member used to leave the before read intact.
+		if len(formulaBeforeOnError(ref)) > 0 {
+			return []string{table}
+		}
 		return nil
 	}
 	var out []string
 	if len(parsed.Before) > 0 {
 		out = append(out, table)
 	}
-	var lookups map[string]struct {
-		Schema string `json:"schema"`
-	}
-	if len(parsed.Lookups) == 0 || json.Unmarshal(parsed.Lookups, &lookups) != nil {
+	if len(parsed.Lookups) == 0 {
 		return out
 	}
-	for _, lookup := range orderedMembers(parsed.Lookups) {
-		if schema := lookups[lookup].Schema; schema != "" && !slices.Contains(out, schema) {
+	for _, lookup := range orderedLookupNames(ref.Config) {
+		if schema := parsed.Lookups[lookup].Schema; schema != "" && !slices.Contains(out, schema) {
 			out = append(out, schema)
 		}
 	}
 	return out
 }
 
-// orderedMembers are the names of a JSON object's members, in the order it
-// writes them.
-func orderedMembers(object json.RawMessage) []string {
-	dec := json.NewDecoder(bytes.NewReader(object))
+// The decoded lookups map loses source order. Read only the member names
+// in wire order, even for hand-built IR whose JSON is not canonical.
+func orderedLookupNames(config json.RawMessage) []string {
+	dec := json.NewDecoder(bytes.NewReader(config))
 	if _, err := dec.Token(); err != nil {
 		return nil
 	}
-	var out []string
+	var names []string
+	var skipped json.RawMessage
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return out
+			return nil
 		}
-		if name, ok := key.(string); ok {
-			out = append(out, name)
+		member, _ := key.(string)
+		if !strings.EqualFold(member, "lookups") {
+			if dec.Decode(&skipped) != nil {
+				return nil
+			}
+			continue
 		}
-		var skipped json.RawMessage
-		if dec.Decode(&skipped) != nil {
-			return out
+		if open, err := dec.Token(); err != nil || open != json.Delim('{') {
+			return nil
+		}
+		names = names[:0]
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil || dec.Decode(&skipped) != nil {
+				return nil
+			}
+			if name, ok := key.(string); ok {
+				names = append(names, name)
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil
 		}
 	}
-	return out
+	return names
 }
 
 // RowOrders are the Ordered fields of a table in whose order a use of the
@@ -544,14 +553,21 @@ func orderedMembers(object json.RawMessage) []string {
 // Formulas' before. The build keeps an index of each on the group and the
 // position, so a read of the row before passes no row of another group.
 func RowOrders(name string, config json.RawMessage) []string {
-	var parsed struct {
-		Before map[string]string `json:"before"`
-	}
-	if name != "Formulas" || len(config) == 0 || json.Unmarshal(config, &parsed) != nil {
+	return RowOrdersFor(ir.BehaviorRef{Name: name, Config: config})
+}
+
+// RowOrdersFor is RowOrders for a use in the IR.
+func RowOrdersFor(ref ir.BehaviorRef) []string {
+	if ref.Name != "Formulas" || len(ref.Config) == 0 {
 		return nil
 	}
+	parsed, ok := behaviorconfig.Read[behaviorconfig.Formulas](ref)
+	before := parsed.Before
+	if !ok {
+		before = formulaBeforeOnError(ref)
+	}
 	var out []string
-	for _, field := range parsed.Before {
+	for _, field := range before {
 		if !slices.Contains(out, field) {
 			out = append(out, field)
 		}
@@ -560,18 +576,37 @@ func RowOrders(name string, config json.RawMessage) []string {
 	return out
 }
 
+// On malformed configs preserve an independently readable before member.
+func formulaBeforeOnError(ref ir.BehaviorRef) map[string]string {
+	before, _ := behaviorconfig.Object(ref)["before"].(map[string]any)
+	fields := make(map[string]string, len(before))
+	for _, key := range slices.Sorted(maps.Keys(before)) {
+		raw := before[key]
+		field, ok := raw.(string)
+		if !ok && raw != nil {
+			return nil
+		}
+		fields[key] = field
+	}
+	return fields
+}
+
 // LookupKeys are, for each lookup of a use of the behavior name, the
 // table's own fields it takes the other table's key from (#1315), sorted:
 // those of a Formulas' lookups, each set of fields once. The build keeps an
 // index of each, by which a write of the row looked up finds the rows that
 // hold its key.
 func LookupKeys(name string, config json.RawMessage) [][]string {
-	var parsed struct {
-		Lookups map[string]struct {
-			Key map[string]string `json:"key"`
-		} `json:"lookups"`
+	return LookupKeysFor(ir.BehaviorRef{Name: name, Config: config})
+}
+
+// LookupKeysFor is LookupKeys for a use in the IR.
+func LookupKeysFor(ref ir.BehaviorRef) [][]string {
+	if ref.Name != "Formulas" || len(ref.Config) == 0 {
+		return nil
 	}
-	if name != "Formulas" || len(config) == 0 || json.Unmarshal(config, &parsed) != nil {
+	parsed, ok := behaviorconfig.Read[behaviorconfig.Formulas](ref)
+	if !ok {
 		return nil
 	}
 	var out [][]string
@@ -601,16 +636,21 @@ func LookupKeys(name string, config json.RawMessage) [][]string {
 // for a behavior that is not registered or names no listen, or a config
 // that does not read.
 func (r *Registry) BehaviorListens(name string, config json.RawMessage) []BehaviorListen {
-	behavior, ok := r.Behavior(name)
-	if !ok || len(config) == 0 {
+	return r.BehaviorListensFor(ir.BehaviorRef{Name: name, Config: config})
+}
+
+// BehaviorListensFor is BehaviorListens for a use in the IR.
+func (r *Registry) BehaviorListensFor(ref ir.BehaviorRef) []BehaviorListen {
+	behavior, ok := r.Behavior(ref.Name)
+	if !ok || len(ref.Config) == 0 {
 		return nil
 	}
 	listens := behavior.ReferencesOf(ReferenceListen)
 	if len(listens) == 0 {
 		return nil
 	}
-	var decoded any
-	if json.Unmarshal(config, &decoded) != nil {
+	decoded, err := behaviorconfig.Value(ref)
+	if err != nil {
 		return nil
 	}
 	// Each reference's values, in the config's order: a list's item by

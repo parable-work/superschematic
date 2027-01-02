@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -56,18 +57,11 @@ func flowOf(td *ir.TypeDef, named *string) (flow, string) {
 	default:
 		use = workflows[0]
 	}
-	var config struct {
-		Initial     string
-		States      []string `json:"states"`
-		Transitions []struct {
-			From string `json:"from"`
-			To   string `json:"to"`
-		} `json:"transitions"`
-	}
-	if len(use.Config) > 0 && json.Unmarshal(use.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Workflow](use)
+	if len(use.Config) > 0 && !read {
 		config.States, config.Transitions = nil, nil
 	}
-	f := flow{id: use.UseID(), states: config.States, initial: config.Initial}
+	f := flow{id: use.UseID(), states: config.States, initial: behaviorconfig.OrZero(config.Initial)}
 	if f.initial == "" && len(f.states) > 0 {
 		f.initial = f.states[0]
 	}
@@ -113,15 +107,8 @@ func (f flow) has(state string) bool {
 // left alone here.
 func (checks *behaviorChecks) checkStateRulesConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
 	schema := checks.schema
-	var config struct {
-		Status *string `json:"status"`
-		States map[string]struct {
-			Required []string        `json:"required"`
-			Frozen   json.RawMessage `json:"frozen"`
-			By       []string        `json:"by"`
-		} `json:"states"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.StateRules](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	fail := func(format string, args ...any) {

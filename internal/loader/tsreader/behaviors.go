@@ -144,7 +144,7 @@ func (w *walker) behaviorFieldOf(class string, member *astNode) (use fieldUse, h
 	if err := refs[0].ExpandTransitions(); err != nil {
 		return fieldUse{}, true, errorAtNode(at, "%s: behavior %s config: %v", where, behavior.Name, err)
 	}
-	if err := behavior.ValidateConfig(refs[0].Config); err != nil {
+	if err := behavior.ValidateUse(&refs[0]); err != nil {
 		return fieldUse{}, true, errorAtNode(at, "%s: %s", where, err)
 	}
 	return fieldUse{ref: refs[0], node: member}, true, nil
@@ -309,7 +309,7 @@ func (w *walker) behaviorImplementsOf(class, t *astNode, behavior registry.Behav
 	if err := refs[0].ExpandTransitions(); err != nil {
 		return fieldUse{}, errorAtNode(at, "%s: %v", where, err)
 	}
-	if err := behavior.ValidateConfig(refs[0].Config); err != nil {
+	if err := behavior.ValidateUse(&refs[0]); err != nil {
 		return fieldUse{}, errorAtNode(at, "type %s: %s", name, err)
 	}
 	return fieldUse{ref: refs[0], node: t}, nil

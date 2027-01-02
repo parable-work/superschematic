@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -43,19 +44,8 @@ type retriesClass struct {
 // the configSchema refuses is reported by checkTypeBehaviors and left alone
 // here.
 func (checks *behaviorChecks) checkRetriesConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
-	var config struct {
-		Classes        map[string]json.RawMessage `json:"classes"`
-		LimitsField    *string                    `json:"limitsField"`
-		ResultField    *string                    `json:"resultField"`
-		Status         *string                    `json:"status"`
-		ExhaustedState string                     `json:"exhaustedState"`
-		From           []string                   `json:"from"`
-		KeyField       *string                    `json:"keyField"`
-		RetryInto      []string                   `json:"retryInto"`
-		Then           *statusMove                `json:"then"`
-		Window         json.RawMessage            `json:"window"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Retries](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	fail := func(format string, args ...any) {
@@ -157,7 +147,7 @@ func (checks *behaviorChecks) checkRetriesConfig(td *ir.TypeDef, ref ir.Behavior
 			return
 		}
 	}
-	window := len(config.Window) > 0
+	window := config.Window != nil
 	leased := implementsLease(td)
 	switch {
 	case config.Then != nil && backoff == "":

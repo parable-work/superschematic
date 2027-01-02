@@ -16,10 +16,12 @@ import {
   EXPANDING_MARKS,
   ID_ATTRIBUTE,
   MARKS,
+  MAX_ID,
   isSafeUrl,
   record,
   takeAttrs,
   takeRequired,
+  validId,
   type AttrRule,
   type CustomBlockSpec,
   type RichTextSpec,
@@ -44,7 +46,7 @@ function attributes(rules: AttrRules, optional = true): NonNullable<NodeSpec['at
 const idAttribute = {
   default: null,
   validate: (value: unknown): void => {
-    if (value !== null && (typeof value !== 'string' || value.length === 0 || value.length > 64)) throw new RangeError('richtext: a block id is a string of 1 to 64 characters');
+    if (value !== null && !validId(value)) throw new RangeError(`richtext: a block id is a string of 1 to ${MAX_ID} characters`);
   },
 };
 
@@ -61,7 +63,7 @@ function parse(tag: string, rules: AttrRules, read: (dom: HTMLElement) => Readon
       const attrs = takeAttrs(rules, name => given[name]);
       for (const [name, rule] of Object.entries(rules)) if (rule.required && !(name in attrs)) return false;
       const id = dom.getAttribute(ID_ATTRIBUTE);
-      return { ...attrs, ...(id && id.length <= 64 ? { id } : {}) };
+      return { ...attrs, ...(validId(id) ? { id } : {}) };
     },
   };
 }

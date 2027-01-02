@@ -229,6 +229,10 @@ type DecoratorSpec struct {
 	// data forms write core decorators as typed IR fields.
 	optionalArg bool
 
+	// explainArgs can refine a schema failure with an established
+	// diagnostic. It runs only after validation has failed.
+	explainArgs func(DecoratorSpec, []any, error) error
+
 	compiledArgs *validator.Schema
 }
 
@@ -280,6 +284,14 @@ func (s DecoratorSpec) KindError(kind string) string {
 // satisfy the schema; the error names the decorator so the TS and data
 // forms report the same text.
 func (s DecoratorSpec) ValidateArgs(args []any) error {
+	err := s.validateArgs(args)
+	if err != nil && s.explainArgs != nil {
+		return s.explainArgs(s, args, err)
+	}
+	return err
+}
+
+func (s DecoratorSpec) validateArgs(args []any) error {
 	if s.compiledArgs == nil || (s.optionalArg && len(args) == 0) {
 		return nil
 	}

@@ -203,7 +203,7 @@ func (planner *Planner) PlanCreateBehaviors(td *ir.TypeDef) (*CreateBehaviorsPla
 		}
 		use := behaviorlayout.UseMember(ref)
 		base := Base(td.Name, use)
-		narrowed, err := behaviortypes.Narrow(declaration, ref.Config, behaviortypes.Target{
+		narrowed, err := behaviortypes.NarrowFor(declaration, ref, behaviortypes.Target{
 			Schema: db.Name, Base: base, Document: db, Instance: td, SpecFields: planner.models.SpecFields,
 		})
 		if err != nil {

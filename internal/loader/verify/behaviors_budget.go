@@ -1,12 +1,12 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -29,20 +29,12 @@ func integerType(name string) bool {
 }
 
 // budgetMeter is one meter of a Budget config as the build reads it.
-type budgetMeter struct {
-	LimitField   *string         `json:"limitField"`
-	ReserveField *string         `json:"reserveField"`
-	Scope        *string         `json:"scope"`
-	Reset        json.RawMessage `json:"reset"`
-	Window       json.RawMessage `json:"window"`
-}
+type budgetMeter = behaviorconfig.BudgetMetersItem
 
 // budgetMeters reads a Budget config's meters, or nil.
-func budgetMeters(config json.RawMessage) map[string]budgetMeter {
-	var budget struct {
-		Meters map[string]budgetMeter `json:"meters"`
-	}
-	if len(config) == 0 || json.Unmarshal(config, &budget) != nil {
+func budgetMeters(config ir.BehaviorRef) map[string]budgetMeter {
+	budget, read := behaviorconfig.Read[behaviorconfig.Budget](config)
+	if len(config.Config) == 0 || !read {
 		return nil
 	}
 	return budget.Meters
@@ -65,16 +57,11 @@ func budgetMeters(config json.RawMessage) map[string]budgetMeter {
 // order, then onExceeded, then escalate. A config the configSchema refuses
 // is reported by checkTypeBehaviors and left alone here.
 func (checks *behaviorChecks) checkBudgetConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
-	var config struct {
-		Meters     map[string]budgetMeter `json:"meters"`
-		OnExceeded json.RawMessage        `json:"onExceeded"`
-		Escalate   *statusMove            `json:"escalate"`
-		Status     *string                `json:"status"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Budget](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
-	if why := checks.budgetProblem(td, uses, config.Meters, len(config.OnExceeded) > 0, config.Escalate, config.Status); why != "" {
+	if why := checks.budgetProblem(td, uses, config.Meters, config.OnExceeded != nil, config.Escalate, config.Status); why != "" {
 		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
@@ -103,7 +90,7 @@ func (checks *behaviorChecks) budgetProblem(td *ir.TypeDef, uses map[string]regi
 				return why
 			}
 		}
-		if len(meter.Window) > 0 && len(meter.Reset) == 0 {
+		if meter.Window != nil && len(meter.Reset) == 0 {
 			return fmt.Sprintf("meter %s: window rolling counts the last period, and the meter names no reset to give it one", name)
 		}
 	}

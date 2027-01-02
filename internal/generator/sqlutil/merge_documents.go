@@ -1,11 +1,11 @@
 package sqlutil
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -98,13 +98,9 @@ func mergeDocumentsStep(schema *ir.Schema, byType map[string]*TableModel, holder
 		if ref.Name != collaborativeBehavior {
 			continue
 		}
-		var config struct {
-			Fields []string `json:"fields"`
-		}
-		if len(ref.Config) > 0 {
-			if err := json.Unmarshal(ref.Config, &config); err != nil {
-				return nil, fmt.Errorf("sqlutil: %s's Collaborative config: %w", holder.td.Name, err)
-			}
+		config, err := behaviorconfig.Decode[behaviorconfig.Collaborative](ref)
+		if err != nil {
+			return nil, fmt.Errorf("sqlutil: %s's Collaborative config: %w", holder.td.Name, err)
 		}
 		use, drafted = ref.UseID(), config.Fields
 	}

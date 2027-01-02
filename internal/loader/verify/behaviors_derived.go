@@ -1,12 +1,12 @@
 package verify
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -19,10 +19,7 @@ const (
 
 // derivedField is one derived field of a Derived config, as the build
 // reads it.
-type derivedField struct {
-	From   []string `json:"from"`
-	States []string `json:"states"`
-}
+type derivedField = behaviorconfig.DerivedFieldsItem
 
 // checkDerivedConfig holds the config of a Derived use the table td
 // implements to the table (D73, D103's step 4), each problem `type <T>:
@@ -37,17 +34,12 @@ type derivedField struct {
 // the configSchema refuses is reported by checkTypeBehaviors and left
 // alone here.
 func (checks *behaviorChecks) checkDerivedConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var config struct {
-		Fields json.RawMessage `json:"fields"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Derived](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
-	names, fields, err := orderedDerived(config.Fields)
-	if err != nil {
-		return
-	}
-	if why := checks.derivedProblem(td, names, fields); why != "" {
+	names := sortedKeys(config.Fields)
+	if why := checks.derivedProblem(td, names, config.Fields); why != "" {
 		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
@@ -63,23 +55,23 @@ func secretFields(td *ir.TypeDef) map[string]bool {
 }
 
 // derivedProblem is the first problem of a table's Derived config, or "".
-func (checks *behaviorChecks) derivedProblem(td *ir.TypeDef, names []string, fields []derivedField) string {
+func (checks *behaviorChecks) derivedProblem(td *ir.TypeDef, names []string, fields map[string]derivedField) string {
 	own := checks.specFieldNames(td)
 	kept := constantsFields(td)
 	secret := secretFields(td)
-	for i, name := range names {
+	for _, name := range names {
 		if !slices.Contains(own, name) {
 			return fmt.Sprintf("fields: %s has no field %s", td.Name, name)
 		}
 		if slices.Contains(kept, name) {
 			return fmt.Sprintf("fields: %s is a field Constants keeps, which no model may write after the create", name)
 		}
-		for _, input := range fields[i].From {
+		for _, input := range fields[name].From {
 			if why := checks.derivedInputProblem(td, names, own, secret, name, input); why != "" {
 				return why
 			}
 		}
-		if fields[i].States == nil {
+		if fields[name].States == nil {
 			continue
 		}
 		if len(workflowUses(td)) == 0 {
@@ -89,7 +81,7 @@ func (checks *behaviorChecks) derivedProblem(td *ir.TypeDef, names []string, fie
 		if why != "" {
 			return why
 		}
-		for _, state := range fields[i].States {
+		for _, state := range fields[name].States {
 			if !flow.has(state) {
 				return fmt.Sprintf("fields: %s: state %q is not a state of the type's Workflow (%s)", name, state, strings.Join(flow.states, ", "))
 			}
@@ -164,31 +156,6 @@ func (checks *behaviorChecks) derivedInputProblem(td *ir.TypeDef, names, own []s
 	return ""
 }
 
-// orderedDerived reads a config's derived fields in the order it writes
-// them.
-func orderedDerived(raw json.RawMessage) ([]string, []derivedField, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if _, err := dec.Token(); err != nil {
-		return nil, nil, err
-	}
-	var names []string
-	var fields []derivedField
-	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
-			return nil, nil, err
-		}
-		name, _ := key.(string)
-		var field derivedField
-		if err := dec.Decode(&field); err != nil {
-			return nil, nil, err
-		}
-		names = append(names, name)
-		fields = append(fields, field)
-	}
-	return names, fields, nil
-}
-
 // checkProvenanceConfig holds the config of a Provenance use the table td
 // implements to the table (D73, D103's step 4), each problem `type <T>:
 // behavior Provenance config: <reason>` and the first reported, in the
@@ -199,14 +166,8 @@ func orderedDerived(raw json.RawMessage) ([]string, []derivedField, error) {
 // configSchema refuses is reported by checkTypeBehaviors and left alone
 // here.
 func (checks *behaviorChecks) checkProvenanceConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var config struct {
-		Fields []string `json:"fields"`
-		Review *struct {
-			Sources []string `json:"sources"`
-		} `json:"review"`
-		Gates json.RawMessage `json:"gates"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Provenance](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	fail := func(format string, args ...any) {
@@ -235,8 +196,8 @@ func (checks *behaviorChecks) checkProvenanceConfig(td *ir.TypeDef, ref ir.Behav
 			}
 		}
 	}
-	states, gates, err := orderedGates(config.Gates)
-	if err != nil || len(states) == 0 {
+	states := sortedKeys(config.Gates)
+	if len(states) == 0 {
 		return
 	}
 	if len(workflowUses(td)) == 0 {
@@ -248,13 +209,13 @@ func (checks *behaviorChecks) checkProvenanceConfig(td *ir.TypeDef, ref ir.Behav
 		fail("%s", why)
 		return
 	}
-	for i, state := range states {
+	for _, state := range states {
 		if !flow.has(state) {
 			fail("gate %q is not a state of the type's Workflow (%s)", state, strings.Join(flow.states, ", "))
 			return
 		}
 		var listed []string
-		if json.Unmarshal(gates[i], &listed) != nil {
+		if json.Unmarshal(config.Gates[state].Reviewed, &listed) != nil {
 			continue
 		}
 		for _, field := range listed {
@@ -264,36 +225,6 @@ func (checks *behaviorChecks) checkProvenanceConfig(td *ir.TypeDef, ref ir.Behav
 			}
 		}
 	}
-}
-
-// orderedGates reads a config's gates in the order it writes them, each
-// state with its reviewed member.
-func orderedGates(raw json.RawMessage) ([]string, []json.RawMessage, error) {
-	if len(raw) == 0 {
-		return nil, nil, nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if _, err := dec.Token(); err != nil {
-		return nil, nil, err
-	}
-	var states []string
-	var reviewed []json.RawMessage
-	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
-			return nil, nil, err
-		}
-		state, _ := key.(string)
-		var gate struct {
-			Reviewed json.RawMessage `json:"reviewed"`
-		}
-		if err := dec.Decode(&gate); err != nil {
-			return nil, nil, err
-		}
-		states = append(states, state)
-		reviewed = append(reviewed, gate.Reviewed)
-	}
-	return states, reviewed, nil
 }
 
 // specFieldNames are the names of the fields the core's spec of td lists
@@ -314,10 +245,8 @@ func constantsFields(td *ir.TypeDef) []string {
 		if use.Name != constantsBehavior {
 			continue
 		}
-		var config struct {
-			Fields []string `json:"fields"`
-		}
-		if json.Unmarshal(use.Config, &config) == nil {
+		config, read := behaviorconfig.Read[behaviorconfig.Constants](use)
+		if read {
 			out = append(out, config.Fields...)
 		}
 	}

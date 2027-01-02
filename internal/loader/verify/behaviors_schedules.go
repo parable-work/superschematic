@@ -1,11 +1,11 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -22,21 +22,7 @@ const (
 )
 
 // schedulesConfig is a Schedules config as the build reads it (D104).
-type schedulesConfig struct {
-	MinMs    *int64   `json:"minMs"`
-	MaxMs    *int64   `json:"maxMs"`
-	Kinds    []string `json:"kinds"`
-	TimeZone *string  `json:"timeZone"`
-	Outcomes []string `json:"outcomes"`
-	Retry    *struct {
-		Outcome string `json:"outcome"`
-		AfterMs int64  `json:"afterMs"`
-	} `json:"retry"`
-	EndOn *struct {
-		Enters []string `json:"enters"`
-	} `json:"endOn"`
-	Status *string `json:"status"`
-}
+type schedulesConfig = behaviorconfig.Schedules
 
 // checkSchedulesConfig holds the config of a Schedules use the table td
 // implements to the table (D104), in the core's words and order
@@ -51,8 +37,8 @@ type schedulesConfig struct {
 // table's first command defines it (D104). A config the configSchema
 // refuses is reported by checkTypeBehaviors and left alone here.
 func checkSchedulesConfig(_ *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, _ map[string]registry.Behavior, r *Result) {
-	var config schedulesConfig
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Schedules](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	if why := schedulesProblem(td, config); why != "" {
@@ -63,12 +49,19 @@ func checkSchedulesConfig(_ *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, _ ma
 // schedulesProblem is the first problem of a table's Schedules config, or
 // "".
 func schedulesProblem(td *ir.TypeDef, config schedulesConfig) string {
+	var err error
 	minMs, maxMs := schedulesDefaultMinMs, schedulesDefaultMaxMs
 	if config.MinMs != nil {
-		minMs = *config.MinMs
+		minMs, err = config.MinMs.Int64()
+		if err != nil {
+			return ""
+		}
 	}
 	if config.MaxMs != nil {
-		maxMs = *config.MaxMs
+		maxMs, err = config.MaxMs.Int64()
+		if err != nil {
+			return ""
+		}
 	}
 	if minMs > maxMs {
 		return fmt.Sprintf("minMs (%d) is more than maxMs (%d): no delay or interval lies between them", minMs, maxMs)
@@ -80,8 +73,12 @@ func schedulesProblem(td *ir.TypeDef, config schedulesConfig) string {
 		if !slices.Contains(config.Outcomes, retry.Outcome) {
 			return fmt.Sprintf("retry.outcome %q is not one of outcomes (%s)", retry.Outcome, strings.Join(config.Outcomes, ", "))
 		}
-		if retry.AfterMs < minMs || retry.AfterMs > maxMs {
-			return fmt.Sprintf("retry.afterMs (%d) is outside minMs..maxMs (%d..%d): a retry is held to the bounds a schedule is", retry.AfterMs, minMs, maxMs)
+		afterMs, err := retry.AfterMs.Int64()
+		if err != nil {
+			return ""
+		}
+		if afterMs < minMs || afterMs > maxMs {
+			return fmt.Sprintf("retry.afterMs (%d) is outside minMs..maxMs (%d..%d): a retry is held to the bounds a schedule is", afterMs, minMs, maxMs)
 		}
 	}
 	if config.EndOn == nil {

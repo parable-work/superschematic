@@ -1,7 +1,6 @@
 package tsreader
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 
@@ -36,8 +35,8 @@ export abstract class Visit implements Timers<Visit, typeof reminders> {
 		{Name: "Timers", Implements: true, Config: canonicalConfig(t, `{"deadlines": {"respond": {"start": {"create": true}, "afterMs": 1500, "then": {"transition": "closed"}}}}`)},
 		{Name: "Workflow", Field: "status", Config: canonicalConfig(t, `{"states": ["open", "closed"], "transitions": [{"from": "open", "to": "closed"}]}`)},
 	}
-	if !reflect.DeepEqual(ticket.Behaviors, want) {
-		t.Fatalf("Ticket's behaviors = %s, want %s", mustJSON(t, ticket.Behaviors), mustJSON(t, want))
+	if got, want := mustJSON(t, ticket.Behaviors), mustJSON(t, want); got != want {
+		t.Fatalf("Ticket's behaviors = %s, want %s", got, want)
 	}
 	if ticket.RawHeritage != nil || len(ticket.Implements) != 0 || len(ticket.TypeBehaviors()) > 0 || ticket.Role != ir.RoleDBTable {
 		t.Errorf("Ticket = heritage %+v, traits %+v, @behavior %v, role %s", ticket.RawHeritage, ticket.Implements, len(ticket.TypeBehaviors()) > 0, ticket.Role)

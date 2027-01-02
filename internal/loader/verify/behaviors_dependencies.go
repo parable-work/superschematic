@@ -1,10 +1,10 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -23,10 +23,8 @@ const dependenciesBehavior = "Dependencies"
 // the configSchema refuses is reported by checkTypeBehaviors and left alone
 // here.
 func checkDependenciesConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var config struct {
-		Schemas []string `json:"schemas"`
-	}
-	if len(ref.Config) > 0 && json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Dependencies](ref)
+	if len(ref.Config) > 0 && !read {
 		return
 	}
 	fail := func(format string, args ...any) {

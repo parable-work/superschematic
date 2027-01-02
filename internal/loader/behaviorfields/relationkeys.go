@@ -56,6 +56,8 @@ func NameRelationKeys(schema *ir.Schema) {
 			if len(paths) == 0 || len(ref.Config) == 0 {
 				continue
 			}
+			// Rewriting needs a mutable tree of its own. Keep number literals
+			// exact through the rewrite and leave any cached view read-only.
 			dec := json.NewDecoder(bytes.NewReader(ref.Config))
 			dec.UseNumber()
 			var config any

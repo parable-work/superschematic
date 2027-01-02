@@ -1,12 +1,11 @@
 package verify
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -22,16 +21,7 @@ const (
 )
 
 // holdSpec is one hold of a Holds config as the build reads it.
-type holdSpec struct {
-	Link string `json:"link"`
-	Each *struct {
-		Field  string `json:"field"`
-		Target string `json:"target"`
-	} `json:"each"`
-	Schema   string          `json:"schema"`
-	Quantity json.RawMessage `json:"quantity"`
-	Interval json.RawMessage `json:"interval"`
-}
+type holdSpec = behaviorconfig.HoldsHoldsItem
 
 // checkHoldsConfig holds the config of a Holds use the table td implements
 // to the tables of its database (D103: the loader checks that a link Holds
@@ -51,46 +41,16 @@ type holdSpec struct {
 // which checkTypeBehaviors holds. A config the configSchema refuses is
 // reported by checkTypeBehaviors and left alone here.
 func checkHoldsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, reg *registry.Registry, r *Result) {
-	var config struct {
-		Holds json.RawMessage `json:"holds"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Holds](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
-	names, specs, err := orderedHolds(config.Holds)
-	if err != nil {
-		return
-	}
-	for i, name := range names {
-		if why := holdProblem(schema, td, reg, name, specs[i]); why != "" {
+	for _, name := range sortedKeys(config.Holds) {
+		if why := holdProblem(schema, td, reg, name, config.Holds[name]); why != "" {
 			r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 			return
 		}
 	}
-}
-
-// orderedHolds reads a config's holds in the order it writes them.
-func orderedHolds(raw json.RawMessage) ([]string, []holdSpec, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if _, err := dec.Token(); err != nil {
-		return nil, nil, err
-	}
-	var names []string
-	var specs []holdSpec
-	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
-			return nil, nil, err
-		}
-		name, _ := key.(string)
-		var spec holdSpec
-		if err := dec.Decode(&spec); err != nil {
-			return nil, nil, err
-		}
-		names = append(names, name)
-		specs = append(specs, spec)
-	}
-	return names, specs, nil
 }
 
 // holdProblem is why one hold cannot take what it names on td, or "".
@@ -120,9 +80,9 @@ func holdProblem(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, name
 			}
 			return fmt.Sprintf("%s.each.target %q is not a field of %s, the type of %s's %s (its fields: %s)", at, spec.Each.Target, element.Name, td.Name, spec.Each.Field, strings.Join(known, ", "))
 		}
-		supply = spec.Schema
-	case spec.Link != "":
-		link := td.Field(spec.Link)
+		supply = behaviorconfig.OrZero(spec.Schema)
+	case behaviorconfig.OrZero(spec.Link) != "":
+		link := td.Field(*spec.Link)
 		if link == nil || link.Owned() || link.TypeRef.IsArray || !sqlutil.IsTableRelation(schema, link) {
 			// The core refuses a link that is no to-one relation, in its
 			// words.

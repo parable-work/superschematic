@@ -1,10 +1,10 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -30,10 +30,8 @@ var orderTypes = []string{"number", "Generic.Int64", "Generic.Float64"}
 // by Capacity's rule. A config the configSchema refuses is reported by
 // checkTypeBehaviors and left alone here.
 func (checks *behaviorChecks) checkPoolConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
-	var config struct {
-		Order string `json:"order"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Pool](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	if why := poolProblem(checks.tableFieldsOf(td, uses), config.Order); why != "" {

@@ -109,7 +109,7 @@ func OperationsOf(schema *ir.Schema, reg *registry.Registry, layout *behaviorlay
 				return nil, fmt.Errorf("table %s: use %s: behavior %s is not registered", name, use.ID, use.Behavior)
 			}
 			base := name + MemberName(member)
-			narrowed, err := Narrow(declaration, ref.Config, Target{Schema: schema.Name, Base: base, Document: schema, Instance: td, SpecFields: layout.SpecFields})
+			narrowed, err := NarrowFor(declaration, ref, Target{Schema: schema.Name, Base: base, Document: schema, Instance: td, SpecFields: layout.SpecFields})
 			if err != nil {
 				return nil, fmt.Errorf("table %s: use %s: behavior %s: %w", name, use.ID, use.Behavior, err)
 			}

@@ -1,11 +1,11 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -26,11 +26,11 @@ import (
 // own check runs only when its references hold, so a problem the
 // declaration states is reported once, and first.
 func (checks *behaviorChecks) configReferencesHold(td *ir.TypeDef, ref ir.BehaviorRef, behavior registry.Behavior, r *Result) bool {
-	if len(behavior.References) == 0 || len(ref.Config) == 0 || behavior.ValidateConfig(ref.Config) != nil {
+	if len(behavior.References) == 0 || len(ref.Config) == 0 {
 		return true
 	}
-	var config any
-	if json.Unmarshal(ref.Config, &config) != nil {
+	config, err := behaviorconfig.Value(ref)
+	if err != nil {
 		return true
 	}
 	fail := func(format string, args ...any) bool {

@@ -1,10 +1,10 @@
 package behaviorops
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -69,12 +69,11 @@ func WritePermissions(api *ir.Schema, op *ir.FieldDef, deps map[string]*ir.Schem
 		}
 		for _, ref := range td.TableBehaviors() {
 			member, ok := writeRules[ref.Name]
-			if !ok || len(ref.Config) == 0 {
+			if !ok {
 				continue
 			}
-			var config map[string]json.RawMessage
-			var permission string
-			if json.Unmarshal(ref.Config, &config) != nil || json.Unmarshal(config[member], &permission) != nil || permission == "" || slices.Contains(out, permission) {
+			permission, _ := behaviorconfig.Object(ref)[member].(string)
+			if permission == "" || slices.Contains(out, permission) {
 				continue
 			}
 			out = append(out, permission)

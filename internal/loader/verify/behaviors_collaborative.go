@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -20,10 +21,8 @@ const collaborativeBehavior = "Collaborative"
 // counter, behavior-owned field, key, relation, Constants field, or
 // secret/encrypted field).
 func checkCollaborativeConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var config struct {
-		Fields []string `json:"fields"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Collaborative](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	if why := collaborativeProblem(schema, td, config.Fields); why != "" {

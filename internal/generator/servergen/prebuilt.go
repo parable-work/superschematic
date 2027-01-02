@@ -112,7 +112,7 @@ func pinnedRulesPrebuilt(checkout string) *tsRulesPrebuilt {
 
 // rulesPrebuiltKey is the rules family's key of the checkout at checkout,
 // as `scripts/prebuilt_deps.py key rules` prints it: the digest of the
-// engine workspace's sources that build superschematic-rules-wasm, with
+// sources that build superschematic-rules-wasm, with
 // tools.env's RUST_VERSION. It is false when the checkout has no
 // RUST_VERSION or its source list or a source cannot be read.
 func rulesPrebuiltKey(checkout string) (string, bool) {

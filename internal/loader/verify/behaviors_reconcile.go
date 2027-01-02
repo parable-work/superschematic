@@ -1,11 +1,11 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -25,12 +25,8 @@ const reconcileBehavior = "Reconcile"
 // config. A config the configSchema refuses is reported by
 // checkTypeBehaviors and left alone here.
 func checkReconcileConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var config struct {
-		Status       string  `json:"status"`
-		Unreachable  *string `json:"unreachable"`
-		StaleAfterMs *int64  `json:"staleAfterMs"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Reconcile](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	if why := reconcileProblem(td, config.Status, config.Unreachable, config.StaleAfterMs != nil); why != "" {

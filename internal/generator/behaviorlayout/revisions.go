@@ -1,8 +1,7 @@
 package behaviorlayout
 
 import (
-	"encoding/json"
-
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -64,10 +63,8 @@ func unrestoredFields(td *ir.TypeDef, model *sqlutil.TableModel) map[string]bool
 		relations[td.Audience.InheritFrom] = true
 	}
 	if use := treeUse(td); use != nil {
-		var config struct {
-			Parent string `json:"parent"`
-		}
-		if json.Unmarshal(use.Config, &config) == nil {
+		config, read := behaviorconfig.Read[behaviorconfig.Tree](*use)
+		if read {
 			relations[config.Parent] = true
 		}
 	}

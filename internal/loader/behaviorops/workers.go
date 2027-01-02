@@ -52,7 +52,7 @@ func WorkerEvents(worker string, td *ir.TypeDef, reg *registry.Registry) []ir.Be
 			continue
 		}
 		use := behaviorlayout.UseMember(ref)
-		for _, event := range registry.UseEvents(behavior, ref.Config) {
+		for _, event := range registry.UseEventsFor(behavior, ref) {
 			out = append(out, ir.BehaviorWorkerEvent{
 				Use:         ref.UseID(),
 				Member:      use,
@@ -162,12 +162,12 @@ func (planner *Planner) planEvents(worker *ir.Worker, td *ir.TypeDef) (*Plan, er
 			return nil, fmt.Errorf("behaviorops: @behaviorWorker %s: %s's %s is the behavior %s, which is not registered", worker.Name, td.Name, ref.UseID(), ref.Name)
 		}
 		// A table's use emits its config's events too (Comments', #713).
-		declaration.Events = registry.UseEvents(declaration, ref.Config)
+		declaration.Events = registry.UseEventsFor(declaration, ref)
 		base := Base(td.Name, event.Member)
 		n, done := narrowed[event.Use]
 		if !done {
 			var err error
-			n, err = behaviortypes.Narrow(declaration, ref.Config, behaviortypes.Target{Schema: db.Name, Base: base, Document: db, Instance: td, SpecFields: planner.models.SpecFields})
+			n, err = behaviortypes.NarrowFor(declaration, ref, behaviortypes.Target{Schema: db.Name, Base: base, Document: db, Instance: td, SpecFields: planner.models.SpecFields})
 			if err != nil {
 				return nil, fmt.Errorf("behaviorops: @behaviorWorker %s: %s's %s, %s: %w", worker.Name, td.Name, event.Member, behaviortypes.An(ref.Name), err)
 			}

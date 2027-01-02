@@ -18,6 +18,7 @@ mod parse;
 mod path;
 mod pattern;
 pub mod richtext;
+pub mod richtext_core;
 mod rules;
 pub mod stream;
 mod text;

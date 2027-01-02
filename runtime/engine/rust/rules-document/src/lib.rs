@@ -11,7 +11,7 @@
 //! - [`repoint`]: a row it names that became another.
 
 pub mod adopt;
-pub mod check;
+pub use superschematic_schema_runtime::richtext_core::{check, vocab};
 pub mod derive;
 mod diff;
 pub mod edit;
@@ -19,7 +19,6 @@ pub mod markdown;
 pub mod model;
 pub mod repoint;
 pub mod tree;
-pub mod vocab;
 
 pub use check::{check, Code, Problem};
 pub use model::{Block, Body, Doc, Inline, MarkKey, Marks, Piece};

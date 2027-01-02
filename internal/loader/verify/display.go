@@ -1,12 +1,12 @@
 package verify
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 
 	scalars "github.com/parable-work/superscalar/go"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -242,8 +242,8 @@ func checkDisplay(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, r *
 		r.typeError(td, "type %s: @display states and transitions label a Workflow's; the type does not compose Workflow", td.Name)
 		return
 	}
-	var config workflowStates
-	if err := json.Unmarshal(workflow.Config, &config); err != nil || len(config.States) == 0 {
+	config, read := behaviorconfig.Read[behaviorconfig.Workflow](*workflow)
+	if !read || len(config.States) == 0 {
 		// checkBehaviors reports a config Workflow's schema refuses.
 		return
 	}
@@ -254,24 +254,11 @@ func checkDisplay(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, r *
 	}
 	for _, from := range sortedTypeNames(display.Transitions) {
 		for _, to := range sortedTypeNames(display.Transitions[from]) {
-			if !slices.Contains(config.Transitions, workflowTransition{From: from, To: to}) {
+			if !slices.ContainsFunc(config.Transitions, func(edge behaviorconfig.WorkflowTransitionsItem) bool { return edge.From == from && edge.To == to }) {
 				r.typeError(td, "type %s: @display transitions labels the move from %s to %s, which is not a transition of its Workflow", td.Name, from, to)
 			}
 		}
 	}
-}
-
-// workflowStates is what a display reads of a Workflow config.
-type workflowStates struct {
-	States      []string             `json:"states"`
-	Transitions []workflowTransition `json:"transitions"`
-}
-
-// workflowTransition is one transition of a Workflow config, without the
-// permission it may name.
-type workflowTransition struct {
-	From string `json:"from"`
-	To   string `json:"to"`
 }
 
 // textField reports whether a field holds a single text value: the string

@@ -1,9 +1,9 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -23,10 +23,8 @@ const orderedBehavior = "Ordered"
 // config the configSchema refuses is reported by checkTypeBehaviors and
 // left alone here.
 func (checks *behaviorChecks) checkOrderedConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var config struct {
-		Within *string `json:"within"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil || config.Within == nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Ordered](ref)
+	if len(ref.Config) == 0 || !read || config.Within == nil {
 		return
 	}
 	if why := checks.orderedProblem(td, *config.Within); why != "" {

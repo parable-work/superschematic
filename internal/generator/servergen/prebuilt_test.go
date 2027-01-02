@@ -24,6 +24,7 @@ func writeRulesCheckout(t *testing.T, checkout string) {
 	for name, content := range map[string]string{
 		rulesSourcesFile: string(sources),
 		"tools.env":      "# The toolchain pins.\nGO_VERSION=1.27.3\nRUST_VERSION=1.99.0\n",
+		"runtime/schema/rust/src/richtext_core/vocab.rs":                 "pub const VERSION: i64 = 1;\n",
 		"runtime/versiongraph/rust/order-keys/Cargo.toml":                "[package]\nname = \"superschematic-order-keys\"\n",
 		"runtime/versiongraph/rust/order-keys/src/lib.rs":                "pub fn keys() {}\n",
 		"runtime/engine/rust/Cargo.toml":                                 "[workspace]\nmembers = [\"ifc\", \"rules\", \"rules-behaviors\", \"rules-wasm\"]\n",
@@ -238,6 +239,15 @@ func TestPinnedRulesPrebuilt(t *testing.T) {
 	var next TypeScriptWorkspace
 	if got := next.rulesPrebuilt(checkout); got != nil {
 		t.Errorf("a pin its sources moved past pins %+v", got)
+	}
+	// The rules engine also compiles the schema runtime's shared vocabulary.
+	key, _ = rulesPrebuiltKey(checkout)
+	pin(t, "rules_key="+key+"\nrules_manifest_sha256="+digest+"\n")
+	if err := os.WriteFile(filepath.Join(checkout, "runtime/schema/rust/src/richtext_core/vocab.rs"), []byte("pub const VERSION: i64 = 2;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := pinnedRulesPrebuilt(checkout); got != nil {
+		t.Errorf("an edit to the shared vocabulary kept pin %+v", got)
 	}
 	// A file outside every member keys nothing.
 	key, _ = rulesPrebuiltKey(checkout)

@@ -68,7 +68,7 @@ func FieldEnumsOf(schema *ir.Schema, reg *registry.Registry, layout *behaviorlay
 				}
 				if !narrowedOnce {
 					var err error
-					if narrowed, err = Narrow(declaration, ref.Config, Target{Schema: schema.Name, Base: base, Document: schema, Instance: td, SpecFields: layout.SpecFields}); err != nil {
+					if narrowed, err = NarrowFor(declaration, ref, Target{Schema: schema.Name, Base: base, Document: schema, Instance: td, SpecFields: layout.SpecFields}); err != nil {
 						return nil, fmt.Errorf("table %s: use %s: behavior %s: %w", name, use.ID, use.Behavior, err)
 					}
 					narrowedOnce = true

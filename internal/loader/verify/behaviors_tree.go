@@ -1,9 +1,9 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -23,13 +23,8 @@ const treeBehavior = "Tree"
 // `type <T>: behavior Tree config: <reason>`. A config the configSchema
 // refuses is reported by checkTypeBehaviors and left alone here.
 func checkTreeConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var config struct {
-		Parent string    `json:"parent"`
-		Order  *string   `json:"order"`
-		Label  *string   `json:"label"`
-		Trash  *struct{} `json:"trash"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Tree](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	fail := func(format string, args ...any) {
@@ -96,16 +91,14 @@ func treeOrderProblem(td *ir.TypeDef, order, parent string) string {
 		if use.Name != orderedBehavior || use.Field != order {
 			continue
 		}
-		var config struct {
-			Within string `json:"within"`
-		}
-		if len(use.Config) > 0 && json.Unmarshal(use.Config, &config) != nil {
+		config, read := behaviorconfig.Read[behaviorconfig.Ordered](use)
+		if len(use.Config) > 0 && !read {
 			return ""
 		}
-		if config.Within == parent || config.Within == parent+"Id" {
+		within := behaviorconfig.OrZero(config.Within)
+		if within == parent || within == parent+"Id" {
 			return ""
 		}
-		within := config.Within
 		if within == "" {
 			within = "the whole table"
 		}

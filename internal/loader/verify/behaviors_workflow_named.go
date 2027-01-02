@@ -1,23 +1,14 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
-
-// workflowNamed is a Workflow config's named (#817): the table of named
-// states it binds to its states.
-type workflowNamed struct {
-	Field    string `json:"field"`
-	Category string `json:"category"`
-	Within   string `json:"within"`
-	Order    string `json:"order"`
-}
 
 // workflowNamedProblem is why a Workflow config's named (#817) does not
 // bind a table of named states to td, or "" when it does or names none,
@@ -32,15 +23,13 @@ type workflowNamed struct {
 // apart from field; and order, when given, is a field of the named table.
 // The core's define holds field and within to td's relations too, in its
 // words; the rest only the IR shows.
-func workflowNamedProblem(schema *ir.Schema, td *ir.TypeDef, raw json.RawMessage) string {
-	var config struct {
-		States []string       `json:"states"`
-		Named  *workflowNamed `json:"named"`
-	}
-	if len(raw) == 0 || json.Unmarshal(raw, &config) != nil || config.Named == nil {
+func workflowNamedProblem(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef) string {
+	config, read := behaviorconfig.Read[behaviorconfig.Workflow](ref)
+	if len(ref.Config) == 0 || !read || config.Named == nil {
 		return ""
 	}
 	named := config.Named
+	withinName, orderName := behaviorconfig.OrZero(named.Within), behaviorconfig.OrZero(named.Order)
 	relation, problem := workflowNamedRelation(schema, td, "field", named.Field)
 	if problem != "" {
 		return problem
@@ -68,22 +57,22 @@ func workflowNamedProblem(schema *ir.Schema, td *ir.TypeDef, raw json.RawMessage
 	if frozen, _ := childConstants(target); !slices.Contains(frozen, named.Category) {
 		return fmt.Sprintf("named.category names %s.%s, which %s's Constants does not list in fields: a named state in use moves to another category with no transition; freeze it, implements Constants<{ fields: [%q] }> (#817)", target.Name, named.Category, target.Name, named.Category)
 	}
-	if named.Within != "" {
-		within, problem := workflowNamedRelation(schema, td, "within", named.Within)
+	if withinName != "" {
+		within, problem := workflowNamedRelation(schema, td, "within", withinName)
 		if problem != "" {
 			return problem
 		}
 		if within.Name == relation.Name {
-			return fmt.Sprintf("named.within names %q, the relation named.field names: a named state's parent is another relation", named.Within)
+			return fmt.Sprintf("named.within names %q, the relation named.field names: a named state's parent is another relation", withinName)
 		}
-		theirs := sqlutil.FieldNamed(target, named.Within)
+		theirs := sqlutil.FieldNamed(target, withinName)
 		if theirs == nil || !sqlutil.IsTableRelation(schema, theirs) || theirs.TypeRef.IsArray || theirs.TypeRef.Name != within.TypeRef.Name {
-			return fmt.Sprintf("named.within names %s, a relation of %s to %s, and %s has no to-one relation %s to %s: a row takes a named state of its own parent alone (#817)", named.Within, td.Name, within.TypeRef.Name, target.Name, named.Within, within.TypeRef.Name)
+			return fmt.Sprintf("named.within names %s, a relation of %s to %s, and %s has no to-one relation %s to %s: a row takes a named state of its own parent alone (#817)", withinName, td.Name, within.TypeRef.Name, target.Name, withinName, within.TypeRef.Name)
 		}
 	}
-	if named.Order != "" {
-		if order := sqlutil.FieldNamed(target, named.Order); order == nil || sqlutil.IsTableRelation(schema, order) || order.TypeRef.IsArray || order.TypeRef.IsMap {
-			return fmt.Sprintf("named.order names %q, which is not a field of %s that holds one value (its fields: %s)", named.Order, target.Name, fieldNames(target))
+	if orderName != "" {
+		if order := sqlutil.FieldNamed(target, orderName); order == nil || sqlutil.IsTableRelation(schema, order) || order.TypeRef.IsArray || order.TypeRef.IsMap {
+			return fmt.Sprintf("named.order names %q, which is not a field of %s that holds one value (its fields: %s)", orderName, target.Name, fieldNames(target))
 		}
 	}
 	return ""
@@ -142,10 +131,8 @@ func workflowNamedOf(td *ir.TypeDef, relation string) string {
 		if ref.Name != ir.WorkflowBehavior || len(ref.Config) == 0 {
 			continue
 		}
-		var config struct {
-			Named *workflowNamed `json:"named"`
-		}
-		if json.Unmarshal(ref.Config, &config) == nil && config.Named != nil && config.Named.Field == relation {
+		config, read := behaviorconfig.Read[behaviorconfig.Workflow](ref)
+		if read && config.Named != nil && config.Named.Field == relation {
 			return ref.Field
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -132,16 +133,12 @@ func formulaFields(td *ir.TypeDef) []string {
 		if ref.Name != "Formulas" {
 			continue
 		}
-		var config struct {
-			Fields map[string]struct {
-				Overridable bool `json:"overridable"`
-			} `json:"fields"`
-		}
-		if json.Unmarshal(ref.Config, &config) != nil {
+		config, read := behaviorconfig.Read[behaviorconfig.Formulas](ref)
+		if !read {
 			continue
 		}
 		for name, field := range config.Fields {
-			if !field.Overridable {
+			if !behaviorconfig.OrZero(field.Overridable) {
 				out = append(out, name)
 			}
 		}

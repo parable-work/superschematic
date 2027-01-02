@@ -53,6 +53,33 @@ type BehaviorRef struct {
 	// the loader's, as an owned field is: the data forms have no key for
 	// it, and a schema writer writes the bundle in its place.
 	Bundle string `json:"bundle,omitempty" yaml:"bundle,omitempty" jsonschema:"-"`
+
+	// An immutable view prepared by the loader, shared by copies of a use.
+	// It is not part of the schema or its wire representation.
+	cache *behaviorConfigView
+}
+
+type behaviorConfigView struct {
+	name, raw string
+	value     any
+}
+
+// CacheConfig attaches a loader-specific view of this use's config. The
+// original JSON remains authoritative. Like other IR edits this happens
+// during assembly, before generators read the schema concurrently.
+func (r *BehaviorRef) CacheConfig(value any) {
+	r.cache = &behaviorConfigView{name: r.Name, raw: string(r.Config), value: value}
+}
+
+// CachedConfig returns the read-only view prepared for this name and config,
+// or nil if none is available. A copy with edited bytes, even a change in
+// place, never reuses an old view.
+func (r BehaviorRef) CachedConfig() any {
+	c := r.cache
+	if c == nil || c.name != r.Name || c.raw != string(r.Config) {
+		return nil
+	}
+	return c.value
 }
 
 // FieldAnchored reports whether the use is anchored on a field (D103).

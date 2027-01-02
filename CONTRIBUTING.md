@@ -186,7 +186,8 @@ superscalar's Go binding with its static archive and its TypeScript
 binding with its builds, keyed by `superscalar.pin` and `tools.env`'s Rust
 and wasm-pack; the version-graph core's archive and wasm32 module, keyed by
 its sources and Rust; and the behaviors' core's wasm32 module (`rules`),
-keyed by the engine workspace sources and declarations that build
+keyed by the engine and schema runtime sources listed in
+`prebuilt-rules.sources` that build
 `superschematic-rules-wasm` and Rust. With no `cargo` on `PATH`,
 `scripts/superscalar-dep.sh`, `scripts/versiongraph-archive.sh`, the
 version-graph package's wasm build, and the rules package's wasm build stage
@@ -466,6 +467,20 @@ regenerated, not edited. Change the generator or the pin, run
 `make go-goldens`, `go run ./internal/tools/scalarcatalog` or
 `go run ./internal/tools/schemafiletypes`, review the diff by eye, and
 commit it. CI fails on catalog or schema-file drift.
+
+For RichText, edit `runtime/schema/testdata/richtext/vocabulary.json` and
+run `go run ./internal/tools/richtextvocab` from the repository root.
+The generated tables cover Go, Python, both TypeScript runtimes and the
+Rust schema runtime. The rules engine imports the Rust checker and
+derivation code from that crate. Run the generator with `-check` to
+verify the tables.
+
+After editing a behavior declaration's config schema, run
+`go run ./internal/tools/behaviorconfigtypes` to refresh both the Go and
+TypeScript views. For plain API decorator options, run
+`bun run gen-decorator-args` from `packages/schema-config` after
+installing the authoring packages. The registry tests compare the generated
+argument schemas against the checked-in file.
 
 ### Shared build outputs
 

@@ -1,12 +1,12 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -14,21 +14,9 @@ import (
 // checkServiceClock runs after configSchema and configReferencesHold. They
 // check the shape of each interval and the individual Workflow references.
 // Here the phases must partition the Workflow and the calendar must open.
-func checkServiceClock(td *ir.TypeDef, config json.RawMessage, r *Result) {
-	var clock struct {
-		Status  *string  `json:"status"`
-		Active  []string `json:"active"`
-		Paused  []string `json:"paused"`
-		Stopped []string `json:"stopped"`
-		// The schema bounds these integers to a year, well within float64's
-		// exact range. Accept the exponent notation JSON Schema allows.
-		TargetMs  float64                `json:"targetMs"`
-		WarningMs *float64               `json:"warningMs"`
-		TimeZone  string                 `json:"timeZone"`
-		Hours     map[string][][2]string `json:"hours"`
-		Holidays  []string               `json:"holidays"`
-	}
-	if json.Unmarshal(config, &clock) != nil {
+func checkServiceClock(td *ir.TypeDef, config ir.BehaviorRef, r *Result) {
+	clock, read := behaviorconfig.Read[behaviorconfig.ServiceClock](config)
+	if !read {
 		return
 	}
 	fail := func(reason string) {
@@ -55,7 +43,10 @@ func checkServiceClock(td *ir.TypeDef, config json.RawMessage, r *Result) {
 			return
 		}
 	}
-	if clock.WarningMs != nil && *clock.WarningMs >= clock.TargetMs {
+	// The schema bounds these numbers to a year. Accept exponent notation.
+	warning, _ := behaviorconfig.OrZero(clock.WarningMs).Float64()
+	target, _ := clock.TargetMs.Float64()
+	if clock.WarningMs != nil && warning >= target {
 		fail("warningMs must be less than targetMs")
 		return
 	}
@@ -63,7 +54,7 @@ func checkServiceClock(td *ir.TypeDef, config json.RawMessage, r *Result) {
 		fail(fmt.Sprintf("timeZone %q is not a bundled IANA time zone", clock.TimeZone))
 		return
 	}
-	if why := serviceHoursProblem(clock.Hours); why != "" {
+	if why := serviceHoursProblem(map[string][][2]string{"mon": clock.Hours.Mon, "tue": clock.Hours.Tue, "wed": clock.Hours.Wed, "thu": clock.Hours.Thu, "fri": clock.Hours.Fri, "sat": clock.Hours.Sat, "sun": clock.Hours.Sun}); why != "" {
 		fail(why)
 		return
 	}

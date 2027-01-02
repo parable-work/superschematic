@@ -47,7 +47,7 @@ func checkComputedType(schema, owner *ir.Schema, view, table *ir.TypeDef, f *ir.
 	if owner != nil {
 		target.Schema = owner.Name
 	}
-	narrowed, err := behaviortypes.Narrow(declaration, ref.Config, target)
+	narrowed, err := behaviortypes.NarrowFor(declaration, ref, target)
 	if err != nil {
 		return
 	}
