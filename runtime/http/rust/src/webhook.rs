@@ -325,7 +325,7 @@ impl JwtBodyHashVerifier {
             }
         };
         let digest = crate::encoding::sha256_hex(&bytes);
-        if !crate::jws::constant_time_eq(claimed.as_bytes(), digest.as_bytes()) {
+        if !equal_text(claimed.as_bytes(), digest.as_bytes()) {
             return Err(invalid(format!(
                 "the body's SHA-256 is not the token's {}",
                 self.claim
@@ -352,6 +352,8 @@ fn is_length_limit(err: &axum::Error) -> bool {
     }
     false
 }
+
+use crate::jws::constant_time_eq as equal_text;
 
 fn valid_rsa_exponent(e: &[u8]) -> bool {
     if e.is_empty() || e.len() > 4 {
