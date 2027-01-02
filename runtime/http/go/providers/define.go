@@ -49,6 +49,8 @@ type Context struct {
 	// of its operations as; Role its role's permissions.
 	Principal access.Principal
 	Role      session.Role
+	// HTTP is the registry client with the provider timeout and redirect policy.
+	HTTP *http.Client
 	// Logger is a logger whose lines carry the provider and the slot.
 	Logger *zap.Logger
 }

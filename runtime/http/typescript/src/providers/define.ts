@@ -1,4 +1,5 @@
 import type { Authenticator, Principal } from '../auth.js';
+import type { ProviderFetch } from './http.js';
 import type { Logger } from '../logger.js';
 import type { RequestContext } from '../operation.js';
 import { SECRET_MASK, SecretValue, type Revealable } from '../secret.js';
@@ -49,6 +50,8 @@ export interface ProviderContext {
   readonly principal: Principal;
   /** A logger whose lines carry the provider and the slot. */
   readonly log: Logger;
+  /** The registry supplies a bounded HTTP client. Optional for manually created contexts. */
+  readonly http?: ProviderFetch;
 }
 
 /** A provider package's definition. */

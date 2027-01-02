@@ -10,65 +10,38 @@
 //! takes any other.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use superschematic_http_runtime::providers::{
-    ChannelAdapter, ChannelHealth, DeliveryState, InboundMessage, OutboundMessage,
-    ProviderDefinition, ProviderInstance, ProviderSettingSpec, RuntimeInterface, SecretValue,
-    SendResult, WebhookRequest, CALLER_KEY,
+    callback_time, ChannelAdapter, ChannelHealth, DeliveryState, HttpStatusError, InboundMessage,
+    OutboundMessage, ProviderDefinition, ProviderInstance, ProviderSettingSpec, RuntimeInterface,
+    SecretValue, SendResult, WebhookRequest, CALLER_KEY,
 };
+pub use superschematic_http_runtime::providers::{HttpRequest as Request, HttpTransport as Relay};
+use superschematic_http_runtime::providers::{HttpResponder, RecordingHttp};
 use superschematic_http_runtime::BoxError;
 
-/// A request to the messaging network or app inbound route.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Request {
-    pub method: String,
-    pub url: String,
-    pub headers: BTreeMap<String, String>,
-    pub body: String,
-}
+/// The local service used by [`definition`] unless the host supplies HTTP.
+pub type Outbox = RecordingHttp<Replies>;
 
-/// What reaches the messaging network or app inbound route.
-#[async_trait]
-pub trait Relay: Send + Sync {
-    /// The answer to `request`: its status and JSON body.
-    async fn call(&self, request: Request) -> Result<(u16, Value), BoxError>;
-}
-
-/// The network as a stub in the process: it answers a send with id `chat-<n>`
-/// and keeps every request it was sent.
 #[derive(Default)]
-pub struct Outbox {
-    sent: Mutex<Vec<Request>>,
-}
+pub struct Replies;
 
-impl Outbox {
-    /// The requests the network was sent, oldest first.
-    pub fn sent(&self) -> Vec<Request> {
-        self.sent.lock().unwrap().clone()
-    }
-}
-
-#[async_trait]
-impl Relay for Outbox {
-    async fn call(&self, request: Request) -> Result<(u16, Value), BoxError> {
-        let mut sent = self.sent.lock().unwrap();
-        let health = request.method == "GET";
-        sent.push(request);
-        if health {
-            return Ok((200, json!({ "ok": true })));
+impl HttpResponder for Replies {
+    fn reply(&self, request: &Request, sequence: usize) -> (u16, Value) {
+        if request.method == "GET" {
+            return (200, json!({ "ok": true }));
         }
-        Ok((200, json!({ "id": format!("chat-{}", sent.len()) })))
+        (200, json!({ "id": format!("chat-{sequence}") }))
     }
 }
 
-/// The process's network stub, which [`definition`] sends through.
+/// The process's recording stub, used by default.
 pub fn outbox() -> Arc<Outbox> {
-    static OUTBOX: OnceLock<Arc<Outbox>> = OnceLock::new();
-    OUTBOX.get_or_init(|| Arc::new(Outbox::default())).clone()
+    static OUTBOX: LazyLock<Arc<Outbox>> = LazyLock::new(Arc::default);
+    OUTBOX.clone()
 }
 
 /// One message the network received, as the bridge relays it.
@@ -79,83 +52,6 @@ pub struct RelayedMessage {
     pub text: String,
     pub at: String,
     pub reply_to: Option<String>,
-}
-
-/// Whether `a` and `b` are the same text, compared in constant time.
-fn same_text(a: &str, b: &str) -> bool {
-    let x = a.as_bytes();
-    let y = b.as_bytes();
-    let mut diff = x.len() ^ y.len();
-    for i in 0..x.len().max(y.len()) {
-        let bx = x.get(i).copied().unwrap_or(0);
-        let by = y.get(i).copied().unwrap_or(0);
-        diff |= usize::from(bx ^ by);
-    }
-    diff == 0
-}
-
-/// Parses an ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS[.fff]Z`) or epoch
-/// seconds integer into `SystemTime`.
-fn parse_at(value: &Value) -> SystemTime {
-    if let Some(secs) = value.as_u64() {
-        return UNIX_EPOCH + Duration::from_secs(secs);
-    }
-    let Some(s) = value.as_str() else {
-        return UNIX_EPOCH;
-    };
-    parse_rfc3339_utc(s).unwrap_or(UNIX_EPOCH)
-}
-
-fn parse_rfc3339_utc(s: &str) -> Option<SystemTime> {
-    let s = s.strip_suffix('Z').or_else(|| s.strip_suffix('z'))?;
-    let (date, time) = s.split_once('T').or_else(|| s.split_once('t'))?;
-    let mut d = date.split('-');
-    let year: i64 = d.next()?.parse().ok()?;
-    let month: u32 = d.next()?.parse().ok()?;
-    let day: u32 = d.next()?.parse().ok()?;
-    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let (hms, frac) = match time.split_once('.') {
-        Some((h, f)) => (h, Some(f)),
-        None => (time, None),
-    };
-    let mut t = hms.split(':');
-    let hour: u64 = t.next()?.parse().ok()?;
-    let minute: u64 = t.next()?.parse().ok()?;
-    let second: u64 = t.next()?.parse().ok()?;
-    if t.next().is_some() || hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    let nanos: u32 = match frac {
-        Some(f) if !f.is_empty() => {
-            let trimmed = &f[..f.len().min(9)];
-            let mut n: u32 = trimmed.parse().ok()?;
-            for _ in trimmed.len()..9 {
-                n *= 10;
-            }
-            n
-        }
-        _ => 0,
-    };
-    let days = days_from_civil(year, month, day);
-    let secs =
-        days.checked_mul(86_400)? + i64::try_from(hour * 3600 + minute * 60 + second).ok()?;
-    if secs < 0 {
-        return None;
-    }
-    Some(UNIX_EPOCH + Duration::new(secs as u64, nanos))
-}
-
-/// Howard Hinnant's civil-from-epoch day count (1970-01-01 = 0).
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = y - i64::from(m <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let mp = u64::from(m) + if m > 2 { 0 } else { 12 } - 3;
-    let doy = (153 * mp + 2) / 5 + u64::from(d) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe as i64 - 719_468
 }
 
 fn text(value: &Value) -> String {
@@ -186,7 +82,7 @@ impl Adapter {
         let Some(supplied) = header.strip_prefix("Bearer ") else {
             return Err("chat-bridge: the request does not bear the relay key".into());
         };
-        if !same_text(supplied, self.relay_key.reveal()) {
+        if !self.relay_key.matches(supplied) {
             return Err("chat-bridge: the request does not bear the relay key".into());
         }
         Ok(serde_json::from_str(&request.body)?)
@@ -217,10 +113,7 @@ impl ChannelAdapter for Adapter {
             headers,
             body: body.to_string(),
         };
-        let (status, sent) = self.relay.call(request).await?;
-        if !(200..=299).contains(&status) {
-            return Err(format!("chat-bridge: the network answered {status}").into());
-        }
+        let sent = self.relay.send(request, "chat-bridge: the network").await?;
         Ok(SendResult {
             provider_message_id: text(&sent["id"]),
             state: DeliveryState::Sent,
@@ -234,43 +127,34 @@ impl ChannelAdapter for Adapter {
             headers: BTreeMap::from([self.bearer()]),
             body: String::new(),
         };
-        let (status, _) = self.relay.call(request).await?;
-        Ok(if (200..=299).contains(&status) {
-            ChannelHealth {
-                ok: true,
-                detail: None,
-            }
-        } else {
-            ChannelHealth {
-                ok: false,
-                detail: Some(format!("the network answered {status}")),
-            }
-        })
+        self.relay.health(request, "the network").await
     }
 
     async fn inbound(&self, request: &WebhookRequest) -> Result<Vec<InboundMessage>, BoxError> {
         let body = self.relayed(request)?;
-        Ok(body["messages"]
+        body["messages"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|message| InboundMessage {
-                from: text(&message["from"]),
-                body: text(&message["text"]),
-                received_at: parse_at(&message["at"]),
-                provider_message_id: text(&message["id"]),
-                in_reply_to: message["replyTo"].as_str().map(str::to_owned),
-                message_id: None,
-                references: Vec::new(),
-                to: Vec::new(),
-                subject: None,
-                authentication: None,
-                attachments: Vec::new(),
-                opt_out: None,
-                thread_id: None,
-                is_group: false,
+            .map(|message| {
+                Ok(InboundMessage {
+                    from: text(&message["from"]),
+                    body: text(&message["text"]),
+                    received_at: callback_time(&message["at"])?,
+                    provider_message_id: text(&message["id"]),
+                    in_reply_to: message["replyTo"].as_str().map(str::to_owned),
+                    message_id: None,
+                    references: Vec::new(),
+                    to: Vec::new(),
+                    subject: None,
+                    authentication: None,
+                    attachments: Vec::new(),
+                    opt_out: None,
+                    thread_id: None,
+                    is_group: false,
+                })
             })
-            .collect())
+            .collect()
     }
 }
 
@@ -302,26 +186,36 @@ pub async fn run_bridge(
             ]),
             body: json!({ "messages": [item] }).to_string(),
         };
-        let (status, _) = relay.call(request).await?;
-        if !(200..=299).contains(&status) {
-            return Err(format!("chat-bridge: the app answered {status}").into());
-        }
+        HttpStatusError::check("chat-bridge: the app", relay.status(request).await?)?;
         relayed += 1;
     }
     Ok(relayed)
 }
 
-/// The definition, over `relay`.
+/// Use an explicit relay, independent of the registry default.
 pub fn definition_with(relay: Arc<dyn Relay>) -> ProviderDefinition {
+    make_definition(Some(relay))
+}
+
+/// The definition a server links. An explicit host transport opts in to
+/// that service. Unconfigured examples keep using [`outbox`].
+pub fn definition() -> ProviderDefinition {
+    make_definition(None)
+}
+
+fn make_definition(relay: Option<Arc<dyn Relay>>) -> ProviderDefinition {
     ProviderDefinition::new(
         "chat-bridge",
         RuntimeInterface::Channel,
-        move |settings, _| {
+        move |settings, context| {
             Ok(ProviderInstance::Channel(Arc::new(Adapter {
                 base: settings.text("URL")?.trim_end_matches('/').to_owned(),
                 token: settings.secret("TOKEN")?,
                 relay_key: settings.secret(CALLER_KEY)?,
-                relay: relay.clone(),
+                relay: relay
+                    .clone()
+                    .or_else(|| context.http_override.clone())
+                    .unwrap_or_else(|| outbox()),
             })))
         },
     )
@@ -331,11 +225,6 @@ pub fn definition_with(relay: Arc<dyn Relay>) -> ProviderDefinition {
     .with_setting(CALLER_KEY, ProviderSettingSpec::secret())
     .with_role(["messages.relay"])
     .with_operations(["inbound"])
-}
-
-/// The definition a server links, over the process's [`outbox`].
-pub fn definition() -> ProviderDefinition {
-    definition_with(outbox())
 }
 
 #[cfg(test)]
@@ -435,7 +324,10 @@ mod tests {
         assert_eq!(messages[0].from, "@fay");
         assert_eq!(messages[0].body, "Gate fixed");
         assert_eq!(messages[0].in_reply_to.as_deref(), Some("m-0"));
-        assert!(messages[0].received_at > UNIX_EPOCH);
+        assert_eq!(
+            messages[0].received_at,
+            superschematic_http_runtime::providers::parse_rfc3339("2026-02-03T04:05:06Z").unwrap()
+        );
 
         // Wrong relay key is refused.
         let mut wrong = relayed_req.headers.clone();

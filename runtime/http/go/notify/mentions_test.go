@@ -48,10 +48,10 @@ func (s *statements) Exec(ctx context.Context, sql string, args ...any) (int64, 
 func TestRowsOfATenant(t *testing.T) {
 	n, host := &Notifier{}, &statements{}
 	of := func(tenant string) table {
-		return table{Part: notifications.Part{Type: "Notice", Table: "notice", Tenant: tenant, Columns: map[string]notifications.Column{"id": {Name: "id"}, "state": {Name: "state"}}}}
+		return TableOf(notifications.Part{Type: "Notice", Table: "notice", Tenant: tenant, Columns: map[string]notifications.Column{"id": {Name: "id"}, "state": {Name: "state"}}})
 	}
 	run := func(ctx context.Context, tab table) error {
-		if _, err := n.find(ctx, host, tab.where().eq("state", "unread"), "", 0); err != nil {
+		if _, err := n.find(ctx, host, tab.Where().Eq("state", "unread"), "", 0); err != nil {
 			return err
 		}
 		if _, err := n.insert(ctx, host, tab, map[string]any{"state": "unread"}); err != nil {

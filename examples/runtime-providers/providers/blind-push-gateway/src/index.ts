@@ -4,7 +4,13 @@
 // capability bearer token so self-hosted app servers never hold APNs or FCM
 // private signing keys and the push gateway never sees plaintext notice
 // content, titles, bodies, table names, or record keys.
-import { defineProvider, type ChannelAdapter } from '@superschematic/http-runtime/providers';
+import {
+  defineProvider,
+  checkHTTPStatus,
+  httpHealth,
+  providerClient,
+  type ChannelAdapter,
+} from '@superschematic/http-runtime/providers';
 
 /** How the adapter reaches the blind push gateway; globalThis.fetch by default. */
 export interface BlindPushGatewayOptions {
@@ -21,10 +27,10 @@ export function blindPushGateway(options: BlindPushGatewayOptions = {}) {
       URL: { description: 'Base URL of the stateless blind push gateway (for example, a shared APNs/FCM distributor).' },
       TOKEN: { secret: true, description: 'Capability bearer token authenticating POST /v1/wake requests to the gateway.' },
     },
-    create(settings): ChannelAdapter {
+    create(settings, context): ChannelAdapter {
       const base = settings.text('URL').replace(/\/+$/u, '');
       const token = settings.secret('TOKEN');
-      const call = options.fetch ?? globalThis.fetch;
+      const call = providerClient(context, options.fetch);
       const auth = () => `Bearer ${token.reveal()}`;
       return {
         kind: 'push',
@@ -53,9 +59,7 @@ export function blindPushGateway(options: BlindPushGatewayOptions = {}) {
           if (response.status === 410) {
             return { providerMessageId: '', state: 'failed', tokenInvalid: true };
           }
-          if (!response.ok) {
-            throw new Error(`blind-push-gateway: gateway answered ${response.status}`);
-          }
+          checkHTTPStatus('blind-push-gateway: gateway', response);
           const body = (await response.json()) as { id?: string; tokenInvalid?: boolean };
           if (body.tokenInvalid) {
             return { providerMessageId: body.id ?? '', state: 'failed', tokenInvalid: true };
@@ -66,7 +70,7 @@ export function blindPushGateway(options: BlindPushGatewayOptions = {}) {
           const response = await call(`${base}/v1/health`, {
             headers: { authorization: auth() },
           });
-          return response.ok ? { ok: true } : { ok: false, detail: `gateway answered ${response.status}` };
+          return httpHealth('gateway', response);
         },
       };
     },

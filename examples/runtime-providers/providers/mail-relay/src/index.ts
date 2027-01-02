@@ -12,7 +12,16 @@
 // DMARC results, which the core judges, and its attachments, base64 in the
 // callback. An outbound email carries the Message-ID, In-Reply-To,
 // References and Reply-To the core gives it, so a reply threads.
-import { defineProvider, type ChannelAdapter, type WebhookRequest } from '@superschematic/http-runtime/providers';
+import {
+  defineProvider,
+  checkHTTPStatus,
+  httpHealth,
+  parseRFC3339,
+  providerClient,
+  verifyHmacSha256Hex,
+  type ChannelAdapter,
+  type WebhookRequest,
+} from '@superschematic/http-runtime/providers';
 
 /** How the adapter reaches the relay; globalThis.fetch unless a test gives another. */
 export interface MailRelayOptions {
@@ -32,13 +41,6 @@ interface RelayMail {
   readonly references?: string[];
   readonly auth?: { readonly spf?: string; readonly dkim?: string; readonly dmarc?: string };
   readonly attachments?: { readonly name: string; readonly type: string; readonly content: string }[];
-}
-
-async function hmacHex(key: string, body: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey('raw', encoder.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(body)));
-  return [...mac].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function base64Bytes(text: string): Uint8Array {
@@ -66,15 +68,15 @@ export function mailRelay(options: MailRelayOptions = {}) {
       },
     },
     role: ['messages.relay'],
-    create(settings): ChannelAdapter {
+    create(settings, context): ChannelAdapter {
       const base = settings.text('URL').replace(/\/+$/u, '');
       const token = settings.secret('TOKEN');
       const from = settings.text('FROM');
-      const call = options.fetch ?? globalThis.fetch;
+      const call = providerClient(context, options.fetch);
 
       const verified = async (request: WebhookRequest): Promise<unknown> => {
         const signature = request.headers['x-relay-signature'] ?? '';
-        if (signature !== (await hmacHex(token.reveal(), request.body))) throw new Error('mail-relay: the callback is not signed with the relay token');
+        if (!(await verifyHmacSha256Hex(token.reveal(), request.body, signature))) throw new Error('mail-relay: the callback is not signed with the relay token');
         return JSON.parse(request.body);
       };
 
@@ -101,13 +103,13 @@ export function mailRelay(options: MailRelayOptions = {}) {
               ...(Object.keys(headers).length > 0 ? { headers } : {}),
             }),
           });
-          if (!response.ok) throw new Error(`mail-relay: the relay answered ${response.status}`);
+          checkHTTPStatus('mail-relay: the relay', response);
           const sent = (await response.json()) as { id: string };
           return { providerMessageId: sent.id, state: 'sent' };
         },
         async health() {
           const response = await call(`${base}/v1/health`, { headers: { authorization: `Bearer ${token.reveal()}` } });
-          return response.ok ? { ok: true } : { ok: false, detail: `the relay answered ${response.status}` };
+          return httpHealth('the relay', response);
         },
         async inbound(request) {
           const body = (await verified(request)) as { mail?: RelayMail[] };
@@ -115,7 +117,7 @@ export function mailRelay(options: MailRelayOptions = {}) {
             providerMessageId: mail.id,
             from: mail.from,
             body: mail.text,
-            receivedAt: new Date(mail.at),
+            receivedAt: parseRFC3339(mail.at),
             ...(mail.to ? { to: mail.to } : {}),
             ...(mail.subject ? { subject: mail.subject } : {}),
             ...(mail.messageId ? { messageId: mail.messageId } : {}),

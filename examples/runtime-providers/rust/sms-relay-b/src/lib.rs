@@ -8,48 +8,38 @@
 //! [`outbox`], a stub of the relay, since this is an example.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
 use base64::Engine as _;
+use serde_json::{json, Value};
 use superschematic_http_runtime::providers::{
     ChannelAdapter, ChannelHealth, DeliveryState, OutboundMessage, ProviderDefinition,
     ProviderInstance, ProviderSettingSpec, RuntimeInterface, SecretValue, SendResult,
 };
+pub use superschematic_http_runtime::providers::{HttpRequest as Request, HttpTransport as Relay};
+use superschematic_http_runtime::providers::{HttpResponder, RecordingHttp};
 use superschematic_http_runtime::BoxError;
 
-/// A request the relay was sent: its URL, headers and form body.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Request {
-    pub url: String,
-    pub headers: BTreeMap<String, String>,
-    pub body: String,
-}
+/// The local service used by [`definition`] unless the host supplies HTTP.
+pub type Outbox = RecordingHttp<Replies>;
 
-/// The relay as a stub in the process: it answers each send with the sid
-/// `b-<n>` and keeps every request it was sent.
 #[derive(Default)]
-pub struct Outbox {
-    sent: Mutex<Vec<Request>>,
-}
+pub struct Replies;
 
-impl Outbox {
-    /// The requests the relay was sent, oldest first.
-    pub fn sent(&self) -> Vec<Request> {
-        self.sent.lock().unwrap().clone()
-    }
-
-    fn send(&self, request: Request) -> String {
-        let mut sent = self.sent.lock().unwrap();
-        sent.push(request);
-        format!("b-{}", sent.len())
+impl HttpResponder for Replies {
+    fn reply(&self, request: &Request, sequence: usize) -> (u16, Value) {
+        if request.method == "GET" {
+            return (200, json!({ "ok": true }));
+        }
+        (200, json!({ "sid": format!("b-{sequence}") }))
     }
 }
 
-/// The process's relay stub, which [`definition`] sends through.
+/// The process's recording stub, used by default.
 pub fn outbox() -> Arc<Outbox> {
-    static OUTBOX: OnceLock<Arc<Outbox>> = OnceLock::new();
-    OUTBOX.get_or_init(|| Arc::new(Outbox::default())).clone()
+    static OUTBOX: LazyLock<Arc<Outbox>> = LazyLock::new(Arc::default);
+    OUTBOX.clone()
 }
 
 /// A form value, percent-encoded as `application/x-www-form-urlencoded`
@@ -71,7 +61,7 @@ struct Adapter {
     base: String,
     account: String,
     token: SecretValue,
-    outbox: Arc<Outbox>,
+    relay: Arc<dyn Relay>,
 }
 
 impl Adapter {
@@ -91,7 +81,8 @@ impl ChannelAdapter for Adapter {
     }
 
     async fn send(&self, message: &OutboundMessage) -> Result<SendResult, BoxError> {
-        let sid = self.outbox.send(Request {
+        let request = Request {
+            method: "POST".into(),
             url: format!("{}/accounts/{}/send", self.base, form(&self.account)),
             headers: BTreeMap::from([
                 ("authorization".to_owned(), self.authorization()),
@@ -101,32 +92,53 @@ impl ChannelAdapter for Adapter {
                 ),
             ]),
             body: format!("To={}&Body={}", form(&message.to), form(&message.body)),
-        });
+        };
+        let sent = self.relay.send(request, "sms-relay-b: the relay").await?;
         Ok(SendResult {
-            provider_message_id: sid,
+            provider_message_id: sent["sid"].as_str().unwrap_or_default().to_owned(),
             state: DeliveryState::Sent,
         })
     }
 
     async fn health(&self) -> Result<ChannelHealth, BoxError> {
-        Ok(ChannelHealth {
-            ok: true,
-            detail: None,
-        })
+        self.relay
+            .health(
+                Request {
+                    method: "GET".into(),
+                    url: format!("{}/accounts/{}", self.base, form(&self.account)),
+                    headers: BTreeMap::from([("authorization".to_owned(), self.authorization())]),
+                    body: String::new(),
+                },
+                "the relay",
+            )
+            .await
     }
 }
 
-/// The definition, over `outbox`.
-pub fn definition_with(outbox: Arc<Outbox>) -> ProviderDefinition {
+/// Use an explicit relay, independent of the registry default.
+pub fn definition_with(relay: Arc<Outbox>) -> ProviderDefinition {
+    make_definition(Some(relay))
+}
+
+/// The definition a server links. An explicit host transport opts in to
+/// that service. Unconfigured examples keep using [`outbox`].
+pub fn definition() -> ProviderDefinition {
+    make_definition(None)
+}
+
+fn make_definition(relay: Option<Arc<dyn Relay>>) -> ProviderDefinition {
     ProviderDefinition::new(
         "sms-relay-b",
         RuntimeInterface::Channel,
-        move |settings, _| {
+        move |settings, context| {
             Ok(ProviderInstance::Channel(Arc::new(Adapter {
                 base: settings.text("URL")?.trim_end_matches('/').to_owned(),
                 account: settings.text("ACCOUNT")?.to_owned(),
                 token: settings.secret("TOKEN")?,
-                outbox: outbox.clone(),
+                relay: relay
+                    .clone()
+                    .or_else(|| context.http_override.clone())
+                    .unwrap_or_else(|| outbox()),
             })))
         },
     )
@@ -136,7 +148,51 @@ pub fn definition_with(outbox: Arc<Outbox>) -> ProviderDefinition {
     .with_setting("TOKEN", ProviderSettingSpec::secret())
 }
 
-/// The definition a server links, over the process's [`outbox`].
-pub fn definition() -> ProviderDefinition {
-    definition_with(outbox())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use superschematic_http_runtime::providers::{providers_from, ConfigValue, ProvidersOptions};
+
+    #[tokio::test]
+    async fn form_and_basic_auth_reach_the_host_transport() {
+        let http = Arc::new(RecordingHttp::new(|_, _| (201, json!({"sid": "received"}))));
+        let channel = providers_from(ProvidersOptions {
+            slots: BTreeMap::from([("SMS".into(), "channel".into())]),
+            config: BTreeMap::from([
+                ("SMS".into(), ConfigValue::Text("sms-relay-b".into())),
+                ("SMS_ACCOUNT".into(), ConfigValue::Text("AC-1".into())),
+                (
+                    "SMS_TOKEN".into(),
+                    ConfigValue::Secret(SecretValue::new("token")),
+                ),
+                (
+                    "SMS_URL".into(),
+                    ConfigValue::Text("https://relay.test/".into()),
+                ),
+            ]),
+            definitions: vec![definition()],
+            ..Default::default()
+        })
+        .unwrap()
+        .with_http(http.clone())
+        .channel("SMS")
+        .unwrap();
+        let message = OutboundMessage {
+            to: "+15550100".into(),
+            body: "plan ready".into(),
+            ..Default::default()
+        };
+        let sent = channel.send(&message).await.unwrap();
+        assert_eq!(sent.provider_message_id, "received");
+        assert!(channel.health().await.unwrap().ok);
+        let requests = http.sent();
+        assert_eq!(requests[0].url, "https://relay.test/accounts/AC-1/send");
+        assert_eq!(
+            requests[0].headers["authorization"],
+            "Basic QUMtMTp0b2tlbg=="
+        );
+        assert_eq!(requests[0].body, "To=%2B15550100&Body=plan+ready");
+        assert_eq!(requests[1].method, "GET");
+        assert_eq!(requests[1].url, "https://relay.test/accounts/AC-1");
+    }
 }

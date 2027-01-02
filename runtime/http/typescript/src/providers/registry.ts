@@ -14,6 +14,7 @@ import {
   type ProviderInterfaces,
 } from './define.js';
 import type { FileProcessor } from './files.js';
+import { providerHTTP, type ProviderHTTPOptions } from './http.js';
 import type { ModelProvider } from './model.js';
 import type { RemoteAgentLauncher, SandboxProvider } from './sandbox.js';
 import type { SearchProvider } from './search.js';
@@ -44,6 +45,8 @@ export interface ProvidersOptions {
   readonly definitions: readonly ProviderDefinition<any>[];
   /** The logger each provider's context derives its own from. */
   readonly log?: Logger;
+  /** Shared transport and request deadline for all configured providers. */
+  readonly http?: ProviderHTTPOptions;
 }
 
 /** A slot an environment fills. */
@@ -111,6 +114,7 @@ export function providersFrom(options: ProvidersOptions): Providers {
     byName.set(definition.name, definition);
   }
   const log = options.log ?? createLogger();
+  const http = providerHTTP(options.http);
   const entries = new Map<string, Entry>();
   for (const slot of Object.keys(options.slots).sort()) {
     const iface = options.slots[slot]!;
@@ -165,6 +169,7 @@ export function providersFrom(options: ProvidersOptions): Providers {
   const make = (entry: Entry): Promise<unknown> => {
     entry.made ??= (async () => {
       const context = {
+        http,
         slot: entry.slot,
         provider: entry.definition.name,
         principal: entry.principal,

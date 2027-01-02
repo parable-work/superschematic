@@ -2,7 +2,13 @@
 // posts to <URL>/accounts/<ACCOUNT>/send with basic authentication, and no
 // callbacks. An environment swaps sms-relay-a for it by its config alone:
 // the slot's value and the settings this one reads.
-import { defineProvider, type ChannelAdapter } from '@superschematic/http-runtime/providers';
+import {
+  defineProvider,
+  checkHTTPStatus,
+  httpHealth,
+  providerClient,
+  type ChannelAdapter,
+} from '@superschematic/http-runtime/providers';
 
 /** How the adapter reaches the relay; globalThis.fetch unless a test gives another. */
 export interface SmsRelayBOptions {
@@ -20,11 +26,11 @@ export function smsRelayB(options: SmsRelayBOptions = {}) {
       ACCOUNT: { description: 'The account messages are sent under.' },
       TOKEN: { secret: true, description: "The account's auth token." },
     },
-    create(settings): ChannelAdapter {
+    create(settings, context): ChannelAdapter {
       const base = settings.text('URL').replace(/\/+$/u, '');
       const account = settings.text('ACCOUNT');
       const token = settings.secret('TOKEN');
-      const call = options.fetch ?? globalThis.fetch;
+      const call = providerClient(context, options.fetch);
       const authorization = () => `Basic ${btoa(`${account}:${token.reveal()}`)}`;
       return {
         kind: 'sms',
@@ -35,13 +41,13 @@ export function smsRelayB(options: SmsRelayBOptions = {}) {
             headers: { authorization: authorization(), 'content-type': 'application/x-www-form-urlencoded' },
             body: form.toString(),
           });
-          if (!response.ok) throw new Error(`sms-relay-b: the relay answered ${response.status}`);
+          checkHTTPStatus('sms-relay-b: the relay', response);
           const sent = (await response.json()) as { sid: string };
           return { providerMessageId: sent.sid, state: 'sent' };
         },
         async health() {
           const response = await call(`${base}/accounts/${encodeURIComponent(account)}`, { headers: { authorization: authorization() } });
-          return response.ok ? { ok: true } : { ok: false, detail: `the relay answered ${response.status}` };
+          return httpHealth('the relay', response);
         },
       };
     },

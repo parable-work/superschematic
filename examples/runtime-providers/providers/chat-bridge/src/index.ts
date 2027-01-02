@@ -11,6 +11,11 @@
 // user's channel identity of kind handle names (D157).
 import {
   defineProvider,
+  checkHTTPStatus,
+  httpHealth,
+  parseRFC3339,
+  providerClient,
+  providerHTTP,
   type ChannelAdapter,
   type InboundMessage,
   type WebhookRequest,
@@ -69,7 +74,7 @@ export function chatBridge(options: ChatBridgeOptions = {}) {
       const base = settings.text('URL').replace(/\/+$/u, '');
       const token = settings.secret('TOKEN');
       const relayKey = settings.secret('CALLER_KEY');
-      const call = options.fetch ?? globalThis.fetch;
+      const call = providerClient(context, options.fetch);
 
       /** The relayed body, once the request bears the relay key. */
       const relayed = (request: WebhookRequest): RelayBody => {
@@ -92,14 +97,14 @@ export function chatBridge(options: ChatBridgeOptions = {}) {
             },
             body: JSON.stringify({ to: message.to, text: message.body, ...(message.inReplyTo ? { replyTo: message.inReplyTo } : {}) }),
           });
-          if (!response.ok) throw new Error(`chat-bridge: the network answered ${response.status}`);
+          checkHTTPStatus('chat-bridge: the network', response);
           const sent = (await response.json()) as { id: string };
           context.log.info('chat message sent', { messageId: sent.id });
           return { providerMessageId: sent.id, state: 'sent' };
         },
         async health() {
           const response = await call(`${base}/v1/health`, { headers: { authorization: `Bearer ${token.reveal()}` } });
-          return response.ok ? { ok: true } : { ok: false, detail: `the network answered ${response.status}` };
+          return httpHealth('the network', response);
         },
         async inbound(request) {
           const body = relayed(request);
@@ -108,7 +113,7 @@ export function chatBridge(options: ChatBridgeOptions = {}) {
               providerMessageId: message.id,
               from: message.from,
               body: message.text,
-              receivedAt: new Date(message.at),
+              receivedAt: parseRFC3339(message.at),
               ...(message.replyTo ? { inReplyTo: message.replyTo } : {}),
             })
           );
@@ -139,7 +144,7 @@ export interface BridgeOptions {
  * network keeps what was not relayed.
  */
 export async function runBridge(options: BridgeOptions): Promise<number> {
-  const call = options.fetch ?? globalThis.fetch;
+  const call = providerHTTP(options);
   let relayed = 0;
   for await (const message of options.messages) {
     const response = await call(options.inbound, {
@@ -147,7 +152,7 @@ export async function runBridge(options: BridgeOptions): Promise<number> {
       headers: { authorization: `Bearer ${options.key}`, 'content-type': 'application/json' },
       body: JSON.stringify({ messages: [message] } satisfies RelayBody),
     });
-    if (!response.ok) throw new Error(`chat-bridge: the app answered ${response.status}`);
+    checkHTTPStatus('chat-bridge: the app', response);
     relayed++;
   }
   return relayed;
@@ -173,7 +178,7 @@ export interface PollOptions {
  * aborts or the network answers no cursor.
  */
 export async function* pollNetwork(options: PollOptions): AsyncGenerator<RelayedMessage> {
-  const call = options.fetch ?? globalThis.fetch;
+  const call = providerHTTP(options);
   let after = options.after;
   const base = options.url.replace(/\/+$/u, '');
   while (!options.signal?.aborted) {
@@ -181,7 +186,7 @@ export async function* pollNetwork(options: PollOptions): AsyncGenerator<Relayed
       headers: { authorization: `Bearer ${options.token}` },
       ...(options.signal ? { signal: options.signal } : {}),
     });
-    if (!response.ok) throw new Error(`chat-bridge: the network answered ${response.status}`);
+    checkHTTPStatus('chat-bridge: the network', response);
     const page = (await response.json()) as { events?: RelayedMessage[]; cursor?: string | null };
     for (const event of page.events ?? []) yield event;
     if (!page.cursor) return;

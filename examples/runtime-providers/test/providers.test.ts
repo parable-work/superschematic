@@ -25,6 +25,8 @@ import {
   checkProviderPackage,
   extensionAuthenticator,
   providersFrom,
+  ProviderHTTPStatusError,
+  recordingHTTP,
   SecretValue,
   useCredential,
   type CredentialUse,
@@ -444,4 +446,37 @@ test('blind push wake adapters transmit only opaque wake fields and map 410 Gone
   const parsed = JSON.parse(wakeCall.body) as Record<string, unknown>;
   assert.deepEqual(Object.keys(parsed).sort(), ['deviceHandle', 'idempotencyKey', 'platform', 'priority', 'wakeId']);
   assert.ok(!lines.join('\n').includes(GW_TOKEN), 'the log holds no gateway token');
+});
+
+test('registry transport, typed status errors and signed relay callbacks agree', async () => {
+  const secret = new SecretValue(RELAY_A_TOKEN);
+  const transport = recordingHTTP(request => {
+    if (request.url.endsWith('/v1/messages')) return Response.json({ id: 'a-msg-1', status: 'accepted' }, { status: 202 });
+    return new Response('private report', { status: 503 });
+  });
+  const registry = providersFrom({
+    slots: { SMS: 'channel', EMAIL: 'channel' },
+    config: {
+      SMS: 'sms-relay-a', SMS_URL: 'https://relay-a.test', SMS_TOKEN: secret,
+      EMAIL: 'mail-relay', EMAIL_URL: 'https://relay.test', EMAIL_TOKEN: secret, EMAIL_FROM: 'notice@example.test',
+    },
+    definitions: [smsRelayA(), mailRelay()],
+    http: transport,
+    log: capturedLog().log,
+  });
+  const sms = await registry.channel('SMS');
+  const email = await registry.channel('EMAIL');
+  const sent = await sms.send!({ to: '+15550100', body: 'done', idempotencyKey: 'once' });
+  assert.deepEqual(sent, { providerMessageId: 'a-msg-1', state: 'queued' });
+  assert.equal(transport.requests[0]?.headers.get('idempotency-key'), 'once');
+  assert.equal(transport.requests[0]?.headers.get('authorization'), `Bearer ${RELAY_A_TOKEN}`);
+  await assert.rejects(email.send!({ to: 'reader@example.test', body: 'hello' }), (err: unknown) =>
+    err instanceof ProviderHTTPStatusError && err.status === 503 && !err.message.includes('private report'));
+  for (const [channel, field] of [[sms, 'messages'], [email, 'mail']] as const) {
+    const body = JSON.stringify({ [field]: [{ id: 'in-1', from: 'sender', text: 'done', at: '2026-11-25T13:00:00+01:00' }] });
+    const headers = { 'x-relay-signature': await hmacHex(RELAY_A_TOKEN, body) };
+    const received = await channel.inbound!({ headers, body });
+    assert.equal(received[0]?.receivedAt?.toISOString(), '2026-11-25T12:00:00.000Z');
+    await assert.rejects(Promise.resolve().then(() => channel.inbound!({ headers, body: body + ' ' })), /not signed/u);
+  }
 });

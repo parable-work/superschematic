@@ -20,9 +20,10 @@ use std::sync::{Arc, Mutex};
 
 use super::define::{check_provider_manifest, extension_principal, ConfigValue, ExtensionKey};
 use super::{
-    provider_config_field, ChannelAdapter, CredentialProvider, FileProcessor, ModelProvider,
-    ProviderContext, ProviderContractError, ProviderDefinition, ProviderInstance, ProviderSettings,
-    RemoteAgentLauncher, RuntimeInterface, SandboxProvider, SearchProvider, CALLER_KEY,
+    provider_config_field, ChannelAdapter, CredentialProvider, FileProcessor, HttpTransport,
+    ModelProvider, ProviderContext, ProviderContractError, ProviderDefinition, ProviderInstance,
+    ProviderSettings, RemoteAgentLauncher, RuntimeInterface, SandboxProvider, SearchProvider,
+    CALLER_KEY,
 };
 use crate::auth::Principal;
 use crate::BoxError;
@@ -94,6 +95,7 @@ struct Entry {
 pub struct Providers {
     slots: BTreeMap<String, String>,
     entries: BTreeMap<String, Entry>,
+    http_override: Option<Arc<dyn HttpTransport>>,
 }
 
 impl fmt::Debug for Providers {
@@ -208,6 +210,7 @@ pub fn providers_from(options: ProvidersOptions) -> Result<Providers, ProviderCo
     Ok(Providers {
         slots: options.slots,
         entries,
+        http_override: None,
     })
 }
 
@@ -217,7 +220,20 @@ impl Providers {
         Self {
             slots: BTreeMap::new(),
             entries: BTreeMap::new(),
+            http_override: None,
         }
+    }
+
+    /// Supply a transport for the providers in this registry only, before
+    /// sharing the registry. Instances made earlier retain their own client;
+    /// the next lookup constructs a new instance with this transport.
+    #[must_use]
+    pub fn with_http(mut self, transport: Arc<dyn HttpTransport>) -> Self {
+        self.http_override = Some(transport);
+        for entry in self.entries.values_mut() {
+            entry.made = Mutex::new(None);
+        }
+        self
     }
 
     /// The slots the environment fills, of one interface or of every one,
@@ -277,6 +293,7 @@ impl Providers {
             slot: slot.to_owned(),
             provider: entry.definition.name.clone(),
             principal: entry.principal.clone(),
+            http_override: self.http_override.clone(),
             span: tracing::info_span!("provider", provider = %entry.definition.name, slot = %slot),
         };
         let instance = (entry.definition.create)(&entry.settings, &context)?;
@@ -393,16 +410,16 @@ mod tests {
     use super::*;
     use crate::auth::PrincipalKind;
     use crate::providers::{
-        ChannelHealth, DeliveryState, OutboundMessage, ProviderSettingSpec, SecretValue, SendResult,
+        ChannelHealth, DeliveryState, HttpRequest, OutboundMessage, ProviderSettingSpec,
+        RecordingHttp, SecretValue, SendResult,
     };
     use async_trait::async_trait;
 
     struct Recording {
-        name: String,
         url: String,
         token: SecretValue,
         principal: Principal,
-        sent: Mutex<Vec<(OutboundMessage, String, String)>>,
+        http: Arc<dyn HttpTransport>,
     }
 
     #[async_trait]
@@ -412,14 +429,23 @@ mod tests {
         }
 
         async fn send(&self, message: &OutboundMessage) -> Result<SendResult, BoxError> {
-            let mut sent = self.sent.lock().unwrap();
-            sent.push((
-                message.clone(),
-                self.url.clone(),
-                self.principal.subject.clone(),
-            ));
+            let reply = self
+                .http
+                .send(
+                    HttpRequest {
+                        method: "POST".into(),
+                        url: self.url.clone(),
+                        headers: BTreeMap::from([(
+                            "sender".into(),
+                            self.principal.subject.clone(),
+                        )]),
+                        body: message.body.clone(),
+                    },
+                    "test relay",
+                )
+                .await?;
             Ok(SendResult {
-                provider_message_id: format!("{}-{}", self.name, sent.len()),
+                provider_message_id: reply["id"].as_str().unwrap().to_owned(),
                 state: DeliveryState::Queued,
             })
         }
@@ -435,11 +461,10 @@ mod tests {
     fn recording(name: &'static str) -> ProviderDefinition {
         ProviderDefinition::new(name, RuntimeInterface::Channel, move |settings, context| {
             Ok(ProviderInstance::Channel(Arc::new(Recording {
-                name: name.to_owned(),
                 url: settings.text("URL")?.to_owned(),
                 token: settings.secret("TOKEN")?,
                 principal: context.principal.clone(),
-                sent: Mutex::new(Vec::new()),
+                http: context.http(),
             })))
         })
         .with_setting("URL", ProviderSettingSpec::plain())
@@ -469,6 +494,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_slot_gives_the_provider_it_names_made_from_its_settings_as_its_own_principal() {
+        let http = Arc::new(RecordingHttp::new(|request, sequence| {
+            assert_eq!(request.headers["sender"], "extension:relay-b");
+            let provider = request.headers["sender"]
+                .strip_prefix("extension:")
+                .unwrap();
+            (
+                202,
+                serde_json::json!({ "id": format!("{provider}-{sequence}") }),
+            )
+        }));
         let providers = providers_from(options(
             &[
                 ("SMS", text("relay-b")),
@@ -480,7 +515,8 @@ mod tests {
             ],
             &[("SMS", "channel"), ("VAULT", "credentials")],
         ))
-        .unwrap();
+        .unwrap()
+        .with_http(http.clone());
         assert_eq!(
             providers.configured(None),
             [ConfiguredProvider {
@@ -502,6 +538,8 @@ mod tests {
             sms.send(&message).await.unwrap().provider_message_id,
             "relay-b-1"
         );
+        assert_eq!(http.sent()[0].url, "http://relay.test");
+        assert_eq!(http.sent()[0].body, "hello");
         assert!(sms.health().await.unwrap().ok);
         assert!(Arc::ptr_eq(&sms, &providers.channel("SMS").unwrap()));
         let principal = providers.principal_of("SMS").unwrap();

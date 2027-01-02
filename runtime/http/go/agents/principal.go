@@ -89,7 +89,7 @@ func (a *Agents) PrincipalOf(ctx context.Context, token string) (*RunPrincipal, 
 	if base.Principal.Kind != access.KindAgent {
 		return nil, nil
 	}
-	run, err := a.run(ctx, a.host, base.Principal.Subject)
+	run, err := a.run(ctx, a.host, base.Principal.Subject, "id", "agent", "status", "definitionVersion", "input", "actingForKind", "actingFor", "actingForTable", "targets", "trust")
 	if err != nil || run == nil {
 		return nil, err
 	}
@@ -251,12 +251,15 @@ func (a *Agents) PrincipalOfRequest(r *http.Request) (*RunPrincipal, error) {
 	return a.PrincipalOf(r.Context(), token)
 }
 
-func (a *Agents) runOf(ctx context.Context, principal RunPrincipal) (orchestration.Row, error) {
+func (a *Agents) runOf(ctx context.Context, principal RunPrincipal, fields ...string) (orchestration.Row, error) {
 	id := principal.Run
 	if id == "" {
 		id = principal.Subject
 	}
-	run, err := a.run(ctx, a.host, id)
+	if len(fields) == 0 {
+		fields = a.runHeadFields
+	}
+	run, err := a.run(ctx, a.host, id, fields...)
 	if err != nil {
 		return nil, err
 	}
@@ -314,11 +317,7 @@ func (a *Agents) askApproval(ctx context.Context, run orchestration.Row, operati
 		if err := a.raise(ctx, h, a.approvals.Type, created.Str("id"), "approval.requested", map[string]any{"operation": operation, "summary": summary}, notify.Urgent); err != nil {
 			return err
 		}
-		current, err := a.run(ctx, h, run.Str("id"))
-		if err != nil || current == nil {
-			return err
-		}
-		return a.write(a.self(ctx), h, a.runs, run.Str("id"), map[string]any{"approvals": current.Int("approvals") + 1})
+		return a.applyRunDelta(ctx, h, run.Str("id"), orchestration.Delta{Increment: map[string]int64{"approvals": 1}})
 	})
 	return created, err
 }
@@ -343,7 +342,7 @@ type GateOptions struct {
 
 // Gate holds a call of operation with args to the run's autonomy policy.
 func (a *Agents) Gate(ctx context.Context, principal RunPrincipal, operation string, args map[string]any, opts GateOptions) (GateOutcome, error) {
-	run, err := a.runOf(ctx, principal)
+	run, err := a.runOf(ctx, principal, "id", "agent", "agentName", "status", "input", "trust")
 	if err != nil {
 		return GateOutcome{}, err
 	}
@@ -475,7 +474,7 @@ func (a *Agents) decide(ctx context.Context, h orchestration.Host, principal orc
 				return err
 			}
 			if runID := approval.Str("run"); runID != "" {
-				held, err := a.run(ctx, h, runID)
+				held, err := a.run(ctx, h, runID, "status")
 				if err != nil {
 					return err
 				}
@@ -502,7 +501,7 @@ func (a *Agents) decide(ctx context.Context, h orchestration.Host, principal orc
 	}
 	// If the run durably suspended on this approval, resume it immediately in a fresh container.
 	if runID := approval.Str("run"); runID != "" && approval.Str("operation") != overBudget {
-		run, err := a.run(ctx, h, runID)
+		run, err := a.run(ctx, h, runID, "input")
 		if err == nil && run != nil {
 			if cp := checkpointOf(run); cp != nil && cp.Suspended && (cp.ApprovalID == "" || orchestration.SameUUID(cp.ApprovalID, id)) {
 				if err := a.enqueue(ctx, h, Request{Step: "start", Run: runID}, 0); err != nil {
@@ -557,7 +556,7 @@ func (a *Agents) SendPolicy(ctx context.Context, principal orchestration.Princip
 	if principal.Kind != access.KindAgent {
 		return inbound.Allow, nil
 	}
-	run, err := a.run(ctx, a.host, principal.Subject)
+	run, err := a.run(ctx, a.host, principal.Subject, "id")
 	if err != nil {
 		return "", err
 	}

@@ -96,7 +96,7 @@ func (a *Agents) registerMemoryTools(set *ToolSet, principal RunPrincipal, run o
 		if slug != "core" {
 			return nil
 		}
-		cur, err := a.run(ctx, a.host, runID)
+		cur, err := a.run(ctx, a.host, runID, "input")
 		if err != nil || cur == nil {
 			return nil
 		}
@@ -342,7 +342,7 @@ func (a *Agents) Activity(ctx context.Context, principal orchestration.Principal
 	if principal.Kind == "agent" {
 		return ProjectRunActivityResult{}, &Error{Status: 403, Code: "forbidden", Message: "an agent run may not read run activity feeds"}
 	}
-	run, err := a.run(ctx, a.host, runID)
+	run, err := a.run(ctx, a.host, runID, a.runHeadFields...)
 	if err != nil {
 		return ProjectRunActivityResult{}, err
 	}

@@ -18,6 +18,12 @@ impl SecretValue {
         Self(value.into())
     }
 
+    /// Compare a presented credential in constant time for equal lengths.
+    pub fn matches(&self, presented: &str) -> bool {
+        aws_lc_rs::constant_time::verify_slices_are_equal(self.0.as_bytes(), presented.as_bytes())
+            .is_ok()
+    }
+
     /// The value, for the one call that uses it.
     pub fn reveal(&self) -> &str {
         &self.0

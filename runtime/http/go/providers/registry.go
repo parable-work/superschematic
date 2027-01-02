@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -50,6 +51,8 @@ type Options struct {
 	// Logger is the logger each provider's context derives its own from;
 	// nil is a logger that writes nothing.
 	Logger *zap.Logger
+	// HTTP optionally supplies the client for outbound provider calls.
+	HTTP *http.Client
 	// Bind returns ctx carrying principal, a provider's, with role its one
 	// role: what every call into the provider is made with. Nil binds the
 	// session's caller and roles (session.ContextWithCaller,
@@ -95,10 +98,11 @@ type entry struct {
 // Providers are the providers an environment configures. A server holds
 // one, shared, in its Deps; it is safe for concurrent use.
 type Providers struct {
-	slots   map[string]Interface
-	entries map[string]*entry
-	logger  *zap.Logger
-	bind    func(ctx context.Context, principal access.Principal, role session.Role) context.Context
+	slots      map[string]Interface
+	entries    map[string]*entry
+	logger     *zap.Logger
+	httpClient *http.Client
+	bind       func(ctx context.Context, principal access.Principal, role session.Role) context.Context
 }
 
 // From reads the providers options.Config configures; it fails with a
@@ -202,7 +206,7 @@ func From(options Options) (*Providers, error) {
 	for k, v := range options.Slots {
 		slots[k] = v
 	}
-	return &Providers{slots: slots, entries: entries, logger: logger, bind: bind}, nil
+	return &Providers{slots: slots, entries: entries, logger: logger, httpClient: NewHTTPClient(options.HTTP), bind: bind}, nil
 }
 
 // ExtensionKeysOf are the keys the providers options.Config configures
@@ -301,6 +305,7 @@ func (p *Providers) Get(ctx context.Context, slot string, iface Interface) (any,
 	e.once.Do(func() {
 		pc := Context{
 			Slot:      e.slot,
+			HTTP:      NewHTTPClient(p.httpClient),
 			Provider:  e.definition.Name,
 			Principal: e.principal,
 			Role:      e.role,

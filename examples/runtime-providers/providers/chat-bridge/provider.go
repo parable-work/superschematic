@@ -9,13 +9,10 @@
 package chatbridge
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -40,13 +37,8 @@ type RelayBody struct {
 	Messages []RelayedMessage `json:"messages"`
 }
 
-// Definition is the provider a Go server links, over client, or
-// http.DefaultClient when none is given.
+// Definition uses the registry's provider client unless the package supplies an override.
 func Definition(client ...*http.Client) providers.Definition {
-	httpClient := http.DefaultClient
-	if len(client) > 0 && client[0] != nil {
-		httpClient = client[0]
-	}
 	return providers.MustDefine(providers.Definition{
 		Name:        "chat-bridge",
 		Implements:  providers.Channel,
@@ -77,7 +69,7 @@ func Definition(client ...*http.Client) providers.Definition {
 				base:     strings.TrimRight(base, "/"),
 				token:    token,
 				relayKey: relayKey,
-				client:   httpClient,
+				client:   pc.HTTPClient(client...),
 				log:      pc.Logger,
 			}, nil
 		},
@@ -94,45 +86,22 @@ type adapter struct {
 
 func (a *adapter) Kind() string { return "chat" }
 
-func (a *adapter) do(ctx context.Context, method, target string, body any, headers map[string]string) (*http.Response, error) {
-	var reader io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		reader = bytes.NewReader(data)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, target, reader)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+a.token.Reveal())
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	return a.client.Do(req)
-}
-
 func (a *adapter) Send(ctx context.Context, message providers.OutboundMessage) (providers.SendResult, error) {
 	body := map[string]string{"to": message.To, "text": message.Body}
 	if message.InReplyTo != "" {
 		body["replyTo"] = message.InReplyTo
 	}
-	headers := map[string]string{}
+	headers := map[string]string{"Authorization": "Bearer " + a.token.Reveal()}
 	if message.IdempotencyKey != "" {
 		headers["Idempotency-Key"] = message.IdempotencyKey
 	}
-	res, err := a.do(ctx, http.MethodPost, a.base+"/v1/messages", body, headers)
+	res, err := providers.DoJSON(ctx, a.client, http.MethodPost, a.base+"/v1/messages", body, headers)
 	if err != nil {
 		return providers.SendResult{}, err
 	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return providers.SendResult{}, fmt.Errorf("chat-bridge: the network answered %d", res.StatusCode)
+	defer func() { _ = res.Body.Close() }()
+	if err := providers.CheckHTTPStatus("chat-bridge: the network", res.StatusCode); err != nil {
+		return providers.SendResult{}, err
 	}
 	var sent struct {
 		ID string `json:"id"`
@@ -147,15 +116,11 @@ func (a *adapter) Send(ctx context.Context, message providers.OutboundMessage) (
 }
 
 func (a *adapter) Health(ctx context.Context) (providers.ChannelHealth, error) {
-	res, err := a.do(ctx, http.MethodGet, a.base+"/v1/health", nil, nil)
+	res, err := providers.DoJSON(ctx, a.client, http.MethodGet, a.base+"/v1/health", nil, map[string]string{"Authorization": "Bearer " + a.token.Reveal()})
 	if err != nil {
 		return providers.ChannelHealth{}, err
 	}
-	_ = res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return providers.ChannelHealth{OK: false, Detail: fmt.Sprintf("the network answered %d", res.StatusCode)}, nil
-	}
-	return providers.ChannelHealth{OK: true}, nil
+	return providers.HTTPHealth("the network", res), nil
 }
 
 func sameText(a, b string) bool {
@@ -203,36 +168,23 @@ type BridgeOptions struct {
 	Inbound string
 	// Key is the relay key, the slot's CALLER_KEY.
 	Key string
-	// Client reaches the app; http.DefaultClient when nil.
+	// Client reaches the app; the provider defaults when nil.
 	Client *http.Client
 }
 
 // RunBridge relays each message to the app's inbound route, one request each,
 // bearing the relay key, and returns how many were relayed.
 func RunBridge(ctx context.Context, opts BridgeOptions) (int, error) {
-	client := opts.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := providers.NewHTTPClient(opts.Client)
 	relayed := 0
 	for _, m := range opts.Messages {
-		data, err := json.Marshal(RelayBody{Messages: []RelayedMessage{m}})
-		if err != nil {
-			return relayed, err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, opts.Inbound, bytes.NewReader(data))
-		if err != nil {
-			return relayed, err
-		}
-		req.Header.Set("Authorization", "Bearer "+opts.Key)
-		req.Header.Set("Content-Type", "application/json")
-		res, err := client.Do(req)
+		res, err := providers.DoJSON(ctx, client, http.MethodPost, opts.Inbound, RelayBody{Messages: []RelayedMessage{m}}, map[string]string{"Authorization": "Bearer " + opts.Key})
 		if err != nil {
 			return relayed, err
 		}
 		_ = res.Body.Close()
-		if res.StatusCode < 200 || res.StatusCode > 299 {
-			return relayed, fmt.Errorf("chat-bridge: the app answered %d", res.StatusCode)
+		if err := providers.CheckHTTPStatus("chat-bridge: the app", res.StatusCode); err != nil {
+			return relayed, err
 		}
 		relayed++
 	}
@@ -250,10 +202,7 @@ type PollOptions struct {
 // PollNetwork reads events outward from GET <URL>/v1/events[?after=<cursor>]
 // until the network answers no cursor or ctx is cancelled.
 func PollNetwork(ctx context.Context, opts PollOptions) ([]RelayedMessage, error) {
-	client := opts.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := providers.NewHTTPClient(opts.Client)
 	base := strings.TrimRight(opts.URL, "/")
 	after := opts.After
 	var out []RelayedMessage
@@ -262,18 +211,13 @@ func PollNetwork(ctx context.Context, opts PollOptions) ([]RelayedMessage, error
 		if after != "" {
 			target += "?after=" + url.QueryEscape(after)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		res, err := providers.DoJSON(ctx, client, http.MethodGet, target, nil, map[string]string{"Authorization": "Bearer " + opts.Token})
 		if err != nil {
 			return out, err
 		}
-		req.Header.Set("Authorization", "Bearer "+opts.Token)
-		res, err := client.Do(req)
-		if err != nil {
-			return out, err
-		}
-		if res.StatusCode < 200 || res.StatusCode > 299 {
+		if err := providers.CheckHTTPStatus("chat-bridge: the network", res.StatusCode); err != nil {
 			_ = res.Body.Close()
-			return out, fmt.Errorf("chat-bridge: the network answered %d", res.StatusCode)
+			return out, err
 		}
 		var page struct {
 			Events []RelayedMessage `json:"events"`

@@ -9,6 +9,8 @@ import {
   Injection,
   SecretValue,
   defineProvider,
+  checkHTTPStatus,
+  providerClient,
   type CredentialListing,
   type CredentialProvider,
   type InjectionTarget,
@@ -68,10 +70,10 @@ export function vaultBroker(options: VaultBrokerOptions = {}) {
         .split(',')
         .map(name => name.trim())
         .filter(Boolean);
-      const call = options.fetch ?? globalThis.fetch;
+      const call = providerClient(context, options.fetch);
       const get = async <T>(path: string): Promise<T> => {
         const response = await call(`${base}${path}`, { headers: { authorization: `Bearer ${token.reveal()}` } });
-        if (!response.ok) throw new Error(`vault-broker: the service answered ${response.status} for ${path}`);
+        checkHTTPStatus('vault-broker: the service', response);
         return (await response.json()) as T;
       };
       const inScope = (vault: string) => {

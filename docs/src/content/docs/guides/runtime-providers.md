@@ -281,6 +281,31 @@ through an ORM opened with no user is recorded as the provider.
 A provider that calls the app with its own key runs as that principal too
 ([below](#a-provider-that-calls-the-app)).
 
+### Calling a provider over HTTP
+
+Choose the service URL, authentication and payload in the adapter. Use the
+client from the provider context for transport. The default timeout is 30
+seconds. The defaults return redirects to the adapter, so a provider can
+decide whether a new destination should receive its credentials.
+
+| Kit | Sending requests | Injecting a test service |
+| --- | --- | --- |
+| TypeScript | `providerClient(context)` returns a fetch function. Call `checkHTTPStatus(service, response)` after handling any special statuses. | Pass `http: recordingHTTP(reply)` to `providersFrom`. The recorder exposes `requests`. |
+| Go | Use `pc.HTTPClient()` with `providers.DoJSON` or the standard request API. Close the response body. | Pass an `http.Client` with a `providers.RecordingTransport` to `providers.Options.HTTP`. Inspect `Requests()`. |
+| Rust | Use `context.http()` with `HttpTransport::send` for JSON or `call` for status-specific replies. Enable `http-client` for the network client. | Attach `Arc::new(RecordingHttp::new(responder))` with `Providers::with_http` before looking up a slot. |
+
+The checkers accept all 2xx responses. Handle service-specific outcomes
+first, such as a push gateway's 410 for a retired device. The status error
+types are `ProviderHTTPStatusError`, `*providers.HTTPStatusError` and
+`HttpStatusError`, respectively. Use a fixed service name for errors.
+Recorders keep headers and bodies in memory, so use fixture credentials.
+
+For a signed relay callback, verify the original request body before
+parsing it. The relay sends 64 lowercase hex digits. Use
+`verifyHmacSha256Hex` in TypeScript, `providers.VerifyHMACSHA256Hex` in Go
+or `verify_hmac_sha256_hex` in Rust. Read timestamps with `parseRFC3339`,
+`providers.ParseRFC3339` or `parse_rfc3339`. These accept RFC 3339 offsets.
+
 ## A provider that calls the app
 
 A provider that calls the app over HTTP, such as a messaging bridge that
@@ -438,8 +463,14 @@ Rust has no ambient caller, so a provider does not run within its
 principal: its context carries it, and `deps.providers.principal_of(slot)`
 gives it to the app. A provider that writes through the app's
 repositories opens them `with_access(AccessCaller::of(Some(&principal)))`.
-`examples/runtime-providers/rust` ports a stub of each interface. D185
-records the Rust design.
+The Rust examples keep their local services by default (D185). To connect
+the HTTP channel examples to configured endpoints, enable `http-client`
+and call `providers.with_http(Arc::new(ProviderHttpClient::default()))`
+before obtaining adapters. Use a recording transport for tests.
+If you construct a `ProviderContext` literal, set `http_override: None`
+to use the default. The Rust callback parser accepts times at or after
+the Unix epoch. `callback_time` also reads integer Unix seconds for older
+relay fixtures.
 
 ## In Go
 
@@ -594,9 +625,8 @@ its manifest to its code. Start from the stub of your interface, under
 3. **Implement the members** of its interface, below. Read a secret
    setting with `settings.secret(...)` (`Secret` in Go), which answers a
    secret value, and reveal it only where the request to the service is
-   made. Take the HTTP client as a parameter, as `sms-relay-a` does (a
-   `fetch` in TypeScript, an `*http.Client` in Go, a trait object in
-   Rust), so a test can put a stand-in of the service behind it.
+   made. Use the [provider HTTP client](#calling-a-provider-over-http)
+   so a test can put a stand-in of the service behind it.
 4. **Test the package** on its own. Copy the stub's test that holds the
    manifest to the code: `checkProviderPackage(packageJson, definition,
    provider)` in TypeScript, as the example's first case does, and

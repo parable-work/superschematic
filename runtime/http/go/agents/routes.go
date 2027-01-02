@@ -217,7 +217,7 @@ func wantsStream(accept string, stream *bool) bool {
 }
 
 func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody) (int, any) {
-	run, err := a.runOf(ctx, principal)
+	run, err := a.runOf(ctx, principal, append(slices.Clone(a.runHeadFields), "transcript")...)
 	if err != nil {
 		return a.failure(err)
 	}
@@ -368,19 +368,18 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 	for _, p := range pairs {
 		toAppend = append(toAppend, p.entry)
 	}
-	if len(toAppend) > 0 {
-		if err := a.appendEntries(ctx, runID, toAppend...); err != nil {
-			return a.failure(err)
+	if len(toAppend) > 0 || outside > 0 {
+		delta := orchestration.Delta{}
+		if outside > 0 {
+			delta.Increment = map[string]int64{"untrusted": outside}
 		}
-	}
-	if outside > 0 {
-		if err := a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"untrusted": run.Int("untrusted") + outside}); err != nil {
+		if err := a.appendRun(ctx, runID, delta, toAppend...); err != nil {
 			return a.failure(err)
 		}
 	}
 	if incomingDisarmedReply {
 		_ = a.inTransaction(ctx, func(h orchestration.Host) error {
-			cur, err := a.run(ctx, h, runID)
+			cur, err := orchestration.ByIDForUpdate(ctx, h, a.runs, runID, "input")
 			if err != nil || cur == nil {
 				return err
 			}
@@ -405,7 +404,7 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 			a.log.Warn("agent core memory hydration failed; omitting memory section and fencing core writes")
 		}
 		_ = a.inTransaction(ctx, func(h orchestration.Host) error {
-			cur, err := a.run(ctx, h, runID)
+			cur, err := orchestration.ByIDForUpdate(ctx, h, a.runs, runID, "input")
 			if err != nil || cur == nil {
 				return err
 			}
@@ -544,15 +543,6 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 	requireReply, _ := limits["requireReply"].(bool)
 
 	recordCompletion := func(completion providers.ModelCompletion) (map[string]any, error) {
-		for _, call := range completion.ToolCalls {
-			if untrusted[call.Name] {
-				untrustedCalls[call.ID] = true
-			}
-		}
-		calls := make([]string, 0, len(untrustedCalls))
-		for id := range untrustedCalls {
-			calls = append(calls, id)
-		}
 		answeredModel := completion.Model
 		if answeredModel == "" {
 			answeredModel = completion.Usage.Model
@@ -564,9 +554,20 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 		isUsageBearing := completion.Usage.InputTokens > 0 || completion.Usage.OutputTokens > 0 || completion.Usage.CacheReadTokens != nil || completion.Usage.CacheWriteTokens != nil
 
 		if err := a.inTransaction(ctx, func(h orchestration.Host) error {
-			current, err := a.run(ctx, h, runID)
+			current, err := orchestration.ByIDForUpdate(ctx, h, a.runs, runID, "input", "untrustedCalls", "turns", "inputTokens", "outputTokens", "cost")
 			if err != nil || current == nil {
 				return err
+			}
+			// A gate or tool can mark a call while the model is running.
+			// Extend the locked list, never the turn's earlier snapshot.
+			calls := current.Strings("untrustedCalls")
+			if calls == nil {
+				calls = []string{}
+			}
+			for _, call := range completion.ToolCalls {
+				if untrusted[call.Name] && !slices.Contains(calls, call.ID) {
+					calls = append(calls, call.ID)
+				}
 			}
 			prevTri := ReadStoredTriStateUsage(current)
 			nextRead := FoldTriStateCount(prevTri.CacheReadTokens, completion.Usage.CacheReadTokens, isUsageBearing)
@@ -636,7 +637,7 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 		if toolCalls == nil {
 			toolCalls = []providers.ModelToolCall{}
 		}
-		latestRun, _ := a.run(ctx, a.host, runID)
+		latestRun, _ := a.run(ctx, a.host, runID, "turns", "inputTokens", "outputTokens", "startedAt", "createdAt")
 		if latestRun == nil {
 			latestRun = run
 		}
@@ -780,7 +781,7 @@ func (a *Agents) turn(ctx context.Context, principal RunPrincipal, body turnBody
 
 		// 4. Hidden _Stop lifecycle hook + advisory requireReply guard (#941).
 		if completion.Stop == providers.StopEnd && len(completion.ToolCalls) == 0 {
-			latestRun, _ := a.run(ctx, a.host, runID)
+			latestRun, _ := a.run(ctx, a.host, runID, "turns", "input")
 			replyAttempted := incomingDisarmedReply
 			if latestRun != nil && latestRun.Object("input")["_replyAttempted"] == true {
 				replyAttempted = true
@@ -1374,7 +1375,7 @@ func (a *Agents) suspendRun(ctx context.Context, principal RunPrincipal, data []
 		PendingToolCalls: body.PendingToolCalls,
 		SessionEntries:   body.SessionEntries,
 	}
-	if _, err := a.writeCheckpoint(ctx, run.Str("id"), run, cp); err != nil {
+	if _, err := a.writeCheckpoint(ctx, run.Str("id"), cp); err != nil {
 		return a.failure(err)
 	}
 	if run.Str("status") == "running" {
@@ -1404,18 +1405,9 @@ func (a *Agents) credential(ctx context.Context, principal RunPrincipal, data []
 	// What the sandbox reports of a credential it used: its reference and
 	// target, never its value.
 	use := map[string]any{"ref": body.Ref, "provider": body.Provider, "target": a.redactJSON(body.Target), "usedAt": body.UsedAt}
-	if err := a.inTransaction(ctx, func(h orchestration.Host) error {
-		current, err := a.run(ctx, h, run.Str("id"))
-		if err != nil || current == nil {
-			return err
-		}
-		uses, _ := current["credentialUses"].([]any)
-		return a.write(a.self(ctx), h, a.runs, run.Str("id"), map[string]any{"credentialUses": append(uses, use)})
-	}); err != nil {
-		return a.failure(err)
-	}
+	delta := orchestration.Delta{Append: map[string][]any{"credentialUses": {use}}}
 	target, _ := json.Marshal(use["target"])
-	if err := a.appendEntries(ctx, run.Str("id"), TranscriptEntry{Kind: "credential", Ref: body.Ref, Content: "used " + body.Ref + " on " + string(target)}); err != nil {
+	if err := a.appendRun(ctx, run.Str("id"), delta, TranscriptEntry{Kind: "credential", Ref: body.Ref, Content: "used " + body.Ref + " on " + string(target)}); err != nil {
 		return a.failure(err)
 	}
 	return 200, map[string]any{"recorded": true}
@@ -1501,16 +1493,9 @@ func (a *Agents) credentialFill(ctx context.Context, principal RunPrincipal, dat
 	}
 	targetMap := map[string]any{"kind": "fill", "site": origin, "selector": body.Selector}
 	use := map[string]any{"ref": body.Ref, "provider": "ephemeral", "target": a.redactJSON(targetMap), "usedAt": a.now().UTC().Format(time.RFC3339Nano)}
-	_ = a.inTransaction(ctx, func(h orchestration.Host) error {
-		current, err := a.run(ctx, h, runID)
-		if err != nil || current == nil {
-			return err
-		}
-		uses, _ := current["credentialUses"].([]any)
-		return a.write(a.self(ctx), h, a.runs, runID, map[string]any{"credentialUses": append(uses, use)})
-	})
+	delta := orchestration.Delta{Append: map[string][]any{"credentialUses": {use}}}
 	targetJSON, _ := json.Marshal(targetMap)
-	_ = a.appendEntries(ctx, runID, TranscriptEntry{Kind: "credential", Ref: body.Ref, Content: "used " + body.Ref + " on " + string(targetJSON) + " (fill)"})
+	_ = a.appendRun(ctx, runID, delta, TranscriptEntry{Kind: "credential", Ref: body.Ref, Content: "used " + body.Ref + " on " + string(targetJSON) + " (fill)"})
 	_ = a.recordCall(ctx, runID, "credential_fill", map[string]any{"ref": body.Ref, "site": origin, "selector": body.Selector}, "done", strings.TrimSpace(body.CallID), map[string]int64{"writes": 1, "untrusted": 1}, true)
 	return 200, map[string]any{"ref": body.Ref, "provider": "ephemeral", "value": capture.value}
 }

@@ -657,7 +657,11 @@ err = worker.RunAll(ctx, []worker.Queue{dispatcher.WorkerQueue(), runs}, options
 A tool of the app is an `agents.Tool`: its class, its mode, the
 permission it needs, and its `Run`, which a `ToolContext` is given, a
 context that acts as the run's principal (`Ctx`) in a transaction of the
-database (`Tx`, the ORM's `TxInterface`). The run's principal
+database (`Tx`, the ORM's `TxInterface`). `ToolContext.Run` carries run
+metadata. If a tool previously read `Run["transcript"]`, call
+`tc.ReadTranscript()` during the tool's `Run` instead. It reads the redacted
+entries in the same transaction, so other tools skip that read.
+The run's principal
 (`PrincipalOf`) carries the run, the agent, the definition's version and
 the trust beside the permissions, as Go's `access.Principal` holds none of
 them. Each call to the agent routes runs its work to its end whether or

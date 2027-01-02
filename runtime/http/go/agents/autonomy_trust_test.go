@@ -214,6 +214,10 @@ func (h *sqliteAgentTestHost) Query(ctx context.Context, query string, args ...a
 	if err != nil {
 		return nil, err
 	}
+	return agentRows(rows)
+}
+
+func agentRows(rows *sql.Rows) ([]notifications.Row, error) {
 	defer rows.Close()
 	cols, err := rows.Columns()
 	if err != nil {

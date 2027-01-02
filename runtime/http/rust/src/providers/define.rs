@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use super::{
     contracts::RuntimeInterface, extension_subject, ChannelAdapter, CredentialProvider,
-    FileProcessor, ModelProvider, RemoteAgentLauncher, SandboxProvider, SearchProvider,
-    SecretValue, SECRET_MASK,
+    FileProcessor, HttpTransport, ModelProvider, ProviderHttpClient, RemoteAgentLauncher,
+    SandboxProvider, SearchProvider, SecretValue, SECRET_MASK,
 };
 use crate::auth::{bearer_token, Authenticator, Principal, PrincipalKind};
 use crate::{ApiError, BoxError};
@@ -62,7 +62,7 @@ impl ProviderSettingSpec {
 }
 
 /// What a provider runs with.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ProviderContext {
     /// The config field that names it.
     pub slot: String,
@@ -74,6 +74,30 @@ pub struct ProviderContext {
     pub principal: Principal,
     /// A span whose events carry the provider and the slot.
     pub span: tracing::Span,
+    /// An explicit transport supplied by [`super::Providers::with_http`].
+    /// Example providers use their local stub when this is absent.
+    pub http_override: Option<Arc<dyn HttpTransport>>,
+}
+
+impl ProviderContext {
+    /// The host's transport or the bounded provider client. A provider
+    /// normally calls this once in `create` and reuses the result.
+    pub fn http(&self) -> Arc<dyn HttpTransport> {
+        self.http_override
+            .clone()
+            .unwrap_or_else(|| Arc::new(ProviderHttpClient::default()))
+    }
+}
+
+impl fmt::Debug for ProviderContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderContext")
+            .field("slot", &self.slot)
+            .field("provider", &self.provider)
+            .field("principal", &self.principal)
+            .field("span", &self.span)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A provider, of the interface it implements.

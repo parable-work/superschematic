@@ -33,7 +33,16 @@ func TestAnUntrustedToolResultCountsOncePerCall(t *testing.T) {
 		Providers: makeGoProvidersWithModel(t, model),
 		ModelSlot: "default",
 		Tools: map[string]Tool{
-			"fetch_page": {Description: "Fetches a page.", Class: Read, Untrusted: true, Run: func(ToolContext) (any, error) { return "page b", nil }},
+			"fetch_page": {Description: "Fetches a page.", Class: Read, Untrusted: true, Run: func(tc ToolContext) (any, error) {
+				if _, ok := tc.Run["transcript"]; ok {
+					t.Error("tool loaded the transcript eagerly")
+				}
+				entries, err := tc.ReadTranscript()
+				if err != nil || len(entries) == 0 || entries[0].Content != "Read the pages" {
+					t.Errorf("missing task in on-demand transcript: %v, %v", entries, err)
+				}
+				return "page b", nil
+			}},
 		},
 	})
 	if err != nil {

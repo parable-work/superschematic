@@ -108,21 +108,21 @@ func (n *Notifier) trustOfOn(ctx context.Context, h notifications.Host, channelK
 	if n.trust == nil {
 		return "low", []string{}, nil
 	}
-	found, err := n.findOne(ctx, h, n.trust.where().eq("channelKind", channelKind), "")
+	found, err := n.findOne(ctx, h, n.trust.Where().Eq("channelKind", channelKind), "")
 	if err != nil {
 		return "", nil, err
 	}
 	if found == nil {
 		return "low", []string{}, nil
 	}
-	if found.isNull("permissions") {
-		return found.str("level"), nil, nil
+	if found.IsNull("permissions") {
+		return found.Str("level"), nil, nil
 	}
-	permissions := found.strings("permissions")
+	permissions := found.Strings("permissions")
 	if permissions == nil {
 		permissions = []string{}
 	}
-	return found.str("level"), permissions, nil
+	return found.Str("level"), permissions, nil
 }
 
 // record writes a reply's row of values, "" for a database with no
@@ -135,7 +135,7 @@ func (n *Notifier) record(ctx context.Context, h notifications.Host, values map[
 	if err != nil {
 		return "", err
 	}
-	return created.str("id"), nil
+	return created.Str("id"), nil
 }
 
 // echo sends text back to address on the channel input came on; a
@@ -159,7 +159,7 @@ func (n *Notifier) echoed(ctx context.Context, h notifications.Host, input Reply
 	if err != nil {
 		return err
 	}
-	id := created.str("id")
+	id := created.Str("id")
 	sent, err := c.adapter.Send(ctx, providers.OutboundMessage{To: address, Body: text, IdempotencyKey: id})
 	if err != nil {
 		return err
@@ -260,7 +260,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 	if len(identities) == 0 {
 		// An address with a code pending verifies by replying with it.
 		if n.identities != nil && LooksLikeCode(text) {
-			pending, err := n.find(ctx, n.host, n.identities.where().eq("kind", addressKind).eq("address", address).eq("codePurpose", "verify").null("revokedAt"), "", 10)
+			pending, err := n.find(ctx, n.host, n.identities.Where().Eq("kind", addressKind).Eq("address", address).Eq("codePurpose", "verify").Null("revokedAt"), "", 10)
 			if err != nil {
 				return ReplyOutcome{}, err
 			}
@@ -270,12 +270,12 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 					return ReplyOutcome{}, err
 				}
 				if ok {
-					id, err := n.record(ctx, n.host, with(map[string]any{"identity": identity.str("id"), "principal": identity.str("principal"), "verb": "verify", "outcome": ReplyDone}))
+					id, err := n.record(ctx, n.host, with(map[string]any{"identity": identity.Str("id"), "principal": identity.Str("principal"), "verb": "verify", "outcome": ReplyDone}))
 					if err != nil {
 						return ReplyOutcome{}, err
 					}
-					n.echo(ctx, input, address, "This address is confirmed.", identity.str("principal"))
-					return ReplyOutcome{Outcome: ReplyVerified, Reply: id, Verb: "verify", Principal: &RecipientRef{Kind: identity.str("principalKind"), ID: identity.str("principal"), Table: identity.str("principalTable")}}, nil
+					n.echo(ctx, input, address, "This address is confirmed.", identity.Str("principal"))
+					return ReplyOutcome{Outcome: ReplyVerified, Reply: id, Verb: "verify", Principal: &RecipientRef{Kind: identity.Str("principalKind"), ID: identity.Str("principal"), Table: identity.Str("principalTable")}}, nil
 				}
 			}
 		}
@@ -320,7 +320,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 		if notice == nil {
 			return n.refuse(ctx, r, ReplyRefused, fmt.Sprintf("No notice %d is yours.", r.read.Reference), "")
 		}
-		done, err := n.findOne(ctx, n.host, n.reply.where().eq("notice", notice.ID).eq("principal", r.recipient.ID).eq("outcome", ReplyDone).null("undoneAt"), n.reply.c("receivedAt")+" DESC")
+		done, err := n.findOne(ctx, n.host, n.reply.Where().Eq("notice", notice.ID).Eq("principal", r.recipient.ID).Eq("outcome", ReplyDone).Null("undoneAt"), n.reply.C("receivedAt")+" DESC")
 		if err != nil {
 			return ReplyOutcome{}, err
 		}
@@ -346,7 +346,7 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 		}
 		var waiting []Notice
 		for _, candidate := range open {
-			sent, err := n.findOne(ctx, n.host, n.deliveries.where().eq("notice", candidate.ID).eq("channelKind", input.Channel).eq("address", address), "")
+			sent, err := n.findOne(ctx, n.host, n.deliveries.Where().Eq("notice", candidate.ID).Eq("channelKind", input.Channel).Eq("address", address), "")
 			if err != nil {
 				return ReplyOutcome{}, err
 			}
@@ -474,10 +474,10 @@ func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, e
 
 // noticeOf is recipient's notice of reference, nil for none.
 func (n *Notifier) noticeOf(ctx context.Context, recipient RecipientRef, reference int64) (*Notice, error) {
-	if !n.inbox.holds("recipient", recipient.ID) {
+	if !n.inbox.Holds("recipient", recipient.ID) {
 		return nil, nil
 	}
-	found, err := n.findOne(ctx, n.host, n.inbox.where().eq("recipient", recipient.ID).eq("reference", reference), "")
+	found, err := n.findOne(ctx, n.host, n.inbox.Where().Eq("recipient", recipient.ID).Eq("reference", reference), "")
 	if err != nil || found == nil {
 		return nil, err
 	}
@@ -500,7 +500,7 @@ func (n *Notifier) runUndo(ctx context.Context, r *replying, notice Notice, done
 	if err != nil {
 		return ReplyOutcome{}, err
 	}
-	verb := done.str("verb")
+	verb := done.Str("verb")
 	var action ReplyAction
 	hasAction := false
 	if verb != "ack" {
@@ -530,7 +530,7 @@ func (n *Notifier) runUndo(ctx context.Context, r *replying, notice Notice, done
 		if err := n.update(ctx, h, n.inbox, notice.ID, map[string]any{"state": previous, "acknowledgedAt": nil, "acknowledgedVia": nil}); err != nil {
 			return err
 		}
-		if err := n.update(ctx, h, *n.reply, done.str("id"), map[string]any{"undoneAt": n.now()}); err != nil {
+		if err := n.update(ctx, h, *n.reply, done.Str("id"), map[string]any{"undoneAt": n.now()}); err != nil {
 			return err
 		}
 		var err error
@@ -612,12 +612,12 @@ func (n *Notifier) Statuses(ctx context.Context, slot string, request providers.
 		if status.ProviderMessageID == "" {
 			continue
 		}
-		delivery, err := n.findOne(ctx, n.host, n.deliveries.where().eq("providerMessageId", status.ProviderMessageID), "")
+		delivery, err := n.findOne(ctx, n.host, n.deliveries.Where().Eq("providerMessageId", status.ProviderMessageID), "")
 		if err != nil {
 			return moved, err
 		}
 		state := string(status.State)
-		if delivery == nil || ended(delivery.str("state")) || stateOrder[state] <= stateOrder[delivery.str("state")] {
+		if delivery == nil || ended(delivery.Str("state")) || stateOrder[state] <= stateOrder[delivery.Str("state")] {
 			continue
 		}
 		if state == "failed" {
@@ -640,7 +640,7 @@ func (n *Notifier) Statuses(ctx context.Context, slot string, request providers.
 			case "read":
 				values["readAt"], values["endedAt"] = at, at
 			}
-			if err := n.update(ctx, n.host, n.deliveries, delivery.str("id"), values); err != nil {
+			if err := n.update(ctx, n.host, n.deliveries, delivery.Str("id"), values); err != nil {
 				return moved, err
 			}
 		}

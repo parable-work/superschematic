@@ -142,11 +142,11 @@ type Notice struct {
 func noticeOf(r row) Notice {
 	payload, _ := r["payload"].(map[string]any)
 	return Notice{
-		ID: r.str("id"), Recipient: r.str("recipient"), RecipientKind: r.str("recipientKind"), Reference: r.int("reference"),
-		EventID: r.str("eventId"), EventKind: r.str("eventKind"), Urgency: r.str("urgency"), SubjectTable: r.str("subjectTable"),
-		SubjectKey: r.str("subjectKey"), Title: r.str("title"), Body: r.str("body"), Payload: payload, Route: r.str("route"),
-		State: r.str("state"), Escalation: r.int("escalation"), CreatedAt: r.time("createdAt"), ReadAt: r.time("readAt"),
-		AcknowledgedAt: r.time("acknowledgedAt"), AcknowledgedVia: r.str("acknowledgedVia"), DigestedAt: r.time("digestedAt"),
+		ID: r.Str("id"), Recipient: r.Str("recipient"), RecipientKind: r.Str("recipientKind"), Reference: r.Int("reference"),
+		EventID: r.Str("eventId"), EventKind: r.Str("eventKind"), Urgency: r.Str("urgency"), SubjectTable: r.Str("subjectTable"),
+		SubjectKey: r.Str("subjectKey"), Title: r.Str("title"), Body: r.Str("body"), Payload: payload, Route: r.Str("route"),
+		State: r.Str("state"), Escalation: r.Int("escalation"), CreatedAt: r.Time("createdAt"), ReadAt: r.Time("readAt"),
+		AcknowledgedAt: r.Time("acknowledgedAt"), AcknowledgedVia: r.Str("acknowledgedVia"), DigestedAt: r.Time("digestedAt"),
 	}
 }
 
@@ -299,7 +299,8 @@ func New(host notifications.Host, opts Options) (*Notifier, error) {
 		if !ok {
 			return nil
 		}
-		return &table{Part: p, part: name}
+		t := TableOf(p)
+		return &t
 	}
 	for _, required := range []string{"inbox", "deliveries", "routes"} {
 		if part(required) == nil {
@@ -461,7 +462,7 @@ func (n *Notifier) alertDown(ctx context.Context, c channel, detail string) erro
 	n.log.Warn("channel down", fields...)
 	// One alert while it is down: an alert of the slot within the hour
 	// stands.
-	recent, err := n.findOne(ctx, n.host, n.inbox.where().eq("eventKind", "channel.down").eq("subjectKey", c.slot).cmp("createdAt", ">", n.now().Add(-time.Hour)), "")
+	recent, err := n.findOne(ctx, n.host, n.inbox.Where().Eq("eventKind", "channel.down").Eq("subjectKey", c.slot).Cmp("createdAt", ">", n.now().Add(-time.Hour)), "")
 	if err != nil || recent != nil {
 		return err
 	}
@@ -904,31 +905,31 @@ func (n *Notifier) preferenceOf(ctx context.Context, h notifications.Host, recip
 		return fallback, nil
 	}
 	var rows []row
-	if n.preferences.holds("principal", recipient.ID) {
-		own, err := n.find(ctx, h, n.preferences.where().eq("principal", recipient.ID), "", 100)
+	if n.preferences.Holds("principal", recipient.ID) {
+		own, err := n.find(ctx, h, n.preferences.Where().Eq("principal", recipient.ID), "", 100)
 		if err != nil {
 			return fallback, err
 		}
 		rows = append(rows, own...)
 	}
-	everyone, err := n.find(ctx, h, n.preferences.where().null("principal"), "", 100)
+	everyone, err := n.find(ctx, h, n.preferences.Where().Null("principal"), "", 100)
 	if err != nil {
 		return fallback, err
 	}
 	rows = append(rows, everyone...)
 	score := func(r row) int {
 		s := 0
-		if !r.isNull("principal") {
+		if !r.IsNull("principal") {
 			s += 4
 		}
-		switch r.str("eventKind") {
+		switch r.Str("eventKind") {
 		case kind:
 			s += 2
 		case "*":
 		default:
 			s -= 100
 		}
-		switch r.str("urgency") {
+		switch r.Str("urgency") {
 		case urgency:
 			s++
 		case "*":
@@ -948,7 +949,7 @@ func (n *Notifier) preferenceOf(ctx context.Context, h notifications.Host, recip
 	if best == nil {
 		return fallback, nil
 	}
-	out := preference{channels: best.strings("channels"), quietStart: best.str("quietStart"), quietEnd: best.str("quietEnd"), timeZone: best.str("timeZone"), digest: best.str("digest")}
+	out := preference{channels: best.Strings("channels"), quietStart: best.Str("quietStart"), quietEnd: best.Str("quietEnd"), timeZone: best.Str("timeZone"), digest: best.Str("digest")}
 	if out.channels == nil {
 		out.channels = fallback.channels
 	}
@@ -1057,19 +1058,19 @@ func (n *Notifier) noticed(ctx context.Context, h notifications.Host, event rais
 	out := map[string]bool{}
 	var ids []string
 	for _, r := range recipients {
-		if n.inbox.holds("recipient", r.ID) {
+		if n.inbox.Holds("recipient", r.ID) {
 			ids = append(ids, r.ID)
 		}
 	}
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := n.find(ctx, h, n.inbox.where().eq("eventId", event.ID).in("recipient", ids...), "", len(ids))
+	rows, err := n.find(ctx, h, n.inbox.Where().Eq("eventId", event.ID).In("recipient", ids...), "", len(ids))
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range rows {
-		out[SameID(r.str("recipient"))] = true
+		out[SameID(r.Str("recipient"))] = true
 	}
 	return out, nil
 }
@@ -1119,13 +1120,13 @@ func (n *Notifier) createNotice(ctx context.Context, h notifications.Host, recip
 	var created row
 	for attempt := 0; ; attempt++ {
 		err := h.Transaction(ctx, func(inner notifications.Host) error {
-			last, err := n.findOne(ctx, inner, n.inbox.where().eq("recipient", recipient.ID), n.inbox.c("reference")+" DESC")
+			last, err := n.findOne(ctx, inner, n.inbox.Where().Eq("recipient", recipient.ID), n.inbox.C("reference")+" DESC")
 			if err != nil {
 				return err
 			}
 			var reference int64 = 1
 			if last != nil {
-				reference = last.int("reference") + 1
+				reference = last.Int("reference") + 1
 			}
 			values := map[string]any{
 				"recipient": recipient.ID, "recipientKind": kind, "reference": reference, "eventId": event.ID, "eventKind": event.Kind,
@@ -1160,7 +1161,7 @@ func (n *Notifier) queueDelivery(ctx context.Context, h notifications.Host, noti
 	if err != nil {
 		return err
 	}
-	return h.Enqueue(ctx, notifications.Work{Step: "deliver", Delivery: delivery.str("id")}, time.Duration(delay)*time.Second)
+	return h.Enqueue(ctx, notifications.Work{Step: "deliver", Delivery: delivery.Str("id")}, time.Duration(delay)*time.Second)
 }
 
 func (n *Notifier) nextDigestAt(ctx context.Context, h notifications.Host, p preference) (time.Time, bool, error) {
@@ -1200,7 +1201,7 @@ func (n *Notifier) dispatchNotice(ctx context.Context, h notifications.Host, not
 			return err
 		}
 		if ok {
-			waiting, err := n.findOne(ctx, h, n.inbox.where().eq("recipient", recipient.ID).eq("urgency", Digest).null("digestedAt").ne("id", notice.ID), "")
+			waiting, err := n.findOne(ctx, h, n.inbox.Where().Eq("recipient", recipient.ID).Eq("urgency", Digest).Null("digestedAt").Ne("id", notice.ID), "")
 			if err != nil {
 				return err
 			}
@@ -1259,7 +1260,7 @@ func (n *Notifier) route(ctx context.Context, event raisedEvent) error {
 				return err
 			}
 		}
-		candidates, err := n.find(ctx, h, n.routes.where().eq("enabled", true).in("eventKind", event.Kind, "*"), "", 1000)
+		candidates, err := n.find(ctx, h, n.routes.Where().Eq("enabled", true).In("eventKind", event.Kind, "*"), "", 1000)
 		if err != nil {
 			return err
 		}
@@ -1267,10 +1268,10 @@ func (n *Notifier) route(ctx context.Context, event raisedEvent) error {
 		// The notices' title, read once for every route's recipients.
 		var title noticeTitle
 		for _, r := range candidates {
-			if subject := r.str("subjectTable"); subject != "" && subject != event.Table {
+			if subject := r.Str("subjectTable"); subject != "" && subject != event.Table {
 				continue
 			}
-			if !r.isNull("filter") && event.Table != "" && event.Key != "" {
+			if !r.IsNull("filter") && event.Table != "" && event.Key != "" {
 				match, err := n.matches(ctx, h, event, r["filter"])
 				if err != nil {
 					return err
@@ -1279,7 +1280,7 @@ func (n *Notifier) route(ctx context.Context, event raisedEvent) error {
 					continue
 				}
 			}
-			urgency := r.str("urgency")
+			urgency := r.Str("urgency")
 			if urgency == "" {
 				urgency = event.Urgency
 			}
@@ -1293,7 +1294,7 @@ func (n *Notifier) route(ctx context.Context, event raisedEvent) error {
 			// A route that names an agent starts its run about the record
 			// (D158), a request on the dispatcher's queue in this
 			// transaction.
-			agentsRequested, err := n.requestAgents(ctx, h, event, r.str("id"), specs)
+			agentsRequested, err := n.requestAgents(ctx, h, event, r.Str("id"), specs)
 			if err != nil {
 				return err
 			}
@@ -1302,13 +1303,13 @@ func (n *Notifier) route(ctx context.Context, event raisedEvent) error {
 				return err
 			}
 			if len(recipients) == 0 && agentsRequested == 0 {
-				routeName := r.str("name")
+				routeName := r.Str("name")
 				if routeName == "" {
-					routeName = r.str("id")
+					routeName = r.Str("id")
 				}
 				fields := []zap.Field{
 					zap.String("route", routeName),
-					zap.String("routeId", r.str("id")),
+					zap.String("routeId", r.Str("id")),
 					zap.String("eventKind", event.Kind),
 				}
 				if event.Table != "" {
@@ -1319,17 +1320,17 @@ func (n *Notifier) route(ctx context.Context, event raisedEvent) error {
 				}
 				n.log.Warn("route resolved no recipients", fields...)
 			}
-			if err := n.notifyAll(ctx, h, recipients, event, &title, urgency, r.str("id")); err != nil {
+			if err := n.notifyAll(ctx, h, recipients, event, &title, urgency, r.Str("id")); err != nil {
 				return err
 			}
 			steps := stepsOf(r["escalation"])
 			if urgency == Urgent && len(steps) > 0 && len(recipients) > 0 {
-				notices, err := n.find(ctx, h, n.inbox.where().eq("eventId", event.ID).eq("route", r.str("id")), "", 1000)
+				notices, err := n.find(ctx, h, n.inbox.Where().Eq("eventId", event.ID).Eq("route", r.Str("id")), "", 1000)
 				if err != nil {
 					return err
 				}
 				for _, notice := range notices {
-					if err := h.Enqueue(ctx, notifications.Work{Step: "escalate", Notice: notice.str("id")}, seconds(steps[0].AfterSeconds)); err != nil {
+					if err := h.Enqueue(ctx, notifications.Work{Step: "escalate", Notice: notice.Str("id")}, seconds(steps[0].AfterSeconds)); err != nil {
 						return err
 					}
 				}
@@ -1362,12 +1363,12 @@ func (n *Notifier) matches(ctx context.Context, h notifications.Host, event rais
 // addressOf is recipient's verified or entered address of the kind
 // channel sends to, not revoked and not opted out (D157); "" for none.
 func (n *Notifier) addressOf(ctx context.Context, h notifications.Host, recipient RecipientRef, channel string) (string, error) {
-	if n.identities == nil || !n.identities.holds("principal", recipient.ID) {
+	if n.identities == nil || !n.identities.Holds("principal", recipient.ID) {
 		return "", nil
 	}
-	w := n.identities.where().eq("principal", recipient.ID).eq("kind", n.addressKindOf(channel)).in("trust", "verified", "entered").null("revokedAt")
+	w := n.identities.Where().Eq("principal", recipient.ID).Eq("kind", n.addressKindOf(channel)).In("trust", "verified", "entered").Null("revokedAt")
 	if _, ok := n.identities.Columns["optedOutAt"]; ok {
-		w.null("optedOutAt")
+		w.Null("optedOutAt")
 	}
 	rows, err := n.find(ctx, h, w, "", 10)
 	if err != nil {
@@ -1382,7 +1383,7 @@ func (n *Notifier) addressOf(ctx context.Context, h notifications.Host, recipien
 			return "", err
 		}
 		if !lapsed {
-			return r.str("address"), nil
+			return r.Str("address"), nil
 		}
 	}
 	return "", nil
@@ -1395,13 +1396,13 @@ func ended(state string) bool {
 // fallThrough fails delivery and queues the recipient's next channel.
 func (n *Notifier) fallThrough(ctx context.Context, h notifications.Host, delivery row, detail string) error {
 	at := n.now()
-	if err := n.update(ctx, h, n.deliveries, delivery.str("id"), map[string]any{"state": "failed", "detail": detail, "failedAt": at, "endedAt": at}); err != nil {
+	if err := n.update(ctx, h, n.deliveries, delivery.Str("id"), map[string]any{"state": "failed", "detail": detail, "failedAt": at, "endedAt": at}); err != nil {
 		return err
 	}
-	if delivery.isNull("notice") || delivery.str("purpose") != "notice" {
+	if delivery.IsNull("notice") || delivery.Str("purpose") != "notice" {
 		return nil
 	}
-	found, err := n.byID(ctx, h, n.inbox, delivery.str("notice"))
+	found, err := n.byID(ctx, h, n.inbox, delivery.Str("notice"))
 	if err != nil || found == nil {
 		return err
 	}
@@ -1414,17 +1415,17 @@ func (n *Notifier) fallThrough(ctx context.Context, h notifications.Host, delive
 	if err != nil {
 		return err
 	}
-	all, err := n.find(ctx, h, n.deliveries.where().eq("notice", notice.ID), "", 100)
+	all, err := n.find(ctx, h, n.deliveries.Where().Eq("notice", notice.ID), "", 100)
 	if err != nil {
 		return err
 	}
 	tried := map[string]bool{}
 	for _, d := range all {
-		tried[d.str("channelKind")] = true
+		tried[d.Str("channelKind")] = true
 	}
 	for _, next := range outward(p.channels) {
 		if !tried[next] {
-			attempt := delivery.int("attempt")
+			attempt := delivery.Int("attempt")
 			if attempt == 0 {
 				attempt = 1
 			}
@@ -1447,12 +1448,12 @@ func sentState(state providers.DeliveryState) string {
 
 func (n *Notifier) deliver(ctx context.Context, id string) error {
 	delivery, err := n.byID(ctx, n.host, n.deliveries, id)
-	if err != nil || delivery == nil || delivery.str("state") != "queued" {
+	if err != nil || delivery == nil || delivery.Str("state") != "queued" {
 		return err
 	}
 	var notice *Notice
-	if !delivery.isNull("notice") {
-		found, err := n.byID(ctx, n.host, n.inbox, delivery.str("notice"))
+	if !delivery.IsNull("notice") {
+		found, err := n.byID(ctx, n.host, n.inbox, delivery.Str("notice"))
 		if err != nil {
 			return err
 		}
@@ -1465,8 +1466,8 @@ func (n *Notifier) deliver(ctx context.Context, id string) error {
 		at := n.now()
 		return n.update(ctx, n.host, n.deliveries, id, map[string]any{"state": "acknowledged", "acknowledgedAt": at, "endedAt": at})
 	}
-	kind := delivery.str("channelKind")
-	c, ok, err := n.channelOfKind(ctx, kind, delivery.str("slot"))
+	kind := delivery.Str("channelKind")
+	c, ok, err := n.channelOfKind(ctx, kind, delivery.Str("slot"))
 	if err != nil {
 		return err
 	}
@@ -1486,7 +1487,7 @@ func (n *Notifier) deliver(ctx context.Context, id string) error {
 	if isWakeChannel(c.adapter) {
 		return n.deliverWake(ctx, id, delivery, notice, recipient, c)
 	}
-	address := delivery.str("address")
+	address := delivery.Str("address")
 	if address == "" && notice != nil {
 		if address, err = n.addressOf(ctx, n.host, recipient, kind); err != nil {
 			return err
@@ -1495,7 +1496,7 @@ func (n *Notifier) deliver(ctx context.Context, id string) error {
 	if address == "" {
 		return n.fallThroughAlone(ctx, delivery, fmt.Sprintf("the recipient has no verified %s address", n.addressKindOf(kind)))
 	}
-	text := Rendered{Subject: delivery.str("detail"), Body: delivery.str("detail")}
+	text := Rendered{Subject: delivery.Str("detail"), Body: delivery.Str("detail")}
 	message := providers.OutboundMessage{To: address, IdempotencyKey: id}
 	if notice != nil {
 		text = n.render(*notice, kind)
@@ -1529,7 +1530,7 @@ func (n *Notifier) deliver(ctx context.Context, id string) error {
 
 func (n *Notifier) timeoutOf(ctx context.Context, id string) error {
 	delivery, err := n.byID(ctx, n.host, n.deliveries, id)
-	if err != nil || delivery == nil || delivery.str("state") != "sent" {
+	if err != nil || delivery == nil || delivery.Str("state") != "sent" {
 		return err
 	}
 	return n.fallThroughAlone(ctx, delivery, fmt.Sprintf("not delivered within %d s", int(n.timeout.Seconds())))
@@ -1559,7 +1560,7 @@ func (n *Notifier) escalate(ctx context.Context, noticeID string) error {
 			return err
 		}
 		recipient := notice.recipient()
-		tried, err := n.find(ctx, h, n.deliveries.where().eq("notice", notice.ID), "", 100)
+		tried, err := n.find(ctx, h, n.deliveries.Where().Eq("notice", notice.ID), "", 100)
 		if err != nil {
 			return err
 		}
@@ -1587,7 +1588,7 @@ func (n *Notifier) escalate(ctx context.Context, noticeID string) error {
 }
 
 func (n *Notifier) digest(ctx context.Context, recipientID string) error {
-	rows, err := n.find(ctx, n.host, n.inbox.where().eq("recipient", recipientID).eq("urgency", Digest).null("digestedAt"), n.inbox.c("reference"), 200)
+	rows, err := n.find(ctx, n.host, n.inbox.Where().Eq("recipient", recipientID).Eq("urgency", Digest).Null("digestedAt"), n.inbox.C("reference"), 200)
 	if err != nil || len(rows) == 0 {
 		return err
 	}
@@ -1618,7 +1619,7 @@ func (n *Notifier) digest(ctx context.Context, recipientID string) error {
 		if err != nil {
 			return err
 		}
-		return h.Enqueue(ctx, notifications.Work{Step: "deliver", Delivery: delivery.str("id")}, 0)
+		return h.Enqueue(ctx, notifications.Work{Step: "deliver", Delivery: delivery.Str("id")}, 0)
 	})
 }
 
@@ -1639,7 +1640,7 @@ func (n *Notifier) ScheduleSubscription(ctx context.Context, tx any, id string) 
 	if err != nil || r == nil || r["enabled"] != true {
 		return err
 	}
-	due, err := n.opts.Expand(ExpandInput{Anchor: "calendar", Rule: r.str("rule"), Start: r.wall("start"), TimeZone: r.str("timeZone"), From: n.now().Add(time.Second), Limit: 1})
+	due, err := n.opts.Expand(ExpandInput{Anchor: "calendar", Rule: r.Str("rule"), Start: r.Wall("start"), TimeZone: r.Str("timeZone"), From: n.now().Add(time.Second), Limit: 1})
 	if err != nil || len(due) == 0 {
 		return err
 	}
@@ -1657,8 +1658,8 @@ func (n *Notifier) brief(ctx context.Context, id string) error {
 	if err != nil || r == nil || r["enabled"] != true {
 		return err
 	}
-	recipient := User(r.str("principal"))
-	subject := r.str("subjectTable")
+	recipient := User(r.Str("principal"))
+	subject := r.Str("subjectTable")
 	var lines []string
 	if def, ok := n.defs.Tables[subject]; ok {
 		// The saved query runs as its recipient: a row they cannot read is
@@ -1668,7 +1669,7 @@ func (n *Notifier) brief(ctx context.Context, id string) error {
 			return err
 		}
 		var filter json.RawMessage
-		if !r.isNull("filter") {
+		if !r.IsNull("filter") {
 			if filter, err = json.Marshal(r["filter"]); err != nil {
 				return err
 			}
@@ -1677,7 +1678,7 @@ func (n *Notifier) brief(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		field := r.str("titleField")
+		field := r.Str("titleField")
 		if field == "" {
 			field = def.Key
 		}
@@ -1694,16 +1695,16 @@ func (n *Notifier) brief(ctx context.Context, id string) error {
 		text = "Nothing to report."
 	}
 	return n.host.Transaction(ctx, func(h notifications.Host) error {
-		for _, c := range outward(r.strings("channels")) {
+		for _, c := range outward(r.Strings("channels")) {
 			address, err := n.addressOf(ctx, h, recipient, c)
 			if err != nil {
 				return err
 			}
-			delivery, err := n.insert(ctx, h, n.deliveries, map[string]any{"purpose": "digest", "recipient": recipient.ID, "channelKind": c, "address": nullable(address), "attempt": 1, "state": "queued", "detail": r.str("name") + "\n" + text})
+			delivery, err := n.insert(ctx, h, n.deliveries, map[string]any{"purpose": "digest", "recipient": recipient.ID, "channelKind": c, "address": nullable(address), "attempt": 1, "state": "queued", "detail": r.Str("name") + "\n" + text})
 			if err != nil {
 				return err
 			}
-			if err := h.Enqueue(ctx, notifications.Work{Step: "deliver", Delivery: delivery.str("id")}, 0); err != nil {
+			if err := h.Enqueue(ctx, notifications.Work{Step: "deliver", Delivery: delivery.Str("id")}, 0); err != nil {
 				return err
 			}
 		}
@@ -1750,20 +1751,20 @@ func (n *Notifier) deliverAny(ctx context.Context, id string) error {
 	if err != nil || delivery == nil {
 		return err
 	}
-	if !delivery.isNull("notice") {
+	if !delivery.IsNull("notice") {
 		return n.deliver(ctx, id)
 	}
-	if delivery.str("state") != "queued" {
+	if delivery.Str("state") != "queued" {
 		return nil
 	}
-	kind := delivery.str("channelKind")
-	c, ok, err := n.channelOfKind(ctx, kind, delivery.str("slot"))
+	kind := delivery.Str("channelKind")
+	c, ok, err := n.channelOfKind(ctx, kind, delivery.Str("slot"))
 	if err != nil {
 		return err
 	}
-	address := delivery.str("address")
-	if address == "" && !delivery.isNull("recipient") {
-		if address, err = n.addressOf(ctx, n.host, User(delivery.str("recipient")), kind); err != nil {
+	address := delivery.Str("address")
+	if address == "" && !delivery.IsNull("recipient") {
+		if address, err = n.addressOf(ctx, n.host, User(delivery.Str("recipient")), kind); err != nil {
 			return err
 		}
 	}
@@ -1778,7 +1779,7 @@ func (n *Notifier) deliverAny(ctx context.Context, id string) error {
 	if isWakeChannel(c.adapter) {
 		return n.update(ctx, n.host, n.deliveries, id, map[string]any{"state": "failed", "slot": c.slot, "detail": fmt.Sprintf("wake channel %s cannot carry plaintext content (#932)", kind), "failedAt": at, "endedAt": at})
 	}
-	text := delivery.str("detail")
+	text := delivery.Str("detail")
 	subject, rest, split := strings.Cut(text, "\n")
 	body := text
 	if split {
@@ -1841,7 +1842,7 @@ func (n *Notifier) WorkerQueue() worker.Queue {
 // and returns how many.
 func (n *Notifier) Prune(ctx context.Context, limit int) (int, error) {
 	t := n.deliveries
-	sql, args := notifications.Statement(n.host, fmt.Sprintf("DELETE FROM %s WHERE %s IN (SELECT %s FROM %s WHERE %s < $1 LIMIT $2)", t.Table, t.c("id"), t.c("id"), t.Table, t.c("endedAt")), []any{n.now().Add(-n.retain), limit})
+	sql, args := notifications.Statement(n.host, fmt.Sprintf("DELETE FROM %s WHERE %s IN (SELECT %s FROM %s WHERE %s < $1 LIMIT $2)", t.Table, t.C("id"), t.C("id"), t.Table, t.C("endedAt")), []any{n.now().Add(-n.retain), limit})
 	deleted, err := n.host.Exec(ctx, sql, args...)
 	return int(deleted), err
 }
@@ -1854,14 +1855,14 @@ func (n *Notifier) Inbox(ctx context.Context, recipient RecipientRef, states []s
 	if limit <= 0 {
 		limit = 50
 	}
-	if !n.inbox.holds("recipient", recipient.ID) {
+	if !n.inbox.Holds("recipient", recipient.ID) {
 		return []Notice{}, nil
 	}
-	w := n.inbox.where().eq("recipient", recipient.ID)
+	w := n.inbox.Where().Eq("recipient", recipient.ID)
 	if len(states) > 0 {
-		w.in("state", states...)
+		w.In("state", states...)
 	}
-	rows, err := n.find(ctx, n.host, w, n.inbox.c("reference")+" DESC", limit)
+	rows, err := n.find(ctx, n.host, w, n.inbox.C("reference")+" DESC", limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1877,7 +1878,7 @@ func (n *Notifier) ownNotice(ctx context.Context, recipient RecipientRef, id str
 	if err != nil {
 		return Notice{}, err
 	}
-	if found == nil || SameID(found.str("recipient")) != SameID(recipient.ID) {
+	if found == nil || SameID(found.Str("recipient")) != SameID(recipient.ID) {
 		return Notice{}, refused("no such notice of the caller")
 	}
 	return noticeOf(found), nil
@@ -1916,14 +1917,14 @@ func (n *Notifier) acknowledgeIn(ctx context.Context, h notifications.Host, noti
 // endDeliveries marks the deliveries of notice whose state open holds
 // acknowledged.
 func (n *Notifier) endDeliveries(ctx context.Context, h notifications.Host, notice string, open func(string) bool) error {
-	all, err := n.find(ctx, h, n.deliveries.where().eq("notice", notice), "", 100)
+	all, err := n.find(ctx, h, n.deliveries.Where().Eq("notice", notice), "", 100)
 	if err != nil {
 		return err
 	}
 	at := n.now()
 	for _, d := range all {
-		if open(d.str("state")) {
-			if err := n.update(ctx, h, n.deliveries, d.str("id"), map[string]any{"state": "acknowledged", "acknowledgedAt": at, "endedAt": at}); err != nil {
+		if open(d.Str("state")) {
+			if err := n.update(ctx, h, n.deliveries, d.Str("id"), map[string]any{"state": "acknowledged", "acknowledgedAt": at, "endedAt": at}); err != nil {
 				return err
 			}
 		}
@@ -1950,7 +1951,7 @@ type ChannelIdentity struct {
 }
 
 func identityOf(r row) ChannelIdentity {
-	return ChannelIdentity{ID: r.str("id"), Kind: r.str("kind"), Address: r.str("address"), PrincipalKind: r.str("principalKind"), PrincipalTable: r.str("principalTable"), Principal: r.str("principal"), Trust: r.str("trust"), VerifiedAt: r.time("verifiedAt"), CreatedAt: r.time("createdAt"), OptedOutAt: r.time("optedOutAt"), row: r}
+	return ChannelIdentity{ID: r.Str("id"), Kind: r.Str("kind"), Address: r.Str("address"), PrincipalKind: r.Str("principalKind"), PrincipalTable: r.Str("principalTable"), Principal: r.Str("principal"), Trust: r.Str("trust"), VerifiedAt: r.Time("verifiedAt"), CreatedAt: r.Time("createdAt"), OptedOutAt: r.Time("optedOutAt"), row: r}
 }
 
 func (n *Notifier) identitiesTable() (table, error) {
@@ -2002,7 +2003,7 @@ func (n *Notifier) ResolveSender(ctx context.Context, kind, address string) ([]C
 	if err != nil {
 		return nil, err
 	}
-	rows, err := n.find(ctx, n.host, t.where().eq("kind", kind).eq("address", NormaliseAddress(kind, address)).in("trust", "verified", "entered").null("revokedAt"), "", 10)
+	rows, err := n.find(ctx, n.host, t.Where().Eq("kind", kind).Eq("address", NormaliseAddress(kind, address)).In("trust", "verified", "entered").Null("revokedAt"), "", 10)
 	if err != nil {
 		return nil, err
 	}
@@ -2038,7 +2039,7 @@ func (n *Notifier) SendDirect(ctx context.Context, input SendDirectInput) (strin
 	if err != nil {
 		return "", err
 	}
-	id := created.str("id")
+	id := created.Str("id")
 	at := n.now()
 	if !ok {
 		if err := n.update(ctx, n.host, n.deliveries, id, map[string]any{"state": "failed", "detail": fmt.Sprintf("no %s channel is up", input.Channel), "failedAt": at, "endedAt": at}); err != nil {
@@ -2095,7 +2096,7 @@ func (n *Notifier) StartVerification(ctx context.Context, id, purpose string) er
 	if err := n.update(ctx, n.host, t, id, map[string]any{"codeHash": CodeHash(code), "codePurpose": purpose, "codeExpiresAt": n.now().Add(CodeTTLSeconds * time.Second), "codeAttempts": 0}); err != nil {
 		return err
 	}
-	input := SendDirectInput{Channel: n.channelKindOfAddress(found.str("kind")), To: found.str("address"), Recipient: found.str("principal"), Purpose: "code",
+	input := SendDirectInput{Channel: n.channelKindOfAddress(found.Str("kind")), To: found.Str("address"), Recipient: found.Str("principal"), Purpose: "code",
 		Subject: "Your verification code", Body: fmt.Sprintf("Your code is %s. Reply with it to confirm this address.", code)}
 	if purpose == "reset" {
 		input.Subject, input.Body = "Your password reset code", fmt.Sprintf("Your password reset code is %s. It expires in %d minutes.", code, CodeTTLSeconds/60)
@@ -2112,13 +2113,13 @@ func (n *Notifier) checkCode(ctx context.Context, identity row, code, purpose st
 	if err != nil {
 		return false, err
 	}
-	expires := identity.time("codeExpiresAt")
-	if identity.str("codePurpose") != purpose || identity.str("codeHash") == "" || expires == nil || expires.Before(n.now()) {
+	expires := identity.Time("codeExpiresAt")
+	if identity.Str("codePurpose") != purpose || identity.Str("codeHash") == "" || expires == nil || expires.Before(n.now()) {
 		return false, nil
 	}
-	id := identity.str("id")
-	if identity.str("codeHash") != CodeHash(code) {
-		attempts := identity.int("codeAttempts") + 1
+	id := identity.Str("id")
+	if identity.Str("codeHash") != CodeHash(code) {
+		attempts := identity.Int("codeAttempts") + 1
 		values := map[string]any{"codeAttempts": attempts}
 		if attempts >= CodeAttempts {
 			values = map[string]any{"codeHash": nil, "codePurpose": nil, "codeExpiresAt": nil, "codeAttempts": attempts}

@@ -8,7 +8,6 @@ package smsrelayb
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,13 +15,8 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
 )
 
-// Definition is the provider a Go server links, over client, or
-// http.DefaultClient when none is given.
+// Definition uses the registry's provider client unless the package supplies an override.
 func Definition(client ...*http.Client) providers.Definition {
-	httpClient := http.DefaultClient
-	if len(client) > 0 && client[0] != nil {
-		httpClient = client[0]
-	}
 	return providers.MustDefine(providers.Definition{
 		Name:        "sms-relay-b",
 		Implements:  providers.Channel,
@@ -32,7 +26,7 @@ func Definition(client ...*http.Client) providers.Definition {
 			"ACCOUNT": {Description: "The account messages are sent under."},
 			"TOKEN":   {Secret: true, Description: "The account's auth token."},
 		},
-		Create: func(_ context.Context, settings providers.Settings, _ providers.Context) (any, error) {
+		Create: func(_ context.Context, settings providers.Settings, pc providers.Context) (any, error) {
 			base, err := settings.Text("URL")
 			if err != nil {
 				return nil, err
@@ -45,7 +39,7 @@ func Definition(client ...*http.Client) providers.Definition {
 			if err != nil {
 				return nil, err
 			}
-			return &adapter{base: strings.TrimRight(base, "/"), account: account, token: token, client: httpClient}, nil
+			return &adapter{base: strings.TrimRight(base, "/"), account: account, token: token, client: pc.HTTPClient(client...)}, nil
 		},
 	})
 }
@@ -59,13 +53,7 @@ type adapter struct {
 func (a *adapter) Kind() string { return "sms" }
 
 func (a *adapter) request(ctx context.Context, method, path, form string) (*http.Response, error) {
-	var body *strings.Reader
-	if form != "" {
-		body = strings.NewReader(form)
-	} else {
-		body = strings.NewReader("")
-	}
-	req, err := http.NewRequestWithContext(ctx, method, a.base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, a.base+path, strings.NewReader(form))
 	if err != nil {
 		return nil, err
 	}
@@ -82,9 +70,9 @@ func (a *adapter) Send(ctx context.Context, message providers.OutboundMessage) (
 	if err != nil {
 		return providers.SendResult{}, err
 	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return providers.SendResult{}, fmt.Errorf("sms-relay-b: the relay answered %d", res.StatusCode)
+	defer func() { _ = res.Body.Close() }()
+	if err := providers.CheckHTTPStatus("sms-relay-b: the relay", res.StatusCode); err != nil {
+		return providers.SendResult{}, err
 	}
 	var sent struct {
 		SID string `json:"sid"`
@@ -100,9 +88,5 @@ func (a *adapter) Health(ctx context.Context) (providers.ChannelHealth, error) {
 	if err != nil {
 		return providers.ChannelHealth{}, err
 	}
-	_ = res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return providers.ChannelHealth{OK: false, Detail: fmt.Sprintf("the relay answered %d", res.StatusCode)}, nil
-	}
-	return providers.ChannelHealth{OK: true}, nil
+	return providers.HTTPHealth("the relay", res), nil
 }

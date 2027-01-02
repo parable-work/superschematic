@@ -29,6 +29,10 @@ type OrchestrationModel struct {
 	// reads.
 	Definitions string
 
+	// DirectRunUpdates allows the dispatcher to increment counters and
+	// append JSON arrays in SQL on an unguarded runs table.
+	DirectRunUpdates bool
+
 	// RunRequests is the @runRequests queue's class and Requests the
 	// @agents("requests") queue's, each the message's type in the types
 	// package; "" for none.
@@ -146,6 +150,9 @@ func orchestrationOf(schema *ir.Schema, tables []sqlutil.TableModel, repositorie
 		case td.Agents != nil && td.Agents.Part != ir.AgentRequests:
 			part = td.Agents.Part
 		}
+		if part == ir.AgentRuns {
+			model.DirectRunUpdates = directRunUpdates(repo, t.Columns)
+		}
 		if part != "" {
 			def.Part = part
 			columns := map[string]notifierColumnDef{}
@@ -181,4 +188,30 @@ func orchestrationOf(schema *ir.Schema, tables []sqlutil.TableModel, repositorie
 	}
 	model.Definitions = string(data)
 	return model, nil
+}
+
+// The dispatcher runs as the system actor, but that alone cannot bypass
+// behaviors, audit stamps, tenant guards, access rules or queue wakeups.
+// For these tables it locks the run and calls the ordinary repository.
+func directRunUpdates(repo Repository, columns []sqlutil.ColumnModel) bool {
+	// The SQL operations depend on the physical types. A class can
+	// redeclare an agent field with its own scalar.
+	jsonArrays := 0
+	for _, column := range columns {
+		switch column.Field {
+		case "transcript", "credentialUses", "untrustedCalls":
+			if column.Type != "JSONB" {
+				return false
+			}
+			jsonArrays++
+		}
+	}
+	if jsonArrays != 3 {
+		return false
+	}
+	return !repo.HasBehaviors && len(repo.Uses) == 0 && !repo.Released &&
+		!repo.Versioned && !repo.HasVersion && len(repo.Fences) == 0 &&
+		!repo.HasSoftDelete && !repo.TenantScoped && !repo.HasAudience && repo.AudienceWrites == nil &&
+		!repo.HasField("updatedAt") && !repo.HasField("updatedBy") && len(repo.EncryptedFields) == 0 &&
+		repo.EventQueue == "" && repo.ChangeQueue == "" && repo.SearchQueue == "" && !repo.HasConformanceHooks()
 }
