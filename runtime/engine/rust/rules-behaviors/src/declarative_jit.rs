@@ -1,10 +1,13 @@
 //! Opt-in Cranelift JIT compiler for declarative behavior guards and reaction
 //! conditions (`--features jit`, native hosts only — excluded on `wasm32`).
 //!
-//! Each declarative [`Condition`] is lowered once per `(behavior, config)` into
-//! a closed, loop-free [`FilterExpr`] and compiled into native machine code via
-//! `superschematic-dataplane-jit`. Static `config` operands (including
-//! `in`/`notIn` lists from config) fold into compile-time constants, while
+//! Each parsed use lazily lowers its guards and reactions to closed,
+//! loop-free [`FilterExpr`]s. A [`superschematic_rules::BoundCommand`] keeps
+//! the top-level uses across its read and lock rounds. A new binding parses
+//! the config again, so a changed config or member type gets a fresh plan.
+//! The dataplane engine shares native code by content across bindings.
+//!
+//! Static `config` operands, including `in`/`notIn` lists, fold into constants, while
 //! runtime operands (`param`, `field`, `now`, `caller`) bind to dense virtual
 //! columns evaluated directly from CPU registers with 0-diff parity against
 //! [`Env::holds`]. Any condition containing an unlowerable dynamic construct
@@ -328,6 +331,13 @@ impl Lowerer {
     }
 }
 
+// Count successful lowerings on the test thread, including when the
+// dataplane already holds the machine code for the same plan.
+#[cfg(test)]
+thread_local! {
+    static LOWERINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Lowers and Cranelift-compiles a declarative [`Condition`] against a resolved
 /// config and member type map. Returns `None` if the condition uses a construct
 /// handled by the interpreter fallback.
@@ -353,6 +363,8 @@ pub(crate) fn compile_condition_with_types(
     let expr = lower_condition(condition, config_raw, type_of, &mut lowerer)?;
     let plan = lowerer.build_type_plan();
     let compiled = shared_engine().compile_filter(&plan, &expr).ok()?;
+    #[cfg(test)]
+    LOWERINGS.set(LOWERINGS.get() + 1);
     Some(CompiledCondition {
         compiled,
         sources: lowerer.sources,
@@ -1043,9 +1055,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn declarative_behavior_guards_and_reactions_run_end_to_end_under_jit() {
-        let doc = json!({
+    fn quota_document() -> Value {
+        json!({
             "name": "test.Quota",
             "hearsChanges": true,
             "fields": [
@@ -1089,8 +1100,100 @@ mod tests {
                     }
                 ]
             }
-        });
-        let behavior = Declarative::from_document(&doc).expect("valid declarative behavior");
+        })
+    }
+
+    #[test]
+    fn a_bound_command_reuses_lowered_rules_until_the_next_binding() {
+        // An upsert reads its sub-table after the predicate has run, forcing
+        // a second round through the same guard or reaction.
+        let mut doc = quota_document();
+        doc["tables"] = json!([{
+            "name": "marks", "key": "id", "fields": [{"name": "id", "type": "string"}]
+        }]);
+        let mark = json!([{"upsert": {"table": "marks", "key": "seen"}}]);
+        doc["rules"]["operations"]["consume"]["effects"] = mark.clone();
+        doc["rules"]["reactions"][0]["then"] = mark;
+        let core = Core::new().with(Declarative::from_document(&doc).expect("valid rules"));
+        let image = |used: i64| RowImage {
+            own: Default::default(),
+            owned: BTreeMap::from([(
+                "test.Quota".into(),
+                json!({"used": used}).as_object().unwrap().clone(),
+            )]),
+        };
+        let row = Row {
+            owned: image(4).owned,
+            version: 1,
+            ..Default::default()
+        };
+        let consume = Command::new(
+            Caller::default(),
+            2,
+            Action::Operation {
+                key: "a".into(),
+                use_id: "test.Quota".into(),
+                operation: "consume".into(),
+                params: json!({"n": 1}),
+            },
+        );
+        let react = Command::new(
+            Caller::default(),
+            2,
+            Action::Change {
+                key: "a".into(),
+                change: RowChange {
+                    write: WriteKind::Update,
+                    at: 1,
+                    before: Some(image(1)),
+                    after: Some(image(4)),
+                    resume: None,
+                },
+            },
+        );
+
+        // The same account and commands at a different cap must use the
+        // new config's folded constant, including for the before/after test.
+        for (command, cap, writes) in [
+            (&consume, 5, Some(1)),
+            (&consume, 3, None),
+            (&react, 3, Some(1)),
+            (&react, 5, Some(0)),
+            // Returning to an earlier config is a new binding too.
+            (&consume, 5, Some(1)),
+        ] {
+            let spec =
+                TypeSpec::new("Account").with(UseSpec::on_type("test.Quota", json!({"cap": cap})));
+            let before = LOWERINGS.get();
+            let bound = core.command(&spec, command);
+            let mut answers = Answers::new();
+            answers.answer(
+                ReadRequest::row("Account", "a"),
+                Answer::Row(Some(row.clone())),
+            );
+            if writes == Some(1) {
+                let marks = ReadRequest::sub_rows("Account", "a", "test.Quota", "marks");
+                assert_eq!(bound.run(&answers), Step::Read(vec![marks.clone()]));
+                assert_eq!(LOWERINGS.get() - before, 1);
+                answers.answer(marks, Answer::SubRows(Vec::new()));
+            }
+            match (writes, bound.run(&answers)) {
+                (None, Step::Done(Outcome::Refused(refusal))) => {
+                    assert_eq!(refusal.code, superschematic_rules::Code::Vetoed);
+                }
+                (Some(count), Step::Done(Outcome::Changed(changes))) => {
+                    assert_eq!(changes.sub_rows.len(), count);
+                }
+                (_, step) => panic!("unexpected step at cap {cap}: {step:?}"),
+            }
+            assert_eq!(LOWERINGS.get() - before, 1);
+        }
+    }
+
+    #[test]
+    fn declarative_behavior_guards_and_reactions_run_end_to_end_under_jit() {
+        let behavior =
+            Declarative::from_document(&quota_document()).expect("valid declarative behavior");
         let core = Core::new().with(behavior);
         let spec = TypeSpec::new("Account")
             .with_field(FieldSpec::new("title", "string"))
@@ -1099,8 +1202,9 @@ mod tests {
         let caller = Caller::new("alice", ["*"]);
         let run_with_row = |cmd: &Command, row: Option<&Row>| -> Outcome {
             let mut answers = Answers::default();
+            let bound = core.command(&spec, cmd);
             loop {
-                match core.run(&spec, cmd, &answers) {
+                match bound.run(&answers) {
                     Step::Done(outcome) => return outcome,
                     Step::Read(reqs) => {
                         for req in reqs {
@@ -1137,7 +1241,7 @@ mod tests {
         );
         assert!(matches!(run_with_row(&create, None), Outcome::Changed(_)));
 
-        // First consume (+3 -> used=3 < cap=5): allowed (guard sees absent `used`, `< 5` is false? Wait: used is initialized to 0).
+        // The guard tests the amount used before each consume.
         row.owned.insert(
             "test.Quota".into(),
             json!({"used": 0}).as_object().cloned().unwrap(),

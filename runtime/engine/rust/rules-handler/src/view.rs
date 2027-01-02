@@ -56,11 +56,14 @@ impl Handler<'_> {
         if computing.is_empty() || rows.is_empty() {
             return Ok(Some(vec![Map::new(); rows.len()]));
         }
-        let spec = live
-            .specs
-            .get(&model.name)
-            .cloned()
-            .unwrap_or_else(|| model.spec());
+        let fallback;
+        let spec = match live.specs.get(&model.name) {
+            Some(spec) => spec,
+            None => {
+                fallback = model.spec();
+                &fallback
+            }
+        };
         let readable = |schema: &str| {
             self.allows_in(
                 context.namespace(),
@@ -81,6 +84,9 @@ impl Handler<'_> {
             namespace: context.namespace(),
             holds: holds(live, reader.as_ref(), Held::AsCaller),
         };
+        let effective = bridge.effective_spec(spec);
+        let bound = self.core().bind_reads(&effective)?;
+        let page = rows.iter().map(|row| (row.id.as_str(), *row)).collect();
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let command = Command::new(
@@ -92,7 +98,9 @@ impl Handler<'_> {
             )
             .with_request(context.request.clone())
             .with_namespace(context.namespace());
-            let read = match bridge.run(&spec, &command, reads.answers) {
+            let read = match bridge.run_with_rows(spec, &command, reads.answers, &page, |answers| {
+                bound.run(&command, answers)
+            }) {
                 Ran::Read(need) => {
                     for read in need {
                         reads.ask(read);
@@ -136,4 +144,91 @@ pub(crate) fn with_view(mut rendered: Value, view: Map<String, Value>) -> Value 
         }
     }
     rendered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{document, Declarations, StoreAnswers};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use superschematic_rules::{
+        Behavior, Caller, ConfigError, ConfigTarget, Core, Declaration, Hook, View,
+    };
+
+    struct Probe(Arc<AtomicUsize>);
+
+    impl Behavior for Probe {
+        type Config = Value;
+
+        fn declaration(&self) -> Declaration {
+            Declaration::new("Probe").computed("label")
+        }
+
+        fn parse_config(&self, raw: &Value, _: &ConfigTarget<'_>) -> Result<Value, ConfigError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(raw["version"].clone())
+        }
+
+        fn read_view(&self, view: &View<'_, Value>) -> Hook<Map<String, Value>> {
+            let label = json!([view.config(), view.key(), view.own()["title"]]);
+            Ok(Map::from_iter([("label".to_owned(), label)]))
+        }
+    }
+
+    #[test]
+    fn a_page_binds_once_and_keeps_each_rows_own_inputs() {
+        let parses = Arc::new(AtomicUsize::new(0));
+        let core = Core::new().with(Probe(parses.clone()));
+        let declarations =
+            Declarations::from_files([r#"{"name":"Probe","fields":[{"name":"label"}]}"#]).unwrap();
+        let handler = Handler::new(&core, &declarations);
+        let context = Context::new(Caller::new("admin", ["edit"]), 1, "list", 1);
+        let rows: Vec<_> = (0..32)
+            .map(|i| StoredRow {
+                id: format!("o{i}"),
+                data: Map::from_iter([("title".to_owned(), json!(format!("Order {i}")))]),
+                ..StoredRow::default()
+            })
+            .collect();
+        let page: Vec<_> = rows.iter().collect();
+        let mut live = Live::default();
+        for version in [1, 2] {
+            let model = document::read(
+                &json!({
+                    "name": "Order",
+                    "fields": [{"name":"title","typeRef":{"name":"string"}}],
+                    "behaviors": [{"name": "Probe","config":{"version":version}}]
+                }),
+                &declarations,
+            )
+            .unwrap();
+            live.specs.insert(model.name.clone(), model.spec());
+            live.models.insert(model.name.clone(), model.clone());
+            let mut reads = Reads {
+                answers: &StoreAnswers::new(),
+                need: Default::default(),
+            };
+            let empty = handler
+                .views(&live, &model, &[], &context, &mut reads)
+                .unwrap()
+                .unwrap();
+            assert!(empty.is_empty());
+            assert_eq!(parses.load(Ordering::Relaxed), version - 1);
+            let fields = handler
+                .views(&live, &model, &page, &context, &mut reads)
+                .unwrap()
+                .unwrap();
+            assert_eq!(parses.load(Ordering::Relaxed), version);
+            assert_eq!(fields.len(), rows.len());
+            assert!(reads.need.is_empty());
+            for (i, computed) in fields.iter().enumerate() {
+                assert_eq!(
+                    computed["probeLabel"],
+                    json!([version, format!("o{i}"), format!("Order {i}")])
+                );
+            }
+        }
+    }
 }

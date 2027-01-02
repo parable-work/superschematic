@@ -276,8 +276,12 @@ impl Store for SqliteStore {
     }
 
     fn queued(&mut self) -> Result<Vec<QueuedChange>, Refusal> {
+        self.queued_batch(usize::MAX)
+    }
+
+    fn queued_batch(&mut self, limit: usize) -> Result<Vec<QueuedChange>, Refusal> {
         self.layout
-            .queued(&mut SqliteDb(&self.conn), &self.namespace)
+            .queued(&mut SqliteDb(&self.conn), &self.namespace, limit)
     }
 
     fn events(&mut self, after: i64) -> Result<Vec<QueuedEvent>, Refusal> {

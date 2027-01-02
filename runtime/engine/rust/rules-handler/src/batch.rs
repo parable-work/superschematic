@@ -28,7 +28,7 @@
 //! ([`crate::serve`]), so an item reads what the ones before it wrote.
 
 use serde_json::{json, Map, Value};
-use superschematic_rules::Refusal;
+use superschematic_rules::{IndexedReads, Refusal};
 
 use crate::handler::{refused, Context, Done, Handler, HandlerStep, Request};
 use crate::store::{Fresh, StoreAnswers, StoreRead, StoreWrite, Unit};
@@ -80,7 +80,7 @@ impl Handler<'_> {
         let mut unwritten: Option<StoreAnswers> = None;
         let mut results = Vec::with_capacity(items.len());
         let mut unit = Unit::default();
-        let mut need: Vec<StoreRead> = Vec::new();
+        let mut need = IndexedReads::default();
         for (at, item) in items.iter().enumerate() {
             let index = offset + at;
             let seen = unwritten.as_ref().unwrap_or(answers);
@@ -94,9 +94,7 @@ impl Handler<'_> {
                         }
                     }
                     for read in reads {
-                        if !need.contains(&read) {
-                            need.push(read);
-                        }
+                        need.push_unique(read);
                     }
                 }
                 HandlerStep::Done(_) if !need.is_empty() => {}
@@ -126,7 +124,7 @@ impl Handler<'_> {
             }
         }
         if !need.is_empty() {
-            return HandlerStep::Read(need);
+            return HandlerStep::Read(need.into());
         }
         HandlerStep::Done(Done {
             response: Ok(json!({"results": results})),
@@ -146,7 +144,7 @@ impl Handler<'_> {
 /// | `upsert` | `key`, the fields of one unique key; `data`, the row's other fields; `behaviors`, for a row it creates |
 /// | `delete` | `id` |
 /// | `restore` | `id`; `patch`, own fields the restored row takes (#1360) |
-/// | `operation` | `id`; `operation`, by its name alone or as `<use>.<operation>`; `params` |
+/// | `operation` | `id`; `operation`, a name with optional `use` or `<use>.<operation>`; `params` |
 ///
 /// An update, a delete, a restore and an operation take `expectedVersion`, the
 /// version the row is held to, and `preconditions`, each use's entry by
@@ -167,7 +165,7 @@ pub fn request_of(items: &Value) -> Result<Request, Refusal> {
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            item_of(item).map_err(|message| {
+            crate::row_request::batch_item(item).map_err(|message| {
                 let mut details = Map::new();
                 details.insert("item".into(), Value::from(index));
                 Refusal {
@@ -181,140 +179,6 @@ pub fn request_of(items: &Value) -> Result<Request, Refusal> {
         items,
         offset: 0,
         total: None,
-    })
-}
-
-// item_of reads one item of a batch as the request it is, or says what it
-// lacks.
-fn item_of(item: &Value) -> Result<Request, String> {
-    let Value::Object(item) = item else {
-        return Err("an item is an object with a kind and a type".to_owned());
-    };
-    let member = |name: &str| item.get(name).filter(|value| !value.is_null());
-    let text = |name: &str| match member(name) {
-        Some(Value::String(text)) if !text.is_empty() => Ok(text.clone()),
-        Some(_) => Err(format!("{name} is a string")),
-        None => Err(format!("{name} is required")),
-    };
-    let object = |name: &str| match member(name) {
-        Some(Value::Object(object)) => Ok(object.clone()),
-        Some(_) => Err(format!("{name} is an object")),
-        None => Ok(Map::new()),
-    };
-    let expected_version = || match member("expectedVersion") {
-        Some(version) => version
-            .as_i64()
-            .map(Some)
-            .ok_or_else(|| "expectedVersion is a whole number".to_owned()),
-        None => Ok(None),
-    };
-    let kind = text("kind")?;
-    let allowed: &[&str] = match kind.as_str() {
-        "create" => &["kind", "type", "id", "data", "behaviors"],
-        "update" | "restore" => &[
-            "kind",
-            "type",
-            "id",
-            "patch",
-            "expectedVersion",
-            "preconditions",
-        ],
-        "upsert" => &["kind", "type", "key", "data", "behaviors"],
-        "delete" => &["kind", "type", "id", "expectedVersion", "preconditions"],
-        "operation" => &[
-            "kind",
-            "type",
-            "id",
-            "use",
-            "operation",
-            "params",
-            "expectedVersion",
-            "preconditions",
-        ],
-        other => {
-            return Err(format!(
-                "kind is create, update, upsert, delete, restore or operation, not {other}"
-            ))
-        }
-    };
-    if let Some(unknown) = item.keys().find(|key| !allowed.contains(&key.as_str())) {
-        let a = if matches!(kind.as_str(), "update" | "upsert" | "operation") {
-            "an"
-        } else {
-            "a"
-        };
-        return Err(format!("{a} {kind} has no \"{unknown}\""));
-    }
-    let type_name = text("type")?;
-    Ok(match kind.as_str() {
-        "create" => {
-            if member("data").is_none() {
-                return Err("data is required".to_owned());
-            }
-            let mut data = object("data")?;
-            if member("id").is_some() {
-                let id = text("id")?;
-                data.entry("id").or_insert(Value::String(id));
-            }
-            Request::Create {
-                type_name,
-                data,
-                params: object("behaviors")?,
-            }
-        }
-        "update" => {
-            if member("patch").is_none() {
-                return Err("patch is required".to_owned());
-            }
-            Request::Update {
-                type_name,
-                id: text("id")?,
-                patch: object("patch")?,
-                preconditions: object("preconditions")?,
-                expected_version: expected_version()?,
-            }
-        }
-        "upsert" => {
-            if member("key").is_none() {
-                return Err("key is required".to_owned());
-            }
-            Request::Upsert {
-                type_name,
-                key: object("key")?,
-                data: object("data")?,
-                params: object("behaviors")?,
-            }
-        }
-        "delete" => Request::Delete {
-            type_name,
-            id: text("id")?,
-            preconditions: object("preconditions")?,
-            expected_version: expected_version()?,
-        },
-        "restore" => Request::Restore {
-            type_name,
-            id: text("id")?,
-            patch: object("patch")?,
-            preconditions: object("preconditions")?,
-            expected_version: expected_version()?,
-        },
-        _ => {
-            let named = text("operation")?;
-            let (use_id, operation) = match (member("use"), named.rsplit_once('.')) {
-                (Some(_), _) => (text("use")?, named),
-                (None, Some((use_id, operation))) => (use_id.to_owned(), operation.to_owned()),
-                (None, None) => (String::new(), named),
-            };
-            Request::Operation {
-                type_name,
-                id: text("id")?,
-                use_id,
-                operation,
-                params: member("params").cloned().unwrap_or(Value::Null),
-                preconditions: object("preconditions")?,
-                expected_version: expected_version()?,
-            }
-        }
     })
 }
 

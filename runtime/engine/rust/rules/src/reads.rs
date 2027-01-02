@@ -24,12 +24,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::indexed::IndexedReads;
 use crate::spec::TypeSpec;
 
 /// What the core asks the host to read. The list grows as behaviors need
 /// more (a sub-table's rows by a condition, #588, and their count, #587),
 /// so a host matches it with a fallback arm.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -909,7 +910,7 @@ impl ReadRequest {
 ///
 /// A host maps each test onto its columns as it can and may leave one out,
 /// since the core applies the whole condition to the rows it is answered.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Condition(pub BTreeMap<String, Map<String, Value>>);
 
@@ -1295,7 +1296,7 @@ pub struct Answered {
 #[serde(rename_all = "camelCase")]
 pub struct Answers {
     #[serde(default)]
-    pub reads: Vec<Answered>,
+    pub reads: IndexedReads<Answered>,
     #[serde(default)]
     pub locks: Vec<LockKey>,
 }
@@ -1308,18 +1309,11 @@ impl Answers {
     /// Records an answer made under the locks held now, replacing one
     /// recorded for the same request.
     pub fn answer(&mut self, request: ReadRequest, answer: Answer) {
-        let held = self.locks.len();
-        match self.reads.iter_mut().find(|known| known.request == request) {
-            Some(known) => {
-                known.answer = answer;
-                known.held = held;
-            }
-            None => self.reads.push(Answered {
-                request,
-                answer,
-                held,
-            }),
-        }
+        self.reads.record(Answered {
+            request,
+            answer,
+            held: self.locks.len(),
+        });
     }
 
     /// The answers with one more.
@@ -1340,8 +1334,7 @@ impl Answers {
     /// when the host gave none, or gave it before a lock it took since.
     pub fn get(&self, request: &ReadRequest) -> Option<&Answer> {
         self.reads
-            .iter()
-            .find(|known| known.request == *request && known.held >= self.locks.len())
+            .held(request, self.locks.len())
             .map(|known| &known.answer)
     }
 
@@ -1365,6 +1358,62 @@ impl Answers {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn indexed_answers_keep_the_first_eligible_duplicate_and_track_public_edits() {
+        let mut answers = Answers::new();
+        let request = ReadRequest::has_rows("Item");
+        answers.answer(request.clone(), Answer::HasRows(false));
+        for i in 0..16 {
+            answers.answer(ReadRequest::row("Order", i.to_string()), Answer::Row(None));
+        }
+        answers.hold(LockKey::from("Item"));
+        answers.reads.push(Answered {
+            request: request.clone(),
+            answer: Answer::HasRows(true),
+            held: 1,
+        });
+        let wire = serde_json::to_value(&answers).unwrap();
+        assert!(wire["reads"].is_array());
+        let mut decoded: Answers = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(decoded.get(&request), Some(&Answer::HasRows(true)));
+        assert_eq!(decoded, answers);
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), wire);
+        decoded.answer(request.clone(), Answer::HasRows(false));
+        assert_eq!(decoded.reads.len(), answers.reads.len());
+        assert_eq!(decoded.reads[0].held, 1);
+        assert_eq!(decoded.get(&request), Some(&Answer::HasRows(false)));
+        let before = decoded.clone();
+        decoded.reads[0].request = ReadRequest::has_rows("Other");
+        assert_eq!(decoded.get(&request), Some(&Answer::HasRows(true)));
+        assert_eq!(before.get(&request), Some(&Answer::HasRows(false)));
+        decoded.reads.swap(0, 1);
+        assert_eq!(
+            decoded.get(&ReadRequest::has_rows("Other")),
+            Some(&Answer::HasRows(false))
+        );
+        decoded.clear();
+        assert_eq!(decoded.get(&request), None);
+    }
+
+    #[test]
+    fn equal_json_in_a_different_order_preserves_the_original_request() {
+        let read = |value| ReadRequest::holding("Item", "Use", "field", value, None);
+        let original = read(json!({"a": {"x": 1, "y": 2}, "b": true}));
+        let reordered = read(json!({"b": true, "a": {"y": 2, "x": 1}}));
+        let mut answers = Answers::new();
+        answers.answer(original.clone(), Answer::Linked(LinkedRows::default()));
+        for i in 0..16 {
+            answers.answer(ReadRequest::row("Order", i.to_string()), Answer::Row(None));
+        }
+        assert!(answers.get(&reordered).is_some());
+        answers.answer(reordered, Answer::Linked(LinkedRows::default()));
+        assert_eq!(answers.reads.len(), 17);
+        assert_eq!(
+            serde_json::to_string(&answers.reads[0].request).unwrap(),
+            serde_json::to_string(&original).unwrap()
+        );
+    }
 
     #[test]
     fn an_answer_replaces_the_one_before_it() {

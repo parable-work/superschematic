@@ -88,6 +88,8 @@ impl RuntimeStore {
     }
 
     fn rounds(&mut self, pass: &mut Pass<'_>) -> Result<(), Refusal> {
+        // The pass starts on the snapshot followed by its caller. Every
+        // claim and write still begins a transaction that follows again.
         let mut rounds = 0;
         loop {
             let mut worked = false;
@@ -111,13 +113,13 @@ impl RuntimeStore {
             rounds: None,
             between: &mut |_| Ok(()),
         };
+        self.refresh()?;
         while self.audiences_step(&mut pass)? {}
         Ok(())
     }
 
     /// Passes audiences down, one claim's messages of each queue.
     fn audiences_step(&mut self, pass: &mut Pass<'_>) -> Result<bool, Refusal> {
-        self.refresh()?;
         let types = self.types();
         let mut worked = false;
         for name in types.features.audience_queues() {
