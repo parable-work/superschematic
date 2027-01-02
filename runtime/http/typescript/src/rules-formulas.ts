@@ -9,58 +9,20 @@
 // items, and the settle of them, in the transaction of the write that left
 // the row stale.
 //
-// It is the port of what development mode's TypeScript host does
-// (@superschematic/rules-handler's formulas.ts and host.ts), over the core
-// in place of the handler. The evaluator is an interface here, so this
-// package depends on neither that one nor the evaluator's.
+// Contract generation copies formula-evaluation.ts to the development
+// host. Each adapter handles its own transactions and takes an evaluator
+// through an interface.
 
 import type { CoreAnswered, CoreCaller, CoreChangeSet, CoreCommand, CoreRow, ExecuteOptions, RulesLayout, RulesResult, RulesTable } from './rules.js';
 
-/**
- * Runs a formula's source. @superschematic/formulas' FormulaEvaluator is
- * one. The call answers at once, so a host runs it inside the transaction
- * of the write that made a row stale.
- */
-export interface FormulaRunner {
-  /** The value the source's function gives for an object of its inputs, null when it gives none, or why it gave nothing. Never throws for what the source does. */
-  // The inputs are JSON. They are typed loosely so that an evaluator that
-  // names its own JSON type is assignable.
-  evaluate(source: string, inputs: Readonly<Record<string, any>>): { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: { readonly class?: string; readonly message: string } };
-}
+import { FORMULAS_BEHAVIOR, computeFormulas, isObject, pendingFormulas, type FormulaContext } from './formula-evaluation.js';
+export { FORMULAS_BEHAVIOR, computeFormulas, pendingFormulas, type FormulaRunner, type PendingFormula, type ComputedFormulas } from './formula-evaluation.js';
 
-/** What a host settles formulas with: the evaluator, and the caller the settle runs as. */
-export interface FormulaSettling {
-  readonly evaluator: FormulaRunner;
-  /** Who reads what is pending and settles: the host itself, which a settle gives the permission the type's config names. */
-  readonly caller: CoreCaller;
-}
-
-/** The behavior whose fields a host with an evaluator computes. A type composes it once and on no field, so its use's id is its name. */
-export const FORMULAS_BEHAVIOR = 'Formulas';
+/** The host's evaluator and the caller it uses to settle formulas. */
+export type FormulaSettling = FormulaContext<CoreCaller>;
 
 /** The caller a host settles as when it names none. */
 export const FORMULAS_CALLER: CoreCaller = { subject: 'formulas' };
-
-/** One stale formula field of a row, as pending and staleFormulas list it. */
-export interface PendingFormula {
-  readonly field: string;
-  /** The function's name, for a field that names one: the host's own code computes it, not the evaluator. */
-  readonly function?: string;
-  /** The function's source, for a field that gives it. */
-  readonly source?: string;
-  /** The inputs that hold a value, by the name the field's from gives them. An input named in awaits holds the value it had before. */
-  readonly inputs: Readonly<Record<string, unknown>>;
-  /** The formula fields among its inputs that are stale too, and listed before it. */
-  readonly awaits: readonly string[];
-  /** The inputs that gave no value to compute with: the formula fields among them whose function failed, and the sets with more rows than a formula reads. */
-  readonly failed: readonly string[];
-}
-
-/** What settle takes of a row: the values computed and the fields whose function failed. */
-export interface ComputedFormulas {
-  readonly values: Record<string, unknown>;
-  readonly errors: Record<string, { class?: string; message: string }>;
-}
 
 /**
  * Whether a type's Formulas config gives any field its source. A type
@@ -98,44 +60,6 @@ export function staleFormulaRows(layout: RulesLayout, command: { readonly type: 
 }
 
 /**
- * Computes a row's pending items, in the order pending lists them, which
- * is dependency order: each source is called with its inputs, and a value
- * computed here is what a later field that awaits it reads. A field whose
- * function is named and not given is left to the host's own code, and so
- * is every field that awaits it. A field with an input that gave no value
- * (a failed field, a set past its bound) is left to settle, which fails it
- * with the input it read: the row is settled for it alone, with no value
- * and no error given. Undefined when there is nothing to settle.
- */
-export function computeFormulas(evaluator: FormulaRunner, items: readonly PendingFormula[]): ComputedFormulas | undefined {
-  const values: Record<string, unknown> = {};
-  const errors: Record<string, { class?: string; message: string }> = {};
-  // Whether a settle is owed for a field the core fails itself.
-  let owed = false;
-  for (const item of items) {
-    if (item.failed.length > 0) {
-      owed ||= item.awaits.length === 0;
-      continue;
-    }
-    if (item.source === undefined) continue;
-    if (item.awaits.some(awaited => !(awaited in values))) continue;
-    const inputs: Record<string, unknown> = { ...item.inputs };
-    for (const awaited of item.awaits) {
-      // A field that holds no value is no member of the inputs.
-      if (values[awaited] === null) delete inputs[awaited];
-      else inputs[awaited] = values[awaited];
-    }
-    const result = evaluator.evaluate(item.source, inputs);
-    if (result.ok) {
-      values[item.field] = result.value ?? null;
-    } else {
-      errors[item.field] = { ...(result.error.class === undefined ? {} : { class: result.error.class }), message: result.error.message };
-    }
-  }
-  return !owed && Object.keys(values).length === 0 && Object.keys(errors).length === 0 ? undefined : { values, errors };
-}
-
-/**
  * The caller that settles a type's formulas: the host's, holding the
  * permission the type's Formulas config names, which pending and settle
  * ask for. Undefined for a type that composes no Formulas.
@@ -144,12 +68,6 @@ export function settlingCaller(caller: CoreCaller, table: RulesTable): CoreCalle
   const permission = formulasConfig(table)?.permission;
   if (permission === undefined) return undefined;
   return { ...caller, permissions: [...new Set([...(caller.permissions ?? []), permission])] };
-}
-
-/** The pending items of an answer of pending, or of one row of staleFormulas; none when it is no such answer. */
-export function pendingFormulas(answer: unknown): { basis: string; items: PendingFormula[] } | undefined {
-  if (!isObject(answer) || typeof answer['basis'] !== 'string' || !Array.isArray(answer['items'])) return undefined;
-  return { basis: answer['basis'], items: answer['items'] as PendingFormula[] };
 }
 
 /** How settleFormulas runs a command of the core: the adapter's execute over the store of the write, with no settling of its own. */
@@ -219,8 +137,4 @@ function rowRead(reads: readonly CoreAnswered[], type: string, key: string): Cor
     }
   }
   return undefined;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

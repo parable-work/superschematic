@@ -15,6 +15,7 @@
 !runtime/rules/go
 !runtime/schema/go
 !runtime/schema/rust
+!runtime/versiongraph/rust/order-keys
 !schemas/dist/api/fixture-formulas-api
 !schemas/dist/orm/fixture-formulas-db
 !schemas/dist/server/formulas-server-go-stack/fixture-formulas-api

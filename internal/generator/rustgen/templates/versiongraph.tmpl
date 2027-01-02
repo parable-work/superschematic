@@ -530,8 +530,8 @@ impl {{$g.Name}}Graph {
     /// change sets idle past `options.abandon_after`, deletes the member
     /// rows of refs discarded longer ago than `options.discard_grace`,
     /// prunes each kind's history past its retention while keeping every
-    /// pinned row version, and writes missing snapshots. Nothing calls it
-    /// unless a service does.
+    /// pinned row version. Set `options.backfill_snapshots` to scan commit
+    /// history and repair missing snapshots.
     pub async fn sweep(&self, options: &engine::SweepOptions) -> Result<engine::SweepReport, engine::Error> {
         self.engine.sweep(options).await
     }

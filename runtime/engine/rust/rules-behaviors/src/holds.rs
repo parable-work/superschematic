@@ -111,11 +111,13 @@ use std::sync::OnceLock;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, ContractQuery, Cx, Declaration,
-    GuardRequest, Hook, Row, SchemaIssue, SubRow, TypeSpec, UseSpec, Veto, View,
+    GuardRequest, Hook, Row, SchemaIssue, SubRow, TypeSpec, Veto, View,
 };
 
 use crate::ajv;
+use crate::asked::Asked;
 use crate::declared;
+use crate::flow::{Flow, Status};
 use crate::supply::{
     self, Ask, CheckAnswer, Free, HolderItem, Interval, ItemState, Price, Refusal, RowRef,
     SupplyOperation, Unavailable, EARLIEST_MS, LATEST_MS, MAX_SAFE_INTEGER,
@@ -321,12 +323,17 @@ impl HoldsConfig {
         if !issues.is_empty() {
             return Err(ConfigError::Schema(issues));
         }
-        let status = workflow_use(raw, target.uses())?;
+        let status = Status::named(target.uses(), raw.get("status").and_then(Value::as_str))?
+            .require(
+                || "Holds moves with the status of Workflow, which the type does not list".to_owned(),
+                |ids| format!("the type has several Workflows ({ids}): status names the one whose status moves the holds"),
+            )?
+            .id().to_owned();
         let flow = target
             .uses()
             .iter()
             .find(|entry| entry.id() == status)
-            .and_then(|entry| Flow::of(&entry.config_or_empty()));
+            .and_then(Flow::partial);
         let mut holds = Vec::new();
         if let Some(given) = raw.get("holds").and_then(Value::as_object) {
             for (name, spec) in given {
@@ -404,85 +411,6 @@ impl HoldsConfig {
     }
 }
 
-// workflow_use is the id of the Workflow use the config's status names, or
-// the type's one.
-fn workflow_use(raw: &Value, uses: &[UseSpec]) -> Result<String, ConfigError> {
-    let workflows: Vec<&UseSpec> = uses
-        .iter()
-        .filter(|entry| entry.behavior == workflow::NAME)
-        .collect();
-    let ids = || -> String {
-        let ids: Vec<&str> = workflows.iter().map(|entry| entry.id()).collect();
-        if ids.is_empty() {
-            "none".to_owned()
-        } else {
-            ids.join(", ")
-        }
-    };
-    match raw.get("status").and_then(Value::as_str) {
-        Some(named) => match workflows.iter().find(|entry| entry.id() == named) {
-            Some(entry) => Ok(entry.id().to_owned()),
-            None => Err(format!(
-                "status \"{named}\" is not a Workflow of the type (its Workflows: {})",
-                ids()
-            )
-            .into()),
-        },
-        None => match workflows.as_slice() {
-            [] => Err("Holds moves with the status of Workflow, which the type does not list".into()),
-            [entry] => Ok(entry.id().to_owned()),
-            _ => Err(format!(
-                "the type has several Workflows ({}): status names the one whose status moves the holds",
-                ids()
-            )
-            .into()),
-        },
-    }
-}
-
-/// A Workflow config as the type holds it.
-struct Flow {
-    states: Vec<String>,
-    initial: Option<String>,
-    transitions: Vec<(String, String)>,
-}
-
-impl Flow {
-    fn of(raw: &Value) -> Option<Flow> {
-        let states: Vec<String> = raw
-            .get("states")?
-            .as_array()?
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        let initial = match raw.get("initial") {
-            Some(Value::String(initial)) => Some(initial.clone()),
-            _ => states.first().cloned(),
-        };
-        let transitions = raw
-            .get("transitions")
-            .and_then(Value::as_array)
-            .map(|edges| {
-                edges
-                    .iter()
-                    .filter_map(|edge| {
-                        Some((
-                            edge.get("from")?.as_str()?.to_owned(),
-                            edge.get("to")?.as_str()?.to_owned(),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Some(Flow {
-            states,
-            initial,
-            transitions,
-        })
-    }
-}
-
 fn strings(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
@@ -556,39 +484,9 @@ fn parse_hold(target: &ConfigTarget<'_>, name: &str, raw: &Value) -> Result<Hold
     };
     let source = match raw.get("link").and_then(Value::as_str) {
         Some(link) => {
-            let relations: Vec<(&str, &str, &str)> = target
-                .fields()
-                .iter()
-                .filter_map(|field| {
-                    field.relation.as_ref().map(|relation| {
-                        (
-                            relation.name.as_str(),
-                            field.name.as_str(),
-                            relation.type_name.as_str(),
-                        )
-                    })
-                })
-                .collect();
-            let Some((_, field, schema)) = relations.iter().find(|(known, _, _)| *known == link)
-            else {
-                let listed = if relations.is_empty() {
-                    "it has none".to_owned()
-                } else {
-                    format!(
-                        "its to-one relations: {}",
-                        relations
-                            .iter()
-                            .map(|(name, _, _)| *name)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                };
-                return Err(format!(
-                    "{at}.link {link} is not a to-one relation of {} ({listed}), so a hold has no one supply to read",
-                    target.type_name()
-                )
-                .into());
-            };
+            let (field, relation) = target.to_one_link(link).map_err(|missing| {
+                format!("{at}.link {missing}, so a hold has no one supply to read")
+            })?;
             match &ask {
                 HoldAsk::Quantity(Amount::Field(field)) => {
                     own_field(target, &format!("{at}.quantity.field"), field, false)?;
@@ -603,8 +501,8 @@ fn parse_hold(target: &ConfigTarget<'_>, name: &str, raw: &Value) -> Result<Hold
             }
             HoldSource::Link {
                 link: link.to_owned(),
-                field: (*field).to_owned(),
-                schema: (*schema).to_owned(),
+                field: field.name.clone(),
+                schema: relation.type_name.clone(),
             }
         }
         None => {
@@ -1006,10 +904,12 @@ fn lock_supplies<'a>(
         .collect();
     keys.sort();
     keys.dedup();
+    let mut asked = Asked::default();
     for key in keys {
-        view.lock(key)?;
+        asked.take(view.lock(key))?;
     }
-    Ok(())
+    // Never start a supply read before the host holds the whole set.
+    asked.done()
 }
 
 // supply_use is the use of a supply's type that implements Supply, or why
@@ -1099,11 +999,15 @@ fn check(view: &View<'_, HoldsConfig>, items: &[HolderItem]) -> Hook<Option<Veto
     )?;
     let mut refusals: Vec<Refusal> = Vec::new();
     let also = alongside(items);
+    let mut asked = Asked::default();
     for (item, also) in items.iter().zip(&also) {
         if item.state != ItemState::Pending {
             continue;
         }
-        match check_one(view, item, also)? {
+        let Some(answer) = asked.take(check_one(view, item, also))? else {
+            continue;
+        };
+        match answer {
             Ok(CheckAnswer::Fits) => {}
             Ok(CheckAnswer::Refused(refusal)) => refusals.push(refusal),
             Err(why) => {
@@ -1122,6 +1026,7 @@ fn check(view: &View<'_, HoldsConfig>, items: &[HolderItem]) -> Hook<Option<Veto
             }
         }
     }
+    asked.done()?;
     if refusals.is_empty() {
         return Ok(None);
     }
@@ -1412,22 +1317,25 @@ fn let_go(cx: &Cx<'_, HoldsConfig>) -> Hook<()> {
         .collect();
     lock_supplies(cx, &items)?;
     let holder = RowRef::of(cx);
+    // A waiting call is undone by the core. Continue collecting the other
+    // supplies' reads and replay every item in claim order once answered.
+    let mut asked = Asked::default();
     for item in &items {
-        let Ok(use_id) = supply_use(cx, &item.supply)? else {
+        let Some(Ok(use_id)) = asked.take(supply_use(cx, &item.supply))? else {
             continue;
         };
-        if cx.row_of(&item.supply.schema, &item.supply.id)?.is_none() {
+        let Some(Some(_)) = asked.take(cx.row_of(&item.supply.schema, &item.supply.id))? else {
             continue;
-        }
-        cx.call_on(
+        };
+        asked.take(cx.call_on(
             &item.supply.schema,
             &item.supply.id,
             &use_id,
             supply::RELEASE_FOR,
             &item.call(&holder).to_params(),
-        )?;
+        ))?;
     }
-    Ok(())
+    asked.done()
 }
 
 // restore brings a soft-deleted claim's holds back (#1360): what let_go
@@ -1867,6 +1775,36 @@ mod tests {
             state,
             price: None,
         }
+    }
+
+    #[test]
+    fn a_hold_requires_its_workflow_before_checking_the_supply_link() {
+        use superschematic_rules::{FieldSpec, UseSpec};
+
+        let mut config = json!({"holds":{"seat":{"link":"stock","quantity":1}}});
+        let spec = TypeSpec::new("Order").with(UseSpec::on_type(NAME, config.clone()));
+        let parse =
+            |raw: &Value, spec: &TypeSpec| HoldsConfig::parse(raw, &ConfigTarget::new(spec, 0));
+        assert_eq!(
+            parse(&config, &spec).unwrap_err().to_string(),
+            "Holds moves with the status of Workflow, which the type does not list"
+        );
+        let spec = spec
+            .with(UseSpec::on_field(
+                "stage",
+                workflow::NAME,
+                json!({"states":["new"]}),
+            ))
+            .with(UseSpec::on_type(workflow::NAME, None));
+        assert_eq!(parse(&config, &spec).unwrap_err().to_string(),
+            "the type has several Workflows (stage, Workflow): status names the one whose status moves the holds");
+        config["status"] = json!("stage");
+        assert_eq!(parse(&config, &spec).unwrap_err().to_string(),
+            "holds.seat.link stock is not a to-one relation of Order (it has none), so a hold has no one supply to read");
+        let spec = spec.with_field(FieldSpec::relation("stockId", "string", "stock", "Stock"));
+        let parsed = parse(&config, &spec).unwrap();
+        assert_eq!(parsed.status, "stage");
+        assert_eq!(parsed.initial.as_deref(), Some("new"));
     }
 
     #[test]

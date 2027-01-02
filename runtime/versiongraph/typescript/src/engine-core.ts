@@ -298,6 +298,8 @@ export interface SweepOptions {
   abandonAfter?: number;
   /** Caps how many history images of each kind the pass prunes; absent or 0 is no cap. */
   pruneBatch?: number;
+  /** Scan commit history to repair missing snapshots. Normal commits write their own. */
+  backfillSnapshots?: boolean;
 }
 
 /** What one pass did. Each count is keyed by kind and holds only kinds with a nonzero count. */
@@ -464,7 +466,9 @@ type Call<M extends Method = Method> = { [K in M]: { method: K; args: Args[K] } 
 type Steps<T> = Generator<Call, T, unknown>;
 
 /** A transaction as an operation's steps reach it: each method yields its call and returns the call's value. */
-type Calls = { [M in Method]: (...args: Args[M]) => Steps<Value[M]> };
+type StorageCalls = { [M in Method]: (...args: Args[M]) => Steps<Value[M]> };
+type Materialized = ResolvedPins & { tree: Tree };
+type Calls = StorageCalls & { materialized: Map<string, Materialized> };
 
 /** An operation's transaction, which a driver runs in one transaction of its storage. */
 type Body<T> = (tx: Calls) => Steps<T>;
@@ -476,7 +480,7 @@ function call<M extends Method>(method: M): Calls[M] {
   } as Calls[M];
 }
 
-const calls: Calls = {
+const storageCalls: StorageCalls = {
   createRef: call("createRef"),
   readRef: call("readRef"),
   lockRef: call("lockRef"),
@@ -507,6 +511,12 @@ const calls: Calls = {
   removeRefRows: call("removeRefRows"),
   sweepLock: call("sweepLock"),
 };
+
+// One memo per invocation of either driver's storage callback, including
+// retries. Only immutable commits are reusable, never refs or own rows.
+function calls(): Calls {
+  return { ...storageCalls, materialized: new Map() };
+}
 
 /** A storage call's value as Tx resolves it: void where SyncTx returns undefined. */
 type Resolved<V> = undefined extends V ? V | void : V;
@@ -621,7 +631,7 @@ export class EngineBase {
 
   /** Runs an operation's transaction in one transaction of the storage. */
   #transact<T>(body: Body<T>): Promise<T> {
-    return this.#storage.transact((tx) => drive(body(calls), tx));
+    return this.#storage.transact((tx) => drive(body(calls()), tx));
   }
 
   /** Creates a primary line of root: a ref with no parent. */
@@ -817,8 +827,8 @@ export class EngineBase {
    * deletes the member rows of refs discarded longer ago than discardGrace,
    * keeping their ref rows and commits as the audit trail; prunes each
    * kind's history past its declared retention, keeping every row version a
-   * patch or a snapshot pins; and writes each snapshot the graph's rules
-   * call for and it lacks. Nothing calls sweep unless a service does.
+   * patch or a snapshot pins. With backfillSnapshots the pass also scans
+   * commit history to repair missing snapshots.
    */
   async sweep(options: SweepOptions): Promise<SweepReport> {
     return this.#transact(this.#ops.sweep(options));
@@ -919,7 +929,7 @@ export class SyncEngine {
           "engine: SyncStorage.transact called its function after it returned; a SyncEngine needs synchronous storage",
         );
       }
-      return driveSync(body(calls), tx);
+      return driveSync(body(calls()), tx);
     });
     returned = true;
     if (isThenable(result)) {
@@ -1651,7 +1661,9 @@ class Operations {
           report.pruned[k.name] = n;
         }
       }
-      report.snapshots = yield* this.#backfill(tx);
+      if (options.backfillSnapshots) {
+        report.snapshots = yield* this.#backfill(tx);
+      }
       return report;
     });
   }
@@ -1872,7 +1884,7 @@ class Operations {
           `a row version a commit names is missing from history: ${want.length - images.length} of ${want.length} ${k.name} rows`,
         );
       }
-      tree[k.name] = images;
+      tree[k.name] = images.slice();
     }
     return tree;
   }
@@ -1893,7 +1905,13 @@ class Operations {
    * step without an epoch boundary is SchemaEpochError. The tree is then
    * read through every step above its commit's epoch.
    */
-  *#materializePins(tx: Calls, commit: string | null): Steps<ResolvedPins & { tree: Tree }> {
+  *#materializePins(tx: Calls, commit: string | null): Steps<Materialized> {
+    // Borrow both the tree and pins read-only. A child's snapshot applies
+    // patches to its own copy of the pins.
+    if (commit) {
+      const cached = tx.materialized.get(commit);
+      if (cached) return cached;
+    }
     const resolved = yield* this.#resolve(tx, commit);
     if (this.#transformsBetween(resolved.oldest, resolved.epoch)) {
       throw new SchemaEpochError(
@@ -1901,7 +1919,9 @@ class Operations {
       );
     }
     const tree = this.#upgrade(yield* this.#images(tx, resolved.pins), resolved.epoch);
-    return { ...resolved, tree };
+    const result = { ...resolved, tree };
+    if (commit) tx.materialized.set(commit, result);
+    return result;
   }
 
   /**
@@ -2126,10 +2146,11 @@ class Operations {
     // patches laid over them. An epoch boundary is snapshotted with the rows
     // it wrote, so no later read walks past it.
     if (options.tag === true || boundary.full || previous.distance + 1 >= this.snapshotEvery) {
-      let pins = previous.pins;
+      let pins: PinSet;
       if (boundary.full) {
         pins = this.#pinsOf(boundary.written);
       } else {
+        pins = new Map(previous.pins);
         applyPatches(pins, nearest);
       }
       if (pins.size > 0) {
@@ -2526,4 +2547,4 @@ export * from "./errors.js";
 export * from "./json.js";
 export * from "./storage.js";
 export type { Finding, FindingCode, Take } from "./contract.js";
-export { VersionGraphError } from "./index.js";
+export { VersionGraphError } from "./core.js";

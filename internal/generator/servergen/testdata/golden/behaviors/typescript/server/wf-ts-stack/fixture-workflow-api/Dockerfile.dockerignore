@@ -10,6 +10,7 @@
 !runtime/migrate/rust
 !runtime/rules/typescript
 !runtime/schema/rust
+!runtime/versiongraph/rust/order-keys
 !schemas/dist/api/*/package.json
 !schemas/dist/api/fixture-workflow-api
 !schemas/dist/bun.lock*

@@ -77,10 +77,11 @@
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     Behavior, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook,
-    ReadRequest, Refusal, SchemaIssue, Stop, SubRow, TypeSpec, UseSpec, Veto, View,
+    ReadRequest, Refusal, SchemaIssue, Stop, SubRow, TypeSpec, Veto, View,
 };
 
 use crate::declared;
+use crate::flow::{self, one_workflow, Status};
 use crate::paging::{page, page_request};
 use crate::schema::{self, Issues};
 use crate::subjects::canonical_subject;
@@ -177,38 +178,15 @@ impl DependenciesConfig {
                 .collect(),
             None => vec![WorkflowOutcome::Success],
         };
-        let workflows: Vec<&UseSpec> = target
-            .uses()
-            .iter()
-            .filter(|entry| entry.behavior == workflow::NAME)
-            .collect();
-        let flow = match workflows.as_slice() {
-            [] => return Err("it gates the type's Workflow, which the type does not list".into()),
-            [entry] => *entry,
-            several => {
-                let ids: Vec<&str> = several.iter().map(|entry| entry.id()).collect();
-                return Err(format!(
-                    "it gates the type's Workflow, and the type has several ({}): Dependencies gates a type's one Workflow",
-                    ids.join(", ")
-                )
-                .into());
-            }
-        };
+        let flow = Status::of(target.uses()).require(
+            || "it gates the type's Workflow, which the type does not list".to_owned(),
+            |ids| format!("it gates the type's Workflow, and the type has several ({ids}): Dependencies gates a type's one Workflow"),
+        )?;
         let config = flow.config_or_empty();
-        let states: Vec<String> = config
-            .get("states")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        let initial = config
-            .get("initial")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| states.first().cloned())
-            .unwrap_or_default();
+        let states = flow::state_strings(&config).unwrap_or_default();
+        let initial = flow::initial(&config, &states)
+            .unwrap_or_default()
+            .to_owned();
         let given = strings(raw.get("gatedStates"));
         // A Workflow config of a shape Workflow refuses reads as no states.
         if !states.is_empty() {
@@ -311,19 +289,6 @@ fn edges(rows: &[SubRow]) -> Vec<Edge> {
 // key_of is an edge's key: its number in ten digits, zero-padded.
 fn key_of(number: i64) -> String {
     format!("{number:0NUMBER_WIDTH$}")
-}
-
-// one_workflow is a table's one Workflow use, by id with its config.
-fn one_workflow(spec: &TypeSpec) -> Option<(String, Value)> {
-    let mut workflows = spec
-        .uses
-        .iter()
-        .filter(|entry| entry.behavior == workflow::NAME);
-    let entry = workflows.next()?;
-    if workflows.next().is_some() {
-        return None;
-    }
-    Some((entry.id().to_owned(), entry.config_or_empty()))
 }
 
 // blockers reads each edge's blocker as the host has it: its table's spec

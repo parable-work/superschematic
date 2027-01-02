@@ -497,6 +497,29 @@ def test_update_ref_fences_its_version(scratch_schema: Callable[[str], Scratch])
 
 
 @requires_database
+def test_collection_skips_empty_and_already_collected_refs(scratch_schema: Callable[[str], Scratch]) -> None:
+    scratch = scratch_schema("vg_collect_py")
+    connection = scratch.connect()
+    connection.execute(INSERT_ROOT)
+    storage = PostgresAdapter(DESCRIPTOR).storage(psycopg_client(connection))
+
+    def collect(tx: Tx) -> None:
+        empty, full = _main(tx, "empty"), _main(tx, "full")
+        tx.upsert_row("cover", RowWrite(full.id, full.root, '{"photo_url": "a.jpg"}', False, ACTOR))
+        for ref in (empty, full):
+            tx.discard_ref(ref.id, ref.version, ACTOR)
+
+        # Put the cutoff beyond this transaction's clock.
+        grace = timedelta(seconds=-1)
+        assert [r.id for r in tx.discarded_refs(grace)] == [full.id]
+        assert tx.remove_ref_rows("cover", full.id, ACTOR) == 1
+        assert tx.discarded_refs(grace) == []
+        assert tx.read_ref(full.id).discarded
+
+    storage.transact(collect)
+
+
+@requires_database
 def test_discard_ref_refuses_a_discarded_ref(scratch_schema: Callable[[str], Scratch]) -> None:
     # discard_ref of a ref already discarded, even at its current version,
     # raises VersionConflictError and keeps who discarded it first.

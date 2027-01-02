@@ -973,12 +973,14 @@ impl Layout {
         &self,
         db: &mut impl Db,
         namespace: &str,
+        limit: usize,
     ) -> Result<Vec<QueuedChange>, Refusal> {
         let sql = format!(
-            "SELECT seq, schema, id, change FROM {} WHERE namespace = $1 ORDER BY seq",
+            "SELECT seq, schema, id, change FROM {} WHERE namespace = $1 ORDER BY seq LIMIT $2",
             self.t("dev_changes")
         );
-        db.query(&sql, args![namespace])?
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        db.query(&sql, args![namespace, limit])?
             .iter()
             .map(|row| {
                 Ok(QueuedChange {

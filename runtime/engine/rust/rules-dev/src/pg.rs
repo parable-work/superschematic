@@ -215,7 +215,11 @@ impl Store for PgStore {
     }
 
     fn queued(&mut self) -> Result<Vec<QueuedChange>, Refusal> {
-        self.layout.queued(&mut self.client, &self.namespace)
+        self.queued_batch(usize::MAX)
+    }
+
+    fn queued_batch(&mut self, limit: usize) -> Result<Vec<QueuedChange>, Refusal> {
+        self.layout.queued(&mut self.client, &self.namespace, limit)
     }
 
     fn events(&mut self, after: i64) -> Result<Vec<QueuedEvent>, Refusal> {

@@ -43,6 +43,9 @@ test('workerd export bundles without node: imports and defaults initSync/init to
     expect(result.success).toBe(true);
     expect(readdirSync(outDir).sort()).toEqual(['main.js', 'main.js.map']);
 
+    const inputs = Object.keys(result.metafile?.inputs ?? {});
+    expect(inputs.some(path => path.endsWith('dist/core.js'))).toBe(true);
+    expect(inputs.some(path => path.endsWith('dist/index.js'))).toBe(false);
     const allImports = Object.values(result.metafile?.inputs ?? {}).flatMap(input => input.imports ?? []);
     const externalPaths = allImports.filter(imp => imp.external).map(imp => imp.path);
     expect(externalPaths).toEqual([`./${WASM_FILE}`]);
@@ -64,11 +67,11 @@ test('workerd export bundles without node: imports and defaults initSync/init to
     const runnablePath = join(outDir, 'runnable.mjs');
     writeFileSync(runnablePath, main.replaceAll(`./${WASM_FILE}`, './wasm-stub.mjs'));
 
-    const bundled = (await import(runnablePath)) as {
-      init(): Promise<{ check(specs: readonly TypeSpec[]): unknown[] }>;
-      initSync(): { check(specs: readonly TypeSpec[]): unknown[] };
-    };
-    expect(bundled.initSync().check([order])).toEqual([null]);
+    const bundled = (await import(runnablePath)) as typeof import('../dist/workerd.js');
+    await expect(bundled.init('file:///unreadable.wasm')).rejects.toThrow('file: URLs are not readable under workerd');
+    const syncCore = bundled.initSync();
+    expect(() => syncCore.expand({ anchor: 'calendar', start: '2026-01-01', rule: 'FREQ=NEVER' })).toThrow(bundled.RulesError);
+    expect(syncCore.check([order])).toEqual([null]);
     expect((await bundled.init()).check([order])).toEqual([null]);
   } finally {
     rmSync(workDir, { recursive: true, force: true });

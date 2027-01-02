@@ -1,4 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { calendarMcpTool } from './calendar.js';
+import { environmentSearchMcpTool } from './search-environment.js';
+import { searchMcpTool } from './search-tables.js';
 import { createAgents, type AgentsOptions, type TranscriptEntry } from './agents.js';
 import { projectRunActivity, type ActivitySchemaDisplay } from './agents-activity.js';
 import {
@@ -812,6 +816,30 @@ describe('#941 Hidden lifecycle hooks (_Stop, _PostCompact), advisory reply guar
     expect(afterCancel.usageIntegrity).toBe('poisoned');
     expect(afterCancel.pricingIdentity).toEqual({ state: 'poisoned', reason: 'mixed_models' });
   });
+});
+
+// Regenerate the Go and Rust comparison data with MCP_TOOLS_PARITY_WRITE=1.
+// Database and environment searches both use the wire name "search".
+test('MCP tools match the shared descriptors', async () => {
+  const { agents, seedRun } = makeHarness({
+    model: { async complete() { throw new Error('listing tools called the model'); } },
+    memoryStore: new InMemoryAgentMemoryStore(),
+  });
+  const { principal } = await seedRun();
+  const tools = await agents.mcpTools(principal);
+  const memory = (await tools.list())
+    .filter(tool => tool.name.startsWith('memory_'))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  expect(memory.map(tool => tool.name)).toEqual(['memory_delete', 'memory_get', 'memory_list', 'memory_patch', 'memory_set']);
+  const descriptors = {
+    memory,
+    calendar: calendarMcpTool,
+    search: searchMcpTool,
+    environmentSearch: environmentSearchMcpTool,
+  };
+  const file = new URL('../../testdata/mcp_tools_parity.json', import.meta.url);
+  if (process.env.MCP_TOOLS_PARITY_WRITE === '1') writeFileSync(file, JSON.stringify(descriptors, null, 2) + '\n');
+  expect(descriptors).toEqual(JSON.parse(readFileSync(file, 'utf8')));
 });
 
 describe('#942 Two-tier durable agent memory with fail-closed hydration, CAS, and isolation', () => {

@@ -109,8 +109,12 @@ func TestRustServerOfBehaviorOperations(t *testing.T) {
 	paths.RulesAdapterRust = filepath.Join(repoRoot, "runtime", "engine", "rust", "rules-adapter")
 	paths.RulesBehaviorsRust = filepath.Join(repoRoot, "runtime", "engine", "rust", "rules-behaviors")
 	// The checkout's workspace, whose manifest the crates inherit their
-	// package fields from, and a crate beside it the workspace names.
-	for _, dir := range []string{filepath.Join("runtime", "engine", "rust"), filepath.Join("runtime", "migrate", "rust")} {
+	// package fields from, and the crates beside it the workspace names.
+	for _, dir := range []string{
+		filepath.Join("runtime", "engine", "rust"),
+		filepath.Join("runtime", "migrate", "rust"),
+		filepath.Join("runtime", "versiongraph", "rust", "order-keys"),
+	} {
 		if err := os.MkdirAll(filepath.Join(repoRoot, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -167,7 +171,7 @@ func TestRustServerOfBehaviorOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"!runtime/engine/rust\n", "!runtime/migrate/rust\n"} {
+	for _, want := range []string{"!runtime/engine/rust\n", "!runtime/migrate/rust\n", "!runtime/versiongraph/rust/order-keys\n"} {
 		if !strings.Contains(string(ignore), want) {
 			t.Errorf("the image's context does not take in %q:\n%s", strings.TrimSpace(want), ignore)
 		}

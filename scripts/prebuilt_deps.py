@@ -81,7 +81,7 @@ import tempfile
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = ROOT / "prebuilt.pin"
@@ -220,27 +220,31 @@ class Family:
         raise PrebuiltError(f"{self.name} has no artifact {name}; it has {', '.join(a.name for a in self.artifacts)}")
 
 
-def rules_sources() -> List[str]:
+def rules_sources() -> Tuple[Path, List[str]]:
     """Read the same checkout-relative list as servergen's rulesPrebuiltKey."""
     path = ROOT / "prebuilt-rules.sources"
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError) as error:
         raise PrebuiltError(f"cannot read {path.name}: {error}") from error
+    base = ROOT / "runtime/engine/rust"
     members = []
     for line in lines:
         member = line.strip()
         if not member or member.startswith("#"):
+            continue
+        if member == "@checkout" and not members and base != ROOT:
+            base = ROOT
             continue
         if any(part in ("", ".", "..") for part in member.split("/")) or any(c in member for c in "\\:*?[]\0"):
             raise PrebuiltError(f"invalid source path in {path.name}: {member!r}")
         members.append(member)
     if not members:
         raise PrebuiltError(f"{path.name} lists no sources")
-    return members
+    return base, members
 
 
-VERSIONGRAPH_SOURCES = ["Cargo.toml", "Cargo.lock", "src"]
+VERSIONGRAPH_SOURCES = ["Cargo.toml", "Cargo.lock", "src", "order-keys/Cargo.toml", "order-keys/src"]
 WASM = "superschematic_versiongraph.wasm"
 RULES_WASM = "superschematic_rules_wasm.wasm"
 
@@ -302,7 +306,7 @@ FAMILIES = {
     "rules": Family(
         "rules",
         lambda: {
-            "sources": tree_digest(ROOT / "runtime/engine/rust", rules_sources()),
+            "sources": tree_digest(*rules_sources()),
             "rust": tools_env("RUST_VERSION"),
         },
         [

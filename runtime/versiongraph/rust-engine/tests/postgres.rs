@@ -689,3 +689,143 @@ async fn primary_refs_and_entity_patches_read_an_entitys_history() {
     seed_roots(&schema.connect().await).await;
     support::check_entity_reads(store.as_ref()).await;
 }
+
+#[tokio::test]
+async fn typed_statements_on_a_borrowed_transaction() {
+    use superschematic_versiongraph_engine::postgres::{execute_on, query_on, SqlValue};
+
+    let Some(dsn) = support::database("typed_statements_on_a_borrowed_transaction") else {
+        return;
+    };
+    let mut sql = support::connect(&dsn, None).await;
+    let tx = sql.transaction().await.expect("begin");
+    tx.batch_execute("CREATE TEMP TABLE bindings (name text UNIQUE)")
+        .await
+        .expect("create");
+    let statement = "INSERT INTO bindings VALUES ($1)";
+    let name = SqlValue::from("test");
+    let count = execute_on(&tx, statement, std::slice::from_ref(&name))
+        .await
+        .expect("insert");
+    assert_eq!(count, 1);
+    let args = [
+        name.clone(),
+        7.into(),
+        true.into(),
+        SqlValue::TextList(vec!["first".into()]),
+        SqlValue::IntList(vec![8]),
+        SqlValue::Null,
+    ];
+    let rows=query_on(&tx, "SELECT name, $2::int2, $2::int4, $2, $3, ($4)[1], ($5)[1], $6 FROM bindings WHERE name = $1", &args)
+        .await.expect("typed query");
+    assert_eq!(
+        rows,
+        vec![vec![
+            name.clone(),
+            7.into(),
+            7.into(),
+            7.into(),
+            true.into(),
+            "first".into(),
+            8.into(),
+            SqlValue::Null
+        ]]
+    );
+    let error = execute_on(&tx, statement, &[name])
+        .await
+        .expect_err("unique violation");
+    assert_eq!(error.code.as_deref(), Some("23505"));
+    tx.rollback().await.expect("rollback");
+}
+
+#[tokio::test]
+async fn batches_keep_input_order_versions_and_defaults() {
+    let Some(dsn) = support::database("batches_keep_input_order_versions_and_defaults") else {
+        return;
+    };
+    let schema = support::Schema::create(&dsn, "vg_batch_writes").await;
+    let store = schema.storage(&support::adapter()).await;
+    let r = new_ref(&schema, &*store).await;
+    let sql = schema.connect().await;
+    sql.batch_execute(
+        "CREATE TABLE writes (n int);
+         CREATE FUNCTION count_writes() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN INSERT INTO writes VALUES (1); RETURN NULL; END $$;
+         CREATE TRIGGER count_writes AFTER INSERT ON step FOR EACH STATEMENT EXECUTE FUNCTION count_writes()",
+    )
+    .await.expect("count statements");
+    let write = |key: &str, name: &str| RowWrite {
+        ref_id: r.id.clone(),
+        root: r.root.clone(),
+        row: json!({"entity_key":key, "position":1, "instruction":name,"timings":null}),
+        actor: "2".to_owned(),
+        at: Some("2001-02-03T04:05:06Z".to_owned()),
+        ..RowWrite::default()
+    };
+    let mut tx = store.begin().await.expect("begin");
+    let rows = tx
+        .upsert_rows(
+            "step",
+            vec![
+                write("Z", "first"),
+                write("A", "second"),
+                write("Z", "third"),
+                write("B", "fourth"),
+            ],
+        )
+        .await
+        .expect("two batches");
+    assert_eq!(rows.len(), 4);
+    for (row, expected) in rows.iter().zip(["first", "second", "third", "fourth"]) {
+        assert_eq!(row["instruction"], expected);
+        assert_eq!(row["updated_at"], "2001-02-03T04:05:06Z");
+        assert!(row["timings"].is_null());
+    }
+    assert_eq!(rows[0]["id"], rows[2]["id"]);
+    assert_eq!(rows[0]["_version"], 1);
+    assert_eq!(rows[2]["_version"], 2);
+    tx.commit().await.expect("commit");
+    let counts = sql
+        .query_one(
+            "SELECT (SELECT count(*) FROM writes), (SELECT count(*) FROM step_history)",
+            &[],
+        )
+        .await
+        .expect("read statement and trigger counts");
+    assert_eq!((counts.get::<_, i64>(0), counts.get::<_, i64>(1)), (2, 4));
+
+    let mut tx = store.begin().await.expect("begin");
+    let mut generated = write("A", "generated");
+    generated.row["entity_key"] = json!(null);
+    let mut extra = write("A", "extra");
+    extra.row["scratch"] = json!("keep");
+    let mut later = write("B", "later");
+    later.at = Some("2002-02-03T04:05:06Z".to_owned());
+    let rows = tx
+        .upsert_rows("step", vec![generated, extra, write("Z", "changed"), later])
+        .await
+        .expect("different defaults and times");
+    assert_ne!(rows[0]["entity_key"], rows[1]["entity_key"]);
+    assert_eq!(rows[1]["scratch"], "keep");
+    assert_eq!(rows[2]["updated_at"], "2001-02-03T04:05:06Z");
+    assert_eq!(rows[3]["updated_at"], "2002-02-03T04:05:06Z");
+    assert_eq!(rows[3]["created_at"], "2001-02-03T04:05:06Z");
+    let mut invalid = write("B", "bad");
+    invalid.row["unknown"] = true.into();
+    let err = tx
+        .upsert_rows("step", vec![write("C", "prior"), invalid])
+        .await
+        .expect_err("reject invalid column");
+    assert!(
+        err.to_string()
+            .contains("which its descriptor does not declare"),
+        "{err}"
+    );
+    tx.rollback().await.expect("rollback");
+    let count: i64 = sql
+        .query_one("SELECT count(*) FROM step_history", &[])
+        .await
+        .expect("read history")
+        .get(0);
+    assert_eq!(count, 4);
+}

@@ -371,7 +371,7 @@ class Tx(Protocol):
         ...
 
     def discarded_refs(self, grace: timedelta) -> List[Ref]:
-        """Reads the refs discarded longer ago than grace."""
+        """Reads refs past the grace period with member rows left to collect."""
         ...
 
     def idle_drafts(self, idle: timedelta) -> List[Ref]:

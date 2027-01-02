@@ -627,20 +627,7 @@ fn named_of(raw: RawNamed, target: &ConfigTarget<'_>) -> Result<WorkflowNamed, C
     let fields = target.fields();
     let type_name = target.type_name();
     let missing = |member: &str, name: &str| -> ConfigError {
-        let relations: Vec<&str> = fields
-            .iter()
-            .filter_map(|field| {
-                field
-                    .relation
-                    .as_ref()
-                    .map(|relation| relation.name.as_str())
-            })
-            .collect();
-        let relations = if relations.is_empty() {
-            "none".to_owned()
-        } else {
-            relations.join(", ")
-        };
+        let relations = target.relation_names();
         format!(
             "named.{member} names \"{name}\", which is not a to-one relation of {type_name} (its relations: {relations})"
         )

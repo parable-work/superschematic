@@ -354,7 +354,7 @@ impl FeatureRequest {
         asking: &Asking<'_>,
         read: Option<&UploadRead>,
     ) -> Result<Result<Step, Refusal>, Refusal> {
-        store.refresh()?;
+        // unit began the transaction and followed the latest publish.
         let types = store.types();
         let backlinks = matches!(self, FeatureRequest::Backlinks { .. });
         for (type_name, _) in self.asks() {
@@ -593,24 +593,29 @@ impl Runtime {
         };
         let asking = Asking::new(caller, &may_read);
         let step = request.step(store, &asking, read);
-        self.drain_after_response(&ns);
+        self.drain_after_response(
+            &ns,
+            if step.is_ok() {
+                crate::DrainFrom::CurrentRequest
+            } else {
+                crate::DrainFrom::DetachedRequest
+            },
+        );
         step?
     }
 
     /// The tools of the features a caller may call, each `{tool, call}`.
     pub(crate) fn feature_tools(
-        &mut self,
+        &self,
         namespace: &str,
         caller: &Caller,
-    ) -> Result<Vec<Value>, Refusal> {
+        handle: Option<&str>,
+    ) -> Vec<Value> {
         let ns = self.effective_namespace(namespace).to_owned();
-        let core = self.core.clone();
-        let policy = self.policy.clone();
-        let declarations = self.declarations.clone();
-        let Some(store) = self.store_for_mut(&ns, false)? else {
-            return Ok(Vec::new());
+        let Some(store) = self.store_for_ref(&ns) else {
+            return Vec::new();
         };
-        store.refresh()?;
+        let (policy, declarations, core) = (&self.policy, &self.declarations, &self.core);
         let types = store.types();
         let allows = |action: Action, schema: &str| {
             policy.allows(
@@ -643,6 +648,9 @@ impl Runtime {
         if let Some(references) = &features.references {
             for name in types.types.keys() {
                 let snake = snake_case(name);
+                if handle.is_some_and(|wanted| !wanted.starts_with(&snake)) {
+                    continue;
+                }
                 let call = |kind: &str| json!({"kind": kind, "type": name});
                 let (reads, holds) = (
                     allows(Action::Read, name),
@@ -712,6 +720,9 @@ impl Runtime {
             .iter()
             .flat_map(|files| files.holders.keys());
         for name in holders.filter(|name| allows(Action::Read, name)) {
+            if handle.is_some_and(|wanted| wanted != format!("{}_attachments", snake_case(name))) {
+                continue;
+            }
             tools.push(tool(
                 invocation,
                 format!("{}_attachments", snake_case(name)),
@@ -722,6 +733,6 @@ impl Runtime {
                 json!({"kind": "attachments", "type": name}),
             ));
         }
-        Ok(tools)
+        tools
     }
 }

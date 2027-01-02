@@ -19,14 +19,15 @@
 //! store's one writer from its start, so every lock the core asks for is
 //! held as it asks, and the core's answers are its reads.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 use superschematic_rules::ids::UUID_TYPES;
 use superschematic_rules::{
     key_of, merge_patch, Action, Answer, Answers, Caller, ChangeSet, Command, Core, DeadlineChange,
-    KeyedRow, LinkedRows, Outcome, ReadRequest, Refusal, Row, RowChange, RowImage, RowWrite,
-    SharedRowChange, Step, SubRowChange, TableRef, TypeSpec, WriteKind, MAX_ROUNDS,
+    IndexedReads, KeyedRow, LinkedRows, Outcome, ReadRequest, Refusal, Row, RowChange, RowImage,
+    RowWrite, SharedRowChange, Step, SubRowChange, TableRef, TypeSpec, WriteKind, MAX_ROUNDS,
 };
 use superschematic_rules_behaviors::subjects::canonical_subject;
 
@@ -233,6 +234,24 @@ pub fn row_of<'b>(
         return Some(row.as_ref());
     }
     rows_of(answers, type_name).map(|rows| rows.iter().find(|row| row.id == id))
+}
+
+// Only the live rows shown by this view can answer point reads of the
+// command's type. A page says nothing about keys it did not include, or
+// about reads of the whole table.
+fn view_row<'a>(
+    answers: &'a StoreAnswers,
+    shown: &BTreeMap<&str, &'a StoredRow>,
+    own: &TypeSpec,
+    type_name: &str,
+    id: &str,
+) -> Option<Option<&'a StoredRow>> {
+    if type_name == own.name {
+        if let Some(row) = shown.get(id) {
+            return Some(Some(*row));
+        }
+    }
+    row_of(answers, type_name, id)
 }
 
 /// Every stored row of a type, when the bridge has asked for them.
@@ -479,12 +498,13 @@ impl Bridge<'_> {
         type_name: &str,
         id: &str,
         answers: &StoreAnswers,
+        shown: &BTreeMap<&str, &StoredRow>,
         ask: &mut dyn FnMut(StoreRead),
     ) -> Option<bool> {
         if self.reader(own, type_name, false).is_none() {
             return Some(false);
         }
-        match row_of(answers, type_name, id) {
+        match view_row(answers, shown, own, type_name, id) {
             Some(row) => Some(!row.is_some_and(|row| self.sees(own, type_name, false, row))),
             None => {
                 ask(StoreRead::Row {
@@ -531,13 +551,10 @@ impl Bridge<'_> {
         caller: &Caller,
         request: &ReadRequest,
         answers: &StoreAnswers,
-        need: &mut Vec<StoreRead>,
+        shown: &BTreeMap<&str, &StoredRow>,
+        need: &mut IndexedReads<StoreRead>,
     ) -> Result<Option<Answer>, Refusal> {
-        let mut ask = |read: StoreRead| {
-            if !need.contains(&read) {
-                need.push(read);
-            }
-        };
+        let mut ask = |read: StoreRead| need.push_unique(read);
         Ok(match request {
             ReadRequest::Row {
                 type_name,
@@ -561,7 +578,7 @@ impl Bridge<'_> {
                 let found = if *deleted {
                     kept_row_of(answers, type_name, key)
                 } else {
-                    row_of(answers, type_name, key)
+                    view_row(answers, shown, own, type_name, key)
                 };
                 match found {
                     Some(row) => Some(Answer::Row(
@@ -630,7 +647,7 @@ impl Bridge<'_> {
                 without,
             } => {
                 self.check_readable(own, caller, type_name)?;
-                match self.hidden(own, type_name, key, answers, &mut ask) {
+                match self.hidden(own, type_name, key, answers, shown, &mut ask) {
                     Some(false) => {}
                     Some(true) => return Ok(Some(Answer::SubRows(Vec::new()))),
                     None => return Ok(None),
@@ -665,7 +682,7 @@ impl Bridge<'_> {
                 condition,
             } => {
                 self.check_readable(own, caller, type_name)?;
-                match self.hidden(own, type_name, key, answers, &mut ask) {
+                match self.hidden(own, type_name, key, answers, shown, &mut ask) {
                     Some(false) => {}
                     Some(true) => return Ok(Some(Answer::Count(0))),
                     None => return Ok(None),
@@ -1118,22 +1135,28 @@ impl Bridge<'_> {
                 )));
             }
         }
-        let mut effective;
-        let run_spec = match self.extra_validators(spec) {
-            Some(validators) => {
-                effective = spec.clone();
-                for name in validators {
-                    if !effective.validated_by.contains(&name) {
-                        effective.validated_by.push(name);
-                    }
-                }
-                &effective
-            }
-            None => spec,
-        };
+        let effective = self.effective_spec(spec);
+        let bound = self.core.command(&effective, command);
+        self.run_with_rows(spec, command, answers, &BTreeMap::new(), |reads| {
+            bound.run(reads)
+        })
+    }
+
+    /// Drive a bound command or one row of a page. A page can share parsed
+    /// configs and source rows. Each row starts with fresh core answers,
+    /// and the usual permissions and audience checks apply to every read.
+    pub(crate) fn run_with_rows(
+        &self,
+        spec: &TypeSpec,
+        command: &Command,
+        answers: &StoreAnswers,
+        shown: &BTreeMap<&str, &StoredRow>,
+        round: impl Fn(&Answers) -> Step,
+    ) -> Ran {
+        let type_name = spec.name.as_str();
         let mut core_answers = Answers::new();
         for _ in 0..MAX_ROUNDS {
-            match self.core.run(run_spec, command, &core_answers) {
+            match round(&core_answers) {
                 Step::Lock(keys) => {
                     // The request's transaction holds the store's one
                     // writer from its start: every lock is held as asked,
@@ -1144,16 +1167,23 @@ impl Bridge<'_> {
                     }
                 }
                 Step::Read(requests) => {
-                    let mut need = Vec::new();
+                    let mut need = IndexedReads::default();
                     for request in requests {
-                        match self.answer(spec, &command.caller, &request, answers, &mut need) {
+                        match self.answer(
+                            spec,
+                            &command.caller,
+                            &request,
+                            answers,
+                            shown,
+                            &mut need,
+                        ) {
                             Ok(Some(answer)) => core_answers.answer(request, answer),
                             Ok(None) => {}
                             Err(refusal) => return Ran::Refused(refusal),
                         }
                     }
                     if !need.is_empty() {
-                        return Ran::Read(need);
+                        return Ran::Read(need.into());
                     }
                 }
                 Step::Done(Outcome::Refused(refusal)) => return Ran::Refused(refusal),
@@ -1168,10 +1198,11 @@ impl Bridge<'_> {
         )))
     }
 
-    fn extra_validators(&self, spec: &TypeSpec) -> Option<Vec<String>> {
-        let mut found = Vec::new();
+    /// Include the owners of approval gates that read this type.
+    pub(crate) fn effective_spec<'s>(&self, spec: &'s TypeSpec) -> Cow<'s, TypeSpec> {
+        let mut effective = Cow::Borrowed(spec);
         for owner in self.specs.values() {
-            if owner.name == spec.name || spec.validated_by.contains(&owner.name) {
+            if owner.name == spec.name || effective.validated_by.contains(&owner.name) {
                 continue;
             }
             let targets = owner.uses.iter().any(|used| {
@@ -1191,10 +1222,10 @@ impl Bridge<'_> {
                         })
             });
             if targets {
-                found.push(owner.name.clone());
+                effective.to_mut().validated_by.push(owner.name.clone());
             }
         }
-        (!found.is_empty()).then_some(found)
+        effective
     }
 
     fn behavior_of(&self, own: &TypeSpec, type_name: &str, use_id: &str) -> Option<String> {
@@ -1692,6 +1723,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shown_rows_only_answer_known_live_keys_on_their_own_type() {
+        let row = StoredRow {
+            id: "a".into(),
+            version: 7,
+            ..Default::default()
+        };
+        let shown = BTreeMap::from([("a", &row)]);
+        let mut answers = StoreAnswers::new();
+        let spec = TypeSpec::new("Item");
+        let resolve = |answers, name, id| view_row(answers, &shown, &spec, name, id);
+        assert_eq!(resolve(&answers, "Item", "a"), Some(Some(&row)));
+        assert_eq!(resolve(&answers, "Item", "b"), None);
+        assert_eq!(resolve(&answers, "Another", "a"), None);
+        assert_eq!(rows_of(&answers, "Item"), None);
+        assert_eq!(kept_row_of(&answers, "Item", "a"), None);
+
+        // A read through a relation can still find a row beyond this page.
+        answers.answer(
+            StoreRead::Row {
+                type_name: "Item".into(),
+                id: "b".into(),
+            },
+            StoreAnswer::Row(Some(StoredRow {
+                id: "b".into(),
+                ..Default::default()
+            })),
+        );
+        assert_eq!(
+            view_row(&answers, &shown, &spec, "Item", "b")
+                .flatten()
+                .map(|row| row.id.as_str()),
+            Some("b")
+        );
+    }
+
+    #[test]
     fn a_denied_caller_read_hides_even_a_cached_source() {
         let bridge = Bridge {
             core: &Core::new(),
@@ -1718,7 +1785,8 @@ mod tests {
                 &Caller::default(),
                 &request,
                 &answers,
-                &mut Vec::new(),
+                &BTreeMap::new(),
+                &mut IndexedReads::default(),
             )
         };
         assert_eq!(

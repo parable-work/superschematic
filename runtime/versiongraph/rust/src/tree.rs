@@ -21,10 +21,7 @@ pub enum Order {
     Key(String),
 }
 
-/// Whether `key` is an order key: one or more characters of `0-9A-Za-z`.
-pub fn is_order_key(key: &str) -> bool {
-    !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric())
-}
+pub use superschematic_order_keys::is_order_key;
 
 /// One row and the role values read from it.
 #[derive(Debug, Clone)]

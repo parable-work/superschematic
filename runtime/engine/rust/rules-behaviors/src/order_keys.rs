@@ -3,18 +3,9 @@
 //! others, which Ordered (#1316) gives a table's rows so that a table that
 //! later joins a version graph keeps its order.
 //!
-//! An order key is one or more characters of `0-9A-Za-z`, compared by its
-//! bytes. Read as the digits of a base 62 fraction (`0` is 0, `z` is 61),
-//! a key that is numerically below another is below it by its bytes too, so
-//! the keys made here are fractions strictly between their bounds' values.
-//! They never end in `0`. Two keys with one value (`A` and `A0`) have no
-//! such fraction between them.
-//!
-//! `keys` is the version graph's, line for line, and the tests hold it to
-//! the version graph's own vectors (`runtime/versiongraph/testdata/vectors/
-//! order_keys_*.json`), so the two make one key from one pair of bounds.
-//! `rearrange` is its `arrange` over a list of keys rather than a tree's
-//! rows.
+//! The version graph supplies the arithmetic and the longest increasing
+//! subsequence. Here only valid keys can be kept and each new key must be
+//! free even while a host is writing the rows one at a time.
 //!
 //! `after` and `before` are Ordered's own: the key a row put at an end
 //! takes. A key halfway to the end would halve what is left each time, a
@@ -24,166 +15,9 @@
 //! after another stay that short for hundreds of millions of rows, and
 //! only then fall back to the halfway key.
 
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
-
-const ALPHABET: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-const BASE: u64 = 62;
-
-/// Whether a string is an order key: one or more characters of
-/// `0-9A-Za-z`.
-pub fn is_order_key(key: &str) -> bool {
-    !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
-/// A key's digits, without trailing zeros: its value as a fraction.
-fn digits(key: &str) -> Vec<u32> {
-    let mut digits: Vec<u32> = key
-        .bytes()
-        .map(|b| match b {
-            b'0'..=b'9' => u32::from(b - b'0'),
-            b'A'..=b'Z' => u32::from(b - b'A') + 10,
-            _ => u32::from(b - b'a') + 36,
-        })
-        .collect();
-    while digits.last() == Some(&0) {
-        digits.pop();
-    }
-    digits
-}
-
-/// `value` cut to `length` digits, zeros added where it is shorter.
-fn floor(value: &[u32], length: usize) -> Vec<u32> {
-    let mut out: Vec<u32> = value.iter().copied().take(length).collect();
-    out.resize(length, 0);
-    out
-}
-
-/// `a + b`, both big-endian base 62, as wide as `a`. The caller knows the
-/// sum fits.
-fn add(a: &[u32], b: &[u32]) -> Vec<u32> {
-    let mut out = a.to_vec();
-    let mut carry = 0;
-    let mut addend = b.iter().rev();
-    for digit in out.iter_mut().rev() {
-        let sum = *digit + addend.next().copied().unwrap_or(0) + carry;
-        *digit = sum % BASE as u32;
-        carry = sum / BASE as u32;
-    }
-    out
-}
-
-/// `a - b`, both big-endian base 62 of one width, where `a >= b`.
-fn subtract(a: &[u32], b: &[u32]) -> Vec<u32> {
-    let mut out = a.to_vec();
-    let mut borrow = 0;
-    for (digit, less) in out.iter_mut().rev().zip(b.iter().rev()) {
-        let take = less + borrow;
-        if *digit >= take {
-            *digit -= take;
-            borrow = 0;
-        } else {
-            *digit = *digit + BASE as u32 - take;
-            borrow = 1;
-        }
-    }
-    out
-}
-
-/// `floor(a * by / over)`, with `by <= over`, as wide as `a`.
-fn scale(a: &[u32], by: u64, over: u64) -> Vec<u32> {
-    let mut product = vec![0u64; a.len()];
-    let mut carry = 0u64;
-    for (slot, digit) in product.iter_mut().rev().zip(a.iter().rev()) {
-        let value = u64::from(*digit) * by + carry;
-        *slot = value % BASE;
-        carry = value / BASE;
-    }
-    // The carry out of the top digit is below `by`, and so below `over`: it
-    // is the division's first remainder.
-    let mut remainder = carry;
-    let mut out = Vec::with_capacity(a.len());
-    for digit in product {
-        let value = remainder * BASE + digit;
-        out.push((value / over) as u32);
-        remainder = value % over;
-    }
-    out
-}
-
-/// Whether a big-endian base 62 number is at least `least`.
-fn at_least(value: &[u32], least: u64) -> bool {
-    let mut total = 0u64;
-    for digit in value {
-        total = total.saturating_mul(BASE).saturating_add(u64::from(*digit));
-        if total >= least {
-            return true;
-        }
-    }
-    total >= least
-}
-
-fn render(digits: &[u32]) -> String {
-    let mut end = digits.len();
-    while end > 0 && digits[end - 1] == 0 {
-        end -= 1;
-    }
-    digits[..end]
-        .iter()
-        .map(|digit| char::from(ALPHABET[*digit as usize]))
-        .collect()
-}
-
-/// `count` keys strictly between `before` and `after` (the start and the
-/// end when absent), evenly spread, each as short as it can be: the keys
-/// are the `count` fractions that divide the gap evenly among those of the
-/// fewest digits that hold that many, less their trailing zeros. `None`
-/// when no fraction lies between the bounds: `after` is not above `before`,
-/// or is `before` followed by zeros.
-pub fn keys(before: Option<&str>, after: Option<&str>, count: usize) -> Option<Vec<String>> {
-    if count == 0 {
-        return Some(Vec::new());
-    }
-    let low = before.map(digits).unwrap_or_default();
-    let high = after.map(digits);
-    if let Some(high) = &high {
-        if low.cmp(high) != Ordering::Less {
-            return None;
-        }
-    }
-    let wanted = count as u64;
-    let mut length = 1;
-    loop {
-        // One more digit in front holds the end, 1, and a carry.
-        let mut bottom = vec![0];
-        bottom.extend(floor(&low, length));
-        let top = match &high {
-            None => {
-                let mut top = vec![0; length + 1];
-                top[0] = 1;
-                top
-            }
-            Some(high) => {
-                let mut top = vec![0];
-                top.extend(floor(high, length));
-                if high.len() > length {
-                    let one = [1];
-                    top = add(&top, &one);
-                }
-                top
-            }
-        };
-        let gap = subtract(&top, &bottom);
-        if at_least(&gap, wanted + 1) {
-            return Some(
-                (1..=wanted)
-                    .map(|i| render(&add(&bottom, &scale(&gap, i, wanted + 1))[1..]))
-                    .collect(),
-            );
-        }
-        length += 1;
-    }
-}
+pub use superschematic_order_keys::{is_order_key, keys};
+use superschematic_order_keys::{longest_run, step_above, step_below};
 
 /// The digits a key at an end is stepped at: one unit of this many digits
 /// past the end, 62^5 units between the start and the end.
@@ -197,14 +31,7 @@ pub fn after(last: Option<&str>) -> Option<String> {
     let Some(last) = last else {
         return keys(None, None, 1)?.pop();
     };
-    // One more digit in front holds the carry, as in `keys`.
-    let mut bottom = vec![0];
-    bottom.extend(floor(&digits(last), STEP_DIGITS));
-    let stepped = add(&bottom, &[1]);
-    if stepped[0] != 0 {
-        return keys(Some(last), None, 1)?.pop();
-    }
-    Some(render(&stepped[1..]))
+    step_above(last, STEP_DIGITS).or_else(|| keys(Some(last), None, 1)?.pop())
 }
 
 /// The key a row put before `first` takes: one step below a `first` of
@@ -215,23 +42,7 @@ pub fn before(first: Option<&str>) -> Option<String> {
     let Some(first) = first else {
         return keys(None, None, 1)?.pop();
     };
-    let value = digits(first);
-    let cut = floor(&value, STEP_DIGITS);
-    // A first longer than a step lies above itself cut to one; any other
-    // has a step below it unless it is within a step of the start.
-    let below = if value.len() > STEP_DIGITS {
-        cut
-    } else if at_least(&cut, 2) {
-        let mut step = vec![0; STEP_DIGITS];
-        step[STEP_DIGITS - 1] = 1;
-        subtract(&cut, &step)
-    } else {
-        Vec::new()
-    };
-    if !at_least(&below, 1) {
-        return keys(None, Some(first), 1)?.pop();
-    }
-    Some(render(&below))
+    step_below(first, STEP_DIGITS).or_else(|| keys(None, Some(first), 1)?.pop())
 }
 
 /// The keys that put rows in the order they are listed in, writing the
@@ -246,7 +57,7 @@ pub fn before(first: Option<&str>) -> Option<String> {
 /// throughout.
 pub fn rearrange(held: &[Option<&str>]) -> Vec<Option<String>> {
     let taken: BTreeSet<&str> = held.iter().flatten().copied().collect();
-    let mut kept = longest_run(held);
+    let mut kept = longest_run(held.iter().map(|key| key.filter(|key| is_order_key(key))));
     let mut out: Vec<Option<String>> = vec![None; held.len()];
     let mut at = 0;
     while at < held.len() {
@@ -297,33 +108,6 @@ fn free_keys(
         }
         asked += count - free.len();
     }
-}
-
-// The rows of the longest run already in order: the longest subsequence of
-// rows with a key that rises strictly. Of several it is the one a patience
-// sort finds, whose last row is the lowest.
-fn longest_run(held: &[Option<&str>]) -> Vec<bool> {
-    let mut tails: Vec<usize> = Vec::new();
-    let mut previous: Vec<Option<usize>> = vec![None; held.len()];
-    for (i, key) in held.iter().enumerate() {
-        let Some(key) = key.filter(|key| is_order_key(key)) else {
-            continue;
-        };
-        let at = tails.partition_point(|&tail| held[tail].is_some_and(|tail| tail < key));
-        previous[i] = at.checked_sub(1).map(|before| tails[before]);
-        if at == tails.len() {
-            tails.push(i);
-        } else {
-            tails[at] = i;
-        }
-    }
-    let mut kept = vec![false; held.len()];
-    let mut next = tails.last().copied();
-    while let Some(i) = next {
-        kept[i] = true;
-        next = previous[i];
-    }
-    kept
 }
 
 #[cfg(test)]

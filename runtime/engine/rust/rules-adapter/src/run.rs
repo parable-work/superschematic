@@ -1535,11 +1535,12 @@ async fn settle<S: Store>(
     spec: &TypeSpec,
     command: &Command,
     expected: Option<i64>,
-) -> Result<(ChangeSet, Answers, Vec<(ReadRequest, RawSubRowsCapture)>), Error> {
+) -> Result<(ChangeSet, Answers, HashMap<ReadRequest, RawSubRowsCapture>), Error> {
+    let bound = host.core.command(spec, command);
     let mut answers = Answers::new();
-    let mut captures: Vec<(ReadRequest, RawSubRowsCapture)> = Vec::new();
+    let mut captures = HashMap::new();
     for _ in 0..MAX_ROUNDS {
-        match host.core.run(spec, command, &answers) {
+        match bound.run(&answers) {
             Step::Done(Outcome::Refused(refusal)) => return Err(refusal.into()),
             Step::Done(Outcome::Changed(changes)) => return Ok((*changes, answers, captures)),
             Step::Read(requests) => {
@@ -1547,13 +1548,7 @@ async fn settle<S: Store>(
                     let (answer, capture) = answer_of(host, store, &request).await?;
                     refuse_unexpected(spec, command, expected, &request, &answer)?;
                     if let Some(capture) = capture {
-                        if let Some((_, existing)) =
-                            captures.iter_mut().find(|(known, _)| *known == request)
-                        {
-                            *existing = capture;
-                        } else {
-                            captures.push((request.clone(), capture));
-                        }
+                        captures.insert(request.clone(), capture);
                     }
                     answers.answer(request, answer);
                 }
@@ -3022,7 +3017,7 @@ fn fences_of<S: Store>(
     host: &Host<'_>,
     store: &S,
     answers: &Answers,
-    captures: &[(ReadRequest, RawSubRowsCapture)],
+    captures: &HashMap<ReadRequest, RawSubRowsCapture>,
 ) -> Result<Vec<Statement>, Error> {
     if !store.fenced() {
         return Ok(Vec::new());
@@ -3090,10 +3085,10 @@ fn fences_of<S: Store>(
                 };
                 if writes_beside(host, type_name, use_id) {
                     let sub = sub_table_of(table, use_id, sub_name)?;
-                    let capture = captures.iter().find_map(|(req, cap)| match cap {
-                        RawSubRowsCapture::SubRows(rows) if req == request => Some(rows.as_slice()),
+                    let capture = match captures.get(request) {
+                        Some(RawSubRowsCapture::SubRows(rows)) => Some(rows.as_slice()),
                         _ => None,
-                    });
+                    };
                     let page = request.page().unwrap_or_default();
                     if let Some(raw_rows) = capture {
                         fences.extend(sub_row_fences(dialect, table, sub, key, raw_rows, &page)?);
@@ -3272,10 +3267,10 @@ fn fences_of<S: Store>(
                     &binder.values,
                     page,
                 )?);
-                let capture = captures.iter().find_map(|(req, cap)| match cap {
-                    RawSubRowsCapture::Page(map) if req == request => Some(map),
+                let capture = match captures.get(request) {
+                    Some(RawSubRowsCapture::Page(map)) => Some(map),
                     _ => None,
-                });
+                };
                 for named in tables {
                     if !writes_beside(host, type_name, &named.use_id) && !table.version.is_empty() {
                         continue;

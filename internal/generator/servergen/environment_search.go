@@ -2,7 +2,6 @@ package servergen
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
@@ -22,6 +21,24 @@ type EnvironmentSearchInput struct {
 	// Sources are the DB service names in the stack with SearchEnvironment,
 	// sorted.
 	Sources []string
+}
+
+// searchAPIs selects the APIs that read the shared index, or the single
+// search worker that copies changes to it. No other deployable opens it.
+func searchAPIs[A any](search *EnvironmentSearchInput, kind string, searchWorker bool, apis []A, uses func(A) bool) []int {
+	if search == nil || search.Database == "" {
+		return nil
+	}
+	if kind != "server" && (kind != "worker" || !searchWorker || len(apis) != 1) {
+		return nil
+	}
+	var selected []int
+	for i, api := range apis {
+		if uses(api) {
+			selected = append(selected, i)
+		}
+	}
+	return selected
 }
 
 // GoEnvironmentSearch holds the planned Go environment search wiring for a
@@ -54,23 +71,19 @@ type GoEnvironmentCopy struct {
 
 // planGoEnvironmentSearch wires the stack's environment search database into a
 // Go server or @searchable worker when in.EnvironmentSearch is set (#740).
-func (s *Server) planGoEnvironmentSearch(in Input, databases map[string]*Database, taken *codegen.NameAllocator) {
-	if in.EnvironmentSearch == nil || in.EnvironmentSearch.Database == "" {
-		return
-	}
-	isSearchWorker := s.Worker != nil && s.Worker.Runtime == apigen.RuntimeSearch && len(s.APIs) == 1 && s.APIs[0].Wiring != nil && s.APIs[0].Wiring.SearchEnvironment
-	hasServerSearch := !s.Background() && s.App == nil && slices.ContainsFunc(s.APIs, func(a *API) bool {
+func (s *Server) planGoEnvironmentSearch(in Input, p *DeployablePlan[Database, Client], taken *codegen.NameAllocator) {
+	selected := searchAPIs(in.EnvironmentSearch, p.Kind, s.Worker != nil && s.Worker.Runtime == apigen.RuntimeSearch, s.APIs, func(a *API) bool {
 		return a.Wiring != nil && a.Wiring.SearchEnvironment
 	})
-	if !isSearchWorker && !hasServerSearch {
+	if len(selected) == 0 {
 		return
 	}
 
 	n := in.Naming.OrDefault()
 	searchDB := in.EnvironmentSearch.Database
-	db := databases[searchDB]
-	if db == nil {
-		db = &Database{
+	db := p.extraDatabase(searchDB, &s.Databases, func() *Database {
+		includeCloudSQL(&s.CloudSQL, in.CloudSQL, searchDB)
+		return &Database{
 			Service:     searchDB,
 			Var:         taken.Take(varStem(searchDB)),
 			Package:     taken.Take(packageName(searchDB) + "orm"),
@@ -78,17 +91,12 @@ func (s *Server) planGoEnvironmentSearch(in Input, databases map[string]*Databas
 			Field:       n.DerivedFields.FieldNames().Field(ir.EdgeSQL, searchDB),
 			LoadFromEnv: true,
 		}
-		databases[searchDB] = db
-		s.Databases = append(s.Databases, db)
-		if slices.Contains(in.CloudSQL, searchDB) && !slices.Contains(s.CloudSQL, searchDB) {
-			s.CloudSQL = append(s.CloudSQL, searchDB)
-		}
-	}
+	})
 
 	env := &GoEnvironmentSearch{Database: db}
-	if hasServerSearch {
+	if p.Kind == "server" {
 		for _, src := range in.EnvironmentSearch.Sources {
-			if existing := databases[src]; existing != nil {
+			if existing := p.databases[src]; existing != nil {
 				env.Sources = append(env.Sources, GoEnvironmentSearchSource{
 					Service: src,
 					Package: existing.Package,
@@ -104,13 +112,11 @@ func (s *Server) planGoEnvironmentSearch(in Input, databases map[string]*Databas
 			env.Sources = append(env.Sources, entry)
 			env.ExtraSources = append(env.ExtraSources, entry)
 		}
-		for _, a := range s.APIs {
-			if a.Wiring != nil && a.Wiring.SearchEnvironment {
-				a.EnvironmentSearch = env
-			}
+		for _, i := range selected {
+			s.APIs[i].EnvironmentSearch = env
 		}
 	}
-	if isSearchWorker {
+	if p.Kind == "worker" {
 		s.APIs[0].EnvironmentCopy = &GoEnvironmentCopy{
 			Database: s.Worker.Database.Service,
 			Index:    db,
@@ -149,57 +155,41 @@ type TypeScriptEnvironmentCopy struct {
 
 // planTypeScriptEnvironmentSearch wires the stack's environment search
 // database into a TypeScript server or @searchable worker (#740).
-func (s *TypeScriptServer) planTypeScriptEnvironmentSearch(in TypeScriptInput, databases map[string]*TypeScriptDatabase, taken *codegen.NameAllocator) {
-	if in.EnvironmentSearch == nil || in.EnvironmentSearch.Database == "" {
-		return
-	}
-	isSearchWorker := s.Worker != nil && s.Worker.Handler == "indexSearchMessage" && len(in.APIs) == 1 && in.APIs[0].Output.HasSearchEnvironment()
-	hasServerSearch := !s.Background() && s.App == nil && slices.ContainsFunc(in.APIs, func(a TypeScriptAPIInput) bool {
+func (s *TypeScriptServer) planTypeScriptEnvironmentSearch(in TypeScriptInput, p *DeployablePlan[TypeScriptDatabase, TypeScriptClient], taken *codegen.NameAllocator) {
+	selected := searchAPIs(in.EnvironmentSearch, p.Kind, s.Worker != nil && s.Worker.Handler == "indexSearchMessage", in.APIs, func(a TypeScriptAPIInput) bool {
 		return a.Output.HasSearchEnvironment()
 	})
-	if !isSearchWorker && !hasServerSearch {
+	if len(selected) == 0 {
 		return
 	}
 
 	n := in.Naming.OrDefault()
 	searchDB := in.EnvironmentSearch.Database
-	db := databases[searchDB]
-	if db == nil {
+	stem := varStem(searchDB)
+	db := p.extraDatabase(searchDB, &s.Databases, func() *TypeScriptDatabase {
+		includeCloudSQL(&s.CloudSQL, in.CloudSQL, searchDB)
+		return &TypeScriptDatabase{
+			Service:     searchDB,
+			Var:         taken.Take(stem + "Pool"),
+			Field:       n.DerivedFields.FieldNames().Field(ir.EdgeSQL, searchDB),
+			LoadFromEnv: true,
+		}
+	})
+	if db.ORM == "" {
 		pkg := n.NpmTypesPackage(searchDB)
-		stem := varStem(searchDB)
-		db = &TypeScriptDatabase{
-			Service:           searchDB,
-			Var:               taken.Take(stem + "Pool"),
-			Field:             n.DerivedFields.FieldNames().Field(ir.EdgeSQL, searchDB),
-			LoadFromEnv:       true,
-			ORM:               taken.Take("create" + strings.ToUpper(stem[:1]) + stem[1:] + "Orm"),
-			ORMModule:         pkg + tsgen.ORMEntry,
-			ORMPackage:        pkg,
-			EnvironmentSearch: taken.Take(stem + "EnvironmentSearch"),
-		}
-		databases[searchDB] = db
-		s.Databases = append(s.Databases, db)
-		if slices.Contains(in.CloudSQL, searchDB) && !slices.Contains(s.CloudSQL, searchDB) {
-			s.CloudSQL = append(s.CloudSQL, searchDB)
-		}
-	} else {
-		stem := varStem(searchDB)
-		if db.ORM == "" {
-			pkg := n.NpmTypesPackage(searchDB)
-			db.ORM = taken.Take("create" + strings.ToUpper(stem[:1]) + stem[1:] + "Orm")
-			db.ORMModule = pkg + tsgen.ORMEntry
-			db.ORMPackage = pkg
-		}
-		if db.EnvironmentSearch == "" {
-			db.EnvironmentSearch = taken.Take(stem + "EnvironmentSearch")
-		}
+		db.ORM = taken.Take("create" + strings.ToUpper(stem[:1]) + stem[1:] + "Orm")
+		db.ORMModule = pkg + tsgen.ORMEntry
+		db.ORMPackage = pkg
+	}
+	if db.EnvironmentSearch == "" {
+		db.EnvironmentSearch = taken.Take(stem + "EnvironmentSearch")
 	}
 
 	env := &TypeScriptEnvironmentSearch{
 		Var:      taken.Take("environmentSearch"),
 		Database: db,
 	}
-	if hasServerSearch {
+	if p.Kind == "server" {
 		for _, src := range in.EnvironmentSearch.Sources {
 			pkg := n.NpmTypesPackage(src)
 			constName := tsgen.ORMConst(src)
@@ -211,13 +201,11 @@ func (s *TypeScriptServer) planTypeScriptEnvironmentSearch(in TypeScriptInput, d
 				Package: pkg,
 			})
 		}
-		for i, a := range in.APIs {
-			if a.Output.HasSearchEnvironment() {
-				s.APIs[i].EnvironmentSearch = env
-			}
+		for _, i := range selected {
+			s.APIs[i].EnvironmentSearch = env
 		}
 	}
-	if isSearchWorker {
+	if p.Kind == "worker" {
 		s.Worker.EnvironmentCopy = &TypeScriptEnvironmentCopy{
 			Var:      taken.Take("environmentSearchCopy"),
 			Database: s.Worker.Database.Service,
@@ -258,31 +246,24 @@ type RustEnvironmentSearchCrate struct {
 
 // planRustEnvironmentSearch wires the stack's environment search database into
 // a Rust server or @searchable worker (#740).
-func (s *RustServer) planRustEnvironmentSearch(in RustInput, databases map[string]*RustDatabase, taken *codegen.NameAllocator) error {
-	if in.EnvironmentSearch == nil || in.EnvironmentSearch.Database == "" {
-		return nil
-	}
-	isSearchWorker := s.Worker != nil && s.Worker.Runtime == rustrestgen.RuntimeSearch && len(in.APIs) == 1 && in.APIs[0].Output.Wiring() != nil && in.APIs[0].Output.Wiring().SearchEnvironment
-	hasServerSearch := !s.Background() && s.App == nil && slices.ContainsFunc(in.APIs, func(a RustAPIInput) bool {
+func (s *RustServer) planRustEnvironmentSearch(in RustInput, p *DeployablePlan[RustDatabase, RustClient], taken *codegen.NameAllocator) error {
+	selected := searchAPIs(in.EnvironmentSearch, p.Kind, s.Worker != nil && s.Worker.Runtime == rustrestgen.RuntimeSearch, in.APIs, func(a RustAPIInput) bool {
 		return a.Output.Wiring() != nil && a.Output.Wiring().SearchEnvironment
 	})
-	if !isSearchWorker && !hasServerSearch {
+	if len(selected) == 0 {
 		return nil
 	}
 
 	n := in.Naming.OrDefault()
 	searchDB := in.EnvironmentSearch.Database
-	db := databases[searchDB]
-	if db == nil {
-		db = &RustDatabase{
+	db := p.extraDatabase(searchDB, &s.Databases, func() *RustDatabase {
+		return &RustDatabase{
 			Service:     searchDB,
 			Var:         taken.Take(rustStem(searchDB) + "_pool"),
 			Field:       n.DerivedFields.FieldNames().Field(ir.EdgeSQL, searchDB),
 			LoadFromEnv: true,
 		}
-		databases[searchDB] = db
-		s.Databases = append(s.Databases, db)
-	}
+	})
 
 	aliases := map[string]string{}
 	var crates []RustEnvironmentSearchCrate
@@ -311,7 +292,7 @@ func (s *RustServer) planRustEnvironmentSearch(in RustInput, databases map[strin
 		Database:   db,
 		IndexAlias: indexAlias,
 	}
-	if hasServerSearch {
+	if p.Kind == "server" {
 		for _, src := range in.EnvironmentSearch.Sources {
 			alias, err := addCrate(src)
 			if err != nil {
@@ -326,11 +307,8 @@ func (s *RustServer) planRustEnvironmentSearch(in RustInput, databases map[strin
 	env.Crates = crates
 	s.EnvironmentSearch = env
 
-	for i, a := range in.APIs {
-		if a.Output.Wiring() == nil || !a.Output.Wiring().SearchEnvironment || s.APIs[i].Wiring == nil {
-			continue
-		}
-		if hasServerSearch || isSearchWorker {
+	for _, i := range selected {
+		if s.APIs[i].Wiring != nil {
 			s.APIs[i].Wiring.EnvironmentSearch = env
 		}
 	}

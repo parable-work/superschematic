@@ -174,7 +174,6 @@ impl RuntimeStore {
     /// Indexes the rows the messages of the indexing queues name, one
     /// claim's of each queue.
     pub(crate) fn searches_step(&mut self, _pass: &mut Pass<'_>) -> Result<bool, Refusal> {
-        self.refresh()?;
         let types = self.types();
         let mut worked = false;
         for name in types.features.search_queues() {
@@ -238,7 +237,6 @@ impl RuntimeStore {
     /// written. A server looks for them once it has read a record, and a
     /// row written since is the queue's.
     pub(crate) fn unindexed_step(&mut self, _pass: &mut Pass<'_>) -> Result<bool, Refusal> {
-        self.refresh()?;
         let types = self.types();
         let mut worked = false;
         for (name, source) in &types.features.searchables {

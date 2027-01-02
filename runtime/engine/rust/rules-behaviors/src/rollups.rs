@@ -88,10 +88,11 @@
 use serde_json::{Map, Number, Value};
 use superschematic_rules::{
     Behavior, ConfigCx, ConfigError, ConfigTarget, Declaration, GuardRequest, Hook, KeyedRow,
-    TypeSpec, UseSpec, Veto, View,
+    UseSpec, Veto, View,
 };
 
 use crate::declared;
+use crate::flow::{one_workflow, state_text, Status};
 use crate::schema::{self, Issues};
 use crate::timers;
 use crate::workflow::{self, state_outcome, WorkflowOutcome};
@@ -254,11 +255,7 @@ impl RollupsConfig {
             .get("rollups")
             .and_then(Value::as_object)
             .unwrap_or(&empty);
-        let workflows: Vec<&UseSpec> = target
-            .uses()
-            .iter()
-            .filter(|entry| entry.behavior == workflow::NAME)
-            .collect();
+        let status = Status::of(target.uses());
         let mut parsed = Vec::new();
         let mut gated = None;
         let mut timers_use = None;
@@ -306,23 +303,10 @@ impl RollupsConfig {
                 .into());
             }
             if !spec.gated_states.is_empty() {
-                let flow = match workflows.as_slice() {
-                    [] => {
-                        return Err(format!(
-                            "rollup {name} gates states of the type's Workflow, which the type does not compose"
-                        )
-                        .into())
-                    }
-                    [entry] => *entry,
-                    several => {
-                        let ids: Vec<&str> = several.iter().map(|entry| entry.id()).collect();
-                        return Err(format!(
-                            "rollup {name} gates states of the type's Workflow, and the type has several ({}): Rollups gates a type's one Workflow",
-                            ids.join(", ")
-                        )
-                        .into());
-                    }
-                };
+                let flow = status.require(
+                    || format!("rollup {name} gates states of the type's Workflow, which the type does not compose"),
+                    |ids| format!("rollup {name} gates states of the type's Workflow, and the type has several ({ids}): Rollups gates a type's one Workflow"),
+                )?;
                 // A Workflow config of the wrong shape is Workflow's to refuse.
                 if let Some(states) = flow
                     .config
@@ -624,21 +608,6 @@ fn linked<C>(view: &View<'_, C>, spec: &RollupSpec, as_caller: bool) -> Hook<Lin
     Ok(Linked::Read { rows, flow })
 }
 
-// one_workflow is a table's one Workflow use, by id with its config; none
-// for a table with none, or several, whose terminal states a rollup does
-// not read.
-fn one_workflow(spec: &TypeSpec) -> Option<(String, Value)> {
-    let mut workflows = spec
-        .uses
-        .iter()
-        .filter(|entry| entry.behavior == workflow::NAME);
-    let entry = workflows.next()?;
-    if workflows.next().is_some() {
-        return None;
-    }
-    Some((entry.id().to_owned(), entry.config_or_empty()))
-}
-
 // field_of reads a rollup's field of a linked row: Workflow.status, its
 // one Workflow's; an own field; or the status of the Workflow anchored on
 // a field of that name.
@@ -845,14 +814,6 @@ fn strings(value: Option<&Value>) -> Vec<String> {
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect()
-}
-
-// state_text is a Workflow state as a refusal lists it.
-fn state_text(state: &Value) -> String {
-    match state {
-        Value::String(state) => state.clone(),
-        other => other.to_string(),
-    }
 }
 
 /// Rollups: values derived from the rows that point at this one.

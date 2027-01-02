@@ -22,6 +22,7 @@ import {
 } from "../dist/engine.js";
 import { init, initSync, type Descriptor, type TreeInput, type VersionGraph } from "../dist/index.js";
 import { descriptor } from "./postgres.js";
+import { operations } from "./replay.js";
 
 const wasmBytes = readFileSync(new URL("../dist/superschematic_versiongraph.wasm", import.meta.url));
 
@@ -117,6 +118,22 @@ test("initSync's core gives init's results", async () => {
   expect(initSync().contentHash(input)).toEqual(graph.contentHash(input));
 });
 
+test("Engine.create accepts an existing core and copies retain the runtime class", async () => {
+  const graph = initSync();
+  const storage = asyncStorage({}, []);
+  const instantiate = spyOn(WebAssembly, "instantiate");
+  try {
+    const engine = await Engine.create(descriptor, storage, { core: graph });
+    expect(engine).toBeInstanceOf(Engine);
+    expect(engine.withStorage(storage).withWalkCeiling(1)).toBeInstanceOf(Engine);
+    expect(instantiate).not.toHaveBeenCalled();
+    expect(await Engine.create(descriptor, storage)).toBeInstanceOf(Engine);
+    expect(instantiate).toHaveBeenCalledTimes(1);
+  } finally {
+    instantiate.mockRestore();
+  }
+});
+
 const actor = "Cook";
 const root = "Bread";
 
@@ -200,8 +217,18 @@ function sweepOfAMovedRef(): { handlers: Partial<SyncTx>; discarded: string[] } 
   };
 }
 
-const sweepCalls = ["sweepLock", "idleDrafts", "discardRef", "discardRef", "discardedRefs", ...Array(kinds).fill("prune"), "commits"];
+const sweepCalls = ["sweepLock", "idleDrafts", "discardRef", "discardRef", "discardedRefs", ...Array(kinds).fill("prune")];
 const sweptReport = { skipped: false, abandoned: 1, collectedRefs: 0, collectedRows: {}, pruned: {}, snapshots: 0 };
+
+test("only explicit snapshot repair requests commit history", () => {
+  const log: string[] = [];
+  const { handlers } = sweepOfAMovedRef();
+  const engine = new SyncEngine(initSync(), descriptor, syncStorage(handlers, log));
+  engine.sweep({ actor });
+  expect(log).not.toContain("commits");
+  engine.sweep({ actor, backfillSnapshots: true });
+  expect(log.filter((name) => name === "commits")).toHaveLength(1);
+});
 
 test("SyncEngine throws a call's error into the sweep, which catches a moved ref's VersionConflictError", () => {
   const core = initSync();
@@ -298,10 +325,7 @@ const refusals: Record<string, { args: unknown[]; error: string }> = {
 type Operations = Record<string, (...args: unknown[]) => unknown>;
 
 test("a refused actor or id opens no transaction: Engine rejects and SyncEngine throws, for every operation", async () => {
-  const operations = Object.getOwnPropertyNames(Engine.prototype).filter(
-    (name) => !["constructor", "withStorage", "withWalkCeiling", "runSweeper"].includes(name),
-  );
-  expect(Object.keys(refusals).sort()).toEqual(operations.sort());
+  expect(Object.keys(refusals).sort()).toEqual([...operations].sort());
   const syncTransactions = { count: 0 };
   const sync = new SyncEngine(initSync(), descriptor, syncStorage({}, [], syncTransactions)) as unknown as Operations;
   const asyncTransactions = { count: 0 };
@@ -522,4 +546,26 @@ test("SyncEngine's copies keep its storage and options", () => {
   expect(() => copy.withWalkCeiling(0).materialize("Tagged")).toThrow(NotFoundError);
   expect(walked).toEqual([7, 3, 4096]);
   expect(log).toEqual(["walk", "walk", "walk"]);
+});
+
+test("concurrent diffs each read a shared commit once, with no reuse in the next transaction", async () => {
+  const log: string[] = [];
+  const handlers: Partial<SyncTx> = {
+    walk: (id) => [{
+      id, ref: "Main", root: "Bread", parent: null, message: "", contentHash: "", schemaEpoch: 0,
+      sequence: null, createdAt: "2026-10-05T09:00:00Z", createdBy: "Cook", snapshot: true,
+    }],
+    snapshot: () => [{ kind: "cover", entityKey: "Front", entityId: "Row", entityVersion: 1 }],
+    images: () => [JSON.stringify(input.tree.cover![0])],
+  };
+  const engine = new Engine(await init(), descriptor, asyncStorage(handlers, log));
+  const diffs = await Promise.all([engine.diff("C1", "C1"), engine.diff("C1", "C1")]);
+  expect(diffs).toEqual([[], []]);
+  for (const method of ["walk", "snapshot", "images"]) {
+    expect(log.filter((m) => m === method)).toHaveLength(2);
+  }
+  // A tenant or connection can now have no such commit.
+  handlers.walk = () => [];
+  await expect(engine.diff("C1", "C1")).rejects.toBeInstanceOf(NotFoundError);
+  expect(log.filter((m) => m === "walk")).toHaveLength(3);
 });

@@ -1,9 +1,8 @@
 //! One run of a command (D103): the type's uses bound to their parsed
 //! configs, each row the run reaches as the run has it, the change set it
 //! builds, and the reads and locks it asked for that the host has not
-//! answered. A run is thrown away when it stops; the next one, with more
-//! answers, starts again from the top, so nothing here outlives a call of
-//! [`crate::Core::run`].
+//! answered. Each round starts again from the top. Only the bindings of
+//! the command's own type can live across rounds ([crate::BoundCommand]).
 //!
 //! A command composes across the type's uses in list order: validation of
 //! own fields (every use's issues together), then the guards (the first
@@ -78,7 +77,7 @@
 //! is left, its sub-table rows.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use serde_json::{Map, Value};
@@ -97,6 +96,7 @@ use crate::command::{Action, Command, ListOp};
 use crate::context::{listed, ConfigCx};
 use crate::core::{Core, Outcome, Registered, Step};
 use crate::erased::{AnyConfig, Scope};
+use crate::indexed::IndexedReads;
 use crate::patch::{merge_patch, takes_away};
 use crate::reads::{
     key_of, Answer, Answers, Condition, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow,
@@ -376,7 +376,7 @@ pub(crate) struct Pending {
 /// The run returns them even when a hook went on past the stop.
 #[derive(Default)]
 pub(crate) struct Missing {
-    pub reads: Vec<ReadRequest>,
+    pub reads: IndexedReads<ReadRequest>,
     pub locks: Vec<LockKey>,
 }
 
@@ -416,6 +416,38 @@ impl Taken {
     }
 }
 
+// A secondary type's spec comes from an answer. Bind it once for this
+// round only, even when a nested call reaches another row of the same
+// type. Return a shared slice so no map borrow spans a hook. The trait
+// keeps the cache's longer input lifetime separate from a hook's short
+// borrow of the run and its frame.
+trait OtherBindings {
+    fn bind(&self, type_name: &str) -> Result<Rc<[Bound<'_>]>, Refusal>;
+}
+
+struct RoundBindings<'a> {
+    core: &'a Core,
+    answers: &'a Answers,
+    uses: RefCell<HashMap<String, Rc<[Bound<'a>]>>>,
+}
+
+impl OtherBindings for RoundBindings<'_> {
+    fn bind(&self, type_name: &str) -> Result<Rc<[Bound<'_>]>, Refusal> {
+        if let Some(uses) = self.uses.borrow().get(type_name) {
+            return Ok(Rc::clone(uses));
+        }
+        // The caller has already requested this exact spec through read_spec.
+        let Some(Answer::Spec(Some(spec))) = self.answers.get(&ReadRequest::spec(type_name)) else {
+            return Err(Refusal::internal("cannot bind an unanswered spec"));
+        };
+        let bound: Rc<[_]> = Run::bind(self.core, spec)?.into();
+        self.uses
+            .borrow_mut()
+            .insert(type_name.to_owned(), Rc::clone(&bound));
+        Ok(bound)
+    }
+}
+
 pub(crate) struct Run<'a> {
     pub core: &'a Core,
     pub command: &'a Command,
@@ -424,6 +456,10 @@ pub(crate) struct Run<'a> {
     /// run reaches.
     pub top: Frame<'a>,
     pub rows: RefCell<Vec<Rc<Touched>>>,
+    // Row identity never changes. Keep the earliest position even when a
+    // hook creates two rows with the same identity.
+    by_key: RefCell<HashMap<String, HashMap<String, usize>>>,
+    others: &'a dyn OtherBindings,
     pub pending: RefCell<Pending>,
     pub missing: RefCell<Missing>,
     /// How many keys each use has made, by type, use and label.
@@ -575,12 +611,30 @@ impl<'a> Run<'a> {
         }
     }
 
-    pub fn new(
+    pub fn round(
+        core: &Core,
+        spec: &TypeSpec,
+        command: &Command,
+        answers: &Answers,
+        uses: &[Bound<'_>],
+    ) -> Step {
+        let others = RoundBindings {
+            core,
+            answers,
+            uses: RefCell::default(),
+        };
+        let run = Run::new(core, spec, command, answers, uses, &others);
+        let result = run.execute();
+        run.finish(result)
+    }
+
+    fn new(
         core: &'a Core,
         spec: &'a TypeSpec,
         command: &'a Command,
         answers: &'a Answers,
         uses: &'a [Bound<'a>],
+        others: &'a dyn OtherBindings,
     ) -> Self {
         Run {
             core,
@@ -593,6 +647,8 @@ impl<'a> Run<'a> {
                 key: command.action.key(),
             },
             rows: RefCell::new(Vec::new()),
+            by_key: RefCell::default(),
+            others,
             pending: RefCell::new(Pending::default()),
             missing: RefCell::new(Missing::default()),
             keys: RefCell::new(BTreeMap::new()),
@@ -611,7 +667,7 @@ impl<'a> Run<'a> {
             return Step::Lock(missing.locks);
         }
         if !missing.reads.is_empty() {
-            return Step::Read(missing.reads);
+            return Step::Read(missing.reads.into());
         }
         match result {
             Ok(changes) => Step::Done(Outcome::Changed(Box::new(changes))),
@@ -656,10 +712,7 @@ impl<'a> Run<'a> {
         if let Some(answer) = self.answers.get(request) {
             return Ok(answer);
         }
-        let mut missing = self.missing.borrow_mut();
-        if !missing.reads.contains(request) {
-            missing.reads.push(request.clone());
-        }
+        self.missing.borrow_mut().reads.ask(request);
         Err(Stop::Read(vec![request.clone()]))
     }
 
@@ -677,9 +730,7 @@ impl<'a> Run<'a> {
         }
         let mut missing = self.missing.borrow_mut();
         for request in &lacking {
-            if !missing.reads.contains(request) {
-                missing.reads.push(request.clone());
-            }
+            missing.reads.ask(request);
         }
         Err(Stop::Read(lacking))
     }
@@ -1703,7 +1754,23 @@ impl<'a> Run<'a> {
     }
 
     fn undo(&self, saved: Saved) {
-        *self.rows.borrow_mut() = saved.rows;
+        // Only newly reached rows need removing. A duplicate whose first
+        // occurrence predates this save must keep its original position.
+        let mut rows = self.rows.borrow_mut();
+        let mut index = self.by_key.borrow_mut();
+        for row in &rows[saved.rows.len()..] {
+            if let Some(key) = &row.key {
+                if let Some(entries) = index.get_mut(&row.type_name) {
+                    if entries.get(key).is_some_and(|&at| at >= saved.rows.len()) {
+                        entries.remove(key);
+                    }
+                    if entries.is_empty() {
+                        index.remove(&row.type_name);
+                    }
+                }
+            }
+        }
+        *rows = saved.rows;
         let mut pending = self.pending.borrow_mut();
         pending.sub_rows.truncate(saved.sub_rows);
         pending.shared_rows.truncate(saved.shared_rows);
@@ -2097,22 +2164,28 @@ impl<'a> Run<'a> {
         let Some(spec) = self.read_spec(type_name)? else {
             return Err(Refusal::not_found(format!("type {type_name} does not exist")).into());
         };
-        let uses = Run::bind(self.core, spec)?;
+        let uses = self.others.bind(type_name)?;
         call(spec, &uses)
     }
 
     // touch adds a row the run reached and returns its place.
     fn touch(&self, touched: Touched) -> usize {
         let mut rows = self.rows.borrow_mut();
+        let at = rows.len();
+        if let Some(key) = &touched.key {
+            self.by_key
+                .borrow_mut()
+                .entry(touched.type_name.clone())
+                .or_default()
+                .entry(key.clone())
+                .or_insert(at);
+        }
         rows.push(Rc::new(touched));
-        rows.len() - 1
+        at
     }
 
     fn find_row(&self, type_name: &str, key: &str) -> Option<usize> {
-        self.rows
-            .borrow()
-            .iter()
-            .position(|row| row.type_name == type_name && row.key.as_deref() == Some(key))
+        self.by_key.borrow().get(type_name)?.get(key).copied()
     }
 
     // reach is the place of a row of any type: one the run reached, or one
@@ -3818,8 +3891,14 @@ impl<'a> Run<'a> {
             let Some(owner_spec) = self.read_spec(owner_name)? else {
                 continue;
             };
-            let owner_uses = Run::bind(self.core, owner_spec).map_err(Stop::from)?;
-            for bound in &owner_uses {
+            let other;
+            let owner_uses = if owner_name == &self.top.spec.name {
+                self.top.uses
+            } else {
+                other = self.others.bind(owner_name)?;
+                &other
+            };
+            for bound in owner_uses {
                 let found = bound
                     .registered
                     .behavior
@@ -4354,4 +4433,38 @@ fn quoted(text: &str) -> String {
 // pointer is a JSON pointer to one member (RFC 6901).
 fn pointer(member: &str) -> String {
     format!("/{}", member.replace('~', "~0").replace('/', "~1"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_positions_survive_duplicates_gone_rows_and_undo() {
+        let core = Core::new();
+        let spec = TypeSpec::new("Order");
+        let command = Command::new(crate::Caller::default(), 0, Action::Define);
+        let answers = Answers::new();
+        let others = RoundBindings {
+            core: &core,
+            answers: &answers,
+            uses: RefCell::default(),
+        };
+        let run = Run::new(&core, &spec, &command, &answers, &[], &others);
+        let own = Map::new();
+        run.touch(Touched::created("Order", None, &own));
+        assert_eq!(run.find_row("Order", ""), None);
+        let first = run.touch(Touched::created("Order", Some("one"), &own));
+        let saved = run.save();
+        run.touch(Touched::gone("Order", "one", Vec::new()));
+        let gone = run.touch(Touched::gone("Item", "one", Vec::new()));
+        assert_eq!(run.find_row("Order", "one"), Some(first));
+        assert_eq!(run.find_row("Item", "one"), Some(gone));
+        assert!(run.reach("Item", "one").is_err());
+        run.undo(saved);
+        assert_eq!(run.find_row("Order", "one"), Some(first));
+        assert_eq!(run.find_row("Item", "one"), None);
+        let reused = run.touch(Touched::created("Item", Some("one"), &own));
+        assert_eq!(run.find_row("Item", "one"), Some(reused));
+    }
 }

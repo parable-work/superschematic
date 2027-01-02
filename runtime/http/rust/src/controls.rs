@@ -375,14 +375,7 @@ impl RouteControls {
                 (false, limit) => limit.unwrap_or(DEFAULT_BODY_LIMIT),
             };
             route = route.route_layer(from_fn(move |request: Request, next: Next| {
-                let step = idempotent.clone();
-                async move {
-                    if step.read_only {
-                        step.check(in_flight, body_limit, request, next).await
-                    } else {
-                        step.run(in_flight, body_limit, request, next).await
-                    }
-                }
+                idempotent.clone().run(in_flight, body_limit, request, next)
             }));
         }
         if let Some(limit) = self.principal_limit {

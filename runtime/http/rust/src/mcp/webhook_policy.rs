@@ -737,12 +737,13 @@ mod client {
         resolver: WebhookResolver,
         timeout: Duration,
     ) -> reqwest::Result<reqwest::Client> {
-        reqwest::Client::builder()
-            .dns_resolver(resolver)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(timeout)
-            .build()
+        crate::http_client::builder(crate::http_client::Policy {
+            timeout: Some(timeout),
+            ..crate::http_client::DEFAULT
+        })
+        .dns_resolver(resolver)
+        .no_proxy()
+        .build()
     }
 }
 

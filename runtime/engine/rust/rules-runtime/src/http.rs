@@ -355,7 +355,7 @@ impl Runtime {
             }
         };
         self.announce(published.wrote, &published.signals);
-        self.drain_after_response(&ns);
+        self.drain_after_response(&ns, crate::DrainFrom::CurrentRequest);
         published.response
     }
 
@@ -625,22 +625,29 @@ impl Runtime {
         self.tools_in(&primary, caller)
     }
 
+    fn listed_tool(entry: &Value) -> bool {
+        !matches!(entry["call"]["kind"].as_str(), Some("define" | "publish"))
+    }
+
     /// The tools the caller may call in `namespace`, each `{tool, call}`.
     pub fn tools_in(&mut self, namespace: &str, caller: &Caller) -> Result<Vec<Value>, Refusal> {
         let request_id = uuid::Uuid::new_v4().to_string();
         let mut offered =
             match self.request_as_in(namespace, caller, &Request::Tools, &request_id)? {
-                Value::Array(tools) => tools
-                    .into_iter()
-                    .filter(|entry| {
-                        !matches!(entry["call"]["kind"].as_str(), Some("define" | "publish"))
-                    })
-                    .collect(),
+                Value::Array(tools) => tools.into_iter().filter(Self::listed_tool).collect(),
                 _ => Vec::new(),
             };
-        offered.extend(self.feature_tools(namespace, caller)?);
-        let can_publish = self.may_publish_any_in(namespace, caller);
-        if can_publish {
+        offered.extend(self.host_tools(namespace, caller, None));
+        Ok(offered)
+    }
+
+    // These use the very snapshot the handler saw. Looking up a handle
+    // doesn't require an extra request, transaction or background pass.
+    fn host_tools(&self, namespace: &str, caller: &Caller, handle: Option<&str>) -> Vec<Value> {
+        let mut offered = self.feature_tools(namespace, caller, handle);
+        if matches!(handle, None | Some("plan" | "publish"))
+            && self.may_publish_any_in(namespace, caller)
+        {
             // plan and publish run as called: the invocation policy's
             // default, under its key, as every tool carries it (D93).
             let meta = superschematic_rules_handler::tools::invocation_meta(
@@ -656,7 +663,43 @@ impl Runtime {
                 }));
             }
         }
-        Ok(offered)
+        offered
+    }
+
+    pub(crate) fn tool_in(
+        &mut self,
+        namespace: &str,
+        caller: &Caller,
+        name: &str,
+    ) -> Result<Option<Value>, Refusal> {
+        let ns = self.effective_namespace(namespace).to_owned();
+        let context = Context::new(caller.clone(), (self.clock)(), "", 0).with_namespace(&ns);
+        let (core, declarations, policy) = (
+            self.core.clone(),
+            self.declarations.clone(),
+            self.policy.clone(),
+        );
+        let handler = Handler::new(&core, &declarations).with_policy(&policy);
+        let entry = match self.store_for_mut(&ns, false)? {
+            Some(store) => {
+                store.set_namespace(&ns);
+                store.refresh()?;
+                handler.with_reading(Reading::Queries).tool_named(
+                    store,
+                    &context,
+                    name,
+                    Self::listed_tool,
+                )?
+            }
+            None => {
+                handler.tool_named(&mut MemoryStore::new(), &context, name, Self::listed_tool)?
+            }
+        };
+        if entry.is_some() {
+            return Ok(entry);
+        }
+        let offered = self.host_tools(&ns, caller, Some(name));
+        Ok(tools::offered(&offered, name).cloned())
     }
 
     fn may_publish_any_in(&self, namespace: &str, caller: &Caller) -> bool {
@@ -705,8 +748,7 @@ impl Runtime {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Option<Result<Value, Refusal>>, Refusal> {
-        let offered = self.tools_in(namespace, caller)?;
-        let Some(tool) = tools::offered(&offered, name) else {
+        let Some(tool) = self.tool_in(namespace, caller, name)? else {
             return Ok(None);
         };
         let call = &tool["call"];

@@ -37,16 +37,8 @@ import type {
   WriteKind,
 } from '../src/contract.ts';
 
-/*
-The values of runtime/http/testdata/rules_contract.json, which
-superschematic-rules writes from its Rust types (its tests/contract_vectors.rs),
-written out as src/contract.ts types them: every member of each present,
-optional or not (Full), and every variant of each union (Covered). tsc holds
-these to the types (tsconfig.test.json) and contract-vectors.test.ts holds the
-fixture to these, so a member or a variant the Rust contract gains, loses or
-renames fails one or the other until contract.ts copies it. The HTTP runtime's
-rules.ts is held to the same fixture (its src/rules-contract.testing.ts).
-*/
+// Both hosts check these values against the Rust contract vectors.
+// Every optional member is present and every variant is represented.
 
 /** T with every member present at every depth, as a value of each type in the fixture is. */
 export type Full<T> = T extends readonly (infer E)[] ? readonly Full<E>[] : T extends object ? { readonly [K in keyof T]-?: Full<Exclude<T[K], undefined>> } : T;

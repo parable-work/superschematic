@@ -24,6 +24,7 @@
 //! do.
 
 mod client;
+mod upsert;
 mod values;
 
 use std::collections::{BTreeMap, HashMap};
@@ -41,7 +42,7 @@ use crate::storage::{
 };
 use crate::Error;
 #[cfg(feature = "tokio-postgres")]
-pub use client::TokioPostgres;
+pub use client::{execute_on, query_on, TokioPostgres};
 pub use client::{Client, ClientError, Conn, SqlValue};
 use values::{canonical_uuid, input_value, optional_canonical_uuid, optional_uuid_text, uuid_text};
 
@@ -692,109 +693,16 @@ impl Tx for PgTx<'_> {
     }
 
     async fn upsert_row(&mut self, kind: &str, write: RowWrite) -> Result<Value, Error> {
-        let k = self.a.kind(kind)?;
-        let Value::Object(mut members) = write.row else {
-            return Err(Error::Invalid(format!(
-                "postgres: a {} row is a JSON object",
-                k.name
-            )));
-        };
-        members.remove(&k.id);
-        members.remove(&k.version);
-        if members.get(&k.key).is_some_and(Value::is_null) {
-            members.remove(&k.key);
-        }
-        members.insert(k.tombstone.clone(), Value::Bool(write.tombstone));
-        members.insert(k.ref_column.clone(), Value::String(write.ref_id));
-        members.insert(k.root.clone(), Value::String(write.root));
-        for column in [CREATED_BY, UPDATED_BY] {
-            if k.columns.contains_key(column) {
-                members.insert(column.to_owned(), Value::String(write.actor.clone()));
-            }
-        }
-        let mut input = Map::new();
-        let mut columns: Vec<String> = Vec::with_capacity(members.len() + 2);
-        for (column, value) in &members {
-            let Some(class) = k.columns.get(column) else {
-                return Err(Error::Invalid(format!(
-                    "postgres: the {} row has column {column:?}, which its descriptor does not declare",
-                    k.name
-                )));
-            };
-            let value = input_value(class, value).map_err(|e| {
-                Error::Invalid(format!("postgres: {} column {column}: {e}", k.name))
-            })?;
-            input.insert(column.clone(), value);
-            columns.push(column.clone());
-        }
-        for column in [CREATED_AT, UPDATED_AT] {
-            if k.columns.contains_key(column) && !input.contains_key(column) {
-                columns.push(column.to_owned());
-            }
-        }
-        columns.sort();
-        let input = serde_json::to_string(&Value::Object(input))
-            .map_err(|e| Error::Invalid(format!("postgres: encode a {} row: {e}", k.name)))?;
-        // The write's time, when it names one: the engine hands a canonical
-        // dateTime, which Postgres reads as a timestamptz to the
-        // microsecond.
-        let at = write.at.filter(|at| !at.is_empty());
-        // A statement takes the time only when it has a column to write it
-        // in: Postgres cannot type a parameter no expression uses.
-        let mut timed = false;
-
-        let (mut names, mut values, mut updates) = (Vec::new(), Vec::new(), Vec::new());
-        for column in &columns {
-            let q = quote(column);
-            let class = k.columns[column].as_str();
-            names.push(q.clone());
-            if column == CREATED_AT || column == UPDATED_AT {
-                timed = at.is_some();
-                values.push(if timed { "$2::timestamptz" } else { "now()" }.to_owned());
-            } else if class == canonical::JSON || class.ends_with("[][]") {
-                // A JSONB column takes the member itself, so a JSON null is
-                // the value null, which a required column holds, rather than
-                // SQL NULL, which jsonb_populate_record reads it as.
-                values.push(format!("($1::jsonb -> {})", literal(column)));
-            } else {
-                values.push(format!("r.{q}"));
-            }
-            let kept = [
-                k.key.as_str(),
-                k.ref_column.as_str(),
-                k.root.as_str(),
-                CREATED_AT,
-                CREATED_BY,
-            ];
-            if !kept.contains(&column.as_str()) {
-                // The conflict key, the root and the creation audit stay as
-                // the row was first written.
-                updates.push(format!("{q} = EXCLUDED.{q}"));
-            }
-        }
-        let table = quote(&k.table);
-        let sql = format!(
-            "INSERT INTO {table} AS t ({}) SELECT {} FROM jsonb_populate_record(NULL::{table}, $1::jsonb) AS r \
-             ON CONFLICT ({}, {}) DO UPDATE SET {} RETURNING to_jsonb(t)::text",
-            names.join(", "),
-            values.join(", "),
-            quote(&k.key),
-            quote(&k.ref_column),
-            updates.join(", ")
-        );
-        let what = format!("write {} row", k.name);
-        let mut args: Vec<SqlValue> = vec![input.into()];
-        if let Some(at) = at.filter(|_| timed) {
-            args.push(at.into());
-        }
-        let mut rows = self.kind_rows(&what, kind, &sql, &args).await?;
-        if rows.len() != 1 {
-            return Err(Error::Invalid(format!(
-                "postgres: {what}: {} rows written",
-                rows.len()
-            )));
-        }
+        let mut rows = self.write_rows(kind, vec![write]).await?;
         Ok(rows.remove(0))
+    }
+
+    async fn upsert_rows(
+        &mut self,
+        kind: &str,
+        writes: Vec<RowWrite>,
+    ) -> Result<Vec<Value>, Error> {
+        self.write_rows(kind, writes).await
     }
 
     async fn remove_row(
@@ -1333,10 +1241,23 @@ impl Tx for PgTx<'_> {
     }
 
     async fn discarded_refs(&mut self, grace: Duration) -> Result<Vec<Ref>, Error> {
+        // A discarded ref remains in the audit trail after its last row is
+        // collected. Include tombstones and keep the statement text stable.
+        let mut members: Vec<_> = self
+            .a
+            .kinds
+            .values()
+            .map(|k| format!("SELECT {} FROM {}", quote(&k.ref_column), quote(&k.table)))
+            .collect();
+        if members.is_empty() {
+            return Ok(Vec::new());
+        }
+        members.sort_unstable();
         let sql = format!(
             "SELECT {REF_COLUMNS} FROM {} \
-             WHERE deleted_at IS NOT NULL AND deleted_at < now() - $1::bigint * interval '1 microsecond' ORDER BY deleted_at, id",
-            self.a.ref_table
+             WHERE deleted_at IS NOT NULL AND deleted_at < now() - $1::bigint * interval '1 microsecond' \
+             AND id IN ({}) ORDER BY deleted_at, id",
+            self.a.ref_table,members.join(" UNION ALL ")
         );
         self.scan_refs(&sql, &[micros(grace).into()]).await
     }

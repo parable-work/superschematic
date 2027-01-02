@@ -170,15 +170,9 @@ impl ProvenanceConfig {
         let mut gates = Vec::new();
         let mut gated_flow = None;
         if !given.is_empty() {
-            let flows = target
-                .uses()
-                .iter()
-                .filter(|entry| entry.behavior == workflow::NAME)
-                .count();
-            if flows == 0 {
-                return Err("gates: the type has no Workflow whose moves they gate".into());
-            }
-            let flow = flow::flow_of(target, None)?;
+            let flow = flow::required_by(target, || {
+                "gates: the type has no Workflow whose moves they gate".into()
+            })?;
             for state in crate::derived::js_keys(given) {
                 if flow.lacks(state) {
                     return Err(format!(

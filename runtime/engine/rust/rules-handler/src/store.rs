@@ -27,8 +27,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use superschematic_rules::{
-    Condition, Cursor, DeadlineRef, Refusal, RowChange, SharedRow, SharedRowChange, SubRow,
-    SubRowChange, SubRowsPage,
+    Condition, Cursor, DeadlineRef, IndexedReads, Refusal, RowChange, SharedRow, SharedRowChange,
+    SubRow, SubRowChange, SubRowsPage,
 };
 
 use crate::filter::Sort;
@@ -51,7 +51,7 @@ pub enum Reading {
 }
 
 /// What the handler asks a store to read.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -784,7 +784,7 @@ impl Unit {
 #[serde(rename_all = "camelCase")]
 pub struct StoreAnswers {
     #[serde(default)]
-    pub reads: Vec<(StoreRead, StoreAnswer)>,
+    pub reads: IndexedReads<(StoreRead, StoreAnswer)>,
 }
 
 impl StoreAnswers {
@@ -794,18 +794,12 @@ impl StoreAnswers {
 
     /// Records an answer, replacing one recorded for the same read.
     pub fn answer(&mut self, read: StoreRead, answer: StoreAnswer) {
-        match self.reads.iter_mut().find(|(known, _)| *known == read) {
-            Some((_, known)) => *known = answer,
-            None => self.reads.push((read, answer)),
-        }
+        self.reads.record(read, answer);
     }
 
     /// The answer to a read; `None` when the store gave none.
     pub fn get(&self, read: &StoreRead) -> Option<&StoreAnswer> {
-        self.reads
-            .iter()
-            .find(|(known, _)| known == read)
-            .map(|(_, answer)| answer)
+        self.reads.answer_to(read)
     }
 
     /// Forgets every answer, for a run again from fresh state.
@@ -882,6 +876,13 @@ pub trait Store {
     fn due(&mut self, now: i64) -> Result<Vec<DueDeadline>, Refusal>;
     /// The change queue's messages, first in first out.
     fn queued(&mut self) -> Result<Vec<QueuedChange>, Refusal>;
+    /// The first changes in the same order as queued. Implementations
+    /// backed by a database can limit each read to the current turn.
+    fn queued_batch(&mut self, limit: usize) -> Result<Vec<QueuedChange>, Refusal> {
+        let mut batch = self.queued()?;
+        batch.truncate(limit);
+        Ok(batch)
+    }
     /// The event queue's messages after a number, in the order written:
     /// what an event stream reads.
     fn events(&mut self, after: i64) -> Result<Vec<QueuedEvent>, Refusal>;
@@ -893,6 +894,20 @@ pub trait Store {
     fn rollback(&mut self) -> Result<(), Refusal>;
     /// Answers one read in the transaction.
     fn read(&mut self, read: &StoreRead) -> Result<StoreAnswer, Refusal>;
+    /// Answers a round of reads for a list page in this transaction. A
+    /// store may batch them, but must give the same answers as individual
+    /// reads. The host handles the live versions separately.
+    fn read_page(
+        &mut self,
+        reads: Vec<StoreRead>,
+        answers: &mut StoreAnswers,
+    ) -> Result<(), Refusal> {
+        for read in reads {
+            let answer = self.read(&read)?;
+            answers.answer(read, answer);
+        }
+        Ok(())
+    }
     /// A cached answer to `StoreRead::Live` for the active transaction.
     /// Only called when the handler requests the live versions. A store
     /// that does not track its snapshot leaves this to the host loop.
@@ -930,4 +945,45 @@ pub fn unqueried(read: &StoreRead) -> Refusal {
         "this store answers every row of a type and no query of its own, and the handler asked {}: serve it with Reading::Rows",
         serde_json::to_string(read).unwrap_or_default()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_answers_preserve_wire_order_and_reindex_direct_edits() {
+        let row = |id: usize| StoreRead::Row {
+            type_name: "Order".into(),
+            id: id.to_string(),
+        };
+        let mut answers = StoreAnswers::new();
+        for i in 0..32 {
+            answers.answer(row(i), StoreAnswer::Row(None));
+        }
+        let found = StoreAnswer::Row(Some(StoredRow {
+            id: "0".into(),
+            ..StoredRow::default()
+        }));
+        answers.reads.push((row(0), found.clone()));
+        assert_eq!(answers.get(&row(0)), Some(&StoreAnswer::Row(None)));
+        let wire = serde_json::to_value(&answers).unwrap();
+        assert!(wire["reads"][0].is_array());
+        let mut decoded: StoreAnswers = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(decoded, answers.clone());
+        assert_eq!(decoded.get(&row(0)), Some(&StoreAnswer::Row(None)));
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), wire);
+        decoded.answer(row(0), found.clone());
+        assert_eq!(decoded.reads[0].1, found);
+        assert_eq!(decoded.reads.len(), 33);
+        for (read, _) in &mut decoded.reads {
+            if *read == row(0) {
+                *read = row(42);
+            }
+        }
+        assert_eq!(decoded.get(&row(0)), None);
+        assert_eq!(decoded.get(&row(42)), Some(&found));
+        decoded.clear();
+        assert_eq!(decoded.get(&row(42)), None);
+    }
 }

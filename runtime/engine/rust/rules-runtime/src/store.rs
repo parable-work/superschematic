@@ -34,7 +34,7 @@ use superschematic_rules_handler::document::{Field, Kind};
 use superschematic_rules_handler::values::uuid_of;
 use superschematic_rules_handler::{
     Armed, Declarations, DueDeadline, Handler, HeldSubRow, PreparedLive, QueuedChange, QueuedEvent,
-    Store, StoreAnswer, StoreRead, StoreWrite, StoredRow, Unit, WalkedRow,
+    Store, StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow, Unit, WalkedRow,
 };
 
 use crate::conn::Conn;
@@ -87,6 +87,8 @@ pub struct RuntimeStore<C = Conn> {
     /// Whether the record's table is known to exist: a server role that
     /// may not create it reads no record until the runner writes one.
     recorded: bool,
+    /// Cache presence only. A runner can create the state table after startup.
+    has_state: bool,
     /// Whether the host has an evaluator, and so serves a type whose
     /// Formulas gives a source (#1314).
     pub(crate) evaluates: bool,
@@ -184,6 +186,7 @@ impl<C: Db> RuntimeStore<C> {
             indexed: (String::new(), BTreeSet::new()),
             bucket: None,
             recorded,
+            has_state: false,
             evaluates: false,
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: None,
@@ -326,42 +329,32 @@ impl<C: Db> RuntimeStore<C> {
         if !self.has_record_table()? {
             return Ok(None);
         }
-        let rows = self.db.query(
-            &format!("SELECT service, model_hash, versions, published_at FROM {RECORD_TABLE} ORDER BY service"),
-            &[],
-        )?;
-        let Some(row) = rows.into_iter().next() else {
+        if !self.has_state {
+            self.has_state = self.db.has_table("superschematic_schema_state")?;
+        }
+        // Read both sides of the publish fence in one database snapshot.
+        // Before the first migration only the runtime record may exist.
+        let sql = if self.has_state {
+            format!(
+                "SELECT r.service, r.model_hash AS recorded, r.versions, r.published_at, s.model_hash, s.plan_hash
+                 FROM {RECORD_TABLE} r LEFT JOIN superschematic_schema_state s ON s.service = r.service
+                 ORDER BY r.service LIMIT 1"
+            )
+        } else {
+            format!("SELECT service, model_hash AS recorded, versions, published_at FROM {RECORD_TABLE} ORDER BY service LIMIT 1")
+        };
+        let Some(row) = self.db.query(&sql, &[])?.into_iter().next() else {
             return Ok(None);
         };
-        let text = |row: &Map<String, Value>, name: &str| {
-            row.get(name).and_then(Value::as_str).map(str::to_owned)
-        };
-        let service = text(&row, "service").unwrap_or_default();
-        let recorded = text(&row, "model_hash").unwrap_or_default();
-        let versions = text(&row, "versions").unwrap_or_default();
-        let published = text(&row, "published_at").unwrap_or_default();
-        let mut state = State {
-            service,
-            recorded,
-            versions,
-            published,
-            model_hash: None,
-            plan_hash: None,
-        };
-        if self.db.has_table("superschematic_schema_state")? {
-            let rows = self.db.query(
-                &format!(
-                    "SELECT model_hash, plan_hash FROM superschematic_schema_state WHERE service = {}",
-                    placeholder(self.dialect(), 1)
-                ),
-                &[Value::String(state.service.clone())],
-            )?;
-            if let Some(row) = rows.into_iter().next() {
-                state.model_hash = text(&row, "model_hash");
-                state.plan_hash = text(&row, "plan_hash").filter(|hash| !hash.is_empty());
-            }
-        }
-        Ok(Some(state))
+        let text = |name: &str| row.get(name).and_then(Value::as_str).map(str::to_owned);
+        Ok(Some(State {
+            service: text("service").unwrap_or_default(),
+            recorded: text("recorded").unwrap_or_default(),
+            versions: text("versions").unwrap_or_default(),
+            published: text("published_at").unwrap_or_default(),
+            model_hash: text("model_hash"),
+            plan_hash: text("plan_hash").filter(|hash| !hash.is_empty()),
+        }))
     }
 
     /// Reads the types again when the model the database is at has moved
@@ -398,10 +391,9 @@ impl<C: Db> RuntimeStore<C> {
         // moves no model (#1320): the record's versions say it happened. One
         // that records another layout of the same types, as a publish by a
         // newer compiler does, says so by when it was written.
-        let versions = serde_json::from_str::<BTreeMap<String, i64>>(&state.versions).ok();
         if self.types.model_hash == at
             && !at.is_empty()
-            && versions.is_none_or(|versions| versions == self.types.versions)
+            && state.versions == self.types.versions_text
             && state.published == self.types.published
             && self.beside_stands()?
         {
@@ -420,6 +412,7 @@ impl<C: Db> RuntimeStore<C> {
         )?;
         crate::events::follow(&mut self.db, &record)?;
         types.published = state.published;
+        types.versions_text = state.versions;
         self.types = Arc::new(types);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         self.warm_jit();
@@ -709,12 +702,13 @@ impl<C: Db> RuntimeStore<C> {
     /// Whether the table holds a row of the id, live or not.
     fn holds(&mut self, served: &Served, id: &str) -> Result<bool, Refusal> {
         let key = Self::key(served, id)?;
-        Ok(!select_rows(
-            &mut self.db,
-            &served.table.table,
-            &[(&served.table.key.column, key)],
-        )?
-        .is_empty())
+        let sql = format!(
+            "SELECT 1 AS present FROM {} WHERE {} = {} LIMIT 1",
+            quote(&served.table.table),
+            quote(&served.table.key.column),
+            placeholder(self.dialect(), 1)
+        );
+        Ok(!self.db.query(&sql, &[key])?.is_empty())
     }
 
     /// Every live row of a type, in id order by code point.
@@ -957,16 +951,34 @@ impl<C: Db> RuntimeStore<C> {
             .collect()
     }
 
-    // table_sub_rows is the rows of a use's sub-table on every row of the
-    // type, in id and then key order.
+    // All sub-table rows for a page's keys, or the whole table when no
+    // page is given. In both cases each parent's rows are in key order.
     fn table_sub_rows(
         &mut self,
         served: &Served,
         use_id: &str,
         name: &str,
+        page: Option<&[String]>,
     ) -> Result<Vec<HeldSubRow>, Refusal> {
-        let sub = Self::sub_table(served, use_id, name)?.clone();
-        let rows = select_rows(&mut self.db, &sub.table, &[])?;
+        let sub = Self::sub_table(served, use_id, name)?;
+        let rows = if let Some(ids) = page {
+            let params = ids
+                .iter()
+                .map(|id| Self::key(served, id))
+                .collect::<Result<Vec<_>, _>>()?;
+            let keys = (1..=params.len())
+                .map(|i| placeholder(self.dialect(), i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT * FROM {} WHERE {} IN ({keys})",
+                quote(&sub.table),
+                quote(&sub.row)
+            );
+            self.db.query(&sql, &params)?
+        } else {
+            select_rows(&mut self.db, &sub.table, &[])?
+        };
         let mut out = Vec::with_capacity(rows.len());
         for row in &rows {
             let held = row.get(&sub.row).unwrap_or(&Value::Null);
@@ -977,7 +989,7 @@ impl<C: Db> RuntimeStore<C> {
             )?;
             out.push(HeldSubRow {
                 id,
-                row: self.sub_row(&sub, row)?,
+                row: self.sub_row(sub, row)?,
             });
         }
         out.sort_by(|a, b| (&a.id, &a.row.key).cmp(&(&b.id, &b.row.key)));
@@ -1783,6 +1795,7 @@ impl RuntimeStore {
             indexed: (String::new(), BTreeSet::new()),
             bucket: self.bucket.clone(),
             recorded: self.recorded,
+            has_state: self.has_state,
             evaluates: self.evaluates,
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: self.jit.clone(),
@@ -1869,25 +1882,45 @@ impl<C: Db> Store for RuntimeStore<C> {
     }
 
     fn queued(&mut self) -> Result<Vec<QueuedChange>, Refusal> {
+        self.queued_batch(usize::MAX)
+    }
+
+    fn queued_batch(&mut self, limit: usize) -> Result<Vec<QueuedChange>, Refusal> {
         let types = self.types.clone();
         let dialect = self.dialect();
         let mut found: Vec<(i64, i64, String, Value, QueuedChange)> = Vec::new();
+        let mut partial = BTreeSet::new();
         for (type_name, served) in &types.types {
             let Some(queue) = &served.table.changes else {
                 continue;
             };
+            // The first N globally are in the first N of each queue.
+            // Resumptions go last, so allow for all of them ahead of
+            // fresh messages. Preserve cursors outside a partial page.
+            let pending = self
+                .rests
+                .left
+                .keys()
+                .filter(|(table, _)| table == &queue.table)
+                .count();
+            let page = limit.saturating_add(pending);
             let rows = self.db.query(
                 &format!(
-                    "SELECT \"id\" AS id, {} AS row_key, {} AS write, {} AS at, {} AS before, {} AS after, \"created_at\" AS created_at FROM {} WHERE state = 'ready'",
+                    "SELECT \"id\" AS id, {} AS row_key, {} AS write, {} AS at, {} AS before, {} AS after, \"created_at\" AS created_at FROM {} WHERE state = 'ready' ORDER BY {}, \"created_at\" LIMIT {}",
                     quote(&queue.row_key),
                     quote(&queue.write),
                     quote(&queue.at),
                     quote(&queue.before),
                     quote(&queue.after),
-                    quote(&queue.table)
+                    quote(&queue.table),
+                    quote(&queue.at),
+                    placeholder(dialect, 1)
                 ),
-                &[],
+                &[Value::from(i64::try_from(page).unwrap_or(i64::MAX))],
             )?;
+            if pending > 0 && rows.len() == page {
+                partial.insert(queue.table.clone());
+            }
             for row in rows {
                 let key = row.get("row_key").unwrap_or(&Value::Null);
                 let id = key_of(&served.model.key.kind, key, &queue.table)?;
@@ -1933,7 +1966,10 @@ impl<C: Db> Store for RuntimeStore<C> {
                 begun.insert(message, resume);
             }
         }
-        self.rests.left = begun;
+        self.rests
+            .left
+            .retain(|(table, _), _| partial.contains(table));
+        self.rests.left.append(&mut begun);
         found.sort_by(|a, b| {
             (a.4.change.resume.is_some(), a.0, a.1, &a.2).cmp(&(
                 b.4.change.resume.is_some(),
@@ -1942,6 +1978,7 @@ impl<C: Db> Store for RuntimeStore<C> {
                 &b.2,
             ))
         });
+        found.truncate(limit);
         self.queued.clear();
         let mut out = Vec::with_capacity(found.len());
         for (_, _, table, message, mut change) in found {
@@ -1994,6 +2031,59 @@ impl<C: Db> Store for RuntimeStore<C> {
             self.namespace(),
             self.types.live.clone(),
         )
+    }
+
+    fn read_page(
+        &mut self,
+        reads: Vec<StoreRead>,
+        answers: &mut StoreAnswers,
+    ) -> Result<(), Refusal> {
+        // Only batch whole sub-table reads. A condition, projection or
+        // cursor applies independently to each parent and keeps its query.
+        let mut tables = BTreeMap::new();
+        for read in reads {
+            match read {
+                StoreRead::SubRows {
+                    type_name,
+                    id,
+                    use_id,
+                    table,
+                    condition: None,
+                    after: None,
+                    descending: false,
+                    limit: None,
+                    without,
+                } if without.is_empty() => {
+                    tables
+                        .entry((type_name, use_id, table))
+                        .or_insert_with(BTreeSet::new)
+                        .insert(id);
+                }
+                read => {
+                    let answer = self.read(&read)?;
+                    answers.answer(read, answer);
+                }
+            }
+        }
+        let types = self.types.clone();
+        for ((type_name, use_id, table), ids) in tables {
+            let ids = Vec::from_iter(ids);
+            let served = types.get(&type_name)?;
+            let rows = self.table_sub_rows(served, &use_id, &table, Some(&ids))?;
+            let mut by_id = BTreeMap::new();
+            for held in rows {
+                by_id.entry(held.id).or_insert_with(Vec::new).push(held.row);
+            }
+            // An empty table is an answer too.
+            for id in ids {
+                let rows = by_id.remove(&id).unwrap_or_default();
+                answers.answer(
+                    StoreRead::sub_rows(&type_name, id, &use_id, &table),
+                    StoreAnswer::SubRows(rows),
+                );
+            }
+        }
+        Ok(())
     }
 
     fn read(&mut self, read: &StoreRead) -> Result<StoreAnswer, Refusal> {
@@ -2083,7 +2173,7 @@ impl<C: Db> Store for RuntimeStore<C> {
                 table,
             } => {
                 let served = types.get(type_name)?;
-                StoreAnswer::TableSubRows(self.table_sub_rows(served, use_id, table)?)
+                StoreAnswer::TableSubRows(self.table_sub_rows(served, use_id, table, None)?)
             }
             StoreRead::SharedRow {
                 type_name,

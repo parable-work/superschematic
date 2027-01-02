@@ -972,7 +972,12 @@ order, it:
 3. prunes each kind's history past its declared `retentionDays`, keeping
    every row version a patch or a snapshot pins, at most `PruneBatch` per
    kind;
-4. writes every snapshot the rules above call for that the graph lacks.
+4. when `BackfillSnapshots` is set, scans commit history and writes any
+   missing snapshots required by the graph's rules.
+
+Commits already write their own snapshots. Leave this option off for
+recurring sweeps. For a one-time repair, set `BackfillSnapshots` in Go,
+`backfillSnapshots` in TypeScript or `backfill_snapshots` in Rust and Python.
 
 It writes as `SweepOptions.Actor` and returns a `SweepReport` of what it
 did. `RunSweeper(ctx, interval, options, onPass)` runs a pass at once and

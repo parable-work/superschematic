@@ -1,3 +1,4 @@
+import type * as Core from './core-contract.js';
 import { canonicalJson } from './canonicaljson.js';
 import type { SqlDatabase, SqlValue } from './d1.js';
 import type { OrmOptions, OrmQueryable } from './orm.js';
@@ -20,10 +21,9 @@ the core's logical names onto tables and columns.
 
 The core comes injected (RulesCore), so this package never depends on
 @superschematic/rules: the generated orm.ts imports that package and passes
-its core in (withRulesCore). The Core* types here are copies of its
-contract.ts, kept in step with it and with superschematic-rules, and the
-compile of a generated orm.ts in tsgen's tests, which passes the package's
-initSync to withRulesCore, is what holds the two contracts together.
+its core in (withRulesCore). The Core* names alias types generated from the
+Rust declarations. The JSON vectors and a generated orm.ts check that
+both hosts agree on the same contract.
 
 execute runs one command inside the caller's transaction, as the core's
 README (runtime/engine/rust/rules/README.md, "The host loop" and "The
@@ -159,509 +159,50 @@ sqliteRulesStore. The owned columns are read-only in the repositories'
 inputs; a raw SQL write of one is never refused (D103).
 */
 
-// ---- The core's contract, as the adapter reads it (copies of
-// @superschematic/rules's contract.ts) ----
-
-/** Where a use is anchored: the whole type, or one field by its name. */
-export type CoreAnchor = 'type' | { readonly field: string };
-
-/** One behavior on a type: superschematic_rules::UseSpec. */
-export interface CoreUseSpec {
-  readonly behavior: string;
-  readonly config?: unknown;
-  readonly anchor?: CoreAnchor;
-}
-
-/** One of a type's own fields, as a config that names a field is held to it: superschematic_rules::FieldSpec. */
-export interface CoreFieldSpec {
-  readonly name: string;
-  /** Its IR type's name (string, Temporal.DateTime). */
-  readonly type: string;
-  /** Whether its values are instants: epoch milliseconds from a table's adapter. */
-  readonly dateTime?: boolean;
-  /** The to-one relation whose key the field holds (D103): the relation's name and its target type; absent for a field that holds none. */
-  readonly relation?: CoreRelationSpec;
-  /** The field's JSON Schema, which the layout gives for a field Derived derives: the output a deriver asks for (D73). */
-  readonly schema?: unknown;
-  /** Whether a copy of a row leaves the field out (Tree's copy, #1360). */
-  readonly uncopied?: boolean;
-  /** Whether the field names the row's owner, of its own and not a stamp (@audience's owner): in a copy of a row it holds the command's caller (#1360). */
-  readonly owner?: boolean;
-  /** Whether a restore of an earlier version of the row leaves the field as it is (Revisions' restoreRevision, #1360). */
-  readonly unrestored?: boolean;
-  /** Whether the field takes no null, given where unrestored is, for a type that composes Revisions (#1360). */
-  readonly required?: boolean;
-  /** Whether every value of the field is an object or a list, which a store may keep, and its adapter give, as its JSON text; given for the types of a schema with formulas (#1314). */
-  readonly structured?: boolean;
-  /** Whether the field is a Secret<T>, which no operation's result holds: Revisions leaves its value out of a revision and a proposal. */
-  readonly secret?: boolean;
-}
-
-/** A to-one relation an own field holds the key of: superschematic_rules::RelationSpec. */
-export interface CoreRelationSpec {
-  /** The relation field's name (project for projectId). */
-  readonly name: string;
-  /** The type it points at. */
-  readonly type: string;
-}
-
-/** A type the core runs: its name, its uses in list order, and its own fields. */
-export interface CoreTypeSpec {
-  readonly name: string;
-  readonly uses?: readonly CoreUseSpec[];
-  readonly fields?: readonly CoreFieldSpec[];
-  readonly validatedBy?: readonly string[];
-  /** The types whose behaviors hear a write of this type's rows on the rows of their own it concerns. */
-  readonly heardBy?: readonly string[];
-}
-
-/** Who makes the call: a subject and the permissions it holds. */
-export interface CoreCaller {
-  readonly subject: string;
-  readonly permissions?: readonly string[];
-  readonly standsIn?: boolean;
-  /** The subject the caller acts for (D77), which Provenance records (D73). */
-  readonly actingFor?: string;
-  /** What the caller is (D156): user, party, agent or extension; absent reads as user. */
-  readonly kind?: string;
-  /** The kind of the subject it acts for; absent reads as user. */
-  readonly actingForKind?: string;
-  /** The Agent whose run the caller is (D158, D200). */
-  readonly agent?: string;
-  /** The ids of the teams the caller belongs to (#735), which an audience may name (D156); absent when the host resolves none. */
-  readonly teams?: readonly string[];
-  /** How the host verified the caller for this call (D200), which an Approvals requirement's proof reads. */
-  readonly assurance?: { readonly signedInAt?: number; readonly userVerified?: boolean };
-  /** The channel kind the call came over (D157, #606): sms, email or another a channel adapter names, for a reply or an inbound message run as its sender, which Comments records as a message's via; absent for a call over the API. */
-  readonly channel?: string;
-  /** True when permissions are the answers of the host's own matcher (D103): each permission the host asked it about and was granted. The core holds the caller to those names alone, by equality, and admits nothing that matcher would refuse. */
-  readonly exactPermissions?: boolean;
-}
-
-/** A concurrent-safe list delta for one own list field on an update command (superschematic_rules::ListOp, #814): ids to add, ids to remove, and an optional ceiling on the resulting length. */
-export interface RuleListOp {
-  readonly add?: readonly string[];
-  readonly remove?: readonly string[];
-  readonly max?: number;
-}
-
-/** What a command does, tagged by kind. Open: execute refuses a kind it does not know as internal. */
-export type CoreAction =
-  | { readonly kind: 'define' }
-  | { readonly kind: 'publish'; readonly from?: CoreTypeSpec | null }
-  | { readonly kind: 'create'; readonly id?: string | null; readonly own?: Readonly<Record<string, unknown>>; readonly params?: Readonly<Record<string, unknown>> }
-  | { readonly kind: 'update'; readonly key: string; readonly patch: Readonly<Record<string, unknown>>; readonly listOps?: Readonly<Record<string, RuleListOp>> }
-  | { readonly kind: 'delete'; readonly key: string }
-  /** The restore of a soft-deleted row (#1360), with a patch of its own fields that lands with it: not_found for a key that names no deleted row, a live one's among them. */
-  | { readonly kind: 'restore'; readonly key: string; readonly patch?: Readonly<Record<string, unknown>> }
-  /** A read of a row through the core as the caller (D104's step 4, #713): each use's fields it computes through its reads, by use id, as the result; it runs no guard and writes nothing. */
-  | { readonly kind: 'read'; readonly key: string }
-  | { readonly kind: 'operation'; readonly key: string; readonly useId: string; readonly operation: string; readonly params?: unknown }
-  /** An operation of a use on the table as a whole (D104), one its declaration's scope schema gives: no row, so no key, and no preconditions. */
-  | { readonly kind: 'tableOperation'; readonly useId: string; readonly operation: string; readonly params?: unknown }
-  | { readonly kind: 'deadline'; readonly key: string; readonly useId: string; readonly name: string; readonly at: number; readonly payload?: unknown }
-  | { readonly kind: 'change'; readonly key: string; readonly change: CoreRowChange }
-  /** A read of a row (D104's step 4): the fields each use computes through reads, by use id, as the change set's result. The adapter sends none: a row's own and owned fields it reads itself. */
-  | { readonly kind: 'read'; readonly key: string }
-  /** A caller's signal about a row (D77's primitive 2): the use whose behavior declares it, its name and its data. The core holds it to the declaration and writes nothing; the change set's signals hold the one sent. */
-  | { readonly kind: 'signal'; readonly key: string; readonly useId: string; readonly name: string; readonly data?: unknown }
-  /** An operation of the namespace as a whole (D77's primitive 3), by its behavior and name: it runs on no type and no row, over the types that compose the behavior (CoreReadRequest composing). */
-  | { readonly kind: 'namespaceOperation'; readonly behavior: string; readonly operation: string; readonly params?: unknown };
-
-/** What a write did to a row (D103): superschematic_rules::WriteKind. */
-export type CoreWriteKind = 'insert' | 'update' | 'delete';
-
-/** A row's fields as a write found or left them: its own fields by name and its uses' owned fields by use id and declared name, a field with no value absent (superschematic_rules::RowImage). */
-export interface CoreRowImage {
-  readonly own?: Readonly<Record<string, unknown>>;
-  readonly owned?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-}
-
-/**
- * A write of a row a table's change trigger wrote to its change queue
- * (D103): what it did, when (epoch milliseconds, the database's clock), and
- * the row before it (none for an insert) and after it (none for a delete):
- * superschematic_rules::RowChange.
- */
-export interface CoreRowChange {
-  readonly write: CoreWriteKind;
-  readonly at: number;
-  readonly before?: CoreRowImage;
-  readonly after?: CoreRowImage;
-  /** Where a command that ran the write before left off, as its result gave it: a write that concerns more rows than one command judges is run again with it. */
-  readonly resume?: unknown;
-}
-
-/** One command: who calls, when (epoch milliseconds), what, and the host's id for the request. */
-export interface CoreCommand {
-  readonly caller: CoreCaller;
-  readonly now: number;
-  readonly action: CoreAction;
-  readonly request?: string;
-  /** The namespace the command runs in; defaults to "default" when absent. */
-  readonly namespace?: string;
-  /**
-   * The caller's preconditions (D16, D104): each use's entry by its use id
-   * (an implemented use's id is its behavior's name, { Lease: { token: 3 } }),
-   * which the core checks before it reads the row and hands that use's
-   * guard. Only an update, a delete, a restore and an operation present
-   * them; absent or empty for none.
-   */
-  readonly preconditions?: Readonly<Record<string, unknown>>;
-}
-
-/**
- * A sub-table read's condition (#588): by field, the key's among them, each
- * test's operand in the ORM's filter grammar (eq, ne, gt, gte, lt, lte, in,
- * isNull), every test of every field holding.
- */
-export type CoreCondition = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-
-/** What the core asks the host to read, tagged by kind. Open. */
-export type CoreReadRequest =
-  /** One row: with asCaller, one the command's caller may read, and with write beside it one it may write; with deleted, a soft-deleted row and no live one (#1360). */
-  | { readonly kind: 'row'; readonly type: string; readonly key: string; readonly asCaller?: boolean; readonly write?: boolean; readonly deleted?: boolean }
-  | { readonly kind: 'hasRows'; readonly type: string }
-  | { readonly kind: 'spec'; readonly type: string }
-  /**
-   * The rows of one sub-table of one use on one row, in key order by code
-   * point: those that meet where alone when given (#588), of which the host
-   * may answer more, since the core keeps those that meet it. One page of
-   * them (#1360) with any of after, the rows past that key in the order
-   * asked; descending, the key order turned round; limit, at most that many
-   * rows; and without, the declared fields the adapter neither reads nor
-   * answers.
-   */
-  | {
-      readonly kind: 'subRows';
-      readonly type: string;
-      readonly key: string;
-      readonly useId: string;
-      readonly table: string;
-      readonly where?: CoreCondition;
-      readonly after?: string;
-      readonly descending?: boolean;
-      readonly limit?: number;
-      readonly without?: readonly string[];
-    }
-  /**
-   * How many rows of one sub-table of one use on one row meet where, or how
-   * many it holds without one (#587): what a rule that needs the number and
-   * none of the values reads (Stock's ledger, for its next sequence). The
-   * core cannot apply where to a number, so the adapter counts the rows
-   * that meet all of it, and refuses a test it cannot map as internal.
-   */
-  | { readonly kind: 'count'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string; readonly where?: CoreCondition }
-  /** The rows of a type whose own field holds a key, in its key column's order, at most limit, after the key after when given (D103). */
-  | { readonly kind: 'linked'; readonly type: string; readonly field: string; readonly key: string; readonly after?: string; readonly limit: number; readonly asCaller?: boolean }
-  /** The rows of a type whose use's owned field holds a value, in its key column's order, at most limit, after the key after when given (D104), answered as a linked read is. */
-  | { readonly kind: 'holding'; readonly type: string; readonly useId: string; readonly field: string; readonly value: unknown; readonly after?: string; readonly limit: number }
-  /**
-   * The live rows of a type, each own field equal names holding its value (a
-   * null: none), each with the rows of the sub-tables tables names, in its
-   * key column's order, at most limit, after the key after when given (the
-   * read across a table, D104), answered as a linked read is.
-   */
-  | {
-      readonly kind: 'rows';
-      readonly type: string;
-      readonly equal?: Readonly<Record<string, unknown>>;
-      readonly tables?: readonly CoreTableRef[];
-      readonly after?: string;
-      readonly limit: number;
-    }
-  /**
-   * The live row of a type next before or after value in the order of a
-   * use's owned field (#1316), answered as a linked read is, with one row or
-   * none: among the rows whose own fields equal names hold its values and
-   * whose key is none of except, the one whose field holds the nearest value
-   * strictly on side, and of rows that hold one value the first by key.
-   * What Ordered's moveBefore and moveAfter read in place of the group. The
-   * core cannot tell the nearest row from rows it was not answered, so the
-   * adapter answers it whole or refuses it as internal.
-   */
-  | {
-      readonly kind: 'neighbor';
-      readonly type: string;
-      readonly useId: string;
-      readonly field: string;
-      readonly equal?: Readonly<Record<string, unknown>>;
-      readonly value: unknown;
-      readonly side: 'before' | 'after';
-      readonly except?: readonly string[];
-    }
-  /**
-   * The live rows above a row by an own field that holds the key of a row of
-   * the same type (#1360): the row its field names, then the one that row's
-   * names, at most depth, nearest first, answered as a linked read is with
-   * each row's depth and more false. The row it starts from may be live or
-   * deleted, and is not answered. With asCaller, a row the caller may not
-   * read is left out and the walk goes on past it.
-   */
-  | { readonly kind: 'above'; readonly type: string; readonly field: string; readonly key: string; readonly depth: number; readonly asCaller?: boolean }
-  /**
-   * The rows below a row by such a field (#1360): the live ones whose field
-   * holds its key, then those whose field holds one of theirs, at most depth
-   * levels, by level and then by key, after the cursor after when given, at
-   * most limit; with deleted, the soft-deleted ones alone. asCaller and
-   * write keep the rows as a row read's do, and the walk goes on past one
-   * left out. A cycle ends it.
-   */
-  | {
-      readonly kind: 'below';
-      readonly type: string;
-      readonly field: string;
-      readonly key: string;
-      readonly depth: number;
-      readonly after?: CoreCursor;
-      readonly limit: number;
-      readonly asCaller?: boolean;
-      readonly write?: boolean;
-      readonly deleted?: boolean;
-    }
-  /** The row of a key of a use's shared table, kept for the type's table as a whole (D103's step 4), with its version. */
-  | { readonly kind: 'sharedRow'; readonly type: string; readonly useId: string; readonly table: string; readonly key: string }
-  /** The live versions of the types that compose a behavior, in name order (D77's primitive 3): what an operation of the namespace runs over. The adapter answers its layout's types that compose it, since a table's API authorizes. */
-  | { readonly kind: 'composing'; readonly behavior: string }
-  /** The permissions each subject holds now (D200): what an Approvals requirement with recheckPermission reads of its signers. The adapter answers it from the host's permissions lookup (#1097), else from the layout's identity tables, and leaves out a subject it cannot answer for, which the core holds to none. */
-  | { readonly kind: 'permissions'; readonly subjects: readonly string[]; readonly agents?: readonly string[] };
-
-/** Where a page of a walk below a row ended (superschematic_rules::Cursor, #1360): the last row's distance from the row the walk starts at, and its key. */
-export interface CoreCursor {
-  readonly depth: number;
-  readonly key: string;
-}
-
-/** One sub-table of a use, as a read across a table names it (D104): the use's id and the sub-table's declared name (superschematic_rules::TableRef). */
-export interface CoreTableRef {
-  readonly useId: string;
-  readonly table: string;
-}
-
-/** One row as the host read it: own fields, owned fields by use id then declared name, and its version. */
-export interface CoreRow {
-  readonly own?: Readonly<Record<string, unknown>>;
-  readonly owned?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-  readonly version: number;
-}
-
-/** One sub-table row as the host read it: its key, and its values by declared field name, the key's field left out and a NULL column absent. */
-export interface CoreSubRow {
-  readonly key: string;
-  readonly values?: Readonly<Record<string, unknown>>;
-}
-
-/**
- * A row a linked, holding or table read answers, with its key, and with a
- * read across a table the rows of each sub-table it names, by use id and
- * then the table's declared name, each table's in key order, an empty list
- * for a row that has none; absent for a linked or a holding read
- * (superschematic_rules::KeyedRow).
- */
-export interface CoreKeyedRow {
-  readonly key: string;
-  readonly row: CoreRow;
-  readonly tables?: Readonly<Record<string, Readonly<Record<string, readonly CoreSubRow[]>>>>;
-  /** With a walk above or below a row (#1360), the row's distance from it, 1 for the nearest; absent for every other read. */
-  readonly depth?: number;
-}
-
-/** The rows a linked read answers, each with its key, and whether more follow (superschematic_rules::LinkedRows). */
-export interface CoreLinkedRows {
-  readonly rows: readonly CoreKeyedRow[];
-  readonly more: boolean;
-}
-
-/** One row of a use's shared table as the host read it (D103's step 4): its key, its values by declared field name, the key's field left out and a NULL column absent, and the version its next write is held to. */
-export interface CoreSharedRow {
-  readonly key: string;
-  readonly values?: Readonly<Record<string, unknown>>;
-  readonly version: number;
-}
-
-/** The host's answer to one request, of the variant it asks for. */
-export type CoreAnswer =
-  | { readonly row: CoreRow | null }
-  | { readonly hasRows: boolean }
-  | { readonly spec: CoreTypeSpec | null }
-  | { readonly subRows: readonly CoreSubRow[] }
-  /** How many sub-table rows a count read's condition holds of (#587). */
-  | { readonly count: number }
-  | { readonly linked: CoreLinkedRows }
-  | { readonly sharedRow: CoreSharedRow | null }
-  /** The types a composing read asks for (D77's primitive 3), in name order. */
-  | { readonly specs: readonly CoreTypeSpec[] }
-  /** The permissions a permissions read asks for, by subject (D200); a subject the host cannot answer for is absent. */
-  | { readonly permissions: Readonly<Record<string, readonly string[]>> };
-
-/** One answered request, and how many locks the host held when it made the read. */
-export interface CoreAnswered {
-  readonly request: CoreReadRequest;
-  readonly answer: CoreAnswer;
-  readonly held?: number;
-}
-
-/** What the host has answered so far for one command. */
-export interface CoreAnswers {
-  readonly reads?: readonly CoreAnswered[];
-  readonly locks?: readonly string[];
-}
-
-/** What one run returns. */
-export type CoreStep = { readonly read: readonly CoreReadRequest[] } | { readonly lock: readonly string[] } | { readonly done: CoreOutcome };
-
-/** A command's outcome. */
-export type CoreOutcome = { readonly refused: CoreRefusal } | { readonly changed: CoreChangeSet };
-
-/** The core's refusal codes. */
-export type CoreCode =
-  | 'invalid_schema'
-  | 'incompatible_change'
-  | 'not_found'
-  | 'invalid_argument'
-  | 'forbidden'
-  | 'invalid_instance'
-  | 'conflict'
-  | 'vetoed'
-  | 'busy'
-  | 'behavior_error'
-  | 'internal';
-
-/** A refused command, as the core returns it. */
-export interface CoreRefusal {
-  readonly code: CoreCode;
-  readonly status: number;
-  readonly class: string;
-  readonly message: string;
-  readonly details?: Readonly<Record<string, unknown>>;
-}
-
-/** A row a change set names; the key null only for the row a create without an id makes. */
-export interface CoreRowRef {
-  readonly type: string;
-  readonly key?: string | null;
-}
-
-/** The write of one row, tagged by kind. Open. */
-export type CoreRowWrite =
-  | {
-      readonly kind: 'create';
-      readonly type: string;
-      readonly key: string | null;
-      readonly own: Readonly<Record<string, unknown>>;
-      readonly owned: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-    }
-  | {
-      readonly kind: 'update';
-      readonly type: string;
-      readonly key: string;
-      readonly expectedVersion: number;
-      readonly own: Readonly<Record<string, unknown>>;
-      /** The fields whose value is the field's own after the write and no patch of it (#1360), absent for none: a store that sets a column's value needs nothing of it. */
-      readonly whole?: readonly string[];
-      readonly owned: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-    }
-  /** A delete: owned holds the owned fields a soft delete writes with its stamp (#1360), absent when empty, which a hard delete ignores. */
-  | { readonly kind: 'delete'; readonly type: string; readonly key: string; readonly expectedVersion: number; readonly owned?: Readonly<Record<string, Readonly<Record<string, unknown>>>> }
-  /** A soft-deleted row live again (#1360), held to its version, with the own and owned fields that land with it. */
-  | {
-      readonly kind: 'restore';
-      readonly type: string;
-      readonly key: string;
-      readonly expectedVersion: number;
-      readonly own: Readonly<Record<string, unknown>>;
-      /** The fields whose value is the field's own after the write and no patch of it (#1360), absent for none: a store that sets a column's value needs nothing of it. */
-      readonly whole?: readonly string[];
-      readonly owned: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-    }
-  /** A soft-deleted row deleted for good (#1360), with its sub-table rows and its deadlines. */
-  | { readonly kind: 'purge'; readonly type: string; readonly key: string; readonly expectedVersion: number }
-  /** A row a change command found gone (D103): no write of it; its deadlines go, and its sub-table rows when no row of the key is left at all. A soft-deleted row keeps the deadlines keeps names (#1360), absent for none: the ones that purge it. */
-  | { readonly kind: 'gone'; readonly type: string; readonly key: string; readonly keeps?: readonly CoreDeadlineRef[] };
-
-/** A deadline of a row by its use and name (superschematic_rules::DeadlineRef, #1360). */
-export interface CoreDeadlineRef {
-  readonly useId: string;
-  readonly name: string;
-}
-
-/** One write of a sub-table row. */
-export interface CoreSubRowWrite {
-  readonly row: CoreRowRef;
-  readonly useId: string;
-  readonly table: string;
-  readonly key: string;
-  readonly change: { readonly kind: 'insert'; readonly values: Readonly<Record<string, unknown>> } | { readonly kind: 'update'; readonly values: Readonly<Record<string, unknown>> } | { readonly kind: 'delete' };
-}
-
-/** One write of a row of a use's shared table (D103's step 4): an insert of a key the table does not hold, or an update or a delete (D147) held to the version the host read it at. */
-export interface CoreSharedRowWrite {
-  readonly type: string;
-  readonly useId: string;
-  readonly table: string;
-  readonly key: string;
-  readonly change:
-    | { readonly kind: 'insert'; readonly values: Readonly<Record<string, unknown>> }
-    | { readonly kind: 'update'; readonly expectedVersion: number; readonly values: Readonly<Record<string, unknown>> }
-    | { readonly kind: 'delete'; readonly expectedVersion: number };
-}
-
-/** An event a behavior emits about a row (Cx::emit, D104), which the adapter writes to the event queue of the row's table in the change set's unit. */
-export interface CoreOutboxEvent {
-  readonly row: CoreRowRef;
-  readonly kind: string;
-  readonly useId: string;
-  readonly payload: unknown;
-}
-
-/** A deadline a use arms or clears, tagged by kind. Open. */
-export type CoreDeadlineChange =
-  | { readonly kind: 'arm'; readonly row: CoreRowRef; readonly useId: string; readonly name: string; readonly at: number; readonly payload: unknown }
-  | { readonly kind: 'clear'; readonly row: CoreRowRef; readonly useId: string; readonly name: string };
-
-/** A signal a command sends about a row (superschematic_rules::Signal, D77's primitive 2): the row, the use whose behavior declares it, its name and its data, at most 4096 bytes of compact JSON. The adapter stores none: its caller publishes each once its transaction commits, and drops them when it rolls back. */
-export interface CoreSignal {
-  readonly row: CoreRowRef;
-  readonly useId: string;
-  readonly name: string;
-  readonly data: unknown;
-}
-
-/** Structured governance decision receipt emitted by behaviors (e.g. Approvals, #925). */
-export interface CoreDecisionReceipt {
-  readonly table: string;
-  readonly signingKeyEnv?: string;
-  readonly scopeId?: string;
-  readonly targetType: string;
-  readonly targetId: string;
-  readonly operation: string;
-  readonly outcome: string;
-  readonly ruleSnapshot: unknown;
-  readonly evidenceSnapshot: unknown;
-  readonly actorId: string;
-  readonly actingForId?: string | null;
-  readonly createdAtMs: number;
-}
+// Public names for the generated contract. The host has no import of the rules package.
+export type CoreAnchor = Core.Anchor;
+export type CoreUseSpec = Core.UseSpec;
+export type CoreFieldSpec = Core.FieldSpec;
+export type CoreRelationSpec = Core.RelationSpec;
+export type CoreTypeSpec = Core.TypeSpec;
+export type CoreCaller = Core.Caller;
+export type RuleListOp = Core.ListOp;
+export type CoreAction = Core.Action;
+export type CoreWriteKind = Core.WriteKind;
+export type CoreRowImage = Core.RowImage;
+export type CoreRowChange = Core.RowChange;
+export type CoreCommand = Core.Command;
+export type CoreCondition = Core.Condition;
+export type CoreReadRequest = Core.ReadRequest;
+export type CoreCursor = Core.Cursor;
+export type CoreTableRef = Core.TableRef;
+export type CoreRow = Core.Row;
+export type CoreSubRow = Core.SubRow;
+export type CoreKeyedRow = Core.KeyedRow;
+export type CoreLinkedRows = Core.LinkedRows;
+export type CoreSharedRow = Core.SharedRow;
+export type CoreAnswer = Core.Answer;
+export type CoreAnswered = Core.Answered;
+export type CoreAnswers = Core.Answers;
+export type CoreStep = Core.Step;
+export type CoreOutcome = Core.Outcome;
+export type CoreCode = Core.Code;
+export type CoreRefusal = Core.Refusal;
+export type CoreRowRef = Core.RowRef;
+export type CoreRowWrite = Core.RowWrite;
+export type CoreDeadlineRef = Core.DeadlineRef;
+export type CoreSubRowWrite = Core.SubRowWrite;
+export type CoreSharedRowWrite = Core.SharedRowWrite;
+export type CoreOutboxEvent = Core.OutboxEvent;
+export type CoreDeadlineChange = Core.DeadlineChange;
+export type CoreSignal = Core.Signal;
+export type CoreDecisionReceipt = Core.DecisionReceipt;
+export type CoreChangeSet = Core.ChangeSet;
 
 /** Extract a decision receipt from a veto refusal when receipts.recordRefusals is enabled (#925). */
 export function extractRefusalReceipt(refusal: CoreRefusal): CoreDecisionReceipt | undefined {
   const details = refusal.details as { readonly vetoDetails?: { readonly decisionReceipt?: CoreDecisionReceipt } } | undefined;
   return details?.vetoDetails?.decisionReceipt;
-}
-
-/** Everything one command changes, and what it returns. */
-export interface CoreChangeSet {
-  readonly rows: readonly CoreRowWrite[];
-  readonly subRows: readonly CoreSubRowWrite[];
-  /** The rows of the uses' shared tables it writes (D103's step 4); absent for none. */
-  readonly sharedRows?: readonly CoreSharedRowWrite[];
-  readonly events: readonly CoreOutboxEvent[];
-  readonly deadlines: readonly CoreDeadlineChange[];
-  /** The signals it sends (D77's primitive 2), stored nowhere; absent for none. */
-  readonly signals?: readonly CoreSignal[];
-  /** Governance decision receipts emitted by behaviors (#925); absent for none. */
-  readonly receipts?: readonly CoreDecisionReceipt[];
-  readonly result: unknown;
 }
 
 /**

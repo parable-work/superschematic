@@ -261,6 +261,16 @@ pub enum Drain {
 /// waits for its own work and not for a long backfill's.
 const AFTER_REQUEST: usize = 5;
 
+/// Only a request that followed the current publish on this store can
+/// reuse that snapshot for its immediate drain. Hosts and explicit workers
+/// may run later, or on a different connection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrainFrom {
+    CurrentRequest,
+    DetachedRequest,
+    Worker,
+}
+
 /// A plan, read and checked, with what a publish of it refuses.
 struct Checked {
     service: String,
@@ -807,7 +817,7 @@ impl Runtime {
     /// The changes and the deadlines run again between two pieces of the
     /// rest, so a long one holds up neither.
     pub fn run_due_in(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
-        self.background(namespace, None)
+        self.background(namespace, DrainFrom::Worker)
     }
 
     /// Has the background write the index row of every row of `namespace`'s
@@ -824,9 +834,9 @@ impl Runtime {
     /// The transaction has finished. A failed drain must not prompt the
     /// caller to retry a committed write or mask the original refusal.
     /// Explicit drains still return their failures to the host.
-    fn drain_after_response(&mut self, namespace: &str) {
+    fn drain_after_response(&mut self, namespace: &str, from: DrainFrom) {
         if self.drain == Drain::AfterEachRequest {
-            if let Err(refusal) = self.after_request(namespace) {
+            if let Err(refusal) = self.background(namespace, from) {
                 use std::io::Write;
                 // Both the database error and the queued payload can contain
                 // user data. Report only the namespace and refusal code.
@@ -844,16 +854,11 @@ impl Runtime {
     /// of the features' steps. What is left waits for the next request, or
     /// for [`Runtime::run_due`].
     pub(crate) fn after_request(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
-        self.background(namespace, Some(AFTER_REQUEST))
+        self.background(namespace, DrainFrom::DetachedRequest)
     }
 
-    /// [`Runtime::run_due_in`], with as many rounds of the features' steps
-    /// as `rounds` says, all of them for `None`.
-    fn background(
-        &mut self,
-        namespace: &str,
-        rounds: Option<usize>,
-    ) -> Result<Vec<RanDue>, Refusal> {
+    fn background(&mut self, namespace: &str, from: DrainFrom) -> Result<Vec<RanDue>, Refusal> {
+        let rounds = (from != DrainFrom::Worker).then_some(AFTER_REQUEST);
         self.recalculate_pass(namespace);
         let core = self.core.clone();
         let declarations = self.declarations.clone();
@@ -898,9 +903,11 @@ impl Runtime {
         // The queues are the types', and this store may have read none yet,
         // or older ones: a request inside a host's transaction (#1325) left
         // it as it was. A publish that runs ends the pass, as below.
-        match store.refresh() {
-            Err(refusal) if refusal.code == Code::Busy => return Ok(Vec::new()),
-            read => read?,
+        if from != DrainFrom::CurrentRequest {
+            match store.refresh() {
+                Err(refusal) if refusal.code == Code::Busy => return Ok(Vec::new()),
+                read => read?,
+            }
         }
         let mut ran = run_due(&handler, store, clock(), &runner, &mut fresh)?;
         let features = store.run_features(&mut Pass {

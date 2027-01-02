@@ -5,6 +5,7 @@
 *
 !runtime/http/rust
 !runtime/schema/rust
+!runtime/versiongraph/rust
 !runtime/versiongraph/rust-engine
 !schemas/dist/Cargo.lock*
 !schemas/dist/Cargo.toml

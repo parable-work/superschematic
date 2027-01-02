@@ -72,6 +72,167 @@ async fn next_sse_events(body: &mut axum::body::Body, timeout: Duration) -> Vec<
     out
 }
 
+// Compare the actual SSE stream and multiplexed session after each read.
+// The SSE event name replaces "type", and only cursor frames carry an ID.
+#[tokio::test]
+async fn delta_resume_refresh_and_not_found_match_on_both_transports() {
+    use superschematic_http_runtime::subscribe_outbound::OutboundReceiver;
+
+    async fn expect(
+        body: &mut axum::body::Body,
+        rx: &mut OutboundReceiver<String>,
+        event: &str,
+        payload: Value,
+    ) {
+        let timeout = Duration::from_secs(2);
+        let chunk = tokio::time::timeout(timeout, body.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        let id = payload["cursor"]
+            .as_str()
+            .map(|cursor| format!("id: {cursor}\n"))
+            .unwrap_or_default();
+        assert_eq!(chunk, format!("event: {event}\ndata: {payload}\n{id}\n"));
+        let raw = tokio::time::timeout(timeout, rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut ws: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            ws.as_object_mut().unwrap().remove("type"),
+            Some(json!(event))
+        );
+        assert_eq!(ws, payload);
+    }
+
+    let hub = SubscriptionHub::new();
+    let mut config = delta_config(0);
+    config.cursor_field = Some("rev");
+    config.max_backfill_rows = 2;
+    let a = json!({"id":"a", "rev":"A"});
+    let b = json!({"id":"b", "rev":"B"});
+    let c = json!({"id":"c", "rev":"C"});
+    let page = Arc::new(Mutex::new(Ok(json!({"items":[a,b,c]}))));
+    let current = Arc::clone(&page);
+    let mut body = serve_subscription_with_options(
+        ServeSubscriptionParams {
+            config,
+            hub: hub.clone(),
+            path_params: BTreeMap::new(),
+            caller: SubscriptionCaller::default(),
+            last_event_id: Some("A|a".into()),
+            recheck_auth: None,
+            run: Box::new(move |_| Box::pin(std::future::ready(current.lock().unwrap().clone()))),
+        },
+        ServeSubscriptionOptions {
+            sub_id: Some("s".into()),
+            ..Default::default()
+        },
+    )
+    .into_body();
+
+    let current = Arc::clone(&page);
+    let op = MultiplexOperation {
+        config,
+        check_open: None,
+        run: Arc::new(move |_, _| Box::pin(std::future::ready(current.lock().unwrap().clone()))),
+    };
+    let (session, mut rx) = MultiplexSession::new(MultiplexConfig {
+        hub: hub.clone(),
+        operations: HashMap::from([("list".to_owned(), op)]),
+        caller: SubscriptionCaller::default(),
+        recheck_auth: None,
+        max_subs_per_connection: 1,
+        max_queue_frames: 0,
+        max_queue_bytes: 0,
+    });
+    session
+        .handle_message(r#"["SUB","s","list",{},"A|a"]"#)
+        .await;
+    expect(
+        &mut body,
+        &mut rx,
+        "item",
+        json!({"subId":"s","cursor":"B|b","data":b}),
+    )
+    .await;
+    expect(
+        &mut body,
+        &mut rx,
+        "eose",
+        json!({"subId":"s","cursor":"B|b"}),
+    )
+    .await;
+
+    // A was suppressed on resume, B delivered. Only C is new on a full read.
+    hub.notify_all();
+    expect(
+        &mut body,
+        &mut rx,
+        "item",
+        json!({"subId":"s","cursor":"C|c","data":c}),
+    )
+    .await;
+
+    // The new version sorts earlier. It precedes the gone frame, whose
+    // cursor still carries the high watermark and whose payload has no row.
+    let revised = json!({"id":"c","rev":"A","note":"changed"});
+    *page.lock().unwrap() = Ok(json!([a, revised]));
+    hub.notify_all();
+    expect(
+        &mut body,
+        &mut rx,
+        "item",
+        json!({"subId":"s","cursor":"A|c","data":revised}),
+    )
+    .await;
+    expect(
+        &mut body,
+        &mut rx,
+        "gone",
+        json!({"subId":"s","cursor":"C|c","id":"b"}),
+    )
+    .await;
+
+    *page.lock().unwrap() = Ok(revised);
+    hub.notify_all();
+    expect(
+        &mut body,
+        &mut rx,
+        "gone",
+        json!({"subId":"s","cursor":"C|c","id":"a"}),
+    )
+    .await;
+    *page.lock().unwrap() = Err(SubscriptionErrorEvent {
+        status: 404,
+        code: "not_found".into(),
+        message: "Missing".into(),
+    });
+    hub.notify_all();
+    expect(
+        &mut body,
+        &mut rx,
+        "gone",
+        json!({"subId":"s","cursor":"C|c","id":"c"}),
+    )
+    .await;
+    hub.notify_all();
+    expect(
+        &mut body,
+        &mut rx,
+        "closed",
+        json!({"subId":"s","code":"not_found","status":404,"message":"Missing"}),
+    )
+    .await;
+    assert_eq!(session.active_count(), 0);
+    session.socket_closed();
+    hub.close();
+}
+
 #[tokio::test]
 async fn overlap_race_100_parallel_subscriptions_miss_zero_writes() {
     let hub = SubscriptionHub::new();

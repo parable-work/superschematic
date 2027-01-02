@@ -97,6 +97,13 @@ func rustGraphsFakePaths(repoRoot string) naming.LocalPaths {
 func TestRustGraphOperationsServerGolden(t *testing.T) {
 	repoRoot := t.TempDir()
 	f := loadRustGraphsFixture(t)
+	core := filepath.Join(repoRoot, "runtime", "versiongraph", "rust")
+	if err := os.MkdirAll(core, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(core, servergen.RustManifestFile), []byte("[workspace]\nmembers = [\"order-keys\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	f.build(t, repoRoot, rustGraphsFakePaths(repoRoot), rsGraphsOrder...)
 	out := filepath.Join(repoRoot, "schemas", "dist")
 	dir := servergen.ServerDir(out, rsGraphsStack, rsGraphsServer)
@@ -127,8 +134,10 @@ func TestRustGraphOperationsServerGolden(t *testing.T) {
 		t.Errorf("Cargo.toml does not depend on the API crate:\n%s", manifest)
 	}
 	ignore := read(servergen.DockerIgnoreFile)
-	if !strings.Contains(ignore, "!runtime/versiongraph/rust-engine\n") {
-		t.Errorf("the image's context does not take in runtime/versiongraph/rust-engine:\n%s", ignore)
+	for _, crate := range []string{"rust-engine", "rust"} {
+		if !strings.Contains(ignore, "!runtime/versiongraph/"+crate+"\n") {
+			t.Errorf("the image's context does not take in runtime/versiongraph/%s:\n%s", crate, ignore)
+		}
 	}
 
 	// PlanRust refuses a server whose API has graph operations on a

@@ -27,7 +27,7 @@ use crate::erased::{Erased, Typed};
 use crate::permissions::{DottedPermissions, PermissionMatcher};
 use crate::reads::{Answer, Answers, LockKey, ReadRequest, Row, SubRow, SubRowsPage};
 use crate::refusal::Refusal;
-use crate::run::{parse_use, Parsed, Run, CONFIG_OF_ANOTHER_TYPE};
+use crate::run::{parse_use, Bound, Parsed, Run, CONFIG_OF_ANOTHER_TYPE};
 use crate::spec::TypeSpec;
 
 /// How many times [`Core::drive`] runs a command before it gives up on a
@@ -46,6 +46,48 @@ pub struct Core {
     behaviors: Vec<Registered>,
     matcher: Arc<dyn PermissionMatcher>,
     id: u64,
+}
+
+/// A command's bindings across read and lock rounds. Borrowing all three
+/// inputs pins the behavior registry, schema and command for the replay.
+/// Start a fresh binding for each command, including after a publication.
+pub struct BoundCommand<'a> {
+    core: &'a Core,
+    spec: &'a TypeSpec,
+    command: &'a Command,
+    uses: Result<Vec<Bound<'a>>, Refusal>,
+}
+
+impl BoundCommand<'_> {
+    /// Runs a fresh round. Only the top-level bindings survive across
+    /// rounds. In particular, the host may replace another type's spec.
+    pub fn run(&self, answers: &Answers) -> Step {
+        match &self.uses {
+            Ok(uses) => Run::round(self.core, self.spec, self.command, answers, uses),
+            Err(refusal) => Step::Done(Outcome::Refused(refusal.clone())),
+        }
+    }
+}
+
+/// The immutable bindings of one type for a page of computed fields.
+/// The registry and spec are borrowed. Each row has its own command,
+/// answers, caller checks and run state.
+pub struct BoundReads<'a> {
+    core: &'a Core,
+    spec: &'a TypeSpec,
+    uses: Vec<Bound<'a>>,
+}
+
+impl BoundReads<'_> {
+    /// Runs one round of a row read. Other actions need their own binding.
+    pub fn run(&self, command: &Command, answers: &Answers) -> Step {
+        if !matches!(command.action, crate::command::Action::Read { .. }) {
+            return Step::Done(Outcome::Refused(Refusal::invalid_argument(
+                "a read binding requires a read command",
+            )));
+        }
+        Run::round(self.core, self.spec, command, answers, &self.uses)
+    }
 }
 
 /// The id the next core, or the next behavior a core adds, takes.
@@ -217,21 +259,36 @@ impl Core {
     /// ([`crate::Action::NamespaceOperation`]) runs on no type: the spec is
     /// not read, and a host gives any, `TypeSpec::new("")` say.
     pub fn run(&self, spec: &TypeSpec, command: &Command, answers: &Answers) -> Step {
-        let namespace = matches!(
+        self.command(spec, command).run(answers)
+    }
+
+    /// Binds a command once for a host's whole read and lock loop.
+    /// The one-step [Core::run] is equivalent to binding and running once.
+    pub fn command<'a>(&'a self, spec: &'a TypeSpec, command: &'a Command) -> BoundCommand<'a> {
+        let uses = if matches!(
             command.action,
             crate::command::Action::NamespaceOperation { .. }
-        );
-        let uses = if namespace {
-            Vec::new()
+        ) {
+            Ok(Vec::new())
         } else {
-            match Run::bind(self, spec) {
-                Ok(uses) => uses,
-                Err(refusal) => return Step::Done(Outcome::Refused(refusal)),
-            }
+            Run::bind(self, spec)
         };
-        let run = Run::new(self, spec, command, answers, &uses);
-        let result = run.execute();
-        run.finish(result)
+        BoundCommand {
+            core: self,
+            spec,
+            command,
+            uses,
+        }
+    }
+
+    /// Binds the uses once for the row reads of one page. Discard the
+    /// binding when the host finishes that page or changes the schema.
+    pub fn bind_reads<'a>(&'a self, spec: &'a TypeSpec) -> Result<BoundReads<'a>, Refusal> {
+        Ok(BoundReads {
+            core: self,
+            spec,
+            uses: Run::bind(self, spec)?,
+        })
     }
 
     /// The fields a read of a row shows for one use beyond its owned
@@ -411,9 +468,10 @@ impl Core {
         command: &Command,
         source: &mut S,
     ) -> Outcome {
+        let bound = self.command(spec, command);
         let mut answers = Answers::new();
         for _ in 0..MAX_ROUNDS {
-            match self.run(spec, command, &answers) {
+            match bound.run(&answers) {
                 Step::Done(outcome) => return outcome,
                 Step::Read(requests) => {
                     for request in requests {

@@ -116,6 +116,16 @@ impl<S: Store + Send + 'static> transport::Host for Development<S> {
             .await
     }
 
+    async fn tool(
+        &self,
+        namespace: String,
+        caller: Caller,
+        name: String,
+    ) -> Result<Option<Value>, Refusal> {
+        self.blocking(move |dev| dev.tool_in(&namespace, &caller, &name))
+            .await
+    }
+
     async fn call_tool(
         &self,
         namespace: String,

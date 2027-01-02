@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/apideps"
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -137,6 +138,22 @@ type DepsInfo struct {
 	Apps []AppInfo
 }
 
+// Core returns the dependencies shared by all server targets. DepsInfo
+// keeps direct fields for callers using keyed struct literals.
+func (d DepsInfo) Core() apideps.Core {
+	return apideps.Core{
+		Database: d.Database, FormulaSource: d.FormulaSource, Calls: d.Calls,
+		Buckets: d.Buckets, MemoryStores: d.MemoryStores, RateLimitStore: d.RateLimitStore,
+	}
+}
+
+// SetCore installs shared dependencies without replacing target wiring.
+func (d *DepsInfo) SetCore(c apideps.Core) {
+	d.Database, d.FormulaSource = c.Database, c.FormulaSource
+	d.Calls, d.Buckets, d.MemoryStores = c.Calls, c.Buckets, c.MemoryStores
+	d.RateLimitStore = c.RateLimitStore
+}
+
 // DepsAgents is the agent dispatcher in Deps (D158, D183): createAgents
 // over Deps.orm and the database's @agents("requests") queue, with the
 // options the implementation's createAgentOptions answers. A @worker of
@@ -178,51 +195,15 @@ func (o *APIOutput) HasAgents() bool { return o.Deps.Agents != nil }
 
 // DepsBucket is a bucket in Deps: the HTTP runtime's provider-neutral
 // Bucket, which the entrypoint opens on the bucket's provider (D54).
-type DepsBucket struct {
-	// Service is the Bucket service.
-	Service string
-
-	// Field is the Deps member that holds the bucket.
-	Field string
-
-	// ContentAddressed is the Bucket service's contentAddressed (D142):
-	// Deps then holds a content bucket over it, which puts at most
-	// MaxBytes.
-	ContentAddressed bool
-	MaxBytes         int64
-}
+type DepsBucket = apideps.Bucket
 
 // DepsMemoryStore is a memory store in Deps: the HTTP runtime's
 // MemoryStore, which the entrypoint opens on Redis, or disabled when its
 // field is unset (D75).
-type DepsMemoryStore struct {
-	// Service is the MemoryStore service.
-	Service string
-
-	// Field is the Deps member that holds the store.
-	Field string
-
-	// Definitions is the npm package of the store's TypeScript
-	// definitions, which the implementation's package depends on to name a
-	// channel or a key; empty when the store's outputs write none.
-	Definitions string
-}
+type DepsMemoryStore = apideps.MemoryStore
 
 // DepsCall is an SDK client in Deps.
-type DepsCall struct {
-	// Service is the called API service.
-	Service string
-
-	// Field is the Deps member that holds the client.
-	Field string
-
-	// Package is the service's TypeScript SDK package, which exports
-	// Client.
-	Package string
-
-	// Client is the SDK's root client class.
-	Client string
-}
+type DepsCall = apideps.Call
 
 // SQLiteDialect is outputs.sql.dialects' name of SQLite.
 const SQLiteDialect = "sqlite"
@@ -363,31 +344,13 @@ func (o *APIOutput) SetDeps(deps DepsInfo) error {
 	if err := o.checkBehaviorWorkers(deps); err != nil {
 		return err
 	}
-	seen := map[string]string{}
-	for _, name := range depsFields {
-		seen[name] = "Deps." + name
-	}
+	reserved := depsFields
 	if len(deps.Graphs) > 0 {
 		// The facades of the database's version graphs (#1033).
-		seen["graphs"] = "Deps.graphs"
+		reserved = append(slices.Clone(reserved), "graphs")
 	}
-	for _, call := range deps.Calls {
-		if prev, clash := seen[call.Field]; clash {
-			return fmt.Errorf("tsrestgen: %s calls %s, whose client would be Deps.%s, the member of %s", o.SchemaName, call.Service, call.Field, prev)
-		}
-		seen[call.Field] = call.Service
-	}
-	for _, b := range deps.Buckets {
-		if prev, clash := seen[b.Field]; clash {
-			return fmt.Errorf("tsrestgen: %s lists bucket %s, which would be Deps.%s, the member of %s", o.SchemaName, b.Service, b.Field, prev)
-		}
-		seen[b.Field] = b.Service
-	}
-	for _, m := range deps.MemoryStores {
-		if prev, clash := seen[m.Field]; clash {
-			return fmt.Errorf("tsrestgen: %s lists memory store %s, which would be Deps.%s, the member of %s", o.SchemaName, m.Service, m.Field, prev)
-		}
-		seen[m.Field] = m.Service
+	if _, err := deps.Core().CheckFields("tsrestgen", o.SchemaName, "member", reserved); err != nil {
+		return err
 	}
 	if deps.Agents != nil && !depsORM(deps) {
 		return fmt.Errorf("tsrestgen: %s's Deps holds the agent dispatcher (D183), which runs over the repositories %s's TypeScript types export, and holds none", o.SchemaName, deps.Database)
@@ -452,16 +415,7 @@ func (o *APIOutput) DepsPeerPackages() []string {
 
 // JobInfo is a job of the API (D52): a method of the generated Jobs
 // interface, which a job's entrypoint calls once per run.
-type JobInfo struct {
-	// Name is the job's `@job` class, and Method the Jobs method that runs
-	// it, the class in camel case.
-	Name   string
-	Method string
-
-	// Schedule is the decorator's schedule, for the method's comment;
-	// empty for a job that runs only on demand.
-	Schedule string
-}
+type JobInfo = apideps.Job
 
 // WorkerInfo is a worker of the API (D53): a method of the generated
 // Workers interface, which handles one message of its queue; or a behavior
@@ -522,11 +476,7 @@ func eventKeyIsUUID(schema *ir.Schema, w *ir.Worker) bool {
 
 // jobsOf reads the API's jobs, sorted by name.
 func jobsOf(schema *ir.Schema) []JobInfo {
-	var jobs []JobInfo
-	for _, job := range apigen.SortedJobs(schema) {
-		jobs = append(jobs, JobInfo{Name: job.Name, Method: tsutil.ToCamelCase(job.Name), Schedule: job.Schedule})
-	}
-	return jobs
+	return apigen.JobsFor(apigen.SortedJobs(schema), tsutil.ToCamelCase)
 }
 
 // workersOf reads the API's workers, sorted by name, a behavior worker's
@@ -535,14 +485,12 @@ func jobsOf(schema *ir.Schema) []JobInfo {
 func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) []WorkerInfo {
 	var workers []WorkerInfo
 	for _, w := range apigen.SortedWorkers(schema) {
-		concurrency := w.Concurrency
-		if concurrency <= 0 {
-			concurrency = ir.DefaultWorkerConcurrency
+		base := apigen.WorkerOf(schema, deps, w, tsutil.ToCamelCase(w.Name))
+		info := WorkerInfo{
+			Name: base.Name, Method: base.Method, Queue: base.Queue,
+			Concurrency: base.Concurrency, Behavior: base.Behavior, MCP: w.MCP,
 		}
-		info := WorkerInfo{Name: w.Name, Method: tsutil.ToCamelCase(w.Name), Queue: w.Queue, Concurrency: concurrency, MCP: w.MCP}
-		if w.BehaviorWorker != nil {
-			info.Method = ""
-			info.Behavior = apigen.BehaviorWorkerOf(schema, deps, w)
+		if info.Behavior != nil {
 			// A TypeScript worker runs the sinks the schema declares
 			// (#1096): an event with one is no method of Workers.
 			info.Behavior.DispatchesSinks = true

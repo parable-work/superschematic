@@ -6,6 +6,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/importplan"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 )
 
@@ -21,7 +22,7 @@ const ImportersFile = "importers.ts"
 
 // WorkerImports is a worker of the @imports("work") queue, whose handler
 // settles the lines of a part of an import.
-const WorkerImports = "imports"
+const WorkerImports = sqlutil.RuntimeImports
 
 // ImportersInfo is what importers.ts holds.
 type ImportersInfo struct {

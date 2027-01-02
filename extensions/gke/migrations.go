@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ const (
 	migrateJobTimeoutSeconds = 3600
 	migrateJobTTLSeconds     = 600
 	migratePollInterval      = 2 * time.Second
+	migrateGzipThreshold     = 256 * 1024
 )
 
 // migrationRunner executes Superschematic SQL migrations as ephemeral,
@@ -358,6 +360,24 @@ func (r migrationRunner) executeK8sJob(
 ) error {
 	base := r.kubectlBaseArgs(v)
 
+	plainData := make(map[string]string)
+	binaryData := make(map[string]string)
+	for k, val := range cmData {
+		if len(val) > migrateGzipThreshold {
+			var gzBuf bytes.Buffer
+			zw := gzip.NewWriter(&gzBuf)
+			if _, err := zw.Write([]byte(val)); err != nil {
+				return fmt.Errorf("compress migration ConfigMap entry %s: %w", k, err)
+			}
+			if err := zw.Close(); err != nil {
+				return fmt.Errorf("finalize compressed migration ConfigMap entry %s: %w", k, err)
+			}
+			binaryData[k] = base64.StdEncoding.EncodeToString(gzBuf.Bytes())
+		} else {
+			plainData[k] = val
+		}
+	}
+
 	cmObj := map[string]any{
 		"apiVersion": "v1",
 		"kind":       "ConfigMap",
@@ -369,7 +389,12 @@ func (r migrationRunner) executeK8sJob(
 				"app.kubernetes.io/component":  "migration",
 			},
 		},
-		"data": cmData,
+	}
+	if len(plainData) > 0 {
+		cmObj["data"] = plainData
+	}
+	if len(binaryData) > 0 {
+		cmObj["binaryData"] = binaryData
 	}
 	cmBytes, err := json.Marshal(cmObj)
 	if err != nil {
@@ -466,12 +491,15 @@ func (r migrationRunner) executeK8sJob(
 		_, _ = r.ext.runKubectl(cleanCtx, nil, append(slices.Clone(base), "delete", "configmap", jobName, "--ignore-not-found=true")...)
 	}()
 
-	// Replace any stale object from an interrupted run before applying.
+	// Replace any stale object from an interrupted run before creating.
+	// Use `kubectl create` rather than `kubectl apply` so Kubernetes does not
+	// duplicate the full plan into the last-applied-configuration annotation.
 	_, _ = r.ext.runKubectl(ctx, nil, append(slices.Clone(base), "delete", "job", jobName, "--ignore-not-found=true")...)
-	if _, err := r.ext.runKubectl(ctx, cmBytes, append(slices.Clone(base), "apply", "-f", "-")...); err != nil {
+	_, _ = r.ext.runKubectl(ctx, nil, append(slices.Clone(base), "delete", "configmap", jobName, "--ignore-not-found=true")...)
+	if _, err := r.ext.runKubectl(ctx, cmBytes, append(slices.Clone(base), "create", "-f", "-")...); err != nil {
 		return fmt.Errorf("create migration ConfigMap %s: %w", jobName, err)
 	}
-	if _, err := r.ext.runKubectl(ctx, jobBytes, append(slices.Clone(base), "apply", "-f", "-")...); err != nil {
+	if _, err := r.ext.runKubectl(ctx, jobBytes, append(slices.Clone(base), "create", "-f", "-")...); err != nil {
 		return fmt.Errorf("create migration Job %s: %w", jobName, err)
 	}
 

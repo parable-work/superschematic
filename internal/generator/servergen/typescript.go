@@ -171,6 +171,10 @@ type TypeScriptAPIInput struct {
 // TypeScriptInput is what a TypeScript server's entrypoint is planned
 // from.
 type TypeScriptInput struct {
+	// Workspace shares Docker inputs across deployables of the same stack.
+	// With nil each plan inspects the workspace for itself.
+	Workspace *TypeScriptWorkspace
+
 	// Stack is the stack's name; Server the server's name in the stack.
 	Stack  string
 	Server string
@@ -897,53 +901,23 @@ type TypeScriptAPI struct {
 }
 
 // TypeScriptCall is a client in an API's Deps.
-type TypeScriptCall struct {
-	Field  string
-	Client *TypeScriptClient
-}
+type TypeScriptCall = clientCall[TypeScriptClient]
 
 // TypeScriptBucketUse is a bucket in an API's Deps.
-type TypeScriptBucketUse struct {
-	Field  string
-	Bucket *TypeScriptBucket
-
-	// ContentAddressed is true for a bucket Deps holds as a content
-	// bucket, which puts at most MaxBytes (D142).
-	ContentAddressed bool
-	MaxBytes         int64
-}
+type TypeScriptBucketUse = BucketUse
 
 // TypeScriptBucket is a bucket main.ts opens once, for every API that
 // lists it (D54).
-type TypeScriptBucket struct {
-	Service string
-	Var     string
-
-	// From is the expression that reads the bucket's connection from the
-	// first listing API's config, and Field the config field it reads.
-	From  string
-	Field string
-}
+type TypeScriptBucket = Bucket
 
 // TypeScriptMemoryStoreUse is a memory store in an API's Deps.
-type TypeScriptMemoryStoreUse struct {
-	Field string
-	Store *TypeScriptMemoryStore
-}
+type TypeScriptMemoryStoreUse = MemoryStoreUse
 
 // TypeScriptMemoryStore is a memory store the entrypoint opens once, for
 // every API that lists it (D75): from the first listing API's config
 // field, on Redis, or disabled when the field is unset or the connection
 // is refused.
-type TypeScriptMemoryStore struct {
-	Service string
-	Var     string
-
-	// From is the expression that reads the store's connection from the
-	// first listing API's config, and Field the config field it reads.
-	From  string
-	Field string
-}
+type TypeScriptMemoryStore = MemoryStore
 
 // TypeScriptDatabase is a database the server opens once, for every API on
 // it: a pg Pool, or for a database whose DB service lists sqlite first the
@@ -1268,49 +1242,40 @@ var tsReserved = []string{
 // whose Deps it builds as a server does, and no routes.
 func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 	n := in.Naming.OrDefault()
+	p, err := newDeployablePlan[TypeScriptDatabase, TypeScriptClient](in.Stack, in.Server, len(in.APIs), in.Job, in.Worker, in.Deriver, in.App != nil)
+	if err != nil {
+		return nil, err
+	}
 	s := &TypeScriptServer{
 		Stack:       in.Stack,
 		Name:        in.Server,
 		Package:     n.NpmServerPackage(in.Stack, in.Server),
 		Naming:      n,
-		Kind:        "server",
+		Kind:        p.Kind,
 		RustVersion: RustVersion,
 		BunVersion:  BunVersion,
 	}
-	switch {
-	case in.Job != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: job %s runs a job of %d APIs; a job belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	switch p.Kind {
+	case "job":
 		o := in.APIs[0].Output
-		i := slices.IndexFunc(o.Jobs, func(j tsrestgen.JobInfo) bool { return j.Name == in.Job.Name })
-		if i < 0 {
-			return nil, fmt.Errorf("stack %s: job %s runs %s of %s, which declares no such job", in.Stack, in.Server, in.Job.Name, o.SchemaName)
+		s.Job, err = p.job(in.Job.Name, o.SchemaName, o.Jobs)
+		if err != nil {
+			return nil, err
 		}
-		s.Kind = "job"
-		s.Job = &Job{Name: o.Jobs[i].Name, Method: o.Jobs[i].Method, TimeoutSeconds: in.Job.TimeoutSeconds, Tries: in.Job.Retries + 1}
+		s.Job.TimeoutSeconds, s.Job.Tries = in.Job.TimeoutSeconds, in.Job.Retries+1
 		if s.Job.TimeoutSeconds <= 0 {
 			s.Job.TimeoutSeconds = ir.DefaultJobTimeoutSeconds
 		}
-	case in.Worker != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: worker %s runs a worker of %d APIs; a worker belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	case "worker":
 		o := in.APIs[0].Output
-		i := slices.IndexFunc(o.Workers, func(w tsrestgen.WorkerInfo) bool { return w.Name == in.Worker.Name })
-		if i < 0 {
-			return nil, fmt.Errorf("stack %s: worker %s runs %s of %s, which declares no such worker", in.Stack, in.Server, in.Worker.Name, o.SchemaName)
-		}
-		w := o.Workers[i]
-		if o.Deps.Database == "" {
-			return nil, fmt.Errorf("stack %s: worker %s of %s claims queue %s, and %s connects to no database", in.Stack, in.Server, o.SchemaName, w.Queue, o.SchemaName)
+		w, err := planWorker(p, in.Worker.Name, o.SchemaName, o.Deps.Database, func(w tsrestgen.WorkerInfo) (string, string) {
+			return w.Name, w.Queue
+		}, o.Workers)
+		if err != nil {
+			return nil, err
 		}
 		if o.Deps.DatabaseTypesPackage == "" {
 			return nil, fmt.Errorf("stack %s: worker %s of %s claims queue %s of %s, whose TypeScript types export no queue definitions", in.Stack, in.Server, o.SchemaName, w.Queue, o.Deps.Database)
-		}
-		grace := in.Worker.GraceSeconds
-		if grace <= 0 {
-			grace = ir.DefaultWorkerGraceSeconds
 		}
 		if w.MCP && (!o.HasAgents() || o.MCP == nil) {
 			return nil, fmt.Errorf("stack %s: worker %s of %s sets mcp: true, which requires @agents and outputs.api.mcp on %s (#793)", in.Stack, in.Server, o.SchemaName, o.SchemaName)
@@ -1327,13 +1292,12 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 			}
 		}
-		s.Kind = "worker"
 		s.Worker = &TypeScriptWorker{
 			Name:         w.Name,
 			Method:       w.Method,
 			Queue:        w.Queue,
 			Concurrency:  w.Concurrency,
-			GraceSeconds: grace,
+			GraceSeconds: p.GraceSeconds,
 			Definition:   tsgen.QueueConst(w.Queue),
 			Module:       o.Deps.DatabaseTypesPackage + tsgen.QueuesEntry,
 			Package:      o.Deps.DatabaseTypesPackage,
@@ -1378,27 +1342,19 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			s.Worker.Behavior = w.Behavior
 			s.Worker.QueuesFunc = w.QueuesFunc()
 		}
-	case in.Deriver != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: deriver %s runs a deriver of %d APIs; a deriver belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	case "deriver":
 		o := in.APIs[0].Output
 		d := o.Deriver(in.Deriver.Name)
 		if d == nil {
-			return nil, fmt.Errorf("stack %s: deriver %s runs %s of %s, which declares no such deriver (D146)", in.Stack, in.Server, in.Deriver.Name, o.SchemaName)
+			return nil, p.missing(in.Deriver.Name, o.SchemaName, "deriver (D146)")
 		}
-		s.Kind = "deriver"
 		s.Deriver = &TypeScriptDeriver{DeriverInfo: *d}
-	case in.App != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: app %s runs an app of %d APIs; an app belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	case "app":
 		o := in.APIs[0].Output
 		info := o.App(in.App.Name)
 		if info == nil {
-			return nil, fmt.Errorf("stack %s: app %s runs %s of %s, which declares no such @app", in.Stack, in.Server, in.App.Name, o.SchemaName)
+			return nil, p.missing(in.App.Name, o.SchemaName, "@app")
 		}
-		s.Kind = "app"
 		s.Package = n.NpmAppPackage(in.Stack, in.Server)
 		s.App = &TypeScriptApp{AppInfo: *info, Package: in.App.Implementation.Package, APIField: ownAPIField(info.CallsAPI, o.SchemaName, in.Naming)}
 		if in.ImplementationRoot != "" {
@@ -1406,16 +1362,12 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				s.App.Dir = filepath.ToSlash(rel)
 			}
 		}
-	case len(in.APIs) == 0:
-		return nil, fmt.Errorf("stack %s: server %s serves no API", in.Stack, in.Server)
 	default:
 		// A TypeScript router mounts every operation, a manually routed one
 		// included, whose handler the implementation hands it.
-		routes := Input{Stack: in.Stack, Server: in.Server}
-		for _, a := range in.APIs {
-			routes.APIs = append(routes.APIs, APIInput{Output: a.Routes})
-		}
-		if err := checkRoutes(routes); err != nil {
+		if err := checkAPIRoutes(in.Stack, in.Server, in.APIs, func(a TypeScriptAPIInput) *apigen.APIOutput {
+			return a.Routes
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -1438,10 +1390,6 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		s.Workers = true
 	}
 	taken := codegen.NewNameAllocator("", tsutil.IsReservedWord, tsReserved...)
-	databases := map[string]*TypeScriptDatabase{}
-	clients := map[string]*TypeScriptClient{}
-	buckets := map[string]*TypeScriptBucket{}
-	memoryStores := map[string]*TypeScriptMemoryStore{}
 	for _, a := range in.APIs {
 		o := a.Output
 		stem := varStem(o.SchemaName)
@@ -1460,11 +1408,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				api.ImplDir = filepath.ToSlash(rel)
 			}
 		}
-		derived := map[string]string{}
 		if a.Config != nil {
-			for _, f := range a.Config.Derived {
-				derived[string(f.Kind)+" "+f.Service] = f.Key
-			}
 			switch {
 			case background && a.Config.CallersField != "":
 				api.ConfigLoader = "loadBackgroundEnvConfig"
@@ -1545,29 +1489,25 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		if o.HasServiceCallers && !background && (api.Callers == "" || api.Config == "") {
 			return nil, fmt.Errorf("stack %s: server %s serves %s, whose operations have a service clause, and whose config has no callers field", in.Stack, in.Server, o.SchemaName)
 		}
+		site := p.site(o.SchemaName, a.Config, api.Config, func(f envgen.DerivedField) string { return f.Key })
 		if db := o.Deps.Database; db != "" {
-			d := databases[db]
-			if d == nil {
-				key, ok := derived[string(ir.EdgeSQL)+" "+db]
-				if !ok || api.Config == "" {
-					return nil, fmt.Errorf("stack %s: %s %s serves %s, whose config has no field for its database %s", in.Stack, s.Kind, in.Server, o.SchemaName, db)
-				}
+			d, err := p.database(site, db, &s.Databases, func(field handleField) *TypeScriptDatabase {
 				suffix := "Pool"
 				if o.DepsSQLite() {
 					suffix = "Database"
 				}
-				d = &TypeScriptDatabase{
+				d := &TypeScriptDatabase{
 					Service: db,
 					Var:     taken.Take(varStem(db) + suffix),
 					SQLite:  o.DepsSQLite(),
-					Field:   key,
-					From:    api.Config + "." + key,
+					Field:   field.key,
+					From:    field.from,
 				}
-				databases[db] = d
-				s.Databases = append(s.Databases, d)
-				if slices.Contains(in.CloudSQL, db) {
-					s.CloudSQL = append(s.CloudSQL, db)
-				}
+				includeCloudSQL(&s.CloudSQL, in.CloudSQL, db)
+				return d
+			})
+			if err != nil {
+				return nil, err
 			}
 			api.Database = d
 			if o.IdempotencyTable != nil && needsRouter {
@@ -1776,13 +1716,8 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		if needsRouter {
 			api.planTenancy(o, a.Routes, stem, taken)
 		}
-		site := handleSite{Stack: in.Stack, Kind: s.Kind, Server: in.Server, Schema: o.SchemaName, Derived: derived, Config: api.Config != ""}
-		for _, call := range o.Deps.Calls {
-			c, err := shareHandle(clients, &s.Clients, call.Service, func() (*TypeScriptClient, error) {
-				key, err := site.key(ir.EdgeHTTP, call.Service)
-				if err != nil {
-					return nil, err
-				}
+		handles, err := p.handles(site, o.Deps.Core(), taken, handleTarget[TypeScriptClient]{
+			client: func(call tsrestgen.DepsCall, field handleField) *TypeScriptClient {
 				callee := varStem(call.Service)
 				served := slices.ContainsFunc(in.APIs, func(a TypeScriptAPIInput) bool { return a.Output.SchemaName == call.Service })
 				return &TypeScriptClient{
@@ -1795,87 +1730,37 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 					Module:      taken.Take(callee + "Sdk"),
 					Package:     call.Package,
 					Class:       call.Client,
-					From:        api.Config + "." + key,
-					Field:       key,
-				}, nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			api.Calls = append(api.Calls, TypeScriptCall{Field: call.Field, Client: c})
-		}
-		for _, b := range o.Deps.Buckets {
-			h, err := shareHandle(buckets, &s.Buckets, b.Service, func() (*TypeScriptBucket, error) {
-				key, err := site.key(ir.EdgeBucket, b.Service)
-				if err != nil {
-					return nil, err
+					From:        field.from,
+					Field:       field.key,
 				}
-				return &TypeScriptBucket{
-					Service: b.Service,
-					Var:     taken.Take(varStem(b.Service) + "Bucket"),
-					From:    api.Config + "." + key,
-					Field:   key,
-				}, nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			api.Buckets = append(api.Buckets, TypeScriptBucketUse{Field: b.Field, Bucket: h, ContentAddressed: b.ContentAddressed, MaxBytes: b.MaxBytes})
+			},
+			useRateLimit: needsRouter,
+			bucket:       func(service string) string { return varStem(service) + "Bucket" },
+			store:        func(service string) string { return varStem(service) + "Store" },
+		})
+		if err != nil {
+			return nil, err
 		}
-		for _, m := range o.Deps.MemoryStores {
-			h, err := shareHandle(memoryStores, &s.MemoryStores, m.Service, func() (*TypeScriptMemoryStore, error) {
-				key, err := site.key(ir.EdgeMemoryStore, m.Service)
-				if err != nil {
-					return nil, err
-				}
-				return &TypeScriptMemoryStore{
-					Service: m.Service,
-					Var:     taken.Take(varStem(m.Service) + "Store"),
-					From:    api.Config + "." + key,
-					Field:   key,
-				}, nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			api.MemoryStores = append(api.MemoryStores, TypeScriptMemoryStoreUse{Field: m.Field, Store: h})
-			if m.Service == o.Deps.RateLimitStore && needsRouter {
-				api.RateLimitStore = h
-			}
-		}
+		api.Calls, api.Buckets = handles.calls, handles.buckets
+		api.MemoryStores, api.RateLimitStore = handles.stores, handles.rateLimit
 		if api.MCPConfirmationKey != "" && needsRouter {
-			if api.RateLimitStore != nil {
-				api.MCPConfirmationStore = api.RateLimitStore
-			} else if len(api.MemoryStores) > 0 {
-				api.MCPConfirmationStore = api.MemoryStores[0].Store
-			}
+			api.MCPConfirmationStore = handles.preferredStore()
+		}
+
+		if !s.Workers && api.Subscriptions != "" && api.Database != nil && api.Database.SubscriptionsHub == api.Subscriptions {
+			p.subscribe(api.Database, handles)
 		}
 		s.APIs = append(s.APIs, api)
 	}
-	if !s.Workers {
-		// A database's subscription hub shares its notices with the
-		// server's other replicas through a memory store an API on it
-		// lists (#696).
-		for _, api := range s.APIs {
-			d := api.Database
-			if api.Subscriptions == "" || d == nil || d.SubscriptionsHub != api.Subscriptions || d.SubscriptionsStore != nil {
-				continue
-			}
-			store := api.RateLimitStore
-			if store == nil && len(api.MemoryStores) > 0 {
-				store = api.MemoryStores[0].Store
-			}
-			if store == nil {
-				continue
-			}
-			d.SubscriptionsStore = store
-			d.SubscriptionsDetach = taken.Take("detach" + strings.ToUpper(d.SubscriptionsHub[:1]) + d.SubscriptionsHub[1:])
-		}
-	}
+	s.Clients, s.Buckets, s.MemoryStores = p.Clients, p.Buckets, p.MemoryStores
+	p.attachStores(func(d *TypeScriptDatabase, store *MemoryStore) {
+		d.SubscriptionsStore = store
+		d.SubscriptionsDetach = taken.Take("detach" + strings.ToUpper(d.SubscriptionsHub[:1]) + d.SubscriptionsHub[1:])
+	})
 	if s.App != nil {
 		s.App.Module = taken.Take(varStem(s.App.Name) + "App")
 	}
-	s.planTypeScriptEnvironmentSearch(in, databases, taken)
+	s.planTypeScriptEnvironmentSearch(in, p, taken)
 	slices.Sort(s.CloudSQL)
 	s.planLoopback(taken)
 	s.planPackage()
@@ -2783,20 +2668,8 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 	if err != nil {
 		return nil, "", err
 	}
-	rel := func(p string) (string, bool) {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			return "", false
-		}
-		r, err := filepath.Rel(root, abs)
-		if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
-			return "", false
-		}
-		return filepath.ToSlash(r), true
-	}
-	outside := func(what, p string) string {
-		return fmt.Sprintf("%s %s lies outside the repository root %s, the build context", what, p, root)
-	}
+	context := dockerContext(root)
+	rel, outside := context.rel, context.outside
 	d := &TypeScriptDocker{}
 	var ok bool
 	if d.Workspace, ok = rel(in.OutputRoot); !ok {
@@ -2849,10 +2722,16 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 		implementations + "/package.json",
 		d.Context,
 	}
+	workspace := in.Workspace
+	if workspace == nil {
+		workspace = &TypeScriptWorkspace{}
+	}
+	if err := workspace.inspect(in); err != nil {
+		return nil, "", fmt.Errorf("discover workspace providers under %s: %w", in.OutputRoot, err)
+	}
 	if len(s.Mirrors) == 0 && in.ImplementationRoot != "" {
 		appGlob := in.Naming.OrDefault().TypeScriptAppGlob()
-		matches, _ := filepath.Glob(filepath.Join(in.ImplementationRoot, filepath.FromSlash(appGlob), TypeScriptPackageFile))
-		if s.App != nil || len(matches) > 0 {
+		if s.App != nil || workspace.hasApps {
 			appsRel, ok := rel(filepath.Join(in.ImplementationRoot, filepath.FromSlash(appGlob)))
 			if ok {
 				d.Include = append(d.Include, appsRel+"/"+TypeScriptPackageFile)
@@ -2864,7 +2743,7 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 	// The standalone packages the output root holds (#1098) are members of
 	// its workspace too, whose manifests an install reads. A root without
 	// one has the context it had.
-	if matches, _ := filepath.Glob(filepath.Join(in.OutputRoot, filepath.FromSlash(tsgen.StandalonePackagePattern), TypeScriptPackageFile)); len(matches) > 0 {
+	if workspace.hasStandalone {
 		d.Include = append(d.Include, d.Workspace+"/"+tsgen.StandalonePackagePattern+"/"+TypeScriptPackageFile)
 	}
 	var runtime []string
@@ -2881,14 +2760,12 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 	// Any other directory-listed provider that joined the output workspace
 	// needs its package.json in the build context so bun install can read
 	// every workspace member (#608, #702).
-	if workspaceProviders, err := tsgen.WorkspaceProviderDirs(in.OutputRoot); err == nil {
-		for _, pdir := range workspaceProviders {
-			r, ok := rel(pdir)
-			if !ok || slices.Contains(d.Include, r) {
-				continue
-			}
-			d.Include = append(d.Include, r+"/"+TypeScriptPackageFile)
+	for _, pdir := range workspace.providers {
+		r, ok := rel(pdir)
+		if !ok || slices.Contains(d.Include, r) {
+			continue
 		}
+		d.Include = append(d.Include, r+"/"+TypeScriptPackageFile)
 	}
 	// Directory-listed providers served by this server get a fallback link
 	// to the server's HTTP runtime copy in Dockerfile when their own
@@ -2958,7 +2835,7 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 		// engine's Cargo workspace, and the build stage emits the
 		// package's dist/ with it, which the workspace's root overrides
 		// the package with (D103).
-		rules, why := planTSRulesDocker(in.Paths.RulesTypeScript, s.Kind, root, rel)
+		rules, why := workspace.planTSRulesDocker(in.Paths.RulesTypeScript, s.Kind, root, rel)
 		if rules == nil {
 			return nil, why, nil
 		}
@@ -3016,7 +2893,7 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 // path must be under the build context, root. When the checkout's
 // prebuilt.pin pins a rules family its sources key, the stage fetches the
 // module from that prerelease instead (pinnedRulesPrebuilt).
-func planTSRulesDocker(rulesTS, kind, root string, rel func(string) (string, bool)) (*tsRulesDocker, string) {
+func (w *TypeScriptWorkspace) planTSRulesDocker(rulesTS, kind, root string, rel func(string) (string, bool)) (*tsRulesDocker, string) {
 	if rulesTS == "" {
 		return nil, fmt.Sprintf("the %s opens the repositories of a database whose fields are behaviors (D103), which run them through the behaviors' core, and the naming file's [paths] rules_typescript, the core's npm package, whose WebAssembly module the image builds from the checkout it lies in, is unset; set it to a superschematic checkout's runtime/rules/typescript", kind)
 	}
@@ -3029,7 +2906,7 @@ func planTSRulesDocker(rulesTS, kind, root string, rel func(string) (string, boo
 		return nil, why
 	}
 	checkout := filepath.Dir(filepath.Dir(filepath.Dir(rulesTS)))
-	return &tsRulesDocker{TypeScript: pkg, Workspace: workspace, Crates: crates, Prebuilt: pinnedRulesPrebuilt(checkout)}, ""
+	return &tsRulesDocker{TypeScript: pkg, Workspace: workspace, Crates: crates, Prebuilt: w.rulesPrebuilt(checkout)}, ""
 }
 
 // manifestName reads the name of the manifest at dir.

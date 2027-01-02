@@ -3,7 +3,8 @@
 //! siblings, and read a tree written at an older schema epoch as a newer
 //! epoch reads it.
 //!
-//! Every operation takes one JSON document and returns one. A graph
+//! The bindings pass one JSON document to [run] and receive one back.
+//! Native Rust callers can reuse a [Graph] and parsed [Tree] across operations. A graph
 //! descriptor says, per entity kind, which row columns are the entity key,
 //! row id, ref, tombstone, version and author, how a kind nests under
 //! another, which column orders siblings, and how each content column merges.
@@ -33,8 +34,16 @@ mod validate;
 
 use serde_json::{Map, Value};
 
+pub use compose::compose;
+pub use descriptor::Graph;
+pub use diff::diff;
 pub use error::Error;
-pub use merge::{Resolution, Take};
+pub use hash::content_hash;
+pub use merge::{merge, Resolution, Take};
+pub use order::{arrange, order_keys};
+pub use tree::{check, parse, Tree};
+pub use upgrade::{parse_steps, upgrade, upgrade_tree, Step};
+pub use validate::validate;
 
 /// An operation of the core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,17 +161,23 @@ pub fn run(op: Op, input: &[u8]) -> Result<Value, Error> {
                 &[],
             )?;
             let graph = descriptor::Graph::from_value(take(&mut m, "descriptor"))?;
-            let from = upgrade::epoch("from", &m["from"])?;
-            let to = upgrade::epoch("to", &m["to"])?;
-            if from > to {
-                return Err(Error::request(format!(
-                    "upgrade: from {from} is above to {to}; a tree is read forward, from an older epoch to a newer one"
-                )));
-            }
+            let (from, to) = epoch_range(&m["from"], &m["to"])?;
             let steps = upgrade::parse_steps(&graph, take(&mut m, "epochs"), to)?;
             upgrade::upgrade(&graph, &steps, from, to, take(&mut m, "tree"))
         }
     }
+}
+
+/// Validate both ends of a forward epoch read before parsing its steps.
+pub fn epoch_range(from: &Value, to: &Value) -> Result<(i64, i64), Error> {
+    let from = upgrade::epoch("from", from)?;
+    let to = upgrade::epoch("to", to)?;
+    if from > to {
+        return Err(Error::request(format!(
+            "upgrade: from {from} is above to {to}; a tree is read forward, from an older epoch to a newer one"
+        )));
+    }
+    Ok((from, to))
 }
 
 /// Run one operation and render its result: the output document and `true`,

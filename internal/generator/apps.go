@@ -100,7 +100,7 @@ func (r run) goAppImplementation(service, app, dir string) (impl servergen.Imple
 // planGoApp plans the entrypoint of a, an app of a Go API of the stack, whose
 // package is at dir, and its scaffold when it is missing. It refuses a package
 // that exists and declares no Serve, or exists in no Go module.
-func (r run) planGoApp(stackName string, a *ir.ResolvedDeployable, dir string, cloudSQL []string) (*servergen.Server, *appScaffold, error) {
+func (r *serverPlanner) planGoApp(stackName string, a *ir.ResolvedDeployable, dir string, cloudSQL []string) (*servergen.Server, *appScaffold, error) {
 	impl, newModule, err := r.goAppImplementation(a.App.API, a.App.Name, dir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("stack %s: %w", stackName, err)
@@ -151,7 +151,7 @@ func (r run) checkGoApp(stackName string, a *ir.ResolvedDeployable, dir string) 
 // planTypeScriptApp plans the entrypoint of a, an app of a TypeScript API of
 // the stack, whose package is at dir, and its scaffold when it is missing. It
 // refuses a package that exists without package.json or without a serve export.
-func (r run) planTypeScriptApp(stackName string, a *ir.ResolvedDeployable, dir string, cloudSQL []string) (*servergen.TypeScriptServer, *appScaffold, []string, error) {
+func (r *serverPlanner) planTypeScriptApp(stackName string, a *ir.ResolvedDeployable, dir string, cloudSQL []string) (*servergen.TypeScriptServer, *appScaffold, []string, error) {
 	exists, err := tsrestgen.ImplementationExists(dir)
 	if err != nil {
 		return nil, nil, nil, err
@@ -203,7 +203,7 @@ func (r run) checkTypeScriptApp(stackName string, a *ir.ResolvedDeployable, dir 
 // planRustApp plans the entrypoint of a, an app of a Rust API of the
 // stack, whose crate is at dir, and the scaffold of the crate when it is
 // missing. It refuses a crate that exists and declares no serve.
-func (r run) planRustApp(stackName string, a *ir.ResolvedDeployable, dir string) (*servergen.RustServer, *appScaffold, error) {
+func (r *serverPlanner) planRustApp(stackName string, a *ir.ResolvedDeployable, dir string) (*servergen.RustServer, *appScaffold, error) {
 	impl, err := servergen.ReadRustApp(r.Options.Naming, a.App.API, a.App.Name, dir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("stack %s: %w", stackName, err)

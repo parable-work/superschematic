@@ -4,7 +4,9 @@
 #![allow(dead_code)]
 
 use serde_json::{Map, Value};
-use superschematic_rules::{Action, Caller, Code, Command, Core, Refusal, Row, TypeSpec};
+use superschematic_rules::{
+    Action, Answers, Caller, Code, Command, Core, Outcome, Refusal, Row, Step, TypeSpec, MAX_ROUNDS,
+};
 use superschematic_rules_testkit::{DeadlineKey, MemoryHost};
 
 pub type Ran = Result<Value, Refusal>;
@@ -33,6 +35,40 @@ impl Soft {
         self.0
             .execute(type_name, Command::new(who.clone(), now, action))
             .map(|applied| applied.changes.result.clone())
+    }
+
+    /// Drive a command without applying it, keeping the read and lock rounds
+    /// in order. A lock invalidates earlier answers just as in Core::drive.
+    pub fn steps(
+        &self,
+        type_name: &str,
+        who: &Caller,
+        now: i64,
+        action: Action,
+    ) -> (Vec<Step>, Outcome) {
+        let store = self.0.store();
+        let spec = store.live(type_name).expect("a published type");
+        let command = Command::new(who.clone(), now, action).with_request("rounds");
+        let mut answers = Answers::new();
+        let mut steps = Vec::new();
+        for _ in 0..MAX_ROUNDS {
+            let step = self.0.core().run(spec, &command, &answers);
+            match step {
+                Step::Done(outcome) => return (steps, outcome),
+                Step::Read(ref reads) => {
+                    for read in reads {
+                        answers.answer(read.clone(), store.answer(read).expect("a supported read"));
+                    }
+                }
+                Step::Lock(ref keys) => {
+                    for key in keys {
+                        answers.hold(key.clone());
+                    }
+                }
+            }
+            steps.push(step);
+        }
+        panic!("{type_name} still waits after {MAX_ROUNDS} rounds")
     }
 
     pub fn create(

@@ -124,8 +124,13 @@ the entry its update gave (`attribution`), which Provenance records.
    which the keys a behavior makes are derived from. A create carries the id
    the host will write, the caller's or one the host made; `None` leaves the
    key to the host's layout.
-2. Start with no answers (`Answers::new()`) and call `Core::run(type,
-   command, answers)`.
+2. Start with no answers (`Answers::new()`). For a Rust host, bind once
+   with `let bound = core.command(&spec, &command)` and call
+   `bound.run(&answers)` each round. The binding borrows the core, type
+   and command. Start a new binding for another command or a changed
+   schema. Other types come from the current answers and are bound once
+   per round. `Core::run(type, command, answers)` remains the single-step
+   entry point for hosts that cannot retain a binding.
 3. `Step::Read(requests)`: read each through the caller's transaction, add
    it (`answers.answer(request, answer)`), and run again.
 4. `Step::Lock(keys)`: take each lock, record it (`answers.hold(key)`), and
@@ -145,6 +150,17 @@ the entry its update gave (`attribution`), which Provenance records.
    the command names (`Action::Deadline`'s `at`), which the host checks and
    the apply spends (The adapter, below); the core does not. Return
    `changes.result`.
+
+For computed fields on a list, `core.bind_reads(&spec)` binds one type
+for one page pass. Run each `Action::Read` with its own command and
+answers via `bound.run(&command, &answers)`. Configs are immutable across
+the page. No row, caller or answer is part of that binding. Bind again for
+a new page or a changed type.
+
+The public `reads` fields of `Answers` and the handler's `StoreAnswers`
+use `IndexedReads` in Rust. In struct literals use `reads: vec![...].into()`.
+The array on the wire is unchanged. Direct edits invalidate the in-memory
+index. Use `answer` for incremental updates that maintain the index.
 
 The core is a pure function of its inputs: the same type, command and
 answers give the same step, and running again from the top is how a run

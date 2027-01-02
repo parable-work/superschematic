@@ -13,6 +13,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   Engine,
+  EngineBase,
   errorCode,
   SyncEngine,
   type EngineOptions,
@@ -55,10 +56,10 @@ const syncCore = initSync();
  * Engine's operations: every method but its copies and runSweeper, which
  * runs sweep. A SyncEngine that lacks one fails its replay.
  */
-const operations = new Set(
-  Object.getOwnPropertyNames(Engine.prototype).filter(
-    (name) => !["constructor", "withStorage", "withWalkCeiling", "runSweeper"].includes(name),
-  ),
+export const operations = new Set(
+  [Engine.prototype, EngineBase.prototype]
+    .flatMap((prototype) => Object.getOwnPropertyNames(prototype))
+    .filter((name) => !["constructor", "withStorage", "withWalkCeiling", "runSweeper"].includes(name)),
 );
 
 /**

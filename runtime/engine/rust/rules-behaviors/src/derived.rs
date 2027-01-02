@@ -72,13 +72,16 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use superschematic_rules::{
-    key_of, Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration,
-    FieldSpec, GuardRequest, Hook, ReadRequest, Refusal, Row, SchemaIssue, Stop, SubRow, TableRef,
+    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec,
+    GuardRequest, Hook, ReadRequest, Refusal, Row, SchemaIssue, Stop, SubRow, TableRef,
     ValidationIssue, Veto, View,
 };
 
+use crate::computed::{self, bounded_text, fields_issues, row_of};
 use crate::declared;
 use crate::flow;
+use crate::linked;
+use crate::overrides::Write;
 use crate::paging::{base64url_decode, base64url_encode, DEFAULT_PAGE_SIZE};
 use crate::schema::{self, Issues};
 use crate::values;
@@ -121,7 +124,6 @@ const DEFAULT_MAX_ATTEMPTS: i64 = 3;
 // The configSchema's and the paramsSchemas' bounds.
 const MAX_FIELDS: usize = 16;
 const MAX_FROM: usize = 16;
-const MAX_NAME: usize = 64;
 const MAX_INSTRUCTION: usize = 4000;
 const MAX_MODEL: usize = 200;
 const MAX_ATTEMPTS_BOUND: i64 = 10;
@@ -239,7 +241,7 @@ impl DerivedConfig {
         let kept = constants_of(target);
         let type_name = target.type_name();
         let mut fields = Vec::new();
-        let mut status = None;
+        let mut selected: Option<flow::Flow> = None;
         for name in js_keys(given) {
             let entry = &given[name];
             let Some(spec) = own.iter().find(|field| field.name == name) else {
@@ -254,22 +256,16 @@ impl DerivedConfig {
             let from = strings(entry.get("from"));
             let mut parsed_inputs = Vec::with_capacity(from.len());
             for input in &from {
-                parsed_inputs.push(parse_input(type_name, own, given, name, input)?);
+                parsed_inputs.push(parse_input(target, given, name, input)?);
             }
             let states = entry.get("states").map(|states| strings(Some(states)));
             if let Some(named) = &states {
-                let flows = target
-                    .uses()
-                    .iter()
-                    .filter(|entry| entry.behavior == workflow::NAME)
-                    .count();
-                if flows == 0 {
-                    return Err(format!(
-                        "fields: {name} names states, and the type has no Workflow"
-                    )
-                    .into());
-                }
-                let flow = flow::flow_of(target, None)?;
+                let flow = match &selected {
+                    Some(flow) => flow,
+                    None => selected.insert(flow::required_by(target, || {
+                        format!("fields: {name} names states, and the type has no Workflow").into()
+                    })?),
+                };
                 for state in named {
                     if flow.lacks(state) {
                         return Err(format!(
@@ -279,7 +275,6 @@ impl DerivedConfig {
                         .into());
                     }
                 }
-                status = Some(flow.use_id);
             }
             fields.push(DerivedField {
                 name: name.to_owned(),
@@ -299,31 +294,20 @@ impl DerivedConfig {
                 .get("maxAttempts")
                 .and_then(whole)
                 .unwrap_or(DEFAULT_MAX_ATTEMPTS),
-            status,
+            status: selected.map(|flow| flow.use_id),
         })
     }
 }
 
-pub(crate) fn relation_names(own: &[FieldSpec]) -> String {
-    let names: Vec<&str> = own
-        .iter()
-        .filter_map(|field| field.relation.as_ref().map(|rel| rel.name.as_str()))
-        .collect();
-    if names.is_empty() {
-        "none".to_owned()
-    } else {
-        names.join(", ")
-    }
-}
-
 fn parse_input(
-    type_name: &str,
-    own: &[FieldSpec],
+    target: &ConfigTarget<'_>,
     given: &Map<String, Value>,
     name: &str,
     input: &str,
 ) -> Result<DerivedInput, ConfigError> {
     if !input.contains('.') {
+        let type_name = target.type_name();
+        let own = target.fields();
         if input == name {
             return Err(format!("fields: {name} is derived from itself").into());
         }
@@ -340,85 +324,13 @@ fn parse_input(
         }
         return Ok(DerivedInput::Own(input.to_owned()));
     }
-    let segments: Vec<&str> = input.split('.').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return Err(format!(
-            "fields: {name} is derived from {input}, which is not a valid relation path"
-        )
-        .into());
-    }
-    let rel_segments = &segments[..segments.len() - 1];
-    let leaf = segments[segments.len() - 1];
-    let first = rel_segments[0];
-    let Some(rel_field) = own.iter().find(|field| {
-        field
-            .relation
-            .as_ref()
-            .is_some_and(|relation| relation.name == first)
-    }) else {
-        return Err(format!(
-            "fields: {name} is derived from {input}: {first} is not a to-one relation of {type_name} (its relations: {})",
-            relation_names(own)
-        )
-        .into());
-    };
-    let first_target = rel_field
-        .relation
-        .as_ref()
-        .map(|relation| relation.type_name.as_str())
-        .unwrap_or_default();
-    // Follow any hops that stay on this type so self-referencing paths are
-    // held to this type's own fields and derived fields at define time.
-    let mut current_type = first_target;
-    let mut stayed_on_self = true;
-    for hop in &rel_segments[1..] {
-        if current_type != type_name {
-            stayed_on_self = false;
-            break;
-        }
-        let Some(hop_field) = own.iter().find(|field| {
-            field
-                .relation
-                .as_ref()
-                .is_some_and(|relation| relation.name == *hop)
-        }) else {
-            return Err(format!(
-                "fields: {name} is derived from {input}: {hop} is not a to-one relation of {type_name} (its relations: {})",
-                relation_names(own)
-            )
-            .into());
-        };
-        current_type = hop_field
-            .relation
-            .as_ref()
-            .map(|relation| relation.type_name.as_str())
-            .unwrap_or_default();
-    }
-    if stayed_on_self && current_type == type_name {
-        if leaf == name {
-            return Err(format!(
-                "fields: {name} is derived from {input}, which cycles back to itself"
-            )
-            .into());
-        }
-        if given.contains_key(leaf) {
-            return Err(
-                format!("fields: {name} is derived from {input}, which is derived too").into(),
-            );
-        }
-        if !own.iter().any(|field| field.name == leaf) {
-            return Err(format!(
-                "fields: {name} is derived from {input}: {type_name} has no field {leaf}"
-            )
-            .into());
-        }
-    }
+    let (linked, _) = linked::parse(linked::Reader::Derived, target, given, name, input)?;
     Ok(DerivedInput::Linked {
-        path: input.to_owned(),
-        key_field: rel_field.name.clone(),
-        target_type: first_target.to_owned(),
-        hops: rel_segments[1..].iter().map(|s| (*s).to_owned()).collect(),
-        field: leaf.to_owned(),
+        path: linked.path,
+        key_field: linked.key_field,
+        target_type: linked.target_type,
+        hops: linked.hops,
+        field: linked.field,
     })
 }
 
@@ -529,34 +441,10 @@ impl Behavior for Derived {
     // Every write of the row keeps its derivations in line, and records the
     // override of a derived field a caller or another behavior wrote.
     fn after_change(&self, cx: &Cx<'_, DerivedConfig>, change: &Change<'_>) -> Hook<()> {
-        let empty = Map::new();
+        let Some(write) = Write::of(change, &cx.caller().subject) else {
+            return Ok(());
+        };
         let own = cx.own();
-        let subject = cx.caller().subject.clone();
-        let (before, create): (&Map<String, Value>, bool) = match change {
-            Change::Create => (&empty, true),
-            // A restore follows what its patch and its sources moved to
-            // while the row was deleted, as an update does (#1360).
-            Change::Update { before, .. } | Change::Restore { before } => (before, false),
-            Change::Operation {
-                before: Some(before),
-                ..
-            } => (before, false),
-            _ => return Ok(()),
-        };
-        let writer = |field: &str| -> String {
-            match change {
-                Change::Operation {
-                    use_id,
-                    attribution,
-                    ..
-                } => attribution
-                    .and_then(|attribution| attribution.get(field))
-                    .and_then(|entry| entry.get("behavior"))
-                    .and_then(Value::as_str)
-                    .map_or_else(|| (*use_id).to_owned(), str::to_owned),
-                _ => subject.clone(),
-            }
-        };
         let config = cx.config();
         let rows = cx.sub_rows(DERIVATIONS)?;
         if config.has_linked() {
@@ -564,11 +452,9 @@ impl Behavior for Derived {
             prefetch_linked(cx, &fields, &[&own])?;
         }
         for field in &config.fields {
-            let written = !values::equal(before.get(&field.name), own.get(&field.name))
-                && !(create && !values::held(&own, &field.name));
-            let by = written.then(|| writer(&field.name)).filter(|by| by != NAME);
+            let by = write.writer(&own, &field.name).filter(|&by| by != NAME);
             let found = rows.iter().find(|row| row.key == field.name);
-            refresh(cx, field, &own, found, by.as_deref(), !create)?;
+            refresh(cx, field, &own, found, by, !write.created())?;
         }
         sync_flags(cx)
     }
@@ -824,167 +710,24 @@ fn prefetch_linked(
     fields: &[&DerivedField],
     rows: &[&Map<String, Value>],
 ) -> Hook<()> {
-    let linked: Vec<(&str, &str, &[String])> = fields
+    let paths: Vec<_> = fields
         .iter()
-        .flat_map(|field| field.inputs.iter())
+        .flat_map(|field| &field.inputs)
         .filter_map(|input| match input {
             DerivedInput::Linked {
                 key_field,
                 target_type,
                 hops,
                 ..
-            } => Some((key_field.as_str(), target_type.as_str(), hops.as_slice())),
+            } => Some(linked::Path {
+                key_field,
+                target_type,
+                hops,
+            }),
             DerivedInput::Own(_) => None,
         })
         .collect();
-    if linked.is_empty() || rows.is_empty() {
-        return Ok(());
-    }
-    let self_type = view.type_name();
-    let self_key = view.key();
-    let push_row = |reads: &mut Vec<ReadRequest>, type_name: &str, key: &str| {
-        if type_name == self_type && self_key == Some(key) {
-            return;
-        }
-        let req = ReadRequest::row(type_name, key);
-        if !reads.contains(&req) {
-            reads.push(req);
-        }
-    };
-    let push_spec = |reads: &mut Vec<ReadRequest>, type_name: &str| {
-        if type_name == self_type {
-            return;
-        }
-        let req = ReadRequest::spec(type_name);
-        if !reads.contains(&req) {
-            reads.push(req);
-        }
-    };
-
-    let mut reads = Vec::new();
-    let mut max_hops = 0_usize;
-    for &(key_field, target_type, hops) in &linked {
-        if !hops.is_empty() {
-            max_hops = max_hops.max(hops.len());
-            push_spec(&mut reads, target_type);
-        }
-        for own in rows {
-            if let Some(key) = own.get(key_field).and_then(key_of) {
-                push_row(&mut reads, target_type, &key);
-            }
-        }
-    }
-    if !reads.is_empty() {
-        view.read_many(&reads)?;
-    }
-
-    for step in 0..max_hops {
-        let mut next_reads = Vec::new();
-        for &(key_field, target_type, hops) in &linked {
-            if hops.len() <= step {
-                continue;
-            }
-            for own in rows {
-                let Some(mut key) = own.get(key_field).and_then(key_of) else {
-                    continue;
-                };
-                let mut current_type = target_type.to_owned();
-                let Some(mut row) = view.row_of(&current_type, &key)? else {
-                    continue;
-                };
-                let mut ok = true;
-                for hop in &hops[..step] {
-                    let Some(spec) = view.read_spec(&current_type)? else {
-                        ok = false;
-                        break;
-                    };
-                    let Some(rel_field) = spec.relation(hop) else {
-                        ok = false;
-                        break;
-                    };
-                    let Some(rel) = &rel_field.relation else {
-                        ok = false;
-                        break;
-                    };
-                    let Some(next_key) = row.own.get(&rel_field.name).and_then(key_of) else {
-                        ok = false;
-                        break;
-                    };
-                    current_type = rel.type_name.clone();
-                    key = next_key;
-                    let Some(next_row) = view.row_of(&current_type, &key)? else {
-                        ok = false;
-                        break;
-                    };
-                    row = next_row;
-                }
-                if !ok {
-                    continue;
-                }
-                let Some(spec) = view.read_spec(&current_type)? else {
-                    continue;
-                };
-                let Some(rel_field) = spec.relation(&hops[step]) else {
-                    continue;
-                };
-                let Some(rel) = &rel_field.relation else {
-                    continue;
-                };
-                let Some(next_key) = row.own.get(&rel_field.name).and_then(key_of) else {
-                    continue;
-                };
-                if step + 1 < hops.len() {
-                    push_spec(&mut next_reads, &rel.type_name);
-                }
-                push_row(&mut next_reads, &rel.type_name, &next_key);
-            }
-        }
-        if !next_reads.is_empty() {
-            view.read_many(&next_reads)?;
-        }
-    }
-    Ok(())
-}
-
-// resolve_linked_value follows a to-one relation chain from `own` to the
-// target row's leaf own field; None when any foreign key is null/absent,
-// any target row or spec is missing, or the leaf field holds no value.
-fn resolve_linked_value(
-    view: &View<'_, DerivedConfig>,
-    own: &Map<String, Value>,
-    key_field: &str,
-    target_type: &str,
-    hops: &[String],
-    leaf: &str,
-) -> Hook<Option<Value>> {
-    let Some(mut key) = own.get(key_field).and_then(key_of) else {
-        return Ok(None);
-    };
-    let mut current_type = target_type.to_owned();
-    let Some(mut row) = view.row_of(&current_type, &key)? else {
-        return Ok(None);
-    };
-    for hop in hops {
-        let Some(spec) = view.read_spec(&current_type)? else {
-            return Ok(None);
-        };
-        let Some(rel_field) = spec.relation(hop) else {
-            return Ok(None);
-        };
-        let Some(rel) = &rel_field.relation else {
-            return Ok(None);
-        };
-        let Some(next_key) = row.own.get(&rel_field.name).and_then(key_of) else {
-            return Ok(None);
-        };
-        current_type = rel.type_name.clone();
-        key = next_key;
-        let Some(next_row) = view.row_of(&current_type, &key)? else {
-            return Ok(None);
-        };
-        row = next_row;
-    }
-    Ok(values::held(&row.own, leaf).then(|| row.own[leaf].clone()))
+    linked::prefetch(view, &paths, rows)
 }
 
 // resolve_inputs is a field's inputs (own and linked) that hold a value,
@@ -1009,10 +752,15 @@ fn resolve_inputs(
                 hops,
                 field: leaf,
             } => {
-                if let Some(value) =
-                    resolve_linked_value(view, own, key_field, target_type, hops, leaf)?
-                {
-                    out.insert(path.clone(), value);
+                let route = linked::Path {
+                    key_field,
+                    target_type,
+                    hops,
+                };
+                if let Some((_, row)) = route.resolve(view, own)? {
+                    if values::held(&row.own, leaf) {
+                        out.insert(path.clone(), row.own[leaf].clone());
+                    }
                 }
             }
         }
@@ -1065,18 +813,8 @@ fn source_hash(field: &DerivedField, own: &Map<String, Value>) -> Option<String>
     hash_of_inputs(field, &inputs(field, own))
 }
 
-// require refuses a caller without the config's permission, in the
-// engine's words but for the namespace, which a table has none of.
 fn require(cx: &Cx<'_, DerivedConfig>, what: &str) -> Hook<()> {
-    let permission = &cx.config().permission;
-    if cx.can(permission)? {
-        return Ok(());
-    }
-    Err(cx.forbidden(format!(
-        "{} may not {what} the derived fields of {}: it needs {permission}",
-        cx.caller().subject,
-        cx.type_name()
-    )))
+    computed::require(cx, what, "derived fields", &cx.config().permission)
 }
 
 // status_on is a row's status under the config's Workflow, when a field
@@ -1925,14 +1663,6 @@ fn rederive(cx: &Cx<'_, DerivedConfig>, params: &Value) -> Hook<Value> {
     Ok(json!({ "stale": stale }))
 }
 
-// row_of names the row a message is about: its type and its key.
-fn row_of<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
 // value_issues holds a derived value to its field's JSON Schema, as the
 // table's validators word it: its enum, then its type. A null is a value
 // only a field whose schema admits null, or gives no type, takes.
@@ -2215,45 +1945,9 @@ fn config_issues(raw: &Value) -> Issues {
         );
     }
     if let Some(fields) = config.get("fields") {
-        fields_issues(fields, &mut issues);
+        fields_issues(fields, MAX_FIELDS, field_issues, &mut issues);
     }
     issues
-}
-
-fn fields_issues(fields: &Value, issues: &mut Issues) {
-    let at = "/fields";
-    let Some(named) = fields.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if named.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    if named.len() > MAX_FIELDS {
-        issues.push(
-            at,
-            "maxProperties",
-            format!("must NOT have more than {MAX_FIELDS} properties"),
-        );
-    }
-    for (name, entry) in named {
-        // A name its propertyNames refuses fails at the object, after the
-        // name's own failures.
-        let length = schema::length(name);
-        if !(1..=MAX_NAME).contains(&length) {
-            if length < 1 {
-                issues.push(at, "minLength", "must NOT have fewer than 1 characters");
-            } else {
-                issues.push(
-                    at,
-                    "maxLength",
-                    format!("must NOT have more than {MAX_NAME} characters"),
-                );
-            }
-            issues.push(at, "propertyNames", "property name must be valid");
-        }
-        field_issues(&schema::member(at, name), entry, issues);
-    }
 }
 
 fn field_issues(at: &str, entry: &Value, issues: &mut Issues) {
@@ -2310,30 +2004,6 @@ pub(crate) fn list_issues(at: &str, value: &Value, max: Option<usize>, issues: &
             at,
             "uniqueItems",
             format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// bounded_text lists what a value breaks of `{ type: string, minLength,
-// maxLength }`.
-fn bounded_text(at: &str, value: &Value, min: usize, max: usize, issues: &mut Issues) {
-    let Some(text) = value.as_str() else {
-        issues.push(at, "type", "must be string");
-        return;
-    };
-    let length = schema::length(text);
-    if length < min {
-        issues.push(
-            at,
-            "minLength",
-            format!("must NOT have fewer than {min} characters"),
-        );
-    }
-    if length > max {
-        issues.push(
-            at,
-            "maxLength",
-            format!("must NOT have more than {max} characters"),
         );
     }
 }
