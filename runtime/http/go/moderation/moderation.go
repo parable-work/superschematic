@@ -33,6 +33,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // Application error codes matching the TypeScript and Rust runtimes (#931).
@@ -404,7 +405,7 @@ func (r *pgxRestrictionReader) active(ctx context.Context, db pgxQuerier, tenant
 		   AND (expires_at IS NULL OR expires_at > $3::timestamptz)%s
 		 ORDER BY CASE WHEN kind::text = 'ban' THEN 0 ELSE 1 END, starts_at DESC
 		 LIMIT 1`,
-		quoteIdent(r.table), andTenant(true, tenant, &args),
+		sqldialect.QuoteIdent(r.table), andTenant(true, tenant, &args),
 	)
 	rows, err := db.Query(ctx, q, args...)
 	if err != nil {
@@ -454,10 +455,6 @@ func NewORMRestrictions(db any, table string) RestrictionReader {
 	}
 }
 
-func quoteIdent(name string) string {
-	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
-}
-
 func (r *SQLRestrictionReader) ActiveRestriction(ctx context.Context, subjects []string, scopeID string, now time.Time) (*ActiveRestriction, error) {
 	if len(subjects) == 0 || r.DB == nil {
 		return nil, nil
@@ -495,7 +492,7 @@ func (r *SQLRestrictionReader) active(ctx context.Context, q querier, tenant str
 
 	query := fmt.Sprintf(
 		`SELECT id, scope_id, principal_id, kind, sanitized_reason, starts_at, expires_at, revoked_at FROM %s WHERE principal_id IN (%s) AND revoked_at IS NULL AND (scope_id = '' OR scope_id = %s)%s`,
-		quoteIdent(r.Table), strings.Join(placeholders, ", "), scopePlaceholder, andTenant(r.Postgres, tenant, &args),
+		sqldialect.QuoteIdent(r.Table), strings.Join(placeholders, ", "), scopePlaceholder, andTenant(r.Postgres, tenant, &args),
 	)
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -885,7 +882,7 @@ func (s *Service) readQueue(ctx context.Context, q querier, scopeID, targetType 
 		where += fmt.Sprintf(" AND target_type = %s", s.ph(len(args)))
 	}
 	where += andTenant(s.opts.Postgres, tenant, &args)
-	openQ := fmt.Sprintf(`SELECT id, target_type, target_id, target_author_id, reporter_id, reason, note, created_at FROM %s WHERE %s ORDER BY created_at DESC, id DESC`, quoteIdent(s.opts.ReportsTable), where)
+	openQ := fmt.Sprintf(`SELECT id, target_type, target_id, target_author_id, reporter_id, reason, note, created_at FROM %s WHERE %s ORDER BY created_at DESC, id DESC`, sqldialect.QuoteIdent(s.opts.ReportsTable), where)
 	rows, err := q.QueryContext(ctx, openQ, args...)
 	if err != nil {
 		return nil, false, err
@@ -975,7 +972,7 @@ func (s *Service) authorHistory(ctx context.Context, q querier, author, scopeID 
 	args = append(args, scopeID)
 	where := fmt.Sprintf("principal_id IN (%s) AND (scope_id = '' OR scope_id = %s)", strings.Join(marks, ", "), s.ph(len(args)))
 	where += andTenant(s.opts.Postgres, tenant, &args)
-	countQ := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE %s`, quoteIdent(s.opts.RestrictionsTable), where)
+	countQ := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE %s`, sqldialect.QuoteIdent(s.opts.RestrictionsTable), where)
 	if err := q.QueryRowContext(ctx, countQ, args...).Scan(&history.PriorRestrictionsCount); err != nil {
 		return history, err
 	}
@@ -1097,7 +1094,7 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 				return err
 			}
 			args := []any{nowIso, in.SanitizedReason, actor.Subject, about.key}
-			q := fmt.Sprintf(`UPDATE %s SET moderation_removed_at = %s, moderation_tombstone_reason = %s, moderation_removed_by = %s WHERE %s = %s%s`, quoteIdent(target.SQLTable), s.ph(1), s.ph(2), s.ph(3), quoteIdent(target.keyColumn()), s.ph(4), andTenant(s.opts.Postgres, tenant, &args))
+			q := fmt.Sprintf(`UPDATE %s SET moderation_removed_at = %s, moderation_tombstone_reason = %s, moderation_removed_by = %s WHERE %s = %s%s`, sqldialect.QuoteIdent(target.SQLTable), s.ph(1), s.ph(2), s.ph(3), sqldialect.QuoteIdent(target.keyColumn()), s.ph(4), andTenant(s.opts.Postgres, tenant, &args))
 			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 				return err
 			}
@@ -1145,7 +1142,7 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 		}
 		for _, id := range resolvedIDs {
 			args := []any{nextStatus, nowIso, actor.Subject, id, "open"}
-			q := fmt.Sprintf(`UPDATE %s SET status = %s, resolved_at = %s, resolved_by = %s WHERE id = %s AND status = %s%s`, quoteIdent(s.opts.ReportsTable), s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), andTenant(s.opts.Postgres, tenant, &args))
+			q := fmt.Sprintf(`UPDATE %s SET status = %s, resolved_at = %s, resolved_by = %s WHERE id = %s AND status = %s%s`, sqldialect.QuoteIdent(s.opts.ReportsTable), s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), andTenant(s.opts.Postgres, tenant, &args))
 			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 				return err
 			}
@@ -1265,7 +1262,7 @@ func (s *Service) readDecided(ctx context.Context, q querier, target TargetConfi
 		args = append(args, form)
 		targetIDs = append(targetIDs, s.ph(len(args)))
 	}
-	reportsQ := fmt.Sprintf(`SELECT id, reporter_id, target_author_id FROM %s WHERE scope_id = %s AND target_type = %s AND status = %s AND target_id IN (%s)%s`, quoteIdent(s.opts.ReportsTable), s.ph(1), s.ph(2), s.ph(3), strings.Join(targetIDs, ", "), andTenant(s.opts.Postgres, tenant, &args))
+	reportsQ := fmt.Sprintf(`SELECT id, reporter_id, target_author_id FROM %s WHERE scope_id = %s AND target_type = %s AND status = %s AND target_id IN (%s)%s`, sqldialect.QuoteIdent(s.opts.ReportsTable), s.ph(1), s.ph(2), s.ph(3), strings.Join(targetIDs, ", "), andTenant(s.opts.Postgres, tenant, &args))
 	rows, err := q.QueryContext(ctx, reportsQ, args...)
 	if err != nil {
 		return about, err
@@ -1306,7 +1303,7 @@ func (s *Service) keyedByUUID(ctx context.Context, q querier, target TargetConfi
 	if held, ok := s.uuidKeys.Load(target.SQLTable); ok {
 		return held.(bool), nil
 	}
-	rows, err := q.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM %s LIMIT 0`, quoteIdent(target.keyColumn()), quoteIdent(target.SQLTable)))
+	rows, err := q.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM %s LIMIT 0`, sqldialect.QuoteIdent(target.keyColumn()), sqldialect.QuoteIdent(target.SQLTable)))
 	if err != nil {
 		return false, err
 	}
@@ -1363,8 +1360,8 @@ func (s *Service) targetKey(ctx context.Context, q querier, target TargetConfig,
 	for i, form := range forms {
 		marks[i], args[i] = "?", form
 	}
-	column := quoteIdent(target.keyColumn())
-	keyQ := fmt.Sprintf(`SELECT CAST(%s AS TEXT) FROM %s WHERE %s IN (%s)%s ORDER BY %s = ? DESC LIMIT 1`, column, quoteIdent(target.SQLTable), column, strings.Join(marks, ", "), andTenant(false, tenant, &args), column)
+	column := sqldialect.QuoteIdent(target.keyColumn())
+	keyQ := fmt.Sprintf(`SELECT CAST(%s AS TEXT) FROM %s WHERE %s IN (%s)%s ORDER BY %s = ? DESC LIMIT 1`, column, sqldialect.QuoteIdent(target.SQLTable), column, strings.Join(marks, ", "), andTenant(false, tenant, &args), column)
 	var key string
 	err = q.QueryRowContext(ctx, keyQ, append(args, id)...).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1385,7 +1382,7 @@ func (s *Service) readTarget(ctx context.Context, q querier, target TargetConfig
 		return nil, err
 	}
 	args := []any{key}
-	rowQ := fmt.Sprintf(`SELECT * FROM %s WHERE %s = %s%s LIMIT 1`, quoteIdent(target.SQLTable), quoteIdent(target.keyColumn()), s.ph(1), andTenant(s.opts.Postgres, tenant, &args))
+	rowQ := fmt.Sprintf(`SELECT * FROM %s WHERE %s = %s%s LIMIT 1`, sqldialect.QuoteIdent(target.SQLTable), sqldialect.QuoteIdent(target.keyColumn()), s.ph(1), andTenant(s.opts.Postgres, tenant, &args))
 	rows, err := q.QueryContext(ctx, rowQ, args...)
 	if err != nil {
 		return nil, err

@@ -3273,6 +3273,7 @@ dependencies = [
 name = "superschematic-engine-pg"
 version = "0.0.0"
 dependencies = [
+ "superschematic-schema-runtime",
  "tokio-postgres",
 ]
 
@@ -3298,13 +3299,11 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "superschematic-schema-runtime",
  "tokio",
  "tokio-postgres",
- "tokio-postgres-rustls",
  "tokio-util",
  "tower-layer",
  "tower-service",
@@ -3368,9 +3367,15 @@ dependencies = [
 name = "superschematic-schema-runtime"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "regex",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
+ "tokio-postgres-rustls",
 ]
 
 [[package]]

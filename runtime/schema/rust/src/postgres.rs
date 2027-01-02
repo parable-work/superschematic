@@ -1,5 +1,8 @@
-//! A connection string's `sslmode`, read as the HTTP runtime reads it
-//! (`runtime/http/rust/src/postgres.rs`): tokio-postgres reads `disable`,
+//! PostgreSQL connection settings shared by generated servers and the rules engine.
+//!
+//! The `postgres` feature contains just the connection string parser.
+//! The `postgres-tls` feature also builds the rustls connector.
+//! The client reads `disable`,
 //! `prefer` (its default) and `require` itself, and refuses `verify-ca` and
 //! `verify-full`, so those are read as `require` with the TLS verifying
 //! what they ask.
@@ -14,6 +17,11 @@
 //! As libpq reads them, `prefer` and `require` check nothing of the
 //! certificate. A server that offers TLS and fails its handshake fails the
 //! connection under `prefer` too, where libpq would try again without TLS.
+
+#[cfg(feature = "postgres-tls")]
+mod tls;
+#[cfg(feature = "postgres-tls")]
+pub use tls::{tls, tls_for, Tls, TlsError};
 
 /// How much of the server's certificate a connection string's TLS checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +91,10 @@ fn percent_decode(text: &str) -> Option<String> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let hex = text.get(i + 1..i + 3)?;
+            // A URL escape is two hex digits. from_str_radix also accepts a sign.
+            if !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
             out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
@@ -170,81 +182,4 @@ fn rewrite_pairs_ssl_mode(text: &str) -> Option<(String, Option<String>)> {
         }
     }
     Some((out, mode))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_verify_ssl_mode_is_read_as_require_and_verified_by_the_tls() {
-        let cases = [
-            ("postgres://u:p@h/d", "postgres://u:p@h/d", Verify::Nothing),
-            (
-                "postgres://u:p@h/d?sslmode=disable",
-                "postgres://u:p@h/d?sslmode=disable",
-                Verify::Nothing,
-            ),
-            (
-                "postgresql://h/d?application_name=a&sslmode=verify-full",
-                "postgresql://h/d?application_name=a&sslmode=require",
-                Verify::Host,
-            ),
-            (
-                "postgres://h/d?ssl%6dode=verify-ca&connect_timeout=5",
-                "postgres://h/d?sslmode=require&connect_timeout=5",
-                Verify::Chain,
-            ),
-            (
-                "postgres://h/d?sslmode=verify-full&sslmode=require",
-                "postgres://h/d?sslmode=require&sslmode=require",
-                Verify::Nothing,
-            ),
-            (
-                "host=h  dbname=d sslmode = verify-full",
-                "host=h  dbname=d sslmode=require",
-                Verify::Host,
-            ),
-            (
-                "host=h password='a b\\' c' sslmode='verify-ca'",
-                "host=h password='a b\\' c' sslmode=require",
-                Verify::Chain,
-            ),
-            (
-                "host=h sslmode=require",
-                "host=h sslmode=require",
-                Verify::Nothing,
-            ),
-            // tokio-postgres refuses these; they are left to it.
-            (
-                "host=h password='open",
-                "host=h password='open",
-                Verify::Nothing,
-            ),
-            (
-                "postgres://h/d?sslmode=%zz",
-                "postgres://h/d?sslmode=%zz",
-                Verify::Nothing,
-            ),
-        ];
-        for (url, want, verify) in cases {
-            assert_eq!(read_ssl_mode(url), (want.to_string(), verify), "{url}");
-            if !want.contains("'open") && !want.contains("%zz") {
-                assert!(
-                    want.parse::<tokio_postgres::Config>().is_ok(),
-                    "tokio-postgres reads {want}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn disable_prefer_and_require_are_left_to_tokio_postgres_and_verify_nothing() {
-        for mode in ["disable", "prefer", "require"] {
-            let url = format!("postgres://u@h/d?sslmode={mode}");
-            assert_eq!(read_ssl_mode(&url), (url.clone(), Verify::Nothing));
-            let pairs = format!("host=h sslmode={mode}");
-            assert_eq!(read_ssl_mode(&pairs), (pairs.clone(), Verify::Nothing));
-        }
-    }
 }

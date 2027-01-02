@@ -1,6 +1,7 @@
 package audit_test
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parable-work/superschematic/ir/auditchain"
 	"github.com/parable-work/superschematic/runtime/schema/go/audit"
 )
 
@@ -168,5 +170,56 @@ func TestSharedCrossLanguageVectors(t *testing.T) {
 	}
 	if _, err := audit.VerifyExport(doc.ExportBundle, pub); err != nil {
 		t.Fatalf("VerifyExport: %v", err)
+	}
+}
+
+func TestSignerWithKeyIDInteroperability(t *testing.T) {
+	signer, err := audit.NewSignerFromSeed(make([]byte, ed25519.SeedSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	labeled := signer.WithKeyID("ops-2026")
+	other, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []ed25519.PublicKey{other, signer.PublicKey()}
+	receipt, err := labeled.SignReceipt(audit.DecisionReceiptBody{ID: "decision-1", ScopeID: "west", Outcome: "accepted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := auditchain.VerifyReceipt(receipt, keys); err != nil || id != signer.KeyID() || receipt.KeyID != "ops-2026" {
+		t.Fatalf("verified receipt key %q, %v", id, err)
+	}
+	if err := audit.VerifyReceipt(receipt, keys...); err != nil {
+		t.Fatal(err)
+	}
+	receipt.KeyID = audit.Ed25519KeyID(other)
+	if err := audit.VerifyReceipt(receipt, keys...); err == nil {
+		t.Fatal("receipt verified despite a mismatched recognized key ID")
+	}
+	receipt.Signature = ""
+	if err := audit.VerifyReceipt(receipt, keys...); err == nil {
+		t.Fatal("missing receipt signature accepted with trusted keys")
+	}
+	if err := audit.VerifyReceipt(receipt); err != nil {
+		t.Fatalf("digest-only verification: %v", err)
+	}
+	receipt.Outcome = "refused"
+	if err := audit.VerifyReceipt(receipt); err == nil {
+		t.Fatal("digest-only verification accepted a modified receipt")
+	}
+
+	cp, err := labeled.SignCheckpoint(audit.ChainCheckpointBody{ScopeID: "west", Table: "orders", HeadHash: audit.GenesisHash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := auditchain.ChainExportBundle{ScopeID: cp.ScopeID, Table: cp.Table, Checkpoint: cp}
+	if result, err := audit.VerifyExport(bundle, keys...); err != nil || result.HeadHash != audit.GenesisHash {
+		t.Fatalf("labeled checkpoint: %+v, %v", result, err)
+	}
+	bundle.Checkpoint.KeyID = audit.Ed25519KeyID(other)
+	if _, err := audit.VerifyExport(bundle, keys...); err == nil {
+		t.Fatal("checkpoint verified despite a mismatched recognized key ID")
 	}
 }

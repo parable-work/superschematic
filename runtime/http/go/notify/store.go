@@ -15,6 +15,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // The statements over the notifier's own tables. Their fields are the
@@ -359,7 +360,7 @@ func textOf(v any) string {
 	case float64:
 		return strconv.FormatFloat(value, 'f', -1, 64)
 	case time.Time:
-		return value.UTC().Format("2006-01-02T15:04:05.000Z")
+		return sqldialect.TimeText(value)
 	case fmt.Stringer:
 		return value.String()
 	}

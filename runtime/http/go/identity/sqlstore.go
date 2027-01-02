@@ -13,29 +13,30 @@ import (
 	"github.com/google/uuid"
 	superscalar "github.com/parable-work/superscalar/go"
 
-	"github.com/parable-work/superschematic/runtime/http/go/internal/sqldialect"
 	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
-// Dialect is the SQL a SQLStore writes.
+// Dialect is the public driver name accepted by NewSQLStore. It remains a
+// string for callers that read the name from configuration.
 type Dialect string
 
 const (
 	// Postgres: $n placeholders, TIMESTAMPTZ timestamps, TEXT[] permissions
 	// (read and written as JSON through array_to_json and
 	// json_array_elements_text), a role's and an API key's alike.
-	Postgres Dialect = "postgres"
+	Postgres Dialect = sqldialect.PostgresName
 	// SQLite: ? placeholders, timestamps as TEXT in SQLiteTimeLayout, and
 	// permissions as a JSON array in TEXT, as sqlite/create.sql declares
 	// them.
-	SQLite Dialect = "sqlite"
+	SQLite Dialect = sqldialect.SQLiteName
 )
 
 // SQLiteTimeLayout is how a SQLite store writes a timestamp: UTC to the
 // millisecond, the form the DDL's strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 // default writes, so every value has one width and compares as text in
 // time order.
-const SQLiteTimeLayout = "2006-01-02T15:04:05.000Z"
+const SQLiteTimeLayout = sqldialect.SQLiteTimeLayout
 
 // sessionKeyScalar is the key of every table the loader adds, the API key
 // table among them: AutoGenerate<Identity.UUID>.
@@ -55,7 +56,7 @@ const sessionKeyScalar = "Identity.UUID"
 // cascade.
 type SQLStore struct {
 	db      *sql.DB
-	dialect Dialect
+	dialect sqldialect.Dialect
 	desc    Descriptor
 
 	userKey, roleKey, sessionKey, apiKeyKey, proposalKey keyCodec
@@ -127,7 +128,7 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 	s := &SQLStore{
 		loginRules:  loginRules,
 		db:          db,
-		dialect:     dialect,
+		dialect:     sqldialect.FromSQLite(dialect == SQLite),
 		desc:        d,
 		userKey:     newKeyCodec(d.User.KeyScalar),
 		sessionKey:  newKeyCodec(sessionKeyScalar),
@@ -320,7 +321,7 @@ func (s *SQLStore) normalizeStoredLogin(login string) string {
 
 // boolTrue is a boolean true literal in the store's SQL dialect.
 func (s *SQLStore) boolTrue() string {
-	if s.dialect == Postgres {
+	if s.dialect == sqldialect.Postgres {
 		return "TRUE"
 	}
 	return "1"
@@ -343,19 +344,12 @@ func isUniqueViolation(err error) bool {
 // bind turns a statement written with ? placeholders into the dialect's,
 // leaving quoted names and literals alone.
 func (s *SQLStore) bind(query string) string {
-	if s.dialect != Postgres {
-		return query
-	}
-	return sqldialect.NumberPlaceholders(query)
+	return s.dialect.Bind(query)
 }
 
 // timeArg is a timestamp as the dialect stores it.
 func (s *SQLStore) timeArg(t time.Time) any {
-	t = t.UTC()
-	if s.dialect == SQLite {
-		return t.Format(SQLiteTimeLayout)
-	}
-	return t
+	return s.dialect.TimeArg(t.UTC())
 }
 
 // permissionsRead is the expression that reads a role's permissions as a
@@ -371,14 +365,14 @@ func (s *SQLStore) listRead(alias, column string) string {
 	if alias != "" {
 		ref = alias + "." + column
 	}
-	if s.dialect == Postgres {
+	if s.dialect == sqldialect.Postgres {
 		return "array_to_json(" + ref + ")::text"
 	}
 	return ref
 }
 
 func (s *SQLStore) permissionsWrite() string {
-	if s.dialect == Postgres {
+	if s.dialect == sqldialect.Postgres {
 		return "ARRAY(SELECT e FROM json_array_elements_text(CAST(? AS json)) WITH ORDINALITY AS p(e, n) ORDER BY n)"
 	}
 	return "?"
@@ -447,7 +441,7 @@ type querier interface {
 // caller's TenantContext or explicit system bypass without leaking across
 // pooled connections.
 func (s *SQLStore) applyTenantLocal(ctx context.Context, tx *sql.Tx) error {
-	if s.dialect != Postgres || (s.t.grantTenant == "" && s.t.proposalTenant == "" && s.t.identityTenant == "") {
+	if s.dialect != sqldialect.Postgres || (s.t.grantTenant == "" && s.t.proposalTenant == "" && s.t.identityTenant == "") {
 		return nil
 	}
 	if tc, ok := tenancy.FromContext(ctx); ok && !tc.IsZero() {
@@ -468,7 +462,7 @@ func (s *SQLStore) applyTenantLocal(ctx context.Context, tx *sql.Tx) error {
 // tenant GUC on Postgres when identity tables are RLS-protected, and directly
 // against s.db otherwise.
 func (s *SQLStore) inTenantRead(ctx context.Context, fn func(q querier) error) error {
-	if s.dialect == Postgres && (s.t.grantTenant != "" || s.t.proposalTenant != "") {
+	if s.dialect == sqldialect.Postgres && (s.t.grantTenant != "" || s.t.proposalTenant != "") {
 		return s.inTx(ctx, func(tx *sql.Tx) error { return fn(tx) })
 	}
 	return fn(s.db)
@@ -662,7 +656,7 @@ func (s *SQLStore) CreateUser(ctx context.Context, nu NewUser) (User, error) {
 		// first to commit and then finds its grant. On SQLite the user's
 		// insert takes the database's one write lock before the grants are
 		// read, so the second reads after the first commits.
-		if first && s.dialect == Postgres {
+		if first && s.dialect == sqldialect.Postgres {
 			if _, err := tx.ExecContext(ctx, "LOCK TABLE "+s.t.grant+" IN SHARE ROW EXCLUSIVE MODE"); err != nil {
 				return fmt.Errorf("identity: lock the role grants: %w", err)
 			}
@@ -2109,7 +2103,7 @@ func (s *SQLStore) Bootstrap(ctx context.Context, b NewBootstrap) (Role, User, e
 		// a second bootstrap waits for the first to commit and then finds
 		// its grant. SQLite lets one transaction write at a time, and the
 		// second's write fails once the first has written.
-		if s.dialect == Postgres {
+		if s.dialect == sqldialect.Postgres {
 			if _, err := tx.ExecContext(ctx, "LOCK TABLE "+t.grant+" IN SHARE ROW EXCLUSIVE MODE"); err != nil {
 				return fmt.Errorf("identity: lock the role grants: %w", err)
 			}
@@ -2406,7 +2400,7 @@ func (s *SQLStore) ApproveRoleProposal(ctx context.Context, id, reviewerID strin
 			query += " AND p." + t.proposalTenant + " = ?"
 			selectArgs = append(selectArgs, tenantID)
 		}
-		if s.dialect == Postgres {
+		if s.dialect == sqldialect.Postgres {
 			query += " FOR UPDATE"
 		}
 		var row roleProposalScan
@@ -2534,7 +2528,7 @@ func (s *SQLStore) DenyRoleProposal(ctx context.Context, id, reviewerID string, 
 			query += " AND p." + t.proposalTenant + " = ?"
 			selectArgs = append(selectArgs, tenantID)
 		}
-		if s.dialect == Postgres {
+		if s.dialect == sqldialect.Postgres {
 			query += " FOR UPDATE"
 		}
 		var row roleProposalScan

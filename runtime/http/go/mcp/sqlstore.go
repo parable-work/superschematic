@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/parable-work/superschematic/runtime/http/go/internal/sqldialect"
 	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // The durable task and event sets (SEP-2663, SEP-3415) keep their state in
@@ -29,13 +29,13 @@ import (
 // its hyphenated text in the database and its base62 form on the wire.
 
 // Dialect is the SQL a durable store writes.
-type Dialect int
+type Dialect = sqldialect.Dialect
 
 const (
 	// Postgres numbers its placeholders and holds times as TIMESTAMPTZ.
-	Postgres Dialect = iota
+	Postgres = sqldialect.Postgres
 	// SQLite takes ? placeholders and holds times as RFC 3339 text.
-	SQLite
+	SQLite = sqldialect.SQLite
 )
 
 // EventsNotifyChannel is the Postgres channel a durable event set notifies
@@ -146,10 +146,7 @@ type querier interface {
 
 // bind writes a statement's ? placeholders as the dialect numbers them.
 func (s sqlStore) bind(query string) string {
-	if s.dialect == Postgres {
-		return sqldialect.NumberPlaceholders(query)
-	}
-	return query
+	return s.dialect.Bind(query)
 }
 
 func (s sqlStore) exec(ctx context.Context, q querier, query string, args ...any) (int64, error) {

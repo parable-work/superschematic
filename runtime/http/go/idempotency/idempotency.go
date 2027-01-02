@@ -45,12 +45,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parable-work/superschematic/runtime/http/go/internal/sqldialect"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/serviceauth"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 const (
@@ -198,13 +198,13 @@ type Columns struct {
 }
 
 // Dialect is the SQL the store writes.
-type Dialect int
+type Dialect = sqldialect.Dialect
 
 const (
 	// Postgres numbers its placeholders.
-	Postgres Dialect = iota
+	Postgres = sqldialect.Postgres
 	// SQLite takes ? placeholders.
-	SQLite
+	SQLite = sqldialect.SQLite
 )
 
 // SQLStore is the Store over a database/sql handle.
@@ -288,10 +288,7 @@ func (s *SQLStore) in(ctx context.Context, tenant string, fn func(q querier) err
 // bind writes a statement's ? placeholders as the dialect numbers them,
 // leaving quoted names and literals alone.
 func (s *SQLStore) bind(query string) string {
-	if s.dialect != Postgres {
-		return query
-	}
-	return sqldialect.NumberPlaceholders(query)
+	return s.dialect.Bind(query)
 }
 
 func (s *SQLStore) exec(ctx context.Context, tenant string, query string, args ...any) (int64, error) {

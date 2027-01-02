@@ -14,17 +14,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/share"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // DialectSQLite is what Host.Dialect answers on SQLite; any other is
 // Postgres's.
-const DialectSQLite = "sqlite"
+const DialectSQLite = sqldialect.SQLiteName
 
 // Row is one row a statement returned, by its columns' names.
 type Row map[string]any
@@ -218,36 +217,27 @@ type query struct{ args []any }
 
 func (q *query) arg(value any) string {
 	q.args = append(q.args, value)
-	return fmt.Sprintf("$%d", len(q.args))
+	return sqldialect.Postgres.Placeholder(len(q.args))
 }
 
-func quoted(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
+func quoted(name string) string { return sqldialect.QuoteIdent(name) }
 
-type sqlWords struct{ sqlite bool }
+type sqlWords struct{ sqldialect.Dialect }
 
-func words(h Host) sqlWords { return sqlWords{sqlite: h.Dialect() == DialectSQLite} }
+func words(h Host) sqlWords { return sqlWords{sqldialect.Of(h)} }
 
 // uuid makes a parameter a UUID on Postgres; SQLite holds one as text.
 func (w sqlWords) uuid() string {
-	if w.sqlite {
+	if w.Dialect == sqldialect.SQLite {
 		return ""
 	}
 	return "::uuid"
 }
 
-func (w sqlWords) now() string {
-	if w.sqlite {
-		return "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
-	}
-	return "now()"
-}
-
-func (w sqlWords) text(expr string) string { return "CAST(" + expr + " AS TEXT)" }
-
 // forUpdate locks the rows a read reads; a transaction on SQLite holds the
 // database's write lock already.
 func (w sqlWords) forUpdate() string {
-	if w.sqlite {
+	if w.Dialect == sqldialect.SQLite {
 		return ""
 	}
 	return " FOR UPDATE"
@@ -257,36 +247,23 @@ func (w sqlWords) forUpdate() string {
 // and its times in SQLite's form.
 type sqliteHost struct{ Host }
 
-var parameter = regexp.MustCompile(`\$(\d+)`)
-
 func inDialect(h Host) Host {
-	if _, ok := h.(sqliteHost); ok || h.Dialect() != DialectSQLite {
+	if _, ok := h.(sqliteHost); ok || sqldialect.Of(h) != sqldialect.SQLite {
 		return h
 	}
 	return sqliteHost{h}
 }
 
 func (h sqliteHost) Query(ctx context.Context, sql string, args ...any) ([]Row, error) {
-	return h.Host.Query(ctx, parameter.ReplaceAllString(sql, "?$1"), sqliteArgs(args)...)
+	return h.Host.Query(ctx, sqldialect.SQLite.Bind(sql), sqldialect.SQLiteArgs(args)...)
 }
 
 func (h sqliteHost) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
-	return h.Host.Exec(ctx, parameter.ReplaceAllString(sql, "?$1"), sqliteArgs(args)...)
+	return h.Host.Exec(ctx, sqldialect.SQLite.Bind(sql), sqldialect.SQLiteArgs(args)...)
 }
 
 func (h sqliteHost) Transaction(ctx context.Context, fn func(Host) error) error {
 	return h.Host.Transaction(ctx, func(in Host) error { return fn(inDialect(in)) })
-}
-
-func sqliteArgs(args []any) []any {
-	out := make([]any, len(args))
-	for i, arg := range args {
-		if at, ok := arg.(time.Time); ok {
-			arg = at.UTC().Format("2006-01-02T15:04:05.000Z")
-		}
-		out[i] = arg
-	}
-	return out
 }
 
 func text(row Row, column string) string {

@@ -15,7 +15,7 @@ import (
 {{- if .NeedsReflect }}
 	"reflect"
 {{- end }}
-{{- if .ImportsTime }}
+{{- if or .ImportsTime .AuditChained }}
 	"time"
 {{- end }}
 
@@ -574,6 +574,12 @@ type {{ .Name }} struct {
 	db   *Database // Set when using Database directly
 	tx   pgx.Tx    // Set when using Transaction
 	txDB *Database // Parent database for transaction (enables accessing other repos)
+	{{- if .AuditChained }}
+	auditCreatedAt time.Time // Set only on the transaction-local copy used by Append.
+	{{- if .AuditScopeColumn }}
+	auditScope string // Set only by readChainEntries.
+	{{- end }}
+	{{- end }}
 	{{- if .EventQueue }}
 	// txCommit is the after-commit work of tx's Tx (D166), which RunEvent
 	// gives the Tx it hands its handler. Nil outside a transaction.
@@ -2000,6 +2006,18 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	}
 	{{- end }}
 
+	{{- if .AuditScopeColumn }}
+	if r.auditScope != "" {
+		args = append(args, r.auditScope)
+		scope := {{ goRawString .AuditScopeColumn }} + fmt.Sprintf(" = $%d", len(args))
+		if whereClause == "" {
+			whereClause = " WHERE " + scope
+		} else {
+			whereClause += " AND " + scope
+		}
+	}
+	{{- end }}
+
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
 	orderJoins, orderByClause := build{{ .TypeName }}OrderByPlan(opts.OrderBy, `{{ .QuotedTableName }}`)
 
@@ -3000,6 +3018,11 @@ func (r *{{ .Name }}) insertColumns(input *types.{{ .TypeName }}{{ if .TenantSco
 			cell.value, cell.set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
+	}
+	{{- else if and $.AuditChained (eq .Name "createdAt") }}
+	// Append must store the exact timestamp used to hash the entry.
+	if !r.auditCreatedAt.IsZero() {
+		row = append(row, batchInsertCell{column: `{{ .QuotedDBName }}`, value: r.auditCreatedAt, set: true})
 	}
 	{{- else if and (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
 	{{- if and .IsEncrypted $.UseSealedValues }}

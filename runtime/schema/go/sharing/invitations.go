@@ -23,10 +23,10 @@ type Invitation struct {
 func (s *Store) invitationColumns(w sqlWords) string {
 	c := s.def.Invitations.Columns
 	return strings.Join([]string{
-		w.text(quoted(c.ID)) + " AS id", w.text(quoted(c.Email)) + " AS email", quoted(c.TargetType) + " AS target_type",
-		w.text(quoted(c.TargetID)) + " AS target_id", quoted(c.Level) + " AS level", w.text(quoted(c.InvitedBy)) + " AS invited_by",
+		w.AsText(quoted(c.ID)) + " AS id", w.AsText(quoted(c.Email)) + " AS email", quoted(c.TargetType) + " AS target_type",
+		w.AsText(quoted(c.TargetID)) + " AS target_id", quoted(c.Level) + " AS level", w.AsText(quoted(c.InvitedBy)) + " AS invited_by",
 		quoted(c.CreatedAt) + " AS created_at", quoted(c.EndsAt) + " AS ends_at", quoted(c.AcceptedAt) + " AS accepted_at",
-		w.text(quoted(c.AcceptedBy)) + " AS accepted_by", quoted(c.RevokedAt) + " AS revoked_at",
+		w.AsText(quoted(c.AcceptedBy)) + " AS accepted_by", quoted(c.RevokedAt) + " AS revoked_at",
 	}, ", ")
 }
 
@@ -175,7 +175,7 @@ func (s *Store) RevokeInvitation(ctx context.Context, typeName, key, id string) 
 			return nil
 		}
 		w, q := words(h), &query{}
-		if _, err := h.Exec(h.System(ctx), "UPDATE "+quoted(s.def.Invitations.Table)+" SET "+quoted(c.RevokedAt)+" = "+w.now()+" WHERE "+quoted(c.ID)+" = "+q.arg(out.ID)+w.uuid(), q.args...); err != nil {
+		if _, err := h.Exec(h.System(ctx), "UPDATE "+quoted(s.def.Invitations.Table)+" SET "+quoted(c.RevokedAt)+" = "+w.Now()+" WHERE "+quoted(c.ID)+" = "+q.arg(out.ID)+w.uuid(), q.args...); err != nil {
 			return err
 		}
 		if found, err = s.invitations(ctx, h, one, ""); err == nil && len(found) > 0 {

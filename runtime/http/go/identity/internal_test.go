@@ -1,15 +1,19 @@
 package identity
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
+)
 
 // TestBind: Postgres placeholders are numbered in order, and a ? inside a
 // quoted name or a literal is left alone.
 func TestBind(t *testing.T) {
 	const query = `SELECT "a?b", 'c?d' FROM "t""?" WHERE x = ? AND y = ?`
-	if got, want := (&SQLStore{dialect: Postgres}).bind(query), `SELECT "a?b", 'c?d' FROM "t""?" WHERE x = $1 AND y = $2`; got != want {
+	if got, want := (&SQLStore{dialect: sqldialect.Postgres}).bind(query), `SELECT "a?b", 'c?d' FROM "t""?" WHERE x = $1 AND y = $2`; got != want {
 		t.Errorf("Postgres bind = %s, want %s", got, want)
 	}
-	if got := (&SQLStore{dialect: SQLite}).bind(query); got != query {
+	if got := (&SQLStore{dialect: sqldialect.SQLite}).bind(query); got != query {
 		t.Errorf("SQLite bind = %s, want the query as written", got)
 	}
 }

@@ -2151,9 +2151,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "446ba717509524cb3f22f17ecc096f10f4822d76ab5c0b9822c5f9c284e825f4"
+checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -2317,13 +2317,11 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "superschematic-schema-runtime",
  "tokio",
  "tokio-postgres",
- "tokio-postgres-rustls",
  "tokio-util",
  "tower",
  "tower-layer",
@@ -2338,9 +2336,15 @@ dependencies = [
 name = "superschematic-schema-runtime"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "regex",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
+ "sha2",
+ "tokio-postgres-rustls",
 ]
 
 [[package]]

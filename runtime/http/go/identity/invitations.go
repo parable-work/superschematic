@@ -8,10 +8,10 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
-	"github.com/parable-work/superschematic/runtime/http/go/internal/sqldialect"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/schema/go/share"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 	"go.uber.org/zap"
 )
 
@@ -184,7 +184,7 @@ func (s *SQLStore) inTenant(ctx context.Context, tenant string, fn func(tx *sql.
 		return fmt.Errorf("identity: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if s.dialect == Postgres {
+	if s.dialect == sqldialect.Postgres {
 		bypass := "off"
 		if tenant == "" {
 			bypass = "on"
@@ -249,10 +249,7 @@ func (s *SQLStore) VerifiedLogin(ctx context.Context, userID string) (string, er
 
 // databaseNow is the database's clock, which the times of invitations are by.
 func (s *SQLStore) databaseNow() string {
-	if s.dialect == SQLite {
-		return "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
-	}
-	return "now()"
+	return s.dialect.Now()
 }
 
 // openInvitation is the condition of an open invitation, over c's quoted
@@ -324,7 +321,7 @@ func (s *SQLStore) ClaimInvitation(ctx context.Context, invitation OpenInvitatio
 	claimed := false
 	err := s.inTenant(ctx, invitation.Tenant, func(tx *sql.Tx) error {
 		forUpdate, asUUID := " FOR UPDATE", "::uuid"
-		if s.dialect == SQLite {
+		if s.dialect == sqldialect.SQLite {
 			// The first statement is a write, so that the transaction holds the
 			// database before it reads what it decides by.
 			forUpdate, asUUID = "", ""
@@ -411,7 +408,7 @@ func (s *SQLStore) giveTarget(ctx context.Context, tx *sql.Tx, target share.Targ
 	table, audience := quote(target.Table), quote(target.Audience)
 	where, whereArgs := targetRow(target, id, tenant)
 	holds, added := "?"+asUUID+" = ANY("+list+")", "array_append("+list+", ?"+asUUID+")"
-	if s.dialect == SQLite {
+	if s.dialect == sqldialect.SQLite {
 		holds, added = "EXISTS (SELECT 1 FROM json_each("+list+") WHERE json_each.value = ?)", "json_insert(COALESCE("+list+", '[]'), '$[#]', ?)"
 	}
 	var now string

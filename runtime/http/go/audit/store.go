@@ -17,13 +17,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	core "github.com/parable-work/superschematic/runtime/schema/go/audit"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // ChainSpec describes an @auditChain or chained @accessLog SQL table.
 type ChainSpec struct {
 	Table       string
 	ScopeColumn string // Empty for a global single-chain table.
-	PayloadCol  string // JSON/JSONB column holding the payload (default "payload").
+	PayloadCol  string // JSON/JSONB column holding the payload, or empty for domain columns.
 	// ExtraColumns lists additional domain columns folded into the canonical
 	// payload alongside PayloadCol when a table stores domain columns directly.
 	ExtraColumns []ColumnBinding
@@ -59,109 +60,123 @@ type PostgresChainStore struct {
 	Spec ChainSpec
 }
 
-// AppendTx appends a hash-chained entry inside the caller's Postgres transaction,
-// acquiring pg_advisory_xact_lock(hashtextextended(<table>:<scope>, 0)) so
-// concurrent writers to the same scope serialize cleanly without cross-scope blocking.
+// AppendTx appends in the caller's transaction, serializing writers to one scope.
 func (s *PostgresChainStore) AppendTx(ctx context.Context, tx pgx.Tx, scopeID string, values map[string]any, now time.Time) (AppendResult, error) {
-	if scopeID == "" {
-		scopeID = core.GlobalScopeID
-	}
-	lockKey := s.Spec.Table + ":" + scopeID
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lockKey); err != nil {
-		return AppendResult{}, fmt.Errorf("audit: acquire advisory lock: %w", err)
-	}
-
-	prevSeq := int64(0)
-	prevHash := core.GenesisHash
-	var headQuery string
-	var headArgs []any
-	if s.Spec.ScopeColumn != "" {
-		headQuery = fmt.Sprintf(`SELECT "seq", "entry_hash" FROM %s WHERE %s = $1 ORDER BY "seq" DESC LIMIT 1`, quotePG(s.Spec.Table), quotePG(s.Spec.ScopeColumn))
-		headArgs = []any{scopeID}
-	} else {
-		headQuery = fmt.Sprintf(`SELECT "seq", "entry_hash" FROM %s ORDER BY "seq" DESC LIMIT 1`, quotePG(s.Spec.Table))
-	}
-	err := tx.QueryRow(ctx, headQuery, headArgs...).Scan(&prevSeq, &prevHash)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return AppendResult{}, fmt.Errorf("audit: read head: %w", err)
-	}
-
-	nextSeq := prevSeq + 1
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	micros := core.ToStoragePrecision(now)
-	ts := core.TimeFromUTCMicros(micros)
-
-	payloadMap := buildPayloadMap(s.Spec, values)
-	canonPayload, err := core.CanonicalJSON(payloadMap)
+	payload, err := core.CanonicalJSON(buildPayloadMap(s.Spec, values))
 	if err != nil {
 		return AppendResult{}, fmt.Errorf("audit: canonicalize payload: %w", err)
 	}
-	entryHash := core.ComputeEntryHash(scopeID, nextSeq, prevHash, micros, canonPayload)
-
-	id, _ := values["id"].(string)
-	if id == "" {
-		id = uuid.NewString()
+	entry, err := s.Spec.PrepareAppendTx(ctx, tx, scopeID, payload, now)
+	if err != nil {
+		return AppendResult{}, err
 	}
+	return s.Spec.insert(sqldialect.Postgres, entry, values, payload, func(q string, args ...any) error {
+		_, err := tx.Exec(ctx, q, args...)
+		return err
+	})
+}
 
-	cols := []string{`"id"`}
-	placeholders := []string{"$1"}
-	args := []any{id}
-	idx := 2
-
-	if s.Spec.ScopeColumn != "" {
-		cols = append(cols, quotePG(s.Spec.ScopeColumn))
-		placeholders = append(placeholders, fmt.Sprintf("$%d", idx))
-		args = append(args, scopeID)
-		idx++
+// PrepareAppendTx locks the scope and computes an entry from the canonical
+// payload. The caller must insert it on tx before releasing that lock. Generated
+// repositories perform the insert through their own checked CreateOne.
+func (spec ChainSpec) PrepareAppendTx(ctx context.Context, tx pgx.Tx, scopeID, payload string, now time.Time) (AppendResult, error) {
+	scopeID = scopeOrGlobal(scopeID)
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", spec.Table+":"+scopeID); err != nil {
+		return AppendResult{}, fmt.Errorf("audit: acquire advisory lock: %w", err)
 	}
-	for _, b := range s.Spec.ExtraColumns {
-		if b.Column == "id" || b.Column == s.Spec.ScopeColumn {
+	q, args := spec.selectSQL(sqldialect.Postgres, scopeID, nil)
+	return prepareEntry(tx.QueryRow(ctx, q, args...), scopeID, payload, now)
+}
+
+func scopeOrGlobal(scopeID string) string {
+	if scopeID == "" {
+		return core.GlobalScopeID
+	}
+	return scopeID
+}
+
+// A nil column list reads only the head. Both drivers bind the scope in
+// its native column type, so the scope and sequence index remains usable.
+func (spec ChainSpec) selectSQL(d sqldialect.Dialect, scopeID string, columns []string) (string, []any) {
+	order := "ASC"
+	if columns == nil {
+		columns = []string{`"seq"`, `"entry_hash"`}
+		order = "DESC LIMIT 1"
+	}
+	q := "SELECT " + strings.Join(columns, ", ") + " FROM " + sqldialect.QuoteIdent(spec.Table)
+	var args []any
+	if spec.ScopeColumn != "" {
+		q += " WHERE " + sqldialect.QuoteIdent(spec.ScopeColumn) + " = " + d.Placeholder(1)
+		args = []any{scopeOrGlobal(scopeID)}
+	}
+	return q + ` ORDER BY "seq" ` + order, args
+}
+
+func prepareEntry(row interface{ Scan(...any) error }, scopeID, payload string, now time.Time) (AppendResult, error) {
+	var seq int64
+	prev := core.GenesisHash
+	// pgx.ErrNoRows wraps sql.ErrNoRows.
+	if err := row.Scan(&seq, &prev); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return AppendResult{}, fmt.Errorf("audit: read head: %w", err)
+	}
+	prev = strings.TrimSpace(prev)
+	if now.IsZero() {
+		now = time.Now()
+	}
+	micros := core.ToStoragePrecision(now)
+	return AppendResult{
+		ScopeID: scopeID, Seq: seq + 1, PrevHash: prev, CreatedAtMicros: micros,
+		EntryHash: core.ComputeEntryHash(scopeID, seq+1, prev, micros, payload),
+	}, nil
+}
+
+func (spec ChainSpec) insert(d sqldialect.Dialect, entry AppendResult, values map[string]any, payload string, exec func(string, ...any) error) (AppendResult, error) {
+	entry.ID, _ = values["id"].(string)
+	if entry.ID == "" {
+		entry.ID = uuid.NewString()
+	}
+	var columns, marks []string
+	var args []any
+	add := func(column string, value any) {
+		columns = append(columns, sqldialect.QuoteIdent(column))
+		args = append(args, value)
+		marks = append(marks, d.Placeholder(len(args)))
+	}
+	add("id", entry.ID)
+	if spec.ScopeColumn != "" {
+		add(spec.ScopeColumn, entry.ScopeID)
+	}
+	for _, b := range spec.ExtraColumns {
+		if b.Column == "id" || b.Column == spec.ScopeColumn {
 			continue
 		}
-		cols = append(cols, quotePG(b.Column))
-		placeholders = append(placeholders, fmt.Sprintf("$%d", idx))
-		val := values[b.Field]
+		value := values[b.Field]
 		if b.IsJSON {
-			raw, merr := json.Marshal(val)
-			if merr != nil {
-				return AppendResult{}, merr
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return AppendResult{}, err
 			}
-			args = append(args, string(raw))
-		} else {
-			args = append(args, val)
+			value = string(raw)
 		}
-		idx++
+		add(b.Column, value)
 	}
-	if s.Spec.PayloadCol != "" {
-		cols = append(cols, quotePG(s.Spec.PayloadCol))
-		placeholders = append(placeholders, fmt.Sprintf("$%d", idx))
-		args = append(args, canonPayload)
-		idx++
+	if spec.PayloadCol != "" {
+		add(spec.PayloadCol, payload)
 	}
-	cols = append(cols, `"seq"`, `"prev_hash"`, `"entry_hash"`, `"created_at"`)
-	placeholders = append(placeholders,
-		fmt.Sprintf("$%d", idx),
-		fmt.Sprintf("$%d", idx+1),
-		fmt.Sprintf("$%d", idx+2),
-		fmt.Sprintf("$%d", idx+3),
-	)
-	args = append(args, nextSeq, prevHash, entryHash, ts)
-
-	insertSQL := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)`,
-		quotePG(s.Spec.Table), strings.Join(cols, ", "), strings.Join(placeholders, ", "))
-	if _, err := tx.Exec(ctx, insertSQL, args...); err != nil {
+	add("seq", entry.Seq)
+	add("prev_hash", entry.PrevHash)
+	add("entry_hash", entry.EntryHash)
+	// The audit wire format preserves six fractional places even on SQLite.
+	if d == sqldialect.SQLite {
+		add("created_at", core.FormatUTCMicros(entry.CreatedAtMicros))
+	} else {
+		add("created_at", core.TimeFromUTCMicros(entry.CreatedAtMicros))
+	}
+	q := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", sqldialect.QuoteIdent(spec.Table), strings.Join(columns, ", "), strings.Join(marks, ", "))
+	if err := exec(q, args...); err != nil {
 		return AppendResult{}, fmt.Errorf("audit: insert chain row: %w", err)
 	}
-	return AppendResult{
-		ID:              id,
-		ScopeID:         scopeID,
-		Seq:             nextSeq,
-		PrevHash:        prevHash,
-		EntryHash:       entryHash,
-		CreatedAtMicros: micros,
-	}, nil
+	return entry, nil
 }
 
 // Append opens a transaction on s.Pool, appends one entry, and commits.
@@ -181,103 +196,102 @@ func (s *PostgresChainStore) Append(ctx context.Context, scopeID string, values 
 	return res, nil
 }
 
-// ReadEntries reads all chain entries for scopeID ordered by seq ASC.
-func (s *PostgresChainStore) ReadEntries(ctx context.Context, scopeID string) ([]core.ChainEntry, error) {
-	if scopeID == "" {
-		scopeID = core.GlobalScopeID
+func (spec ChainSpec) entriesSQL(d sqldialect.Dialect, scopeID string) (string, []any) {
+	cols := []string{`"seq"`, `"prev_hash"`, `"entry_hash"`, `"created_at"`}
+	if spec.ScopeColumn != "" {
+		cols = append(cols, d.AsText(sqldialect.QuoteIdent(spec.ScopeColumn)))
 	}
-	selectCols := []string{`"seq"`, `"prev_hash"`, `"entry_hash"`, `"created_at"`}
-	if s.Spec.ScopeColumn != "" {
-		selectCols = append(selectCols, quotePG(s.Spec.ScopeColumn)+"::text")
-	}
-	for _, b := range s.Spec.ExtraColumns {
-		if b.Column == "id" || b.Column == s.Spec.ScopeColumn {
+	for _, b := range spec.ExtraColumns {
+		if b.Column == "id" || b.Column == spec.ScopeColumn {
 			continue
 		}
+		col := sqldialect.QuoteIdent(b.Column)
 		if b.IsJSON {
-			selectCols = append(selectCols, quotePG(b.Column)+"::text")
-		} else {
-			selectCols = append(selectCols, quotePG(b.Column))
+			col = d.AsText(col)
 		}
+		cols = append(cols, col)
 	}
-	if s.Spec.PayloadCol != "" {
-		selectCols = append(selectCols, quotePG(s.Spec.PayloadCol)+"::text")
+	if spec.PayloadCol != "" {
+		cols = append(cols, d.AsText(sqldialect.QuoteIdent(spec.PayloadCol)))
 	}
+	return spec.selectSQL(d, scopeID, cols)
+}
 
-	var q string
-	var args []any
-	if s.Spec.ScopeColumn != "" {
-		q = fmt.Sprintf(`SELECT %s FROM %s WHERE %s = $1 ORDER BY "seq" ASC`,
-			strings.Join(selectCols, ", "), quotePG(s.Spec.Table), quotePG(s.Spec.ScopeColumn))
-		args = []any{scopeID}
-	} else {
-		q = fmt.Sprintf(`SELECT %s FROM %s ORDER BY "seq" ASC`,
-			strings.Join(selectCols, ", "), quotePG(s.Spec.Table))
-	}
-
+// ReadEntries reads all chain entries for scopeID ordered by seq ASC.
+func (s *PostgresChainStore) ReadEntries(ctx context.Context, scopeID string) ([]core.ChainEntry, error) {
+	q, args := s.Spec.entriesSQL(sqldialect.Postgres, scopeID)
 	rows, err := s.Pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	return s.Spec.scanEntries(rows, sqldialect.Postgres)
+}
 
+type chainRows interface {
+	Next() bool
+	Scan(...any) error
+	Err() error
+}
+
+func (spec ChainSpec) scanEntries(rows chainRows, d sqldialect.Dialect) ([]core.ChainEntry, error) {
 	var entries []core.ChainEntry
 	for rows.Next() {
-		var seq int64
-		var prevHash, entryHash string
-		var createdAt time.Time
-		rowScope := core.GlobalScopeID
-		dest := []any{&seq, &prevHash, &entryHash, &createdAt}
-		if s.Spec.ScopeColumn != "" {
-			dest = append(dest, &rowScope)
+		var created time.Time
+		var timeText string
+		var timestamp any = &created
+		if d == sqldialect.SQLite {
+			timestamp = &timeText
 		}
-		extraVals := make([]any, 0, len(s.Spec.ExtraColumns))
-		extraBindings := make([]ColumnBinding, 0, len(s.Spec.ExtraColumns))
-		for _, b := range s.Spec.ExtraColumns {
-			if b.Column == "id" || b.Column == s.Spec.ScopeColumn {
-				continue
+		entry := core.ChainEntry{ScopeID: core.GlobalScopeID}
+		dest := []any{&entry.Seq, &entry.PrevHash, &entry.EntryHash, timestamp}
+		if spec.ScopeColumn != "" {
+			dest = append(dest, &entry.ScopeID)
+		}
+		values := make([]any, len(spec.ExtraColumns))
+		for i, b := range spec.ExtraColumns {
+			if b.Column != "id" && b.Column != spec.ScopeColumn {
+				dest = append(dest, &values[i])
 			}
-			var v any
-			extraVals = append(extraVals, &v)
-			extraBindings = append(extraBindings, b)
-			dest = append(dest, &v)
 		}
-		var payloadText string
-		if s.Spec.PayloadCol != "" {
-			dest = append(dest, &payloadText)
+		var payload string
+		if spec.PayloadCol != "" {
+			dest = append(dest, &payload)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		var payloadRaw json.RawMessage
-		if s.Spec.PayloadCol != "" {
-			payloadRaw = json.RawMessage(payloadText)
+		if d == sqldialect.SQLite {
+			micros, err := core.ParseUTCMicros(timeText)
+			if err != nil {
+				return nil, err
+			}
+			entry.CreatedAtMicros = micros
 		} else {
+			entry.CreatedAtMicros = core.ToStoragePrecision(created)
+		}
+		if spec.PayloadCol == "" {
 			m := map[string]any{}
-			for i, b := range extraBindings {
-				val := *(extraVals[i].(*any))
-				if b.IsJSON {
-					if str, ok := val.(string); ok {
-						m[b.Field] = json.RawMessage(str)
-						continue
-					}
+			for i, b := range spec.ExtraColumns {
+				if b.Column == "id" || b.Column == spec.ScopeColumn {
+					continue
 				}
-				m[b.Field] = normalizeDBValue(val)
+				v := normalizeDBValue(values[i])
+				if str, ok := v.(string); b.IsJSON && ok {
+					v = json.RawMessage(str)
+				}
+				m[b.Field] = v
 			}
 			canon, err := core.CanonicalJSON(m)
 			if err != nil {
 				return nil, err
 			}
-			payloadRaw = json.RawMessage(canon)
+			payload = canon
 		}
-		entries = append(entries, core.ChainEntry{
-			ScopeID:         rowScope,
-			Seq:             seq,
-			PrevHash:        strings.TrimSpace(prevHash),
-			EntryHash:       strings.TrimSpace(entryHash),
-			CreatedAtMicros: core.ToStoragePrecision(createdAt),
-			Payload:         payloadRaw,
-		})
+		entry.Payload = json.RawMessage(payload)
+		entry.PrevHash = strings.TrimSpace(entry.PrevHash)
+		entry.EntryHash = strings.TrimSpace(entry.EntryHash)
+		entries = append(entries, entry)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -285,12 +299,23 @@ func (s *PostgresChainStore) ReadEntries(ctx context.Context, scopeID string) ([
 	return entries, nil
 }
 
+// ReadChain loads entries for one scope in sequence order. Generated
+// repositories use their normal access checks and typed decoding here.
+type ReadChain func(context.Context, string) ([]core.ChainEntry, error)
+
 // VerifyChain reads and verifies the full chain for scopeID.
 func (s *PostgresChainStore) VerifyChain(ctx context.Context, scopeID string, opts core.VerifyChainOptions) (core.ChainVerificationResult, error) {
-	if scopeID == "" {
-		scopeID = core.GlobalScopeID
+	return VerifyChain(ctx, scopeID, s.ReadEntries, opts)
+}
+
+// VerifyChain checks one scope, using its first set of verification options.
+func VerifyChain(ctx context.Context, scopeID string, read ReadChain, options ...core.VerifyChainOptions) (core.ChainVerificationResult, error) {
+	scopeID = scopeOrGlobal(scopeID)
+	var opts core.VerifyChainOptions
+	if len(options) > 0 {
+		opts = options[0]
 	}
-	entries, err := s.ReadEntries(ctx, scopeID)
+	entries, err := read(ctx, scopeID)
 	if err != nil {
 		return core.ChainVerificationResult{}, err
 	}
@@ -300,12 +325,19 @@ func (s *PostgresChainStore) VerifyChain(ctx context.Context, scopeID string, op
 	return core.VerifyChain(entries, opts)
 }
 
-// ExportChain verifies the chain and produces a signed offline-verifiable export bundle.
+// ExportChain verifies the chain and produces an offline-verifiable bundle.
 func (s *PostgresChainStore) ExportChain(ctx context.Context, scopeID string, opts ExportOptions) (core.ChainExportBundle, error) {
-	if scopeID == "" {
-		scopeID = core.GlobalScopeID
+	return s.Spec.ExportChain(ctx, scopeID, s.ReadEntries, opts)
+}
+
+// ExportChain verifies the exact entries that it checkpoints and exports.
+func (spec ChainSpec) ExportChain(ctx context.Context, scopeID string, read ReadChain, options ...ExportOptions) (core.ChainExportBundle, error) {
+	scopeID = scopeOrGlobal(scopeID)
+	var opts ExportOptions
+	if len(options) > 0 {
+		opts = options[0]
 	}
-	entries, err := s.ReadEntries(ctx, scopeID)
+	entries, err := read(ctx, scopeID)
 	if err != nil {
 		return core.ChainExportBundle{}, err
 	}
@@ -318,7 +350,7 @@ func (s *PostgresChainStore) ExportChain(ctx context.Context, scopeID string, op
 		nowFn = time.Now
 	}
 	cpBody := core.ChainCheckpointBody{
-		Table:            s.Spec.Table,
+		Table:            spec.Table,
 		ScopeID:          scopeID,
 		HeadSeq:          verified.HeadSeq,
 		HeadHash:         verified.HeadHash,
@@ -349,7 +381,7 @@ func (s *PostgresChainStore) ExportChain(ctx context.Context, scopeID string, op
 	return core.ChainExportBundle{
 		Kind:       "auditChainExport",
 		Version:    core.HashVersion,
-		Table:      s.Spec.Table,
+		Table:      spec.Table,
 		ScopeID:    scopeID,
 		Entries:    entries,
 		Checkpoint: cp,
@@ -365,9 +397,7 @@ type SQLiteChainStore struct {
 
 // Append opens a BEGIN IMMEDIATE transaction on SQLite and appends one entry.
 func (s *SQLiteChainStore) Append(ctx context.Context, scopeID string, values map[string]any, now time.Time) (AppendResult, error) {
-	if scopeID == "" {
-		scopeID = core.GlobalScopeID
-	}
+	scopeID = scopeOrGlobal(scopeID)
 	conn, err := s.DB.Conn(ctx)
 	if err != nil {
 		return AppendResult{}, err
@@ -383,195 +413,42 @@ func (s *SQLiteChainStore) Append(ctx context.Context, scopeID string, values ma
 		}
 	}()
 
-	prevSeq := int64(0)
-	prevHash := core.GenesisHash
-	var headQuery string
-	var headArgs []any
-	if s.Spec.ScopeColumn != "" {
-		headQuery = fmt.Sprintf(`SELECT "seq", "entry_hash" FROM %s WHERE %s = ? ORDER BY "seq" DESC LIMIT 1`, quotePG(s.Spec.Table), quotePG(s.Spec.ScopeColumn))
-		headArgs = []any{scopeID}
-	} else {
-		headQuery = fmt.Sprintf(`SELECT "seq", "entry_hash" FROM %s ORDER BY "seq" DESC LIMIT 1`, quotePG(s.Spec.Table))
-	}
-	err = conn.QueryRowContext(ctx, headQuery, headArgs...).Scan(&prevSeq, &prevHash)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return AppendResult{}, err
-	}
-
-	nextSeq := prevSeq + 1
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	micros := core.ToStoragePrecision(now)
-	tsStr := core.FormatUTCMicros(micros)
-
-	payloadMap := buildPayloadMap(s.Spec, values)
-	canonPayload, err := core.CanonicalJSON(payloadMap)
+	payload, err := core.CanonicalJSON(buildPayloadMap(s.Spec, values))
 	if err != nil {
 		return AppendResult{}, err
 	}
-	entryHash := core.ComputeEntryHash(scopeID, nextSeq, prevHash, micros, canonPayload)
-
-	id, _ := values["id"].(string)
-	if id == "" {
-		id = uuid.NewString()
+	q, args := s.Spec.selectSQL(sqldialect.SQLite, scopeID, nil)
+	entry, err := prepareEntry(conn.QueryRowContext(ctx, q, args...), scopeID, payload, now)
+	if err != nil {
+		return AppendResult{}, err
 	}
-
-	cols := []string{`"id"`}
-	placeholders := []string{"?"}
-	args := []any{id}
-	if s.Spec.ScopeColumn != "" {
-		cols = append(cols, quotePG(s.Spec.ScopeColumn))
-		placeholders = append(placeholders, "?")
-		args = append(args, scopeID)
-	}
-	for _, b := range s.Spec.ExtraColumns {
-		if b.Column == "id" || b.Column == s.Spec.ScopeColumn {
-			continue
-		}
-		cols = append(cols, quotePG(b.Column))
-		placeholders = append(placeholders, "?")
-		val := values[b.Field]
-		if b.IsJSON {
-			raw, merr := json.Marshal(val)
-			if merr != nil {
-				return AppendResult{}, merr
-			}
-			args = append(args, string(raw))
-		} else {
-			args = append(args, val)
-		}
-	}
-	if s.Spec.PayloadCol != "" {
-		cols = append(cols, quotePG(s.Spec.PayloadCol))
-		placeholders = append(placeholders, "?")
-		args = append(args, canonPayload)
-	}
-	cols = append(cols, `"seq"`, `"prev_hash"`, `"entry_hash"`, `"created_at"`)
-	placeholders = append(placeholders, "?", "?", "?", "?")
-	args = append(args, nextSeq, prevHash, entryHash, tsStr)
-
-	insertSQL := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)`,
-		quotePG(s.Spec.Table), strings.Join(cols, ", "), strings.Join(placeholders, ", "))
-	if _, err := conn.ExecContext(ctx, insertSQL, args...); err != nil {
+	result, err := s.Spec.insert(sqldialect.SQLite, entry, values, payload, func(q string, args ...any) error {
+		_, err := conn.ExecContext(ctx, q, args...)
+		return err
+	})
+	if err != nil {
 		return AppendResult{}, err
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return AppendResult{}, err
 	}
 	committed = true
-	return AppendResult{
-		ID:              id,
-		ScopeID:         scopeID,
-		Seq:             nextSeq,
-		PrevHash:        prevHash,
-		EntryHash:       entryHash,
-		CreatedAtMicros: micros,
-	}, nil
+	return result, nil
 }
 
 // VerifyChain reads and verifies all entries for scopeID on SQLite.
 func (s *SQLiteChainStore) VerifyChain(ctx context.Context, scopeID string, opts core.VerifyChainOptions) (core.ChainVerificationResult, error) {
-	if scopeID == "" {
-		scopeID = core.GlobalScopeID
-	}
-	selectCols := []string{`"seq"`, `"prev_hash"`, `"entry_hash"`, `"created_at"`}
-	if s.Spec.ScopeColumn != "" {
-		selectCols = append(selectCols, quotePG(s.Spec.ScopeColumn))
-	}
-	for _, b := range s.Spec.ExtraColumns {
-		if b.Column == "id" || b.Column == s.Spec.ScopeColumn {
-			continue
-		}
-		selectCols = append(selectCols, quotePG(b.Column))
-	}
-	if s.Spec.PayloadCol != "" {
-		selectCols = append(selectCols, quotePG(s.Spec.PayloadCol))
-	}
-	var q string
-	var args []any
-	if s.Spec.ScopeColumn != "" {
-		q = fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? ORDER BY "seq" ASC`,
-			strings.Join(selectCols, ", "), quotePG(s.Spec.Table), quotePG(s.Spec.ScopeColumn))
-		args = []any{scopeID}
-	} else {
-		q = fmt.Sprintf(`SELECT %s FROM %s ORDER BY "seq" ASC`,
-			strings.Join(selectCols, ", "), quotePG(s.Spec.Table))
-	}
+	return VerifyChain(ctx, scopeID, s.readEntries, opts)
+}
+
+func (s *SQLiteChainStore) readEntries(ctx context.Context, scopeID string) ([]core.ChainEntry, error) {
+	q, args := s.Spec.entriesSQL(sqldialect.SQLite, scopeID)
 	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
-		return core.ChainVerificationResult{}, err
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-
-	var entries []core.ChainEntry
-	for rows.Next() {
-		var seq int64
-		var prevHash, entryHash, createdAtStr string
-		rowScope := core.GlobalScopeID
-		dest := []any{&seq, &prevHash, &entryHash, &createdAtStr}
-		if s.Spec.ScopeColumn != "" {
-			dest = append(dest, &rowScope)
-		}
-		extraVals := make([]any, 0, len(s.Spec.ExtraColumns))
-		extraBindings := make([]ColumnBinding, 0, len(s.Spec.ExtraColumns))
-		for _, b := range s.Spec.ExtraColumns {
-			if b.Column == "id" || b.Column == s.Spec.ScopeColumn {
-				continue
-			}
-			var v any
-			extraVals = append(extraVals, &v)
-			extraBindings = append(extraBindings, b)
-			dest = append(dest, &v)
-		}
-		var payloadText string
-		if s.Spec.PayloadCol != "" {
-			dest = append(dest, &payloadText)
-		}
-		if err := rows.Scan(dest...); err != nil {
-			return core.ChainVerificationResult{}, err
-		}
-		micros, err := core.ParseUTCMicros(createdAtStr)
-		if err != nil {
-			return core.ChainVerificationResult{}, err
-		}
-		var payloadRaw json.RawMessage
-		if s.Spec.PayloadCol != "" {
-			payloadRaw = json.RawMessage(payloadText)
-		} else {
-			m := map[string]any{}
-			for i, b := range extraBindings {
-				val := *(extraVals[i].(*any))
-				if b.IsJSON {
-					if str, ok := val.(string); ok {
-						m[b.Field] = json.RawMessage(str)
-						continue
-					}
-				}
-				m[b.Field] = normalizeDBValue(val)
-			}
-			canon, err := core.CanonicalJSON(m)
-			if err != nil {
-				return core.ChainVerificationResult{}, err
-			}
-			payloadRaw = json.RawMessage(canon)
-		}
-		entries = append(entries, core.ChainEntry{
-			ScopeID:         rowScope,
-			Seq:             seq,
-			PrevHash:        prevHash,
-			EntryHash:       entryHash,
-			CreatedAtMicros: micros,
-			Payload:         payloadRaw,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return core.ChainVerificationResult{}, err
-	}
-	if opts.ExpectedScopeID == "" {
-		opts.ExpectedScopeID = scopeID
-	}
-	return core.VerifyChain(entries, opts)
+	return s.Spec.scanEntries(rows, sqldialect.SQLite)
 }
 
 // PostgresReceiptStore persists signed decision receipts atomically on
@@ -660,7 +537,7 @@ func (r *PostgresReceiptStore) insert(ctx context.Context, exec func(context.Con
 	}
 	q := fmt.Sprintf(
 		`INSERT INTO %s ("id", "scope_id", "target_type", "target_id", "operation", "outcome", "rule_snapshot", "evidence_snapshot", "actor_id", "acting_for_id", "receipt_digest", "signature", "key_id", "created_at") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		quotePG(r.Table),
+		sqldialect.QuoteIdent(r.Table),
 	)
 	_, err := exec(ctx, q,
 		receipt.ID,
@@ -710,8 +587,4 @@ func normalizeDBValue(v any) any {
 	default:
 		return x
 	}
-}
-
-func quotePG(ident string) string {
-	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
 }

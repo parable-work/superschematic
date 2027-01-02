@@ -52,3 +52,20 @@ accessors. `make rust` runs the tests with and without both features.
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
 ```
+
+## Shared runtime features
+
+Generated validators use the default dependency set. The HTTP runtime
+and engine opt in to the same implementations through four Cargo features.
+
+- `audit` provides chain verification, checkpoints, receipts and the UTC
+  timestamp parser. Native builds use aws-lc-rs. On WebAssembly the digest
+  uses sha2 and signing is unavailable.
+- `ifc` provides the information-flow labels and egress checks. Sandbox
+  policy and release-receipt construction stay in the HTTP runtime.
+- `postgres` reads connection strings and their `sslmode` settings.
+- `postgres-tls` adds the rustls connector and native trust store.
+  Pool management and Cloud SQL authentication stay with the client.
+
+Run `cargo test --all-features` here. The HTTP and engine suites exercise
+the public re-exports with the shared audit and IFC fixtures.

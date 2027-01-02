@@ -324,7 +324,7 @@ type ORMOutput struct {
 
 	// HTTPRuntimeReplacePath is the go.mod replace target for the HTTP
 	// runtime Go module, relative to the output directory. Empty omits it;
-	// written when HasTenancy or ConformanceTrace is true.
+	// needed by tenancy, conformance tracing and audit chains.
 	HTTPRuntimeReplacePath string
 
 	// AuditChains lists the @auditChain and chained @accessLog repositories (#925).
@@ -725,8 +725,10 @@ type Repository struct {
 	// TenantScoped reports whether this table carries a tenant_id column
 	// and enforces row-level tenant isolation (#923). TenantColumn is the
 	// quoted column name ("tenant_id") when TenantScoped is true.
-	TenantScoped bool
-	TenantColumn string
+	TenantScoped     bool
+	TenantColumn     string
+	AuditChained     bool
+	AuditScopeColumn string // Qualified SQL identifier for a per-scope chain.
 
 	// ConformanceTrace, HasAudience, and StateMachineFields arm repository
 	// conformance hooks when outputs.sql.conformanceTrace is enabled (#928).
@@ -2378,7 +2380,7 @@ func SetReplacePaths(output *ORMOutput, paths naming.LocalPaths, outputDir strin
 			return fmt.Errorf("schema runtime replace path: %w", err)
 		}
 	}
-	if output.HasTenancy || output.ConformanceTrace {
+	if output.HasTenancy || output.ConformanceTrace || output.HasAuditChains() {
 		if output.HTTPRuntimeReplacePath, err = naming.RelPath(outputDir, paths.HTTPRuntimeGo); err != nil {
 			return fmt.Errorf("http runtime replace path: %w", err)
 		}
@@ -2405,7 +2407,7 @@ func SetReleasePins(output *ORMOutput, pins naming.Pins) {
 	if output.RequiresSchemaRuntime() || output.HasTenancy {
 		modules = append(modules, output.Naming.SchemaRuntimeGoModule)
 	}
-	if output.HasTenancy || output.ConformanceTrace {
+	if output.HasTenancy || output.ConformanceTrace || output.HasAuditChains() {
 		modules = append(modules, output.Naming.HTTPRuntimeGoModule)
 	}
 	if output.Rules != nil {
@@ -3262,6 +3264,10 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 		}
 	}
 	repo.TenantScoped = table.TenantScoped
+	repo.AuditChained = table.AuditChain != nil
+	if repo.AuditChained && table.AuditChain.ScopeColumn != "" {
+		repo.AuditScopeColumn = repo.QuotedTableName + "." + sqlutil.QuoteIdentifier(table.AuditChain.ScopeColumn)
+	}
 	repo.TenantColumn = table.TenantColumn
 	repo.GeneratesKey = table.GeneratesKey()
 	repo.NewRowKey = "NewRowKey"

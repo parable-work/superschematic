@@ -11,17 +11,16 @@ import (
 // AuditChainRepo describes an @auditChain or chained @accessLog repository for
 // audit_chain.tmpl (#925).
 type AuditChainRepo struct {
-	TypeName       string
-	RepoName       string
-	TableName      string
-	QuotedTable    string
-	ScopeField     string
-	ScopeColumn    string
-	QuotedScopeCol string
-	TenantScoped   bool
-	SigningKeyEnv  string
-	RetentionDays  int
-	IsAccessLog    bool
+	TypeName      string
+	RepoName      string
+	TableName     string
+	ScopeField    string
+	ScopeColumn   string
+	UUIDScope     bool
+	TenantScoped  bool
+	SigningKeyEnv string
+	RetentionDays int
+	IsAccessLog   bool
 }
 
 func auditChainsOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories []Repository) []AuditChainRepo {
@@ -39,22 +38,18 @@ func auditChainsOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories 
 		if tm == nil || tm.AuditChain == nil {
 			continue
 		}
-		quotedScope := ""
-		if tm.AuditChain.ScopeColumn != "" {
-			quotedScope = sqlutil.QuoteIdentifier(tm.AuditChain.ScopeColumn)
-		}
+		uuidScope := slices.ContainsFunc(tm.Columns, func(c sqlutil.ColumnModel) bool { return c.Name == tm.AuditChain.ScopeColumn && c.Class.UUIDLike })
 		out = append(out, AuditChainRepo{
-			TypeName:       repo.TypeName,
-			RepoName:       repo.Name,
-			TableName:      repo.TableName,
-			QuotedTable:    repo.QuotedTableName,
-			ScopeField:     tm.AuditChain.ScopeField,
-			ScopeColumn:    tm.AuditChain.ScopeColumn,
-			QuotedScopeCol: quotedScope,
-			TenantScoped:   repo.TenantScoped,
-			SigningKeyEnv:  tm.AuditChain.SigningKeyEnv,
-			RetentionDays:  tm.AuditChain.RetentionDays,
-			IsAccessLog:    tm.AuditChain.IsAccessLog,
+			UUIDScope:     uuidScope,
+			TypeName:      repo.TypeName,
+			RepoName:      repo.Name,
+			TableName:     repo.TableName,
+			ScopeField:    tm.AuditChain.ScopeField,
+			ScopeColumn:   tm.AuditChain.ScopeColumn,
+			TenantScoped:  repo.TenantScoped,
+			SigningKeyEnv: tm.AuditChain.SigningKeyEnv,
+			RetentionDays: tm.AuditChain.RetentionDays,
+			IsAccessLog:   tm.AuditChain.IsAccessLog,
 		})
 	}
 	slices.SortFunc(out, func(a, b AuditChainRepo) int { return strings.Compare(a.TypeName, b.TypeName) })
@@ -65,4 +60,10 @@ func auditChainsOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories 
 // @accessLog tables.
 func (o *ORMOutput) HasAuditChains() bool {
 	return len(o.AuditChains) > 0
+}
+
+// HasAuditUUIDScopes reports whether an explicit scope needs conversion
+// between the compact wire form and PostgreSQL's UUID representation.
+func (o *ORMOutput) HasAuditUUIDScopes() bool {
+	return slices.ContainsFunc(o.AuditChains, func(c AuditChainRepo) bool { return c.UUIDScope })
 }

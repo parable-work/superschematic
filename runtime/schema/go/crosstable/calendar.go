@@ -11,6 +11,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/schema/go/fieldcrypt"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 /*
@@ -179,31 +180,19 @@ func heldConditions(ctx context.Context, h Host, typeName string, table Calendar
 		if source.OwnerUUID {
 			subject = rowrefs.UUIDToDB(subject)
 		}
-		switch {
-		case subject == "":
+		if subject == "" {
 			out = append(out, "FALSE")
-		case onSQLite(h):
-			// On SQLite a UUID is its hyphenated text (D182).
+		} else {
+			d := sqldialect.Of(h)
 			*args = append(*args, subject)
-			out = append(out, fmt.Sprintf("%s = ?%d", source.Owner, len(*args)))
-		default:
-			*args = append(*args, subject)
-			cast := ""
-			if source.OwnerUUID {
-				cast = "::uuid"
+			parameter := d.Placeholder(len(*args))
+			if source.OwnerUUID && d == sqldialect.Postgres {
+				parameter += "::uuid"
 			}
-			out = append(out, fmt.Sprintf("%s = $%d%s", source.Owner, len(*args), cast))
+			out = append(out, source.Owner+" = "+parameter)
 		}
 	}
 	return append(out, h.Conditions(ctx, typeName, args, len(*args))...)
-}
-
-// asText is expr as text, in Postgres's words or SQLite's.
-func asText(sqlite bool, expr string) string {
-	if sqlite {
-		return "CAST(" + expr + " AS TEXT)"
-	}
-	return expr + "::text"
 }
 
 // asWallText is a wall date-time's column as its canonical text
@@ -211,9 +200,9 @@ func asText(sqlite bool, expr string) string {
 // that text. Postgres writes a TIMESTAMP's text with a space, and its JSON
 // with the T and a fraction only when not zero, which is the canonical
 // form; a text column's JSON is its text as it is.
-func asWallText(sqlite bool, expr string) string {
-	if sqlite {
-		return "CAST(" + expr + " AS TEXT)"
+func asWallText(d sqldialect.Dialect, expr string) string {
+	if d == sqldialect.SQLite {
+		return d.AsText(expr)
 	}
 	return "(to_jsonb(" + expr + ") #>> '{}')"
 }
@@ -271,34 +260,26 @@ func rowsOf(ctx context.Context, h Host, typeName string, table CalendarTable, s
 	if source.Field == "" {
 		return nil, false, fmt.Errorf("crosstable: %s's calendar source %s dates neither a field nor occurrences", typeName, source.Name)
 	}
-	sqlite := onSQLite(h)
+	d := sqldialect.Of(h)
 	var args []any
-	switch {
-	case !source.Timestamp:
-		args = append(args, from.UTC().Format("2006-01-02"), to.UTC().Format("2006-01-02"))
-	case sqlite:
-		// On SQLite a time is its RFC 3339 text, which compares in order
-		// (D182), and a date its ISO text.
-		args = append(args, sqliteTime(from), sqliteTime(to))
-	default:
-		args = append(args, from, to)
+	p1, p2 := d.Placeholder(1), d.Placeholder(2)
+	if source.Timestamp {
+		args = []any{d.TimeArg(from), d.TimeArg(to)}
+	} else {
+		args = []any{from.UTC().Format("2006-01-02"), to.UTC().Format("2006-01-02")}
+		if d == sqldialect.Postgres {
+			p1 += "::date"
+			p2 += "::date"
+		}
 	}
-	var conditions []string
-	switch {
-	case sqlite:
-		conditions = []string{source.Field + " >= ?1", source.Field + " < ?2"}
-	case source.Timestamp:
-		conditions = []string{source.Field + " >= $1", source.Field + " < $2"}
-	default:
-		conditions = []string{source.Field + " >= $1::date", source.Field + " < $2::date"}
-	}
+	conditions := []string{source.Field + " >= " + p1, source.Field + " < " + p2}
 	conditions = append(conditions, heldConditions(ctx, h, typeName, table, source, mine, caller, &args)...)
 	end := "NULL"
 	if source.End != "" {
 		end = source.End
 	}
 	sql := fmt.Sprintf("SELECT %s AS key, %s AS title, %s AS start, %s AS finish FROM %s%s ORDER BY %s, %s LIMIT %d",
-		asText(sqlite, table.Key), asText(sqlite, source.Title), source.Field, end, table.Table, where(conditions), source.Field, table.Key, limit+1)
+		d.AsText(table.Key), d.AsText(source.Title), source.Field, end, table.Table, where(conditions), source.Field, table.Key, limit+1)
 	rows, err := h.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, false, err
@@ -328,21 +309,15 @@ func rowsOf(ctx context.Context, h Host, typeName string, table CalendarTable, s
 // of the rows it read.
 func occurrencesOf(ctx context.Context, h Host, typeName string, table CalendarTable, source CalendarSource, from, to time.Time, limit int, mine bool, caller Caller) ([]CalendarEntry, bool, error) {
 	occ := source.Occurrences
-	sqlite := onSQLite(h)
-	due := asText(sqlite, "NULL")
+	d := sqldialect.Of(h)
+	due := d.AsText("NULL")
 	if occ.Due != "" {
-		due = asWallText(sqlite, occ.Due)
+		due = asWallText(d, occ.Due)
 	}
-	window := []any{from, to}
-	p1, p2 := "$1", "$2"
-	if sqlite {
-		// On SQLite a time is its RFC 3339 text, which compares in order
-		// (D182), as the TypeScript calendar binds it.
-		window = []any{sqliteTime(from), sqliteTime(to)}
-		p1, p2 = "?1", "?2"
-	}
+	window := []any{d.TimeArg(from), d.TimeArg(to)}
+	p1, p2 := d.Placeholder(1), d.Placeholder(2)
 	rows, err := h.Query(h.System(ctx), fmt.Sprintf("SELECT %s AS row, %s AS key, %s AS due, %s AS due_at, %s AS state FROM %s WHERE %s >= %s AND %s < %s ORDER BY %s, %s LIMIT %d",
-		asText(sqlite, occ.Row), asText(sqlite, occ.Key), due, occ.DueAt, asText(sqlite, occ.State), occ.Table, occ.DueAt, p1, occ.DueAt, p2, occ.DueAt, occ.Key, limit+1), window...)
+		d.AsText(occ.Row), d.AsText(occ.Key), due, occ.DueAt, d.AsText(occ.State), occ.Table, occ.DueAt, p1, occ.DueAt, p2, occ.DueAt, occ.Key, limit+1), window...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -358,20 +333,20 @@ func occurrencesOf(ctx context.Context, h Host, typeName string, table CalendarT
 	if len(keys) > 0 {
 		var args []any
 		var conditions []string
-		if sqlite {
+		if d == sqldialect.SQLite {
 			// One parameter a key, as SQLite has no arrays.
 			placeholders := make([]string, len(keys))
 			for i, key := range keys {
 				args = append(args, key)
-				placeholders[i] = fmt.Sprintf("?%d", i+1)
+				placeholders[i] = d.Placeholder(i + 1)
 			}
 			conditions = []string{fmt.Sprintf("%s IN (%s)", table.Key, strings.Join(placeholders, ", "))}
 		} else {
 			args = []any{keys}
-			conditions = []string{fmt.Sprintf("%s = ANY($1::%s[])", table.Key, table.KeyType)}
+			conditions = []string{d.InList(table.Key, "$1::"+table.KeyType+"[]")}
 		}
 		conditions = append(conditions, heldConditions(ctx, h, typeName, table, source, mine, caller, &args)...)
-		parents, err := h.Query(ctx, fmt.Sprintf("SELECT %s AS key, %s AS title FROM %s%s", asText(sqlite, table.Key), asText(sqlite, source.Title), table.Table, where(conditions)), args...)
+		parents, err := h.Query(ctx, fmt.Sprintf("SELECT %s AS key, %s AS title FROM %s%s", d.AsText(table.Key), d.AsText(source.Title), table.Table, where(conditions)), args...)
 		if err != nil {
 			return nil, false, err
 		}

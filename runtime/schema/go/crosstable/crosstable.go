@@ -26,12 +26,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/fieldcrypt"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // Row is one row a statement returned, by column.
@@ -243,21 +243,11 @@ type Searchable struct {
 	TenantColumn string `json:"tenantColumn,omitempty"`
 }
 
-func quoteTenantColumn(col string) string {
-	if col == "" {
-		return `"tenant_id"`
-	}
-	if strings.HasPrefix(col, `"`) && strings.HasSuffix(col, `"`) && len(col) >= 2 {
-		return col
-	}
-	return `"` + strings.ReplaceAll(col, `"`, `""`) + `"`
-}
-
 func (s Searchable) tenantCol() string {
 	if !s.TenantScoped {
 		return ""
 	}
-	return quoteTenantColumn(s.TenantColumn)
+	return sqldialect.TenantColumn(s.TenantColumn)
 }
 
 // EnvironmentSearch is the environment's search index a search database
@@ -276,7 +266,7 @@ func (e EnvironmentSearch) tenantCol() string {
 	if !e.TenantScoped {
 		return ""
 	}
-	return quoteTenantColumn(e.TenantColumn)
+	return sqldialect.TenantColumn(e.TenantColumn)
 }
 
 // ErrMissingTenant is returned when a tenant-scoped cross-table operation runs
@@ -418,7 +408,7 @@ func integer(row Row, column string) int64 {
 // iso is an instant in RFC 3339, in UTC, to the millisecond, as
 // JavaScript's toISOString writes one.
 func iso(t time.Time) string {
-	return t.UTC().Format("2006-01-02T15:04:05.000Z")
+	return sqldialect.TimeText(t)
 }
 
 // wireKey is a key's wire form, given its column's text.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/share"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // Link is a share link, without its token, which nothing keeps.
@@ -51,9 +52,9 @@ func tokenHash(token string) string {
 func (s *Store) linkColumns(w sqlWords) string {
 	c := s.def.Links.Columns
 	return strings.Join([]string{
-		w.text(quoted(c.ID)) + " AS id", quoted(c.TargetType) + " AS target_type", w.text(quoted(c.TargetID)) + " AS target_id",
+		w.AsText(quoted(c.ID)) + " AS id", quoted(c.TargetType) + " AS target_type", w.AsText(quoted(c.TargetID)) + " AS target_id",
 		quoted(c.Level) + " AS level", quoted(c.EndsAt) + " AS ends_at", quoted(c.RevokedAt) + " AS revoked_at",
-		w.text(quoted(c.CreatedBy)) + " AS created_by", quoted(c.CreatedAt) + " AS created_at",
+		w.AsText(quoted(c.CreatedBy)) + " AS created_by", quoted(c.CreatedAt) + " AS created_at",
 	}, ", ")
 }
 
@@ -206,7 +207,7 @@ func (s *Store) endBefore(ctx context.Context, h Host, typeName, key, keep strin
 		for _, column := range append(unset, revokedAt) {
 			where += " AND " + quoted(column) + " IS NULL"
 		}
-		_, err := h.Exec(h.System(ctx), "UPDATE "+quoted(table)+" SET "+quoted(revokedAt)+" = "+w.now()+" WHERE "+where, q.args...)
+		_, err := h.Exec(h.System(ctx), "UPDATE "+quoted(table)+" SET "+quoted(revokedAt)+" = "+w.Now()+" WHERE "+where, q.args...)
 		return err
 	}
 	if links := s.def.Links; links != nil {
@@ -297,7 +298,7 @@ func (s *Store) RevokeLink(ctx context.Context, typeName, key, id string) (Link,
 			return nil
 		}
 		w, q := words(h), &query{}
-		if _, err := h.Exec(h.System(ctx), "UPDATE "+quoted(s.def.Links.Table)+" SET "+quoted(c.RevokedAt)+" = "+w.now()+" WHERE "+quoted(c.ID)+" = "+q.arg(link.ID)+w.uuid(), q.args...); err != nil {
+		if _, err := h.Exec(h.System(ctx), "UPDATE "+quoted(s.def.Links.Table)+" SET "+quoted(c.RevokedAt)+" = "+w.Now()+" WHERE "+quoted(c.ID)+" = "+q.arg(link.ID)+w.uuid(), q.args...); err != nil {
 			return err
 		}
 		if found, err = s.links(ctx, h, one, ""); err != nil || len(found) == 0 {
@@ -422,7 +423,7 @@ func (s *Store) names(ctx context.Context, h Host, typeName, key, level, id stri
 	target, w, q := s.def.Targets[typeName], words(h), &query{}
 	subject := q.arg(access.UUIDText(id))
 	holds := subject + "::uuid = ANY(" + quoted(at.Column) + ")"
-	if w.sqlite {
+	if w.Dialect == sqldialect.SQLite {
 		holds = "EXISTS (SELECT 1 FROM json_each(" + quoted(at.Column) + ") WHERE json_each.value = " + subject + ")"
 	}
 	rows, err := h.Query(h.System(ctx), "SELECT COALESCE("+quoted(target.Owner)+" = "+subject+w.uuid()+", FALSE) AS owns, COALESCE("+holds+", FALSE) AS listed FROM "+
