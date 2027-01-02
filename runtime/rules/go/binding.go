@@ -38,6 +38,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"unsafe"
 )
@@ -75,7 +76,10 @@ func CheckJSON(input []byte) ([]byte, error) {
 // files of declarative behaviors (D103's step 5), each whole, to
 // {"declared": [name]}, every declarative behavior the core runs since.
 func DeclareJSON(input []byte) ([]byte, error) {
-	return call(opDeclare, input)
+	out, err := call(opDeclare, input)
+	// Both Declare and direct calls to DeclareJSON refresh Native's snapshot.
+	declared.forget()
+	return out, err
 }
 
 // Declare hands the native core the declaration files of declarative
@@ -98,7 +102,6 @@ func Declare(files ...json.RawMessage) ([]string, error) {
 		return nil, fmt.Errorf("rules: encode the declarations: %w", err)
 	}
 	out, err := DeclareJSON(in)
-	declared.forget()
 	if err != nil {
 		return nil, err
 	}
@@ -326,32 +329,19 @@ func (nativeCore) Run(spec TypeSpec, command Command, answers Answers) (Step, er
 var declared declarationsCache
 
 type declarationsCache struct {
-	mu   sync.Mutex
-	text []byte
+	mu    sync.Mutex
+	files []Declaration
 }
 
-func (c *declarationsCache) read() ([]byte, error) {
+// read returns a read-only snapshot. A new Declare replaces the snapshot
+// without mutating declarations that a reader may still be using.
+func (c *declarationsCache) read() ([]Declaration, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.text != nil {
-		return c.text, nil
+	if c.files != nil {
+		return c.files, nil
 	}
 	out, err := DeclarationsJSON()
-	if err != nil {
-		return nil, err
-	}
-	c.text = out
-	return out, nil
-}
-
-func (c *declarationsCache) forget() {
-	c.mu.Lock()
-	c.text = nil
-	c.mu.Unlock()
-}
-
-func (nativeCore) Declarations() ([]Declaration, error) {
-	out, err := declared.read()
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +349,53 @@ func (nativeCore) Declarations() ([]Declaration, error) {
 	if err := json.Unmarshal(out, &files); err != nil {
 		return nil, fmt.Errorf("rules: decode the core's declarations: %w", err)
 	}
+	c.files = files
 	return files, nil
+}
+
+func (c *declarationsCache) forget() {
+	c.mu.Lock()
+	c.files = nil
+	c.mu.Unlock()
+}
+
+// declarationsOf lets the adapter inspect the immutable declarations
+// without copying every operation's schema for a single flag lookup.
+func declarationsOf(core Core) ([]Declaration, error) {
+	if _, native := core.(nativeCore); native {
+		return declared.read()
+	}
+	return core.Declarations()
+}
+
+func (nativeCore) Declarations() ([]Declaration, error) {
+	files, err := declared.read()
+	if err != nil {
+		return nil, err
+	}
+	// Callers own their results, including nested fields and raw JSON.
+	out := slices.Clone(files)
+	for i := range out {
+		d := &out[i]
+		d.Fields = slices.Clone(d.Fields)
+		d.Tables = slices.Clone(d.Tables)
+		for j := range d.Tables {
+			d.Tables[j].Fields = slices.Clone(d.Tables[j].Fields)
+		}
+		d.Purges = slices.Clone(d.Purges)
+		d.Operations = slices.Clone(d.Operations)
+		for j := range d.Operations {
+			op := &d.Operations[j]
+			op.ParamsSchema = slices.Clone(op.ParamsSchema)
+			op.ResultSchema = slices.Clone(op.ResultSchema)
+		}
+		d.Events = slices.Clone(d.Events)
+		for j := range d.Events {
+			d.Events[j].PayloadSchema = slices.Clone(d.Events[j].PayloadSchema)
+		}
+		d.Contracts = slices.Clone(d.Contracts)
+	}
+	return out, nil
 }
 
 // checkInput is rules_check's input document.

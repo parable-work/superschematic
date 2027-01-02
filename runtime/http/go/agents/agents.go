@@ -81,6 +81,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/ifc"
 	"github.com/parable-work/superschematic/runtime/http/go/inbound"
+	"github.com/parable-work/superschematic/runtime/http/go/internal/rundelivery"
 	"github.com/parable-work/superschematic/runtime/http/go/notify"
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
@@ -805,21 +806,25 @@ func (a *Agents) appendEntries(ctx context.Context, runID string, entries ...Tra
 		if err != nil || row == nil {
 			return err
 		}
-		at := a.now().UTC().Format("2006-01-02T15:04:05.000Z")
-		next := entriesOf(row["transcript"])
-		for _, entry := range entries {
-			state := entry.ProviderState
-			entry.ProviderState = nil
-			entry.At = at
-			var redacted TranscriptEntry
-			if err := json.Unmarshal(a.redactJSON(entry), &redacted); err != nil {
-				redacted = entry
-			}
-			redacted.ProviderState = state
-			next = append(next, redacted)
-		}
+		next := a.withEntries(entriesOf(row["transcript"]), entries...)
 		return a.write(a.self(ctx), h, a.runs, runID, map[string]any{"transcript": next})
 	})
+}
+
+func (a *Agents) withEntries(next []TranscriptEntry, entries ...TranscriptEntry) []TranscriptEntry {
+	at := a.now().UTC().Format("2006-01-02T15:04:05.000Z")
+	for _, entry := range entries {
+		state := entry.ProviderState
+		entry.ProviderState = nil
+		entry.At = at
+		var redacted TranscriptEntry
+		if err := json.Unmarshal(a.redactJSON(entry), &redacted); err != nil {
+			redacted = entry
+		}
+		redacted.ProviderState = state
+		next = append(next, redacted)
+	}
+	return next
 }
 
 // ---- definitions, controls and budgets ----
@@ -1279,6 +1284,8 @@ func (a *Agents) runFields(request Request, definition orchestration.Row, target
 	for k, v := range request.Input {
 		input[k] = v
 	}
+	delete(input, lastStart)
+	delete(input, pendingStep)
 	if request.Message != nil {
 		input["message"] = request.Message
 	}
@@ -1487,11 +1494,19 @@ func (a *Agents) refuseRun(ctx context.Context, request Request, definition orch
 		}
 		return nil
 	}
-	refused, err := a.create(a.self(ctx), a.host, a.runs, a.runFields(request, definition, nil))
-	if err != nil {
-		return err
+	fields := a.runFields(request, definition, nil)
+	if id := rundelivery.ID(ctx, request.Agent); id != "" {
+		fields["id"] = id
 	}
-	if err := a.moveRun(ctx, refused.Str("id"), "cancelled", map[string]any{"outcome": outcome, "detail": detail, "endedAt": a.now()}); err != nil {
+	var refused orchestration.Row
+	if err := a.inTransaction(ctx, func(h orchestration.Host) error {
+		var err error
+		refused, err = a.create(a.self(ctx), h, a.runs, fields)
+		if err != nil {
+			return err
+		}
+		return a.startTransition(ctx, h, refused.Str("id"), "cancelled", map[string]any{"outcome": outcome, "detail": detail, "endedAt": a.now()})
+	}); err != nil {
 		return err
 	}
 	a.replyEnded(ctx, refused, outcome, detail)
@@ -1515,14 +1530,30 @@ func (a *Agents) enqueue(ctx context.Context, h orchestration.Host, request Requ
 func (a *Agents) start(ctx context.Context, request Request) error {
 	var definition, existing orchestration.Row
 	var err error
-	switch {
-	case request.Run != "":
-		if existing, err = a.run(ctx, a.host, request.Run); err != nil {
+	delivery := rundelivery.ID(ctx, request.Agent)
+	id := request.Run
+	if id == "" {
+		id = delivery
+	}
+	if id != "" {
+		existing, err = a.run(ctx, a.host, id)
+		if err != nil {
 			return err
 		}
-		if existing == nil || (existing.Str("status") != "queued" && existing.Str("status") != "waiting") {
+		if existing == nil && request.Run != "" {
 			return nil
 		}
+		if existing != nil {
+			if delivery != "" && pendingStepOf(existing).Str("delivery") == delivery {
+				return a.enqueuePending(ctx, id, delivery, request)
+			}
+			if !canStart(existing, request, delivery) {
+				return nil
+			}
+		}
+	}
+	switch {
+	case existing != nil:
 		if definition, err = a.definitionByID(ctx, existing.Str("agent")); err != nil {
 			return err
 		}
@@ -1540,6 +1571,9 @@ func (a *Agents) start(ctx context.Context, request Request) error {
 	}
 	executionMode, execErr := validateDefinitionExecution(definition)
 	if execErr != nil {
+		if existing != nil {
+			return a.finish(ctx, existing.Str("id"), "refused", execErr.Error())
+		}
 		return a.refuseRun(ctx, request, definition, "refused", execErr.Error())
 	}
 	agentID := definition.Str("id")
@@ -1584,6 +1618,9 @@ func (a *Agents) start(ctx context.Context, request Request) error {
 			return a.refuseRun(ctx, request, definition, "refused", why)
 		}
 		fields := a.runFields(request, definition, targets)
+		if delivery != "" {
+			fields["id"] = delivery
+		}
 		if request.Trigger == TriggerInbound {
 			input := fields["input"].(map[string]any)
 			// The grant the run is under, which narrows its permissions and
@@ -1610,6 +1647,8 @@ func (a *Agents) start(ctx context.Context, request Request) error {
 			fields["trust"] = TrustOf(recorded)
 		}
 		if run, err = a.create(a.self(ctx), a.host, a.runs, fields); err != nil {
+			// Another claim may have won the insert. Recheck on the next
+			// delivery, without starting an instance for this failed write.
 			return err
 		}
 		// The run on the timeline of the row that started it (D154): a
@@ -1649,12 +1688,6 @@ func (a *Agents) start(ctx context.Context, request Request) error {
 	}
 
 	// The lease, the token and the instance.
-	if run.Str("status") == "waiting" || run.Str("status") == "queued" {
-		if err := a.moveRun(ctx, runID, "running", nil); err != nil {
-			return err
-		}
-	}
-	a.leaseCall(ctx, runID, "acquire")
 	limits := definition.Object("limits")
 	maxSeconds := int64(3600)
 	if v, ok := limits["maxSeconds"]; ok && v != nil {
@@ -1665,25 +1698,12 @@ func (a *Agents) start(ctx context.Context, request Request) error {
 	if len(targets) == 0 {
 		return a.finish(ctx, runID, "refused", "the run has no target rows, so its token would reach nothing")
 	}
-	token := ""
-	var grants []string
-	for _, target := range targets {
-		grant, issued, err := a.host.IssueGrant(a.host.System(ctx), access.IssueGrantInput{Holder: runID, HolderKind: "agent", Role: definition.Str("role"), TargetType: target.Table, TargetID: target.Key, EndsAt: &endsAt})
-		if err != nil {
-			return err
-		}
-		grants = append(grants, grant.ID)
-		if token == "" {
-			token = issued
-		}
+	reservation, err := a.claimStart(ctx, run, definition, request, delivery, endsAt)
+	if err != nil || reservation == nil {
+		return err
 	}
-	// The task is the transcript's first entry before the instance can ask
-	// for its first turn.
-	if len(entriesOf(run["transcript"])) == 0 {
-		if err := a.appendEntries(ctx, runID, TranscriptEntry{Kind: "task", Role: providers.RoleUser, Content: taskOf(run, definition), Untrusted: run.Str("trigger") == TriggerInbound}); err != nil {
-			return err
-		}
-	}
+	token, grants := reservation.token, reservation.grants
+	a.leaseCall(ctx, runID, "acquire")
 	attempts := run.Int("attempts") + 1
 	if executionMode == ExecutionModeRemoteBody {
 		slot, launcher, err := a.remoteLauncherOf(ctx, definition)
@@ -1708,6 +1728,7 @@ func (a *Agents) start(ctx context.Context, request Request) error {
 			var res providers.RemoteAgentLaunchResult
 			res, err = launcher.Launch(ctx, providers.RemoteAgentLaunchSpec{
 				ProtocolVersion:     providers.RemoteAgentProtocolVersion,
+				AttemptID:           delivery,
 				AgentID:             definition.Str("id"),
 				RunID:               runID,
 				Image:               definition.Str("image"),
@@ -1720,7 +1741,7 @@ func (a *Agents) start(ctx context.Context, request Request) error {
 			})
 			if err == nil {
 				// Zero backchannel: persist only non-secret attemptId, never enqueue watch.
-				return a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"grants": grants, "instance": res.AttemptID, "sandboxSlot": slot, "startedAt": a.now(), "attempts": attempts})
+				return a.recordStart(ctx, runID, delivery, map[string]any{"instance": res.AttemptID, "sandboxSlot": slot, "startedAt": a.now(), "attempts": attempts}, Request{}, 0)
 			}
 		}
 		detail := err.Error()
@@ -1749,10 +1770,7 @@ func (a *Agents) start(ctx context.Context, request Request) error {
 		}
 		return a.retry(ctx, runID, request, a.redactText(detail, token))
 	}
-	if err := a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"grants": grants, "instance": instance.ID, "sandboxSlot": slot, "startedAt": instance.StartedAt, "attempts": attempts}); err != nil {
-		return err
-	}
-	return a.enqueue(ctx, a.host, Request{Step: "watch", Run: runID}, time.Duration(a.opts.WatchSeconds)*time.Second)
+	return a.recordStart(ctx, runID, delivery, map[string]any{"instance": instance.ID, "sandboxSlot": slot, "startedAt": instance.StartedAt, "attempts": attempts}, Request{Step: "watch", Run: runID}, time.Duration(a.opts.WatchSeconds)*time.Second)
 }
 
 func (a *Agents) startInstance(ctx context.Context, run, definition orchestration.Row, runID, token string, maxSeconds int64, limits map[string]any) (providers.SandboxInstance, string, error) {
@@ -1920,10 +1938,6 @@ func (a *Agents) retry(ctx context.Context, runID string, request Request, detai
 	if exhausted, _ := attempt["exhausted"].(bool); exhausted {
 		return a.finish(ctx, runID, "failed", detail)
 	}
-	if err := a.moveRun(ctx, runID, "queued", nil); err != nil {
-		return err
-	}
-	a.leaseCall(ctx, runID, "release")
 	var delay time.Duration
 	if at, ok := attempt["retryAt"]; ok && at != nil {
 		if wait := time.UnixMilli(orchestration.IntOf(at)).Sub(a.now()); wait > 0 {
@@ -1933,7 +1947,7 @@ func (a *Agents) retry(ctx context.Context, runID string, request Request, detai
 	next := request
 	next.Step = "start"
 	next.Run = runID
-	return a.enqueue(ctx, a.host, next, delay)
+	return a.recordStart(ctx, runID, rundelivery.ID(ctx, request.Agent), map[string]any{}, next, delay)
 }
 
 func taskOf(run, definition orchestration.Row) string {
@@ -2007,7 +2021,7 @@ func (a *Agents) watch(ctx context.Context, runID string) error {
 	switch status.State {
 	case providers.SandboxRunning, providers.SandboxStarting:
 		a.leaseCall(ctx, runID, "heartbeat")
-		return a.enqueue(ctx, a.host, Request{Step: "watch", Run: runID}, time.Duration(a.opts.WatchSeconds)*time.Second)
+		return a.enqueueWatch(ctx, a.host, runID)
 	case providers.SandboxSucceeded:
 		// If the container exited cleanly after durably suspending on an approval or
 		// ephemeral action, stay in waiting until decide() / action submit resumes it.
@@ -2352,7 +2366,7 @@ func (a *Agents) WorkerQueue() worker.Queue {
 					if err := json.Unmarshal(data, &request); err != nil {
 						return fmt.Errorf("agents: a request %s: %w", data, err)
 					}
-					return a.Handle(ctx, request)
+					return a.Handle(rundelivery.With(ctx, queue.Name(), claim.ID), request)
 				}})
 			}
 			return out, err

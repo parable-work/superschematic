@@ -14,8 +14,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/parable-work/superschematic/runtime/http/go/internal/credentials"
 )
 
 // azureStorageResource is the resource a token for Azure Storage names.
@@ -131,75 +132,69 @@ type azureTokenSource struct {
 	getenv func(string) string
 	client *http.Client
 
-	mu      sync.Mutex
-	token   string
-	expires time.Time
+	cache credentials.Cache[string]
 }
 
 func (s *azureTokenSource) get(ctx context.Context) (string, error) {
 	if token := s.getenv("AZURE_STORAGE_TOKEN"); token != "" {
 		return token, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.token != "" && time.Until(s.expires) > 5*time.Minute {
-		return s.token, nil
-	}
-	clientID, tenant := s.getenv("AZURE_CLIENT_ID"), s.getenv("AZURE_TENANT_ID")
-	var (
-		req *http.Request
-		err error
-	)
-	switch {
-	case s.getenv("AZURE_CLIENT_SECRET") != "" && clientID != "" && tenant != "":
-		req, err = s.entra(ctx, tenant, url.Values{
-			"client_id":     {clientID},
-			"client_secret": {s.getenv("AZURE_CLIENT_SECRET")},
-		})
-	case s.getenv("AZURE_FEDERATED_TOKEN_FILE") != "" && clientID != "" && tenant != "":
-		var assertion []byte
-		assertion, err = os.ReadFile(s.getenv("AZURE_FEDERATED_TOKEN_FILE"))
-		if err == nil {
+	return s.cache.Get(ctx, false, time.Now, func() (string, time.Time, error) {
+		clientID, tenant := s.getenv("AZURE_CLIENT_ID"), s.getenv("AZURE_TENANT_ID")
+		var (
+			req *http.Request
+			err error
+		)
+		switch {
+		case s.getenv("AZURE_CLIENT_SECRET") != "" && clientID != "" && tenant != "":
 			req, err = s.entra(ctx, tenant, url.Values{
-				"client_id":             {clientID},
-				"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
-				"client_assertion":      {strings.TrimSpace(string(assertion))},
+				"client_id":     {clientID},
+				"client_secret": {s.getenv("AZURE_CLIENT_SECRET")},
 			})
+		case s.getenv("AZURE_FEDERATED_TOKEN_FILE") != "" && clientID != "" && tenant != "":
+			var assertion []byte
+			assertion, err = os.ReadFile(s.getenv("AZURE_FEDERATED_TOKEN_FILE"))
+			if err == nil {
+				req, err = s.entra(ctx, tenant, url.Values{
+					"client_id":             {clientID},
+					"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
+					"client_assertion":      {strings.TrimSpace(string(assertion))},
+				})
+			}
+		default:
+			req, err = s.managedIdentity(ctx, clientID)
 		}
-	default:
-		req, err = s.managedIdentity(ctx, clientID)
-	}
-	if err != nil {
-		return "", fmt.Errorf("an Azure token: %w", err)
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("an Azure token: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", fmt.Errorf("an Azure token: %w", err)
-	}
-	if resp.StatusCode/100 != 2 {
-		return "", fmt.Errorf("an Azure token: %s", resp.Status)
-	}
-	var answer struct {
-		AccessToken string          `json:"access_token"`
-		ExpiresIn   json.RawMessage `json:"expires_in"`
-		ExpiresOn   json.RawMessage `json:"expires_on"`
-	}
-	if err := json.Unmarshal(body, &answer); err != nil || answer.AccessToken == "" {
-		return "", errors.New("an Azure token: the answer holds no access_token")
-	}
-	s.token = answer.AccessToken
-	s.expires = time.Now().Add(time.Hour)
-	if seconds, err := strconv.ParseInt(strings.Trim(string(answer.ExpiresIn), `"`), 10, 64); err == nil {
-		s.expires = time.Now().Add(time.Duration(seconds) * time.Second)
-	} else if epoch, err := strconv.ParseInt(strings.Trim(string(answer.ExpiresOn), `"`), 10, 64); err == nil {
-		s.expires = time.Unix(epoch, 0)
-	}
-	return s.token, nil
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("an Azure token: %w", err)
+		}
+		resp, err := s.client.Do(req)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("an Azure token: %w", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("an Azure token: %w", err)
+		}
+		if resp.StatusCode/100 != 2 {
+			return "", time.Time{}, fmt.Errorf("an Azure token: %s", resp.Status)
+		}
+		var answer struct {
+			AccessToken string          `json:"access_token"`
+			ExpiresIn   json.RawMessage `json:"expires_in"`
+			ExpiresOn   json.RawMessage `json:"expires_on"`
+		}
+		if err := json.Unmarshal(body, &answer); err != nil || answer.AccessToken == "" {
+			return "", time.Time{}, errors.New("an Azure token: the answer holds no access_token")
+		}
+		expires := time.Now().Add(time.Hour)
+		if seconds, err := strconv.ParseInt(strings.Trim(string(answer.ExpiresIn), `"`), 10, 64); err == nil {
+			expires = time.Now().Add(time.Duration(seconds) * time.Second)
+		} else if epoch, err := strconv.ParseInt(strings.Trim(string(answer.ExpiresOn), `"`), 10, 64); err == nil {
+			expires = time.Unix(epoch, 0)
+		}
+		return answer.AccessToken, expires, nil
+	})
 }
 
 // entra is a request for a token from Microsoft Entra ID's v2.0 endpoint

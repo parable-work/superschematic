@@ -118,11 +118,15 @@ func TestGoogleTokenTransport(t *testing.T) {
 	assert.Len(t, got, 4)
 
 	failing.Store(true)
-	now = now.Add(time.Hour)
+	now = now.Add(55 * time.Minute)
+	require.NoError(t, post())
+	require.Len(t, got, 5)
+	assert.Equal(t, "Bearer token-2", got[4])
+	now = now.Add(5 * time.Minute)
 	err = post()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "the metadata server answered 500")
-	assert.Len(t, got, 4, "an export without a token sends nothing")
+	assert.Len(t, got, 5, "an export without a token sends nothing")
 }
 
 // TestGCEMetadataHostNamesTheMetadataServer: GCE_METADATA_HOST names the

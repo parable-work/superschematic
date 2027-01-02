@@ -32,10 +32,10 @@ use super::routes::{self, Routes, TableOperation, TableOutcome, TableRequest};
 use super::run::{Client, Runner};
 use super::{
     row, values, wire, AccessCaller, AudienceNeed, Bound, Caller, Column, Constraint,
-    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore,
-    CoreTableOperation, CoreUpdate, CreateOptions, CreatedKeys, DeadlineClaim, DeadlineRun,
-    Definition, Dialect, Error, FieldKeys, FindOptions, Found, PageOptions, RowPage, Session,
-    Table, UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
+    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreReadMany,
+    CoreRestore, CoreTableOperation, CoreUpdate, CreateOptions, CreatedKeys, DeadlineClaim,
+    DeadlineRun, Definition, Dialect, Error, FieldKeys, FindOptions, Found, PageOptions, RowPage,
+    Session, Table, UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
 };
 use crate::auth::Principal;
 use crate::batch::{ended, run_on_pool, Batch, BatchResult, BatchRows};
@@ -99,6 +99,24 @@ pub trait Rules<C>: Send + Sync {
         let _ = client;
         let refused = super::no_reads(&read);
         Box::pin(async move { Err(refused) })
+    }
+    /// Read a page of behavior views. Older bindings fall back to read.
+    fn read_many<'a>(&'a self, client: &'a C, read: CoreReadMany<'a>) -> CoreFuture<'a, Vec<Values>>
+    where
+        C: Sync,
+    {
+        Box::pin(async move {
+            let mut rows = Vec::with_capacity(read.keys.len());
+            for key in &read.keys {
+                let mut fields = Values::new();
+                for &member in read.members {
+                    let value = self.read(client, read.single(key, member)).await?;
+                    fields.insert(member.to_owned(), value);
+                }
+                rows.push(fields);
+            }
+            Ok(rows)
+        })
     }
     /// Runs a due deadline of a row through the core (D103, #622). Rules
     /// written before they could run one refuse it.
@@ -1665,6 +1683,13 @@ impl<C: GenericClient + Sync> Client for PostgresClient<'_, C> {
     async fn core_read(&self, read: CoreRead<'_>) -> Result<Value, Error> {
         self.ensure_tenant_local(read.table).await?;
         self.rules(&read.table.name)?.read(self.client, read).await
+    }
+
+    async fn core_read_many(&self, read: CoreReadMany<'_>) -> Result<Vec<Values>, Error> {
+        self.ensure_tenant_local(read.table).await?;
+        self.rules(&read.table.name)?
+            .read_many(self.client, read)
+            .await
     }
 
     async fn core_deadline(&self, deadline: CoreDeadline<'_>) -> Result<DeadlineRun, Error> {

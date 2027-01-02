@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/parable-work/superschematic/runtime/http/go/internal/credentials"
 )
 
 // TokenSource returns a service credential for a client's
@@ -29,9 +31,6 @@ const (
 	// metadataHost is the GCE and Cloud Run metadata server, which
 	// GCE_METADATA_HOST replaces.
 	metadataHost = "metadata.google.internal"
-	// googleRenewBefore is how long before its exp a Google ID token is
-	// fetched again.
-	googleRenewBefore = 5 * time.Minute
 	// tokenFileMaxAge is how long a token read from a file serves before it
 	// is read again; the kubelet replaces a projected token at 80% of its
 	// lifetime.
@@ -50,50 +49,43 @@ const (
 // (GCE_METADATA_HOST when set, else metadata.google.internal). It asks for
 // the full format, as Google's client libraries do: the one Google documents
 // with the email claim, which a callee knows the caller by. The token is
-// cached until 5 minutes before its exp. It reads WithClock and
-// WithHTTPClient.
+// refreshed 5 minutes before its exp. A failed early refresh may use
+// the held token until exp, unless fresh was requested. It reads
+// WithClock and WithHTTPClient.
 func GoogleIDToken(audience string, opts ...Option) TokenSource {
 	o := buildOptions(opts)
-	var (
-		mu     sync.Mutex
-		token  string
-		expiry time.Time
-	)
+	var cache credentials.Cache[string]
 	return func(ctx context.Context, fresh bool) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if !fresh && token != "" && o.now().Before(expiry.Add(-googleRenewBefore)) {
-			return token, nil
-		}
-		host := os.Getenv("GCE_METADATA_HOST")
-		if host == "" {
-			host = metadataHost
-		}
-		endpoint := "http://" + host + "/computeMetadata/v1/instance/service-accounts/default/identity?audience=" + url.QueryEscape(audience) + "&format=full"
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return "", fmt.Errorf("serviceauth: google id token: %w", err)
-		}
-		req.Header.Set("Metadata-Flavor", "Google")
-		resp, err := o.client.Do(req)
-		if err != nil {
-			return "", fmt.Errorf("serviceauth: google id token: %w", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenBytes))
-		if err != nil {
-			return "", fmt.Errorf("serviceauth: google id token: %w", err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("serviceauth: google id token: metadata server answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-		}
-		fetched := strings.TrimSpace(string(body))
-		exp, err := tokenExpiry(fetched)
-		if err != nil {
-			return "", fmt.Errorf("serviceauth: google id token: %w", err)
-		}
-		token, expiry = fetched, exp
-		return token, nil
+		return cache.Get(ctx, fresh, o.now, func() (string, time.Time, error) {
+			host := os.Getenv("GCE_METADATA_HOST")
+			if host == "" {
+				host = metadataHost
+			}
+			endpoint := "http://" + host + "/computeMetadata/v1/instance/service-accounts/default/identity?audience=" + url.QueryEscape(audience) + "&format=full"
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				return "", time.Time{}, fmt.Errorf("serviceauth: google id token: %w", err)
+			}
+			req.Header.Set("Metadata-Flavor", "Google")
+			resp, err := o.client.Do(req)
+			if err != nil {
+				return "", time.Time{}, fmt.Errorf("serviceauth: google id token: %w", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenBytes))
+			if err != nil {
+				return "", time.Time{}, fmt.Errorf("serviceauth: google id token: %w", err)
+			}
+			if resp.StatusCode != http.StatusOK {
+				return "", time.Time{}, fmt.Errorf("serviceauth: google id token: metadata server answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			}
+			fetched := strings.TrimSpace(string(body))
+			exp, err := tokenExpiry(fetched)
+			if err != nil {
+				return "", time.Time{}, fmt.Errorf("serviceauth: google id token: %w", err)
+			}
+			return fetched, exp, nil
+		})
 	}
 }
 

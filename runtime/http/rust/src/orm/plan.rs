@@ -12,10 +12,10 @@ use serde_json::Value;
 
 use super::{
     audience_conditions, invalid, AccessCaller, AudienceNeed, Bound, Caller, Column, CoreColumns,
-    CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore, CoreTableOperation,
-    CoreUpdate, DeadlineClaim, Definition, Dialect, Error, Fence, FieldCell, FieldKeys,
-    FindOptions, ListOp, Marks, OrderBy, PageOptions, Session, Table, UniqueKey, UpsertStatus,
-    Upserted, Values, WriteOptions,
+    CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreReadMany, CoreRestore,
+    CoreTableOperation, CoreUpdate, DeadlineClaim, Definition, Dialect, Error, Fence, FieldCell,
+    FieldKeys, FindOptions, ListOp, Marks, OrderBy, PageOptions, Session, Table, UniqueKey,
+    UpsertStatus, Upserted, Values, WriteOptions,
 };
 use crate::search::{like_pattern, terms};
 use crate::uuid62::{new_uuid, parse_uuid, uuid_to_base62};
@@ -1170,7 +1170,12 @@ impl<'a> Plan<'a> {
     /// The statement that reads which of the keys name rows the caller may
     /// reach (D156), as [`Plan::reach`] reads one: the keys in one `IN`
     /// list, so a batch create checks the rows it made in one read.
-    pub(crate) fn reach_many(&self, keys: &[Value], write: bool) -> Result<Statement, Error> {
+    pub(crate) fn reach_many(
+        &self,
+        keys: &[Value],
+        write: bool,
+        projection: &str,
+    ) -> Result<Statement, Error> {
         let table = self.table;
         let column = table.key_column();
         let mut args = Vec::with_capacity(keys.len());
@@ -1189,7 +1194,7 @@ impl<'a> Plan<'a> {
         conditions.extend(self.access_conditions(table, &mut args, write)?);
         let where_ = self.live_where(self.where_of(&conditions), false);
         let s = &table.statements;
-        let sql = fill(&s.find_many, &[&s.columns, &where_, &"", &""])?;
+        let sql = fill(&s.find_many, &[&projection, &where_, &"", &""])?;
         Ok(Statement { sql, args })
     }
 
@@ -5427,6 +5432,34 @@ impl<'a> Plan<'a> {
             table,
             key: self.wire_key(key)?,
             member,
+            caller: self.session.caller(),
+            session: self.session,
+        })
+    }
+
+    pub(crate) fn core_read_many<'p>(
+        &self,
+        members: &'p [&'p str],
+        keys: &[Value],
+    ) -> Result<CoreReadMany<'p>, Error>
+    where
+        'a: 'p,
+    {
+        let table = self.table;
+        self.require_tenant_id(table, false)?;
+        if table.behaviors.is_none() {
+            return Err(invalid(format!(
+                "{} composes no behaviors (D103)",
+                table.name
+            )));
+        }
+        Ok(CoreReadMany {
+            table,
+            keys: keys
+                .iter()
+                .map(|key| self.wire_key(key))
+                .collect::<Result<_, _>>()?,
+            members,
             caller: self.session.caller(),
             session: self.session,
         })

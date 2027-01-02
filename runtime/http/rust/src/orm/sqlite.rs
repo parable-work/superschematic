@@ -42,10 +42,10 @@ use super::routes::{self, Routes, TableOperation, TableOutcome, TableRequest};
 use super::run::{finish, Client, Runner};
 use super::{
     row, values, wire, AccessCaller, AudienceNeed, Bound, Caller, Column, Constraint,
-    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore,
-    CoreTableOperation, CoreUpdate, CreateOptions, CreatedKeys, DeadlineClaim, DeadlineRun,
-    Definition, Dialect, Error, FieldKeys, FindOptions, Found, Marks, PageOptions, RowPage,
-    Session, Table, UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
+    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreReadMany,
+    CoreRestore, CoreTableOperation, CoreUpdate, CreateOptions, CreatedKeys, DeadlineClaim,
+    DeadlineRun, Definition, Dialect, Error, FieldKeys, FindOptions, Found, Marks, PageOptions,
+    RowPage, Session, Table, UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
 };
 use crate::auth::Principal;
 use crate::batch::{run_on_file, Batch, BatchResult};
@@ -99,6 +99,23 @@ pub trait Rules: Send + Sync {
     fn read(&self, connection: &Connection, read: CoreRead<'_>) -> Result<Value, Error> {
         let _ = connection;
         Err(super::no_reads(&read))
+    }
+    /// Read a page of behavior views. Older bindings fall back to read.
+    fn read_many(
+        &self,
+        connection: &Connection,
+        read: CoreReadMany<'_>,
+    ) -> Result<Vec<Values>, Error> {
+        let mut rows = Vec::with_capacity(read.keys.len());
+        for key in &read.keys {
+            let mut fields = Values::new();
+            for &member in read.members {
+                let value = self.read(connection, read.single(key, member))?;
+                fields.insert(member.to_owned(), value);
+            }
+            rows.push(fields);
+        }
+        Ok(rows)
     }
     /// Runs a due deadline of a row through the core (D103, #622). Rules
     /// written before they could run one refuse it.
@@ -1376,6 +1393,11 @@ impl Client for SqliteClient<'_> {
 
     async fn core_read(&self, read: CoreRead<'_>) -> Result<Value, Error> {
         self.rules(&read.table.name)?.read(self.connection, read)
+    }
+
+    async fn core_read_many(&self, read: CoreReadMany<'_>) -> Result<Vec<Values>, Error> {
+        self.rules(&read.table.name)?
+            .read_many(self.connection, read)
     }
 
     async fn core_deadline(&self, deadline: CoreDeadline<'_>) -> Result<DeadlineRun, Error> {

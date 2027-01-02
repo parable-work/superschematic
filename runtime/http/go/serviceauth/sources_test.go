@@ -113,8 +113,15 @@ func TestGoogleIDToken(t *testing.T) {
 	}
 
 	meta.status.Store(http.StatusInternalServerError)
+	clock.advance(56 * time.Minute)
+	if held, err := source(ctx, false); err != nil || held != tokens[0] {
+		t.Fatalf("failed early refresh: %q, %v", held, err)
+	}
 	if _, err := source(ctx, true); err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("a refusing metadata server: error %v", err)
+	}
+	if held, err := source(ctx, false); err == nil || held != "" {
+		t.Fatalf("reused a refused token: %q, %v", held, err)
 	}
 }
 

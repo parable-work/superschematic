@@ -72,6 +72,7 @@ func TestGoNotifierOnSQLite(t *testing.T) {
 	runOnSQLite(t, sqliteGoRun{
 		db: "fixture-notifications-db", name: "notifier_sqlite", source: sqliteNotifierGoTest, test: "TestNotifierOnSQLite", env: "NOTIFY_TEST_DATABASE_URL",
 		cases: []string{
+			"an immediate digest notice neither blocks nor joins the next scheduled batch",
 			"an urgent event reaches two recipients, skips one who cannot read the record, and escalates to a second channel when not acknowledged",
 			"a reply of ack acknowledges the notice and stops its escalation, and a reply of done changes the record as its sender",
 			"the dispatch queue's worker claims its messages over the database and drains them",

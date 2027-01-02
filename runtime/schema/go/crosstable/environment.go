@@ -274,53 +274,104 @@ func grantReachEntries(grant access.GrantReach) []string {
 	return out
 }
 
-func reachOfRow(ctx context.Context, tx Host, src EnvironmentSource, grants []CopiedGrant, table string, d Searchable, key string) ([]string, error) {
+// Path predicates share the indexed row lookup. Bound each SELECT well
+// below PostgreSQL's output column limit, even for a large grant set.
+const reachBatchSize = 128
+
+type reachBatch struct {
+	sql     string
+	args    []any
+	matches []reachMatch
+}
+
+type reachMatch struct {
+	column  string
+	entries []string
+}
+
+type rowReach struct {
+	all     []string
+	targets map[string][]string
+	batches []reachBatch
+}
+
+// Plan once for the grants and table of a copy. Only the key changes
+// between rows. A path to the same target can satisfy several grants.
+func planRowReach(src EnvironmentSource, grants []CopiedGrant, table string, d Searchable) rowReach {
+	var plan rowReach
 	if src == nil || len(grants) == 0 {
-		return []string{}, nil
+		return plan
 	}
-	wire := idKey(wireKey(d.UUID, key))
-	seen := map[string]bool{}
-	var out []string
-	add := func(entry string) {
-		if !seen[entry] {
-			seen[entry] = true
-			out = append(out, entry)
-		}
-	}
+	plan.targets = make(map[string][]string)
+	type pathTarget struct{ path, table, id string }
+	var paths []pathTarget
+	entries := make(map[pathTarget][]string)
 	for _, grant := range grants {
 		gid := idKey(grant.ID)
-		if grant.TargetType == table && idKey(grant.TargetID) == wire {
-			add(gid)
+		if grant.TargetType == table {
+			key := idKey(grant.TargetID)
+			plan.targets[key] = append(plan.targets[key], gid)
 		}
 		for _, path := range grant.Reaches[table] {
+			entry := gid + ":" + table + ":" + path
 			if path == "*" {
-				add(gid + ":" + table + ":*")
+				plan.all = append(plan.all, entry)
 				continue
 			}
-			args := []any{key}
-			cond, ok := src.ReachCondition(table, path, grant.TargetType, grant.TargetID, &args, len(args))
+			target := pathTarget{path, grant.TargetType, grant.TargetID}
+			if _, ok := entries[target]; !ok {
+				paths = append(paths, target)
+			}
+			entries[target] = append(entries[target], entry)
+		}
+	}
+	from := fmt.Sprintf(" FROM %s WHERE %s.%s = $1::%s", d.Table, d.Table, d.Key, d.KeyType)
+	if d.DeletedAt != "" {
+		from += " AND " + d.Table + "." + d.DeletedAt + " IS NULL"
+	}
+	for group := range slices.Chunk(paths, reachBatchSize) {
+		args := []any{nil} // $1 is each row's key.
+		var columns []string
+		var matches []reachMatch
+		for _, target := range group {
+			offset := len(args)
+			cond, ok := src.ReachCondition(table, target.path, target.table, target.id, &args, offset)
 			if !ok {
+				args = args[:offset]
 				continue
 			}
-			where := []string{fmt.Sprintf("%s.%s = $1::%s", d.Table, d.Key, d.KeyType)}
-			if d.DeletedAt != "" {
-				where = append(where, d.Table+"."+d.DeletedAt+" IS NULL")
-			}
-			where = append(where, "("+cond+")")
-			rows, err := tx.Query(ctx, "SELECT 1 FROM "+d.Table+" WHERE "+strings.Join(where, " AND ")+" LIMIT 1", args...)
-			if err != nil {
-				return nil, err
-			}
-			if len(rows) > 0 {
-				add(gid + ":" + table + ":" + path)
+			column := fmt.Sprintf("reach%d", len(columns))
+			columns = append(columns, "("+cond+") AS "+column)
+			matches = append(matches, reachMatch{column, entries[target]})
+		}
+		if len(columns) > 0 {
+			sql := "SELECT " + strings.Join(columns, ", ") + from
+			plan.batches = append(plan.batches, reachBatch{sql, args[1:], matches})
+		}
+	}
+	return plan
+}
+
+func (plan rowReach) forRow(ctx context.Context, tx Host, d Searchable, key string) ([]string, error) {
+	// Direct targets and whole-table grants need no source query. Each
+	// remaining path contributes its entries only when its own test is true.
+	out := append([]string{}, plan.all...)
+	out = append(out, plan.targets[idKey(wireKey(d.UUID, key))]...)
+	for _, batch := range plan.batches {
+		rows, err := tx.Query(ctx, batch.sql, append([]any{key}, batch.args...)...)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			for _, match := range batch.matches {
+				if row[match.column] == true {
+					out = append(out, match.entries...)
+				}
 			}
 		}
 	}
 	slices.Sort(out)
-	if out == nil {
-		out = []string{}
-	}
-	return out, nil
+	return slices.Compact(out), nil
 }
 
 func copyRows(ctx context.Context, h Host, copy EnvironmentCopy, envDef *EnvironmentSearch, table string, d Searchable, keys []string, grants []CopiedGrant, tenantID string, filterTenant bool) (map[string]bool, error) {
@@ -348,6 +399,7 @@ func copyRows(ctx context.Context, h Host, copy EnvironmentCopy, envDef *Environ
 			return nil, err
 		}
 	}
+	reachPlan := planRowReach(src, live, table, d)
 	indexHost := copy.Index.Host
 	indexCtx := indexHost.System(ctx)
 	upsertSQL := `INSERT INTO ` + target + ` AS e (database, source_table, source_key, object, title, body, comments, files, scope, audience, agents, reach, text_hash, embedding, embedding_model, version, indexed_at)
@@ -409,7 +461,7 @@ func copyRows(ctx context.Context, h Host, copy EnvironmentCopy, envDef *Environ
 			}
 			var args []any
 			if present {
-				reach, err := reachOfRow(ctx, tx, src, live, table, d, key)
+				reach, err := reachPlan.forRow(ctx, tx, d, key)
 				if err != nil {
 					return err
 				}

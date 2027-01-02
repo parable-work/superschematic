@@ -90,6 +90,20 @@ pub fn run_read(
     finish(run::run_read(host, &store, type_name, key, caller))
 }
 
+/// Read the live rows at these keys as one caller. Return one map of
+/// fields by use id for each key in input order, including repeated keys.
+/// A missing row refuses the read, as for a single key.
+pub fn run_read_many(
+    host: &Host<'_>,
+    conn: &Connection,
+    type_name: &str,
+    keys: &[String],
+    caller: Caller,
+) -> Result<Vec<Map<String, Value>>, Error> {
+    let store = SqliteStore { conn };
+    finish(run::run_read_many(host, &store, type_name, keys, caller))
+}
+
 /// Runs an operation of a use on a row and returns its result; null
 /// params are `{}`.
 #[allow(clippy::too_many_arguments)]

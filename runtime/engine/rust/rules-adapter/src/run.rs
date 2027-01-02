@@ -1095,6 +1095,107 @@ pub(crate) async fn run_read<S: Store>(
     })
 }
 
+/// A read command loads its own live row before evaluating any view.
+/// Fetch just those unfiltered row requests together through TenantStore.
+/// Seed a separate answer set per command. In particular a subsequent
+/// caller-scoped read of a different row on the page still runs its filter.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn run_read_many<S: Store>(
+    host: &Host<'_>,
+    store: &S,
+    type_name: &str,
+    keys: &[String],
+    caller: Caller,
+) -> Result<Vec<Map<String, Value>>, Error> {
+    let table = table_of(host.layout, type_name)?;
+    refuse_checked(host, type_name)?;
+    let store = TenantStore::new(store, host);
+    let mut result = Vec::with_capacity(keys.len());
+    // Stay under SQLite's legacy parameter limit with room for the tenant.
+    for chunk in keys.chunks(512) {
+        let rows = read_view_rows(&store, table, chunk)
+            .await
+            .map_err(|error| {
+                let first = command_of(
+                    host,
+                    caller.clone(),
+                    Action::Read {
+                        key: chunk[0].clone(),
+                    },
+                );
+                busy_or(&store, error, type_name, &first, 1)
+            })?;
+        let read = |key: &String| {
+            let row = change_key(table, key).map(|wire| rows.get(&wire).cloned());
+            let request = ReadRequest::row(type_name, key);
+            let command = command_of(host, caller.clone(), Action::Read { key: key.clone() });
+            let store = &store;
+            async move {
+                let mut answers = Answers::new();
+                answers.answer(request, Answer::Row(row?));
+                let (changes, _, _) =
+                    settle_with_answers(host, store, &table.spec, &command, None, answers)
+                        .await
+                        .map_err(|error| busy_or(store, error, type_name, &command, 1))?;
+                Ok::<_, Error>(match changes.result {
+                    Value::Object(fields) => fields,
+                    _ => Map::new(),
+                })
+            }
+        };
+        // Dependent reads still go through the normal host loop. Pipeline
+        // independent rows in order on this same Postgres transaction.
+        #[cfg(feature = "postgres")]
+        if store.dialect() == Dialect::Postgres {
+            use futures_util::stream::{self, StreamExt};
+            let mut pending = stream::iter(chunk).map(read).buffered(32);
+            while let Some(fields) = pending.next().await {
+                result.push(fields?);
+            }
+            continue;
+        }
+        for key in chunk {
+            result.push(read(key).await?);
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn read_view_rows<S: Store>(
+    store: &S,
+    table: &Table,
+    keys: &[String],
+) -> Result<HashMap<String, Row>, Error> {
+    let dialect = store.dialect();
+    let mut binder = Binder::new(dialect);
+    let mut places = Vec::with_capacity(keys.len());
+    for key in keys {
+        places.push(binder.bind(key_value(table, key)?));
+    }
+    let text = format!(
+        "SELECT {} AS k, {} FROM {} WHERE {} IN ({}){}",
+        selected(dialect, &table.key.column),
+        row_list(dialect, table).join(", "),
+        quote(&table.table),
+        quote(&table.key.column),
+        places.join(", "),
+        live_and(table),
+    );
+    let mut rows = HashMap::with_capacity(keys.len());
+    for cells in store.query(&text, &binder.values).await? {
+        let mut cells = cells.into_iter();
+        let key = match from_cell(cells.next().unwrap_or(Cell::Null), &table.key, table)? {
+            Some(Value::String(key)) => key,
+            Some(other) => other.to_string(),
+            None => return Err(internal(format!("{} returned no row key", table.type_name)).into()),
+        };
+        let row = row_of(cells, table, &key)?;
+        rows.insert(key, row);
+    }
+    Ok(rows)
+}
+
 /// Runs an operation of a use on a row with what the options give it
 /// beside (its caller's preconditions) and returns its result.
 #[allow(clippy::too_many_arguments)]
@@ -1536,8 +1637,18 @@ async fn settle<S: Store>(
     command: &Command,
     expected: Option<i64>,
 ) -> Result<(ChangeSet, Answers, HashMap<ReadRequest, RawSubRowsCapture>), Error> {
+    settle_with_answers(host, store, spec, command, expected, Answers::new()).await
+}
+
+async fn settle_with_answers<S: Store>(
+    host: &Host<'_>,
+    store: &S,
+    spec: &TypeSpec,
+    command: &Command,
+    expected: Option<i64>,
+    mut answers: Answers,
+) -> Result<(ChangeSet, Answers, HashMap<ReadRequest, RawSubRowsCapture>), Error> {
     let bound = host.core.command(spec, command);
-    let mut answers = Answers::new();
     let mut captures = HashMap::new();
     for _ in 0..MAX_ROUNDS {
         match bound.run(&answers) {

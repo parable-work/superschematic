@@ -1977,7 +1977,7 @@ func writesBeside(host Host, typeName, useID string) (bool, error) {
 	if behavior == "" {
 		return false, nil
 	}
-	declarations, err := host.core().Declarations()
+	declarations, err := declarationsOf(host.core())
 	if err != nil {
 		return false, err
 	}

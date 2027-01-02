@@ -48,6 +48,32 @@ that provider in its own module, alongside the provider.
 cd runtime/http/go && go test ./...
 ```
 
+## Queue retries and polling
+
+A queued agent start uses the tenant, queue, message ID and agent selector
+to identify the run across worker retries. Reclaim the same message when
+retrying it. An independent enqueue or a direct `Handle` call without a
+queue identity represents a new request. The worker reserves
+`_agentStartDelivery` and `_agentPendingStep` in the stored input for
+resumes, watch scheduling and backoff. A redelivery can finish a pending
+enqueue without starting the provider again.
+
+The launch itself is external to the database transaction. If a worker
+dies between reserving a launch and recording the result, check the
+provider by run ID before recovering a running row with no recorded
+instance. Retrying the message alone will avoid a second launch.
+
+Regenerate notification hosts to combine up to 200 notice IDs on a
+ready digest job. Older Go hosts can queue individual notices. Existing
+recipient-only jobs are drained in bounded pages. Update workers before
+switching producers to explicit batches.
+
+`events/poll` defaults to 100 results and accepts up to 1,000. A SQL poll
+examines at most 1,000 occurrences, including hidden ones. Save the
+returned cursor even for an empty result so the next poll can advance.
+A poll reuses a subject decision only within that request. Streams check
+each delivery independently.
+
 ## Trace export
 
 A generated server's, job's or worker's `main.go` calls `telemetry.Start`

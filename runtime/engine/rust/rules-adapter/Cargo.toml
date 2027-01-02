@@ -14,7 +14,7 @@ publish.workspace = true
 default = []
 # The host loop over a tokio-postgres client inside a transaction: an
 # advisory lock per lock key and a savepoint per change set.
-postgres = ["dep:tokio-postgres", "dep:bytes", "dep:superschematic-engine-pg"]
+postgres = ["dep:tokio-postgres", "dep:bytes", "dep:superschematic-engine-pg", "dep:futures-util"]
 # The host loop over a rusqlite connection: a check of each read made under
 # a lock and the change set in one savepoint.
 sqlite = ["dep:rusqlite"]
@@ -29,6 +29,7 @@ serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve
 superschematic-rules = { path = "../rules" }
 # A create's key when it names none, and a command's request id.
 uuid = { version = "1.28.0", features = ["v4"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"], optional = true }
 tokio-postgres = { version = "0.7.18", optional = true }
 # The buffer a parameter writes its text into, already in tokio-postgres's
 # tree.

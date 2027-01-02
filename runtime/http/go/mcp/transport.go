@@ -594,7 +594,7 @@ func (s *server) eventsPoll(ctx context.Context, params any) (any, error) {
 		if !ok || n < 1 {
 			return nil, newRPCError(invalidParams, "Invalid params for events/poll: limit must be a positive integer", nil)
 		}
-		limit = n
+		limit = eventPollLimit(n)
 	}
 	return s.opts.Events.Poll(ctx, s.opts.Caller, EventPollRequest{
 		Name:      name,

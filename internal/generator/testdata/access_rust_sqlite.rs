@@ -497,6 +497,23 @@ fn per_record_access_on_sqlite() {
     assert_eq!(reveals[0]["targetType"], "Contract");
     assert_eq!(reveals[0]["targetId"], Value::from(contract_a.clone()));
     assert_eq!(reveals[0]["field"], "terms");
+    // A page of reveals records exactly one entry per opened field.
+    let contracts = Box::leak(Box::new(TableOperation::parse(
+        r#"{"kind":"list","type":"Contract","name":"listContracts","key":"id","view":["id","terms"],"decrypted":["terms"],"reveal":{"terms":"contracts.reveal"}}"#,
+    ).unwrap()));
+    let page_request = TableRequest { page: Some(runtime::page::PageRequest::first(10)), ..Default::default() };
+    let admin = Principal::new(admin_id.clone(), ["contracts.read", "contracts.reveal"]);
+    let page = ready(tables.serve(contracts, Some(admin), page_request)).unwrap().page().unwrap();
+    assert_eq!(page.items.len(), 2);
+    let logs = file.log_of("reveal");
+    assert_eq!(logs.len(), 3);
+    for (key, terms) in [(&contract_a, "Pay on the first"), (&contract_b, "Pay on the last")] {
+        assert!(page.items.iter().any(|item| item["id"] == key.as_str() && item["terms"] == terms));
+        assert_eq!(logs.iter().filter(|entry| {
+            entry["targetId"] == key.as_str() && entry["operation"] == "listContracts"
+                && entry["principal"] == admin_id.as_str() && entry["field"] == "terms"
+        }).count(), 1);
+    }
     case("a reveal opens the value for a holder of its permission and writes an access-log row");
 
     // The active grants list for an administrator, the target owner and
@@ -574,4 +591,22 @@ fn per_record_access_on_sqlite() {
     assert_eq!(listed(someone(), query(Some(&holder_a), None, None)), Err(403));
     assert_eq!(ready(tables.active_grants_route(route, None, query(None, None, None))).unwrap_err().status.as_u16(), 401);
     case("the active grants list for an administrator, the target owner and the holder, and are refused to anyone else");
+
+    // The same page limit for included children as the repository's read_many.
+    file.create(&system, "ContractParty", json!({"contractId": contract_a, "party": uuid(0xabc)})).unwrap();
+    let limited = runtime::orm::sqlite::Tables::new(Arc::clone(&file.database), || {
+        let mut definition = types::orm::sqlite_definition()?.clone();
+        definition.many_limit = Some(1);
+        Ok(Box::leak(Box::new(definition)))
+    }).with_keys(file.keys.clone());
+    let parties = Box::leak(Box::new(TableOperation::parse(
+        r#"{"kind":"read","type":"Contract","name":"getParties","key":"id","view":["id","parties"],
+        "include":{"parties":{"type":"ContractParty","many":true,"view":["party"]}}}"#,
+    ).unwrap()));
+    let get = |tables: &runtime::orm::sqlite::Tables| {
+        let admin = Principal::new(admin_id.clone(), ["contracts.read"]);
+        ready(tables.serve(parties, Some(admin), path.clone())).unwrap().row().unwrap()
+    };
+    assert_eq!(get(&tables)["parties"].as_array().unwrap().len(), 2);
+    assert_eq!(get(&limited)["parties"].as_array().unwrap().len(), 1);
 }

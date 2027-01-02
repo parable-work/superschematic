@@ -1200,14 +1200,7 @@ func (n *Notifier) dispatchNotice(ctx context.Context, h notifications.Host, not
 			return err
 		}
 		if ok {
-			waiting, err := n.findOne(ctx, h, n.inbox.where().eq("recipient", recipient.ID).eq("urgency", Digest).null("digestedAt").ne("id", notice.ID), "")
-			if err != nil {
-				return err
-			}
-			if waiting == nil {
-				return h.Enqueue(ctx, notifications.Work{Step: "digest", Recipient: recipient.ID}, time.Duration(n.secondsUntil(at))*time.Second)
-			}
-			return nil
+			return n.scheduleDigest(ctx, h, recipient.ID, notice.ID, at)
 		}
 	}
 	if len(list) == 0 {
@@ -1586,42 +1579,6 @@ func (n *Notifier) escalate(ctx context.Context, noticeID string) error {
 	})
 }
 
-func (n *Notifier) digest(ctx context.Context, recipientID string) error {
-	rows, err := n.find(ctx, n.host, n.inbox.where().eq("recipient", recipientID).eq("urgency", Digest).null("digestedAt"), n.inbox.c("reference"), 200)
-	if err != nil || len(rows) == 0 {
-		return err
-	}
-	waiting := make([]Notice, len(rows))
-	for i, r := range rows {
-		waiting[i] = noticeOf(r)
-	}
-	recipient := waiting[0].recipient()
-	p, err := n.preferenceOf(ctx, n.host, recipient, "*", Digest)
-	if err != nil {
-		return err
-	}
-	list := outward(p.channels)
-	return n.host.Transaction(ctx, func(h notifications.Host) error {
-		for _, notice := range waiting {
-			if err := n.update(ctx, h, n.inbox, notice.ID, map[string]any{"digestedAt": n.now()}); err != nil {
-				return err
-			}
-		}
-		if len(list) == 0 {
-			return nil
-		}
-		lines := make([]string, len(waiting))
-		for i, notice := range waiting {
-			lines[i] = fmt.Sprintf("#%d %s", notice.Reference, notice.Title)
-		}
-		delivery, err := n.insert(ctx, h, n.deliveries, map[string]any{"purpose": "digest", "recipient": recipient.ID, "channelKind": list[0], "attempt": 1, "state": "queued", "detail": "Your digest\n" + strings.Join(lines, "\n")})
-		if err != nil {
-			return err
-		}
-		return h.Enqueue(ctx, notifications.Work{Step: "deliver", Delivery: delivery.str("id")}, 0)
-	})
-}
-
 // ScheduleSubscription starts a subscription's brief at its next time, in
 // tx (nil for a transaction of its own).
 func (n *Notifier) ScheduleSubscription(ctx context.Context, tx any, id string) error {
@@ -1736,7 +1693,7 @@ func (n *Notifier) Handle(ctx context.Context, work notifications.Work) error {
 	case "escalate":
 		return n.escalate(ctx, work.Notice)
 	case "digest":
-		return n.digest(ctx, work.Recipient)
+		return n.digest(ctx, work)
 	case "brief":
 		return n.brief(ctx, work.Subscription)
 	}

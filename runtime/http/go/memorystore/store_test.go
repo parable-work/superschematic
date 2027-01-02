@@ -414,10 +414,15 @@ func TestFanoutPanics(t *testing.T) {
 // header, is held until five minutes before it expires, then fetched
 // again; a refusal holds no token.
 func TestMetadataTokens(t *testing.T) {
+	var failing atomic.Bool
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != MetadataTokenPath || r.Header.Get("Metadata-Flavor") != "Google" {
 			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		if failing.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		n := calls.Add(1)
@@ -443,6 +448,19 @@ func TestMetadataTokens(t *testing.T) {
 	}
 	if fmt.Sprint(seen) != "[token-1 token-2]" {
 		t.Errorf("onToken saw %v", seen)
+	}
+
+	failing.Store(true)
+	c.Add(55 * time.Minute)
+	if token, err := tokens.Token(ctx); err != nil || token != "token-2" {
+		t.Fatalf("refresh failure %q, %v", token, err)
+	}
+	c.Add(5 * time.Minute)
+	if token, err := tokens.Token(ctx); err == nil || token != "" {
+		t.Fatalf("expired token %q, %v", token, err)
+	}
+	if fmt.Sprint(seen) != "[token-1 token-2]" {
+		t.Errorf("unexpected redactions %v", seen)
 	}
 
 	t.Setenv(MetadataHostVariable, strings.TrimPrefix(server.URL, "http://"))

@@ -2740,6 +2740,35 @@ pub struct CoreRead<'a> {
     pub session: &'a Session<'a>,
 }
 
+/// A page of computed views in one session. A driver answers one object
+/// per key in input order, keyed by the requested behavior member.
+#[derive(Clone, Debug)]
+pub struct CoreReadMany<'a> {
+    /// The table.
+    pub table: &'a Table,
+    /// The page's keys in wire form.
+    pub keys: Vec<String>,
+    /// The distinct members requested by the view.
+    pub members: &'a [&'a str],
+    /// Who the read runs as.
+    pub caller: Caller,
+    /// The same repository session for the entire page.
+    pub session: &'a Session<'a>,
+}
+
+impl<'a> CoreReadMany<'a> {
+    /// A single read for rules implementations without a batch binding.
+    pub fn single(&self, key: &str, member: &'a str) -> CoreRead<'a> {
+        CoreRead {
+            table: self.table,
+            key: key.to_owned(),
+            member,
+            caller: self.caller.clone(),
+            session: self.session,
+        }
+    }
+}
+
 /// A worker's claim of a deadline message: its queue message id and claim
 /// token, spent in the same transaction unit that applies the deadline's
 /// change set (D103, #622).

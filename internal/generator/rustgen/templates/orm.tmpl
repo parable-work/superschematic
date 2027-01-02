@@ -454,6 +454,24 @@ pub mod rules {
             .unwrap_or_else(|| orm::Value::Object(Default::default()))
     }
 
+    /// Resolve the requested members once for all rows of this view.
+    pub(super) fn members_of<'a>(read: &orm::CoreReadMany<'a>) -> Result<Vec<(&'a str, &'static str)>, orm::Error> {
+        read.members.iter().map(|&member| {
+            use_id_of(read.table, member).map(|id| (member, id))
+        }).collect()
+    }
+
+    pub(super) fn views_of(rows: Vec<orm::Values>, members: &[(&str, &str)]) -> Vec<orm::Values> {
+        rows.into_iter().map(|mut fields| {
+            members.iter().map(|&(member, id)| {
+                let value = fields.remove(id)
+                    .filter(orm::Value::is_object)
+                    .unwrap_or_else(|| orm::Value::Object(Default::default()));
+                (member.to_owned(), value)
+            }).collect()
+        }).collect()
+    }
+
 {{end}}
     /// Who a command runs as, as the core takes a caller: with its kind,
     /// whom it acts for, its run's Agent and its assurance (D200), and the
@@ -981,6 +999,24 @@ pub mod postgres {
                 adapter::postgres::run_read(&host, transaction, &table.name, &read.key, caller)
                     .await
                     .map(|fields| rules::view_of(fields, use_id))
+                    .map_err(|err| failed(table, err))
+            })
+        }
+
+        fn read_many<'a>(
+            &'a self,
+            client: &'a C,
+            read: orm::CoreReadMany<'a>,
+        ) -> orm::postgres::CoreFuture<'a, Vec<orm::Values>> {
+            Box::pin(async move {
+                let table = read.table;
+                let transaction = orm::postgres::core_transaction(client, table)?;
+                let members = rules::members_of(&read)?;
+                let host = rules::postgres_host(read.session)?;
+                let caller = rules::caller(read.caller);
+                adapter::postgres::run_read_many(&host, transaction, &table.name, &read.keys, caller)
+                    .await
+                    .map(|rows| rules::views_of(rows, &members))
                     .map_err(|err| failed(table, err))
             })
         }
@@ -1695,6 +1731,19 @@ pub mod sqlite {
             let caller = rules::caller(read.caller);
             adapter::sqlite::run_read(&rules::host(read.session)?, connection, &table.name, &read.key, caller)
                 .map(|fields| rules::view_of(fields, use_id))
+                .map_err(|err| failed(table, err))
+        }
+
+        fn read_many(
+            &self,
+            connection: &rusqlite::Connection,
+            read: orm::CoreReadMany<'_>,
+        ) -> Result<Vec<orm::Values>, orm::Error> {
+            let table = read.table;
+            let members = rules::members_of(&read)?;
+            let caller = rules::caller(read.caller);
+            adapter::sqlite::run_read_many(&rules::host(read.session)?, connection, &table.name, &read.keys, caller)
+                .map(|rows| rules::views_of(rows, &members))
                 .map_err(|err| failed(table, err))
         }
 {{- end}}

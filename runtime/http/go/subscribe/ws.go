@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -41,7 +42,8 @@ type WSConn struct {
 	isServer bool
 
 	writeMu sync.Mutex
-	closed  bool
+	closed  atomic.Bool
+	closing sync.Once
 }
 
 // UpgradeWebSocket performs an RFC 6455 server handshake over http.Hijacker.
@@ -242,8 +244,20 @@ func (c *WSConn) WriteText(text string) error {
 	return c.writeFrame(wsOpText, []byte(text))
 }
 
+// beginClose bounds the entire final flush, including a write already
+// stalled in the kernel. It must not wait for writeMu or reset the
+// deadline for each subscription's terminal frame.
+func (c *WSConn) beginClose() {
+	c.closing.Do(func() {
+		if err := c.conn.SetWriteDeadline(time.Now().Add(slowConsumerWriteGrace)); err != nil {
+			_ = c.Close()
+		}
+	})
+}
+
 // WriteClose sends an RFC 6455 Close control frame and closes the underlying conn.
 func (c *WSConn) WriteClose(code uint16, reason string) error {
+	c.beginClose()
 	payload := make([]byte, 2+len(reason))
 	binary.BigEndian.PutUint16(payload[:2], code)
 	copy(payload[2:], reason)
@@ -253,13 +267,10 @@ func (c *WSConn) WriteClose(code uint16, reason string) error {
 
 // Close closes the underlying TCP connection idempotently.
 func (c *WSConn) Close() error {
-	c.writeMu.Lock()
-	if c.closed {
-		c.writeMu.Unlock()
+	// net.Conn.Close interrupts writes blocked while holding writeMu.
+	if c.closed.Swap(true) {
 		return nil
 	}
-	c.closed = true
-	c.writeMu.Unlock()
 	return c.conn.Close()
 }
 
@@ -317,7 +328,7 @@ func (c *WSConn) readFrame() (fin bool, opcode byte, payload []byte, err error) 
 func (c *WSConn) writeFrame(opcode byte, payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	if c.closed {
+	if c.closed.Load() {
 		return net.ErrClosed
 	}
 	var hdr [14]byte
