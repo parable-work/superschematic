@@ -3,6 +3,7 @@
 //! runs, their tokens and principals, autonomy and approvals, budgets,
 //! stop switches, transcripts and administration.
 
+use crate::orm::values::{as_number, at_text, eq, key, many, millis, number, obj, opt, string};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock, Weak};
@@ -17,7 +18,7 @@ use super::super::inbound::{
     SteerRunInput, SteerRunOutcome,
 };
 use super::super::notify::{Notifier, NotifierError, RaiseInput, ReplyAction, ReplyContext};
-use super::super::parties::{party_principal_as, role_named, same_uuid, PartyRef};
+use super::super::parties::{grant_access, same_uuid, user_permissions, GrantAccess, PartyRef};
 #[cfg(feature = "postgres")]
 use super::super::postgres::deadpool_postgres;
 use super::super::rowfeatures::RowRef;
@@ -56,10 +57,8 @@ use super::{
     narrow_reaches, narrow_trust, params_hash, permissions, redact_text, trust_of, Autonomy,
     OperationClass, PolicyRow, RunTrust, DEFAULT_TRANSCRIPT_RETENTION_DAYS,
 };
-use crate::access::{reaches_of, ActiveGrantsFilter, IssueGrant, GRANT_TOKEN_PREFIX};
-use crate::auth::{
-    has_any_permission, ActingFor, Authenticator, GrantReach, Principal, PrincipalKind,
-};
+use crate::access::{ActiveGrantsFilter, IssueGrant, GRANT_TOKEN_PREFIX};
+use crate::auth::{has_any_permission, ActingFor, Authenticator, Principal, PrincipalKind};
 use crate::civil::parse_rfc3339;
 use crate::mcp::{canonical_json, ToolSet};
 use crate::orm::routes::acting;
@@ -685,60 +684,6 @@ impl fmt::Debug for Agents {
     }
 }
 
-pub(super) fn obj(value: Value) -> Values {
-    match value {
-        Value::Object(map) => map,
-        _ => Values::new(),
-    }
-}
-
-pub(super) fn eq(value: impl Into<Value>) -> Value {
-    json!({ "eq": value.into() })
-}
-
-pub(super) fn string(row: &Values, member: &str) -> String {
-    match row.get(member) {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
-
-pub(super) fn opt(row: &Values, member: &str) -> Option<String> {
-    Some(string(row, member)).filter(|text| !text.is_empty())
-}
-
-pub(super) fn number(row: &Values, member: &str) -> i64 {
-    as_number(row.get(member))
-}
-
-pub(super) fn as_number(value: Option<&Value>) -> i64 {
-    match value {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f as i64))
-            .unwrap_or(0),
-        Some(Value::String(s)) => s.parse().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-pub(super) fn at_text(time: SystemTime) -> Value {
-    Value::String(rfc3339_millis(time))
-}
-
-pub(super) fn many(limit: u32) -> FindOptions {
-    FindOptions {
-        limit: Some(limit),
-        skip_count: true,
-        ..FindOptions::default()
-    }
-}
-
-pub(super) fn key(id: &str) -> Value {
-    Value::String(id.to_owned())
-}
-
 fn ended(status: &str) -> bool {
     matches!(status, "done" | "failed" | "cancelled")
 }
@@ -756,11 +701,6 @@ pub(super) fn millis_of(value: Option<&Value>) -> Option<i64> {
             .or_else(|| s.parse().ok()),
         _ => None,
     }
-}
-
-pub(super) fn millis(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 pub(super) fn targets_of(run: &Values) -> Vec<RowRef> {
@@ -3354,92 +3294,29 @@ impl Agents {
 
     /// What the principal of `kind` whose id is `subject` may do, read in
     /// the task's tenant (#923).
-    async fn permissions_of(
+    pub(in crate::orm) async fn permissions_of(
         &self,
         kind: &str,
         subject: &str,
         table: Option<&str>,
         grant: Option<&str>,
     ) -> Result<Vec<String>> {
-        Ok(in_task_tenant!(self.store(), |db, tenant| {
-            let system = self.sys(db)?.system_in(tenant);
-            self.permissions_as(&system, kind, subject, table, grant)
-                .await?
-        }))
+        if kind == "user" {
+            return Ok(in_task_tenant!(self.store(), |db, tenant| {
+                user_permissions(&self.sys(db)?.system_in(tenant), subject).await?
+            }));
+        }
+        if self.inner.definition.access_table(ACCESS_ROLES).is_none() {
+            return Ok(Vec::new());
+        }
+        Ok(self.access_of(subject, table.and(grant)).await?.permissions)
     }
 
-    async fn permissions_as<C: PgClient>(
-        &self,
-        system: &StoreRepositories<'_, C>,
-        kind: &str,
-        subject: &str,
-        table: Option<&str>,
-        grant: Option<&str>,
-    ) -> Result<Vec<String>> {
-        let definition = self.inner.definition;
-        let Some(roles) = definition.access_table(ACCESS_ROLES) else {
-            return Ok(Vec::new());
-        };
-        let mut out: Vec<String> = Vec::new();
-        let mut add = |role: Option<Values>| {
-            for p in role
-                .and_then(|r| r.get("permissions").cloned())
-                .and_then(|p| p.as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(Value::as_str)
-            {
-                if !out.iter().any(|q| q == p) {
-                    out.push(p.to_owned());
-                }
-            }
-        };
-        if kind == "user" {
-            let Ok(grants) = definition.table("UserRoleGrant") else {
-                return Ok(Vec::new());
-            };
-            let rows = system
-                .table(&grants.name)?
-                .find_many(
-                    Some(&obj(json!({ "userId": { "eq": subject } }))),
-                    &many(1000),
-                )
-                .await?
-                .rows;
-            for grant in rows {
-                let role = system
-                    .table(&roles.name)?
-                    .find_one(
-                        Some(&obj(json!({ "id": { "eq": grant.get("roleId").cloned().unwrap_or(Value::Null) } }))),
-                        &FindOptions::default(),
-                    )
-                    .await?;
-                add(role);
-            }
-        } else if let Some(table) = table {
-            // A party is what D157's party principal says it is: its active
-            // grants' roles, or the one grant the run is under.
-            return Ok(party_principal_as(
-                system,
-                &PartyRef::new(table, subject),
-                grant,
-                self.now(),
-            )
-            .await?
-            .permissions);
-        } else {
-            for grant in system
-                .active_grants(&ActiveGrantsFilter {
-                    holder: Some(subject.to_owned()),
-                    now: Some(self.now()),
-                    ..ActiveGrantsFilter::default()
-                })
-                .await?
-            {
-                add(role_named(system, &string(&grant, "role")).await?);
-            }
-        }
-        Ok(out)
+    async fn access_of(&self, holder: &str, grant: Option<&str>) -> Result<GrantAccess> {
+        Ok(in_task_tenant!(self.store(), |db, tenant| {
+            let system = self.sys(db)?.system_in(tenant);
+            grant_access(&system, holder, grant, self.now()).await?
+        }))
     }
 
     /// The active grants of `holder`, read in the task's tenant (#923).
@@ -3455,21 +3332,6 @@ impl Agents {
                 .active_grants(&filter)
                 .await?
         }))
-    }
-
-    async fn role_reaches(&self, name: &str) -> Result<BTreeMap<String, Vec<String>>> {
-        let role = in_task_tenant!(self.store(), |db, tenant| {
-            role_named(&self.sys(db)?.system_in(tenant), name).await?
-        });
-        let entries: Vec<String> = role
-            .and_then(|r| r.get("reaches").cloned())
-            .and_then(|r| r.as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        Ok(reaches_of(entries.iter().map(String::as_str)))
     }
 
     /// Whether a run for a principal reads as a guest (#1360): what the
@@ -3538,62 +3400,41 @@ impl Agents {
         // grant does not (D183): the grant it runs under, or each active
         // grant of the party, read on every call, so a grant that ended
         // narrows it to nothing.
-        let mut party_grants: Option<Vec<PartyReach>> = None;
-        if let Some((kind, subject)) = &acting_for {
-            if kind == "party" {
-                let grants = self.grants_of(subject).await?;
-                let mut held = Vec::new();
-                for grant in grants {
-                    if run_grant.as_deref().is_some_and(|g| {
-                        !super::super::parties::same_uuid(&string(&grant, "id"), g)
-                    }) {
-                        continue;
-                    }
-                    held.push((
-                        string(&grant, "targetType"),
-                        string(&grant, "targetId"),
-                        self.role_reaches(&string(&grant, "role")).await?,
-                    ));
-                }
-                party_grants = Some(held);
+        let party = match &acting_for {
+            Some((kind, subject)) if kind == "party" => {
+                Some(self.access_of(subject, run_grant.as_deref()).await?)
             }
-        }
-        let own_grants = self.grants_of(&base.subject).await?;
-        let mut reaches = Vec::new();
-        for grant in own_grants {
-            let target_type = string(&grant, "targetType");
-            let target_id = string(&grant, "targetId");
-            let own = self.role_reaches(&string(&grant, "role")).await?;
-            let narrowed = match &party_grants {
-                Some(party) => {
-                    let of_target: Vec<BTreeMap<String, Vec<String>>> = party
-                        .iter()
-                        .filter(|(ty, id, _)| {
-                            *ty == target_type && super::super::parties::same_uuid(id, &target_id)
-                        })
-                        .map(|(_, _, r)| r.clone())
-                        .collect();
-                    narrow_reaches(&own, &of_target)
-                }
-                None => own,
-            };
-            reaches.push(GrantReach {
-                id: string(&grant, "id"),
-                target_type,
-                target_id,
-                reaches: narrowed,
-            });
+            _ => None,
+        };
+        let mut reaches = self.access_of(&base.subject, None).await?.grants;
+        if let Some(party) = &party {
+            for grant in &mut reaches {
+                let of_target: Vec<_> = party
+                    .grants
+                    .iter()
+                    .filter(|other| {
+                        other.target_type == grant.target_type
+                            && same_uuid(&other.target_id, &grant.target_id)
+                    })
+                    .map(|other| other.reaches.clone())
+                    .collect();
+                grant.reaches = narrow_reaches(&grant.reaches, &of_target);
+            }
         }
         let raw_permissions = match &acting_for {
             Some((kind, subject)) => {
-                let actor = self
-                    .permissions_of(
-                        kind,
-                        subject,
-                        opt(&run, "actingForTable").as_deref(),
-                        run_grant.as_deref(),
-                    )
-                    .await?;
+                let actor = match party {
+                    Some(party) => party.permissions,
+                    None => {
+                        self.permissions_of(
+                            kind,
+                            subject,
+                            opt(&run, "actingForTable").as_deref(),
+                            run_grant.as_deref(),
+                        )
+                        .await?
+                    }
+                };
                 narrow_permissions(&base.permissions, &actor)
             }
             None => base.permissions.clone(),
@@ -5211,10 +5052,6 @@ impl Agents {
         })
     }
 }
-
-/// A grant of the party a run acts for: its target's type and key, and the
-/// paths its role reaches.
-type PartyReach = (String, String, BTreeMap<String, Vec<String>>);
 
 /// Where an agent stands.
 pub(super) struct Standing {

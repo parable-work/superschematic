@@ -1806,7 +1806,7 @@ fn try_fts_replacement(
         args.push(SqlValue::Text(fts_query));
         args.len()
     };
-    let quoted_fts = format!("\"{}\"", fts_name.replace('"', "\"\""));
+    let quoted_fts = crate::sql_text::quote_identifier(&fts_name);
     Some(format!(
         "{raw_table}.rowid IN (SELECT rowid FROM {quoted_fts} WHERE {quoted_fts} MATCH ?{bind_num})"
     ))

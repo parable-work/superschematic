@@ -15,8 +15,8 @@ use tower::ServiceExt as _;
 
 use superschematic_http_runtime::identity::PushDeviceRevoker;
 use superschematic_http_runtime::orm::notify::{
-    NoticeWork, Notifier, NotifierRoutes, PullInboxSinceOptions, RaiseInput, RecipientRef,
-    RegisterPushDevice, SendDirect,
+    NoticeWork, Notifier, NotifierError, NotifierRoutes, PullInboxSinceOptions, RaiseInput,
+    RecipientRef, RegisterPushDevice, SendDirect,
 };
 use superschematic_http_runtime::orm::store::Store;
 use superschematic_http_runtime::orm::{sqlite, Definition, Error};
@@ -665,6 +665,7 @@ impl ChannelAdapter for RecordingSms {
 fn build_providers(
     wake: Option<Arc<RecordingWake>>,
     sms: Option<Arc<RecordingSms>>,
+    status: bool,
 ) -> Arc<Providers> {
     let mut slots = BTreeMap::new();
     let mut config = BTreeMap::new();
@@ -677,7 +678,7 @@ fn build_providers(
                 Ok(ProviderInstance::Channel(w.clone()))
             })
             .with_channel_kind("push")
-            .with_operations(["sendWake"]),
+            .with_operations(["sendWake"].into_iter().chain(status.then_some("status"))),
         );
     }
     if let Some(s) = sms {
@@ -687,7 +688,8 @@ fn build_providers(
             ProviderDefinition::new("test-sms", RuntimeInterface::Channel, move |_, _| {
                 Ok(ProviderInstance::Channel(s.clone()))
             })
-            .with_channel_kind("sms"),
+            .with_channel_kind("sms")
+            .with_operations(status.then_some("status")),
         );
     }
     Arc::new(
@@ -710,7 +712,7 @@ async fn wake_zero_plaintext_sentinel_canaries() {
 
     let (_guard, path, store, dispatch) = open_sqlite_env();
     let wake = Arc::new(RecordingWake::default());
-    let providers = build_providers(Some(wake.clone()), None);
+    let providers = build_providers(Some(wake.clone()), None, false);
     let notifier = Notifier::new(store.clone(), dispatch)
         .expect("new notifier")
         .with_providers(providers)
@@ -818,7 +820,7 @@ async fn wake_quiet_hours_token_invalid_fallthrough_audience_revocation_escalati
         .unwrap()
         .push("dead-rust-tok".to_owned());
     let sms = Arc::new(RecordingSms::default());
-    let providers = build_providers(Some(wake.clone()), Some(sms.clone()));
+    let providers = build_providers(Some(wake.clone()), Some(sms.clone()), false);
 
     // 2027-03-10T23:30:00Z = 1804721400s since UNIX_EPOCH (inside 22:00-07:00 UTC quiet window).
     let quiet_clock = Arc::new(Mutex::new(
@@ -1194,7 +1196,7 @@ async fn wake_channel_trust_and_send_direct_refused() {
         .unwrap();
     }
     let wake = Arc::new(RecordingWake::default());
-    let providers = build_providers(Some(wake), None);
+    let providers = build_providers(Some(wake), None, false);
     let notifier = Notifier::new(store, dispatch)
         .expect("new notifier")
         .with_providers(providers);
@@ -1220,4 +1222,108 @@ async fn wake_channel_trust_and_send_direct_refused() {
         .await
         .expect_err("expected send_direct refusal");
     assert!(err2.to_string().contains("ChannelTrust") || err2.to_string().contains("wake"));
+}
+
+/// A dispatch failure must leave the delivery due for the same attempt.
+/// Retrying the job after the failure queues exactly one follow-up.
+#[tokio::test]
+async fn delivery_changes_commit_with_their_follow_up() {
+    const USER: &str = "11111111-1111-4111-8111-111111111111";
+    let (_temp, path, store, dispatch) = open_sqlite_env();
+    let wake = Arc::new(RecordingWake::default());
+    let sms = Arc::new(RecordingSms::default());
+    let notifier = Notifier::new(store, dispatch)
+        .unwrap()
+        .with_providers(build_providers(Some(wake.clone()), Some(sms.clone()), true))
+        // Inside 22:00 to 07:00 UTC. The urgent notice bypasses this window.
+        .with_clock(Arc::new(|| {
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_804_721_400)
+        }));
+    let conn = sqlite::rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&format!(
+        r#"
+        INSERT INTO account (id) VALUES ('{USER}');
+        INSERT INTO notice_preference (id, principal, channels, quiet_start, quiet_end, time_zone)
+            VALUES ('pref', '{USER}', '["push"]', '22:00', '07:00', 'UTC');
+        INSERT INTO notice (id, recipient, reference, event_id, event_kind, urgency, title)
+            VALUES ('normal', '{USER}', 1, 'e1', 'message', 'normal', 'Normal'),
+                   ('urgent', '{USER}', 2, 'e2', 'message', 'urgent', 'Urgent');
+        INSERT INTO delivery (id, notice, channel_kind, state, address)
+            VALUES ('quiet', 'normal', 'push', 'queued', NULL),
+                   ('wake', 'urgent', 'push', 'queued', NULL),
+                   ('sms', 'urgent', 'sms', 'queued', '+15550199');
+        CREATE TRIGGER refuse_work BEFORE INSERT ON notice_work_queue
+            BEGIN SELECT RAISE(ABORT, 'unavailable'); END;
+    "#
+    ))
+    .unwrap();
+    notifier
+        .register_push_device(
+            &RecipientRef::user(USER),
+            RegisterPushDevice {
+                platform: "apns".to_owned(),
+                device_token: "device".to_owned(),
+                wake_capability: None,
+                key_attestation: None,
+                session: None,
+            },
+        )
+        .await
+        .unwrap();
+    let work = |id: &str| {
+        serde_json::from_value::<NoticeWork>(json!({"step":"deliver","delivery":id})).unwrap()
+    };
+    let deliveries = [
+        ("quiet", "deliver"),
+        ("wake", "timeout"),
+        ("sms", "timeout"),
+    ];
+    for (id, _) in deliveries {
+        let error = notifier.handle(work(id)).await.unwrap_err();
+        assert!(matches!(error, NotifierError::Queue(_)), "{id}: {error}");
+    }
+    assert!(read_queued_work(&path).is_empty());
+    let unchanged: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM delivery WHERE state = 'queued'
+         AND due_at IS NULL AND sent_at IS NULL AND provider_message_id IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(unchanged, 3);
+    conn.execute_batch("DROP TRIGGER refuse_work").unwrap();
+    for (id, _) in deliveries {
+        notifier.handle(work(id)).await.unwrap();
+    }
+    let queued = read_queued_work(&path);
+    assert_eq!(queued.len(), deliveries.len());
+    for (id, step) in deliveries {
+        assert!(
+            queued
+                .iter()
+                .any(|row| row["step"] == step && row["delivery"] == id),
+            "{queued:?}"
+        );
+    }
+    let changed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM delivery
+         WHERE (id = 'quiet' AND state = 'queued' AND due_at IS NOT NULL)
+         OR (id <> 'quiet' AND state = 'sent' AND sent_at IS NOT NULL AND ended_at IS NULL)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(changed, 3);
+    // A provider call cannot roll back. Each retry reuses its original key.
+    let sent = sms.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent
+        .iter()
+        .all(|msg| msg.idempotency_key.as_deref() == Some("sms")));
+    let wakes = wake.wakes.lock().unwrap();
+    assert_eq!(wakes.len(), 2);
+    assert!(wakes[0].idempotency_key.is_some());
+    assert_eq!(wakes[0].idempotency_key, wakes[1].idempotency_key);
 }

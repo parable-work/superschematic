@@ -23,9 +23,7 @@ use super::actions::{
     EPHEMERAL_CREDENTIAL_PREFIX,
 };
 use super::activity::{ActivityQueryOptions, ProjectRunActivityResult};
-use super::dispatcher::{
-    at_text, number, obj, opt, string, Agents, PendingToolCall, RunCheckpoint,
-};
+use super::dispatcher::{Agents, PendingToolCall, RunCheckpoint};
 use super::tools::{allowed, refusal_body};
 use super::OperationClass;
 use crate::auth::{
@@ -35,6 +33,7 @@ use crate::auth::{
 use crate::civil::parse_rfc3339;
 use crate::mcp::{serve, CallGate, Options, Problem, RouteTool, ServerInfo, MCP_MAX_BODY_BYTES};
 use crate::orm::rfc3339_millis;
+use crate::orm::values::{at_text, number, obj, opt, string};
 use crate::providers::{
     apply_injection, default_internet_for_profile, profile_allows_bash, InjectionRunner,
     InjectionTarget,

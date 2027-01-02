@@ -58,12 +58,8 @@ struct Token {
     exclude: bool,
 }
 
-fn is_mark(c: char) -> bool {
-    matches!(c, '\u{0}' | '\u{2}' | '\u{3}')
-}
-
 fn tokens(q: &str) -> Vec<Token> {
-    let chars: Vec<char> = q.chars().filter(|c| !is_mark(*c)).collect();
+    let chars: Vec<char> = q.chars().filter(|c| !super::is_mark(*c)).collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {

@@ -4,14 +4,10 @@
 //! notifier's queue prunes its deliveries. It claims on Postgres or on a
 //! SQLite file, as [`Agents::worker_queue`] does (#618).
 
-use std::time::Duration;
-
-use async_trait::async_trait;
-
 use super::dispatcher::{AgentRunRequest, Agents};
 use crate::orm::store::PartQueue;
-use crate::queue::{Claim, QueueError, Slot};
-use crate::worker::WorkerQueue;
+use crate::queue::{Claim, QueueError};
+use crate::worker::QueueAdapter;
 
 /// The request queue as a worker claims it ([`Agents::dispatch_queue`]).
 pub struct AgentsQueue {
@@ -38,57 +34,22 @@ impl Agents {
     }
 }
 
-#[async_trait]
-impl WorkerQueue for AgentsQueue {
-    type Message = AgentRunRequest;
+impl QueueAdapter for AgentsQueue {
+    type Inner = PartQueue<AgentRunRequest>;
+    type Output = AgentRunRequest;
 
-    fn name(&self) -> &str {
-        self.queue.name()
+    fn inner(&self) -> &Self::Inner {
+        &self.queue
     }
 
-    fn lease(&self) -> Duration {
-        self.queue.lease()
+    fn map_claim(&self, claim: Claim<AgentRunRequest>) -> Claim<Self::Output> {
+        claim
     }
 
-    async fn claim(
-        &self,
-        n: usize,
-        lease: Duration,
-    ) -> Result<Vec<Claim<AgentRunRequest>>, QueueError> {
-        self.queue.claim(n, lease).await
-    }
-
-    async fn extend(&self, id: &str, token: &str, lease: Duration) -> Result<(), QueueError> {
-        self.queue.extend(id, token, lease).await
-    }
-
-    async fn complete(&self, id: &str, token: &str) -> Result<(), QueueError> {
-        self.queue.complete(id, token).await
-    }
-
-    async fn fail(&self, id: &str, token: &str, cause: &str) -> Result<bool, QueueError> {
-        self.queue.fail(id, token, cause).await
-    }
-
-    async fn release(&self, id: &str, token: &str) -> Result<(), QueueError> {
-        self.queue.release(id, token).await
-    }
-
-    async fn prune(&self, limit: usize) -> Result<u64, QueueError> {
-        let done = self.queue.prune(limit).await?;
-        let transcripts = self
-            .agents
+    async fn prune_extra(&self, limit: usize) -> Result<u64, QueueError> {
+        self.agents
             .prune(u32::try_from(limit).unwrap_or(u32::MAX))
             .await
-            .map_err(|err| QueueError::Failed(err.to_string()))?;
-        Ok(done + transcripts)
-    }
-
-    async fn slot(&self, slots: usize) -> Result<Option<Slot>, QueueError> {
-        self.queue.slot(slots).await
-    }
-
-    async fn next_due(&self) -> Result<Option<Duration>, QueueError> {
-        self.queue.next_due().await
+            .map_err(|err| QueueError::Failed(err.to_string()))
     }
 }

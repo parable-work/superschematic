@@ -127,9 +127,7 @@ fn eq(value: Value) -> Value {
     json!({ "eq": value })
 }
 
-fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
+use crate::sql_text::quote_identifier as quote;
 
 /// Reads the calendar as `principal` (D152) through `host`, which reads as
 /// `principal` already: every source's entries whose start lies in

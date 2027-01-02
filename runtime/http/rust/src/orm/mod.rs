@@ -66,6 +66,7 @@ mod sqlite_file;
 pub mod store;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub mod triage_routes;
+mod values;
 
 use std::collections::BTreeMap;
 use std::fmt;

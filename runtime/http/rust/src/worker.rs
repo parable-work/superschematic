@@ -559,69 +559,137 @@ impl<Q> SelfCompleting<Q> {
     }
 }
 
+/// The parts of a worker queue that can vary when wrapping another queue.
+/// Forward the rest here so wrappers all keep the underlying queue's
+/// lease, drain slots, wake horizon and failure semantics.
+pub(crate) trait QueueAdapter: Send + Sync + 'static {
+    type Inner: WorkerQueue;
+    type Output: Send + 'static;
+
+    fn inner(&self) -> &Self::Inner;
+    fn map_claim(&self, claim: Claim<<Self::Inner as WorkerQueue>::Message>)
+        -> Claim<Self::Output>;
+
+    fn on_complete<'a>(
+        &'a self,
+        id: &'a str,
+        token: &'a str,
+    ) -> impl Future<Output = Result<(), QueueError>> + Send + 'a {
+        self.inner().complete(id, token)
+    }
+
+    fn on_fail<'a>(
+        &'a self,
+        id: &'a str,
+        token: &'a str,
+        cause: &'a str,
+    ) -> impl Future<Output = Result<bool, QueueError>> + Send + 'a {
+        self.inner().fail(id, token, cause)
+    }
+
+    fn on_release<'a>(
+        &'a self,
+        id: &'a str,
+        token: &'a str,
+    ) -> impl Future<Output = Result<(), QueueError>> + Send + 'a {
+        self.inner().release(id, token)
+    }
+
+    /// Runs only after the queue successfully prunes its own messages.
+    fn prune_extra(&self, _limit: usize) -> impl Future<Output = Result<u64, QueueError>> + Send {
+        std::future::ready(Ok(0))
+    }
+}
+
 #[async_trait]
-impl<Q: WorkerQueue> WorkerQueue for SelfCompleting<Q> {
-    type Message = Claimed<Q::Message>;
+impl<A, M> WorkerQueue for A
+where
+    A: QueueAdapter<Output = M>,
+    M: Send + 'static,
+{
+    type Message = M;
 
     fn name(&self) -> &str {
-        self.queue.name()
+        self.inner().name()
     }
 
     fn lease(&self) -> Duration {
-        self.queue.lease()
+        self.inner().lease()
     }
 
-    async fn claim(
-        &self,
-        n: usize,
-        lease: Duration,
-    ) -> Result<Vec<Claim<Self::Message>>, QueueError> {
-        let claims = self.queue.claim(n, lease).await?;
+    async fn claim(&self, n: usize, lease: Duration) -> Result<Vec<Claim<M>>, QueueError> {
+        let claims = self.inner().claim(n, lease).await?;
         Ok(claims
             .into_iter()
-            .map(|claim| Claim {
-                message: Claimed {
-                    id: claim.id.clone(),
-                    token: claim.token.clone(),
-                    tenant_id: claim.tenant_id.clone(),
-                    message: claim.message,
-                },
-                id: claim.id,
-                token: claim.token,
-                attempt: claim.attempt,
-                traceparent: claim.traceparent,
-                tenant_id: claim.tenant_id,
-            })
+            .map(|claim| self.map_claim(claim))
             .collect())
     }
 
     async fn extend(&self, id: &str, token: &str, lease: Duration) -> Result<(), QueueError> {
-        self.queue.extend(id, token, lease).await
+        self.inner().extend(id, token, lease).await
     }
 
-    /// Does nothing: the handler completed the message in its own commit.
-    async fn complete(&self, _id: &str, _token: &str) -> Result<(), QueueError> {
-        Ok(())
+    async fn complete(&self, id: &str, token: &str) -> Result<(), QueueError> {
+        self.on_complete(id, token).await
     }
 
     async fn fail(&self, id: &str, token: &str, cause: &str) -> Result<bool, QueueError> {
-        self.queue.fail(id, token, cause).await
+        self.on_fail(id, token, cause).await
     }
 
     async fn release(&self, id: &str, token: &str) -> Result<(), QueueError> {
-        self.queue.release(id, token).await
+        self.on_release(id, token).await
     }
 
     async fn prune(&self, limit: usize) -> Result<u64, QueueError> {
-        self.queue.prune(limit).await
+        let messages = self.inner().prune(limit).await?;
+        Ok(messages + self.prune_extra(limit).await?)
     }
 
     async fn slot(&self, slots: usize) -> Result<Option<Slot>, QueueError> {
-        self.queue.slot(slots).await
+        self.inner().slot(slots).await
     }
 
     async fn next_due(&self) -> Result<Option<Duration>, QueueError> {
-        self.queue.next_due().await
+        self.inner().next_due().await
+    }
+}
+
+impl<M> Claim<M> {
+    /// Give the handler a copy of the claim identity and keep the worker's
+    /// own token, attempt, trace and tenant intact.
+    pub(crate) fn with_identity(self) -> Claim<Claimed<M>> {
+        Claim {
+            message: Claimed {
+                id: self.id.clone(),
+                token: self.token.clone(),
+                tenant_id: self.tenant_id.clone(),
+                message: self.message,
+            },
+            id: self.id,
+            token: self.token,
+            attempt: self.attempt,
+            traceparent: self.traceparent,
+            tenant_id: self.tenant_id,
+        }
+    }
+}
+
+impl<Q: WorkerQueue> QueueAdapter for SelfCompleting<Q> {
+    type Inner = Q;
+    type Output = Claimed<Q::Message>;
+
+    fn inner(&self) -> &Q {
+        &self.queue
+    }
+
+    fn map_claim(&self, claim: Claim<Q::Message>) -> Claim<Self::Output> {
+        claim.with_identity()
+    }
+
+    // The handler completed the message in its own commit.
+    async fn on_complete(&self, _id: &str, _token: &str) -> Result<(), QueueError> {
+        Ok(())
     }
 }
 

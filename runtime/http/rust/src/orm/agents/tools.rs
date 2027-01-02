@@ -17,8 +17,8 @@ use super::super::store::in_task_tenant;
 use super::super::{AccessCaller, Error, Values};
 use super::actions::ActionSpec;
 use super::dispatcher::{
-    as_number, at_text, millis, millis_of, number, obj, opt, string, targets_of, AgentRunRequest,
-    AgentTool, AgentToolContext, Agents, AgentsError, GateOutcome,
+    millis_of, targets_of, AgentRunRequest, AgentTool, AgentToolContext, Agents, AgentsError,
+    GateOutcome,
 };
 use super::lifecycle::{
     build_reply_guard_reminder, call_lifecycle_hooks, combine_stop_feedback,
@@ -45,6 +45,7 @@ use super::{is_tool_allowed, params_hash, Autonomy, OperationClass};
 use crate::auth::{covers, Principal};
 use crate::mcp::{canonical_json, CallOutcome, Tool, ToolError, ToolSet};
 use crate::orm::routes::acting;
+use crate::orm::values::{as_number, at_text, many, millis, number, obj, opt, string};
 use crate::providers::{
     format_resource_signals_prompt, is_context_overflow_error, is_unsupported_image_error,
     strip_unsupported_images, AgentPacing, ModelCompletion, ModelContentBlock, ModelEffort,
@@ -2280,7 +2281,7 @@ impl RunTools {
                             "paramsHash": { "eq": hash },
                             "state": { "eq": "pending" },
                         }),
-                        &super::dispatcher::many(1),
+                        &many(1),
                     )
                     .await?;
                 if let Some(open) = open.first() {

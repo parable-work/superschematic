@@ -379,7 +379,7 @@ pub mod sqlite {
         };
         let (team, member) = (column("team")?, column("member")?);
         let table = &members.table;
-        let tenant = format!("\"{}\"", members.tenant_column_name().replace('"', "\"\""));
+        let tenant = crate::sql_text::quote_identifier(members.tenant_column_name());
         Ok(format!(
             "WITH RECURSIVE teams(id) AS (\
              SELECT m.{team} FROM {table} AS m \

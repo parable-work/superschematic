@@ -635,18 +635,7 @@ pub fn is_tool_allowed(allowlist: &[String], name: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn strings(value: &Value) -> Vec<String> {
-        value
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
+    use crate::orm::values::string_list as strings;
 
     fn reaches(value: &Value) -> BTreeMap<String, Vec<String>> {
         value

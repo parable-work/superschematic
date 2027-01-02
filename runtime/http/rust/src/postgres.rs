@@ -761,8 +761,8 @@ where
     });
 
     let abort_driver = driver.abort_handle();
-    let quoted = channel.replace('"', "\"\"");
-    if let Err(err) = client.batch_execute(&format!("LISTEN \"{quoted}\"")).await {
+    let quoted = crate::sql_text::quote_identifier(channel);
+    if let Err(err) = client.batch_execute(&format!("LISTEN {quoted}")).await {
         abort_driver.abort();
         return Err(PostgresError::caused("postgres LISTEN command", &err));
     }

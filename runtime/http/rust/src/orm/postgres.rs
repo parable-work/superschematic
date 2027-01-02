@@ -172,7 +172,7 @@ pub async fn core_columns<C: GenericClient + Sync>(
             return Ok(candidate.column.clone());
         }
         if table.tenant_scoped && column == table.tenant_column_name() {
-            return Ok(format!("\"{}\"", column.replace('"', "\"\"")));
+            return Ok(crate::sql_text::quote_identifier(column));
         }
         Err(Error::Definition(format!(
             "{} has no column {column}",

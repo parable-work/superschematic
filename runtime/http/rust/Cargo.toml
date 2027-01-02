@@ -77,10 +77,8 @@ tokio-postgres = { version = "0.7.18", features = ["with-uuid-1"], optional = tr
 rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 # Time zones for the postgres and sqlite features (#602, #618): a notice's
 # quiet hours resolve wall times to UTC instants in the recipient's zone
-# (handling DST transitions identically on both dialects), and SQLite
-# digests read the local date, so the IANA database is bundled into the
-# binary (tzdb-bundle-always), as the engine's calendar bundles it, and
-# neither the host's zone files nor its system zone.
+# and digests read the local date. Both dialects use the same bundled
+# IANA database (tzdb-bundle-always) as the engine's calendar.
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-always"], optional = true }
 # The postgres feature's pool (D57), over the tokio-postgres above, with the
 # TLS of the http-client feature (rustls) for a connection string: the

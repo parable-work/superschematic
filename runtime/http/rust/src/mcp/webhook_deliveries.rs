@@ -37,7 +37,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use async_trait::async_trait;
 use serde_json::Value;
 
 use super::events::sign_standard_webhook_with;
@@ -53,8 +52,8 @@ use super::webhook_policy::{
     webhook_http_client, WebhookPolicy, WebhookRefusal, WebhookRefusalReason,
 };
 use crate::orm::{FieldCell, FieldKeys};
-use crate::queue::{Claim, QueueDefinition, QueueError, Slot};
-use crate::worker::{Claimed, WorkerQueue};
+use crate::queue::{Claim, QueueDefinition, QueueError};
+use crate::worker::{Claimed, QueueAdapter, WorkerQueue};
 use crate::BoxError;
 
 /// How long a delivery's POST may take, connecting included.
@@ -163,9 +162,7 @@ impl std::fmt::Debug for McpWebhookDeliveries {
     }
 }
 
-fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
+use crate::sql_text::quote_identifier as quote;
 
 impl SqlEventSet {
     /// The deliveries worker's handler of the webhook subscriptions this set
@@ -863,55 +860,27 @@ pub struct WebhookDeliveryQueue<Q> {
     deliveries: McpWebhookDeliveries,
 }
 
-#[async_trait]
-impl<Q> WorkerQueue for WebhookDeliveryQueue<Q>
+impl<Q> QueueAdapter for WebhookDeliveryQueue<Q>
 where
     Q: WorkerQueue<Message = McpEventDelivery>,
 {
-    type Message = Claimed<McpEventDelivery>;
+    type Inner = Q;
+    type Output = Claimed<McpEventDelivery>;
 
-    fn name(&self) -> &str {
-        self.queue.name()
+    fn inner(&self) -> &Self::Inner {
+        &self.queue
     }
 
-    fn lease(&self) -> Duration {
-        self.queue.lease()
+    fn map_claim(&self, claim: Claim<McpEventDelivery>) -> Claim<Self::Output> {
+        claim.with_identity()
     }
 
-    async fn claim(
-        &self,
-        n: usize,
-        lease: Duration,
-    ) -> Result<Vec<Claim<Self::Message>>, QueueError> {
-        let claims = self.queue.claim(n, lease).await?;
-        Ok(claims
-            .into_iter()
-            .map(|claim| Claim {
-                message: Claimed {
-                    id: claim.id.clone(),
-                    token: claim.token.clone(),
-                    tenant_id: claim.tenant_id.clone(),
-                    message: claim.message,
-                },
-                id: claim.id,
-                token: claim.token,
-                attempt: claim.attempt,
-                traceparent: claim.traceparent,
-                tenant_id: claim.tenant_id,
-            })
-            .collect())
-    }
-
-    async fn extend(&self, id: &str, token: &str, lease: Duration) -> Result<(), QueueError> {
-        self.queue.extend(id, token, lease).await
-    }
-
-    async fn complete(&self, id: &str, token: &str) -> Result<(), QueueError> {
+    async fn on_complete(&self, id: &str, token: &str) -> Result<(), QueueError> {
         self.deliveries.take(id);
         self.queue.complete(id, token).await
     }
 
-    async fn fail(&self, id: &str, token: &str, cause: &str) -> Result<bool, QueueError> {
+    async fn on_fail(&self, id: &str, token: &str, cause: &str) -> Result<bool, QueueError> {
         let handled = self.deliveries.take(id);
         let tenant = handled.tenant.as_deref();
         let dead = if handled.permanent {
@@ -933,21 +902,9 @@ where
         Ok(dead)
     }
 
-    async fn release(&self, id: &str, token: &str) -> Result<(), QueueError> {
+    async fn on_release(&self, id: &str, token: &str) -> Result<(), QueueError> {
         self.deliveries.take(id);
         self.queue.release(id, token).await
-    }
-
-    async fn prune(&self, limit: usize) -> Result<u64, QueueError> {
-        self.queue.prune(limit).await
-    }
-
-    async fn slot(&self, slots: usize) -> Result<Option<Slot>, QueueError> {
-        self.queue.slot(slots).await
-    }
-
-    async fn next_due(&self) -> Result<Option<Duration>, QueueError> {
-        self.queue.next_due().await
     }
 }
 
