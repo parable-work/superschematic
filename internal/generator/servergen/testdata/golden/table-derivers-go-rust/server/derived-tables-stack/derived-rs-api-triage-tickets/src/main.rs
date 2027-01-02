@@ -36,13 +36,13 @@
 //! output root's `impl/<service>`, the mirror this crate builds against
 //! (section 8.6): schemas-derived-rs-api-implementation, at rust/derived-rs-api
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use serde_json::Value;
-use superschematic_http_runtime::deriver::{
-    self, DerivationAnswer, DerivationItem, DeriverOptions,
-};
+use superschematic_http_runtime::deriver::{self, DerivationAnswer, DerivationItem, DeriverOptions};
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::orm;
 use superschematic_http_runtime::postgres::{self, Pool};
@@ -84,37 +84,19 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
+    let defaults = Defaults {
         stack: STACK,
         kind: logging::DERIVER,
         name: NAME,
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{NAME}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
     };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "deriver failed");
-            ExitCode::FAILURE
-        }
-    }
+    telemetry::main(defaults, run()).await
 }
 
 /// Builds the deriver from the environment and fills its fields until
 /// SIGTERM or SIGINT. A second signal ends the process at once.
 async fn run() -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
-    let derived_rs_api_config = configure(
-        "derived-rs-api",
-        derived_rs_api_api::config::load_env_config(),
-    )?;
+    let derived_rs_api_config = configure("derived-rs-api", derived_rs_api_api::config::load_env_config())?;
 
     // One pool per database, which connects when it is first used.
     let fixture_derived_provenance_db_pool = connect(
@@ -135,12 +117,7 @@ async fn run() -> Result<(), Failure> {
     let deriver = derivers.triage_tickets;
     let concurrency = worker::concurrency_from_env(CONCURRENCY)?;
     let (models, daily_cost_cap_micros) = deriver::from_env()?;
-    tracing::info!(
-        api = "derived-rs-api",
-        class = "TriageTickets",
-        concurrency,
-        "deriver started"
-    );
+    tracing::info!(api = "derived-rs-api", class = "TriageTickets", concurrency, "deriver started");
     let options = DeriverOptions {
         batch_size: BATCH_SIZE,
         concurrency,
@@ -158,9 +135,7 @@ async fn run() -> Result<(), Failure> {
         let deriver = Arc::clone(&deriver);
         async move { answer(deriver.as_ref(), &table, item).await }
     };
-    let derived =
-        deriver::run_deriver(tables, call, answer, options, shutdown.cancelled_owned()).await;
-    derived?;
+    deriver::run_deriver(tables, call, answer, options, shutdown.cancelled_owned()).await?;
     Ok(())
 }
 

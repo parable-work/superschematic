@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"unicode/utf8"
+
+	identitydesc "github.com/parable-work/superschematic/ir/descriptor/identity"
 )
 
 // LoginRules are the Validate rules the schema's login field declares
@@ -13,21 +15,10 @@ import (
 // of a login to them before it writes one, as the column's CHECK does in
 // Postgres; a login it only looks up is not held to them, so a user whose
 // login an earlier schema took still signs in.
-type LoginRules struct {
-	MinLength *int `json:"minLength,omitempty"`
-	MaxLength *int `json:"maxLength,omitempty"`
-	// Pattern is the schema's pattern, RE2 syntax.
-	Pattern string `json:"pattern,omitempty"`
-	// PatternJavaScript is Pattern as the TypeScript store compiles it.
-	// This store reads Pattern.
-	PatternJavaScript *JavaScriptPattern `json:"patternJavaScript,omitempty"`
-}
+type LoginRules = identitydesc.LoginRules
 
 // JavaScriptPattern is the source and the flags of a RegExp.
-type JavaScriptPattern struct {
-	Source string `json:"source"`
-	Flags  string `json:"flags"`
-}
+type JavaScriptPattern = identitydesc.JavaScriptPattern
 
 // CompiledLoginRules are a descriptor's login rules ready to check a
 // login. The zero value and nil hold a login to nothing.

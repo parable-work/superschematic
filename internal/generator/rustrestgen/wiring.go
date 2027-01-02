@@ -444,7 +444,7 @@ func (o *APIOutput) WiringQueueUse() string {
 	if len(names) == 0 {
 		return ""
 	}
-	return rustutil.UseLine("crate::runtime::queue", names)
+	return rustutil.Use("crate::runtime::queue", names)
 }
 
 // WiringStoreUse is src/wiring.rs's use of the runtime's orm::store on a
@@ -562,7 +562,7 @@ func (o *APIOutput) WiringMcpUse() string {
 	if len(names) == 0 {
 		return ""
 	}
-	return rustutil.UseLine("crate::runtime::mcp", names)
+	return rustutil.Use("crate::runtime::mcp", names)
 }
 
 // RunsMcpTasks reports whether src/wiring.rs runs the MCP endpoint's

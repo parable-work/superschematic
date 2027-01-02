@@ -93,7 +93,8 @@ func TestRustIdentityServerNarrowsMcpTasksGolden(t *testing.T) {
 		"let users_api_wired = users_api_wired.with_mcp_task_permissions(Arc::new(\n        IdentityTaskPermissions::new(Arc::clone(&users_db_identity_store)),\n    ));",
 		".with_task_runner(users_api_wired.mcp_route_runner())",
 		".run_mcp_tasks(worker::Options::default(), shutdown)",
-		"mcp_tasks_shutdown.cancel();",
+		"entrypoint::with_cleanup(run)",
+		"cleanup.after(async move {\n        mcp_tasks_shutdown.cancel();",
 	} {
 		if !strings.Contains(main, want) {
 			t.Errorf("main.rs does not contain %q:\n%s", want, main)

@@ -394,7 +394,7 @@ func (o *APIOutput) DepsExports() string {
 		names = append(names, "Workers")
 	}
 	names = append(names, o.DeriverExports()...)
-	return strings.TrimPrefix(rustutil.UseLine("deps", names), "use ")
+	return strings.TrimPrefix(rustutil.Use("deps", names), "use ")
 }
 
 // HasDatabaseTypes reports whether the crate re-exports its database's
@@ -576,13 +576,13 @@ func (o *APIOutput) DepsUses() []string {
 		// The database's types, which type the derivers' methods (D74).
 		uses = append(uses, "use crate::"+DatabaseTypesModule+";")
 	}
-	uses = append(uses, rustutil.UseLine("crate::interfaces", interfaces))
+	uses = append(uses, rustutil.Use("crate::interfaces", interfaces))
 	if len(o.WebhookProviders) > 0 {
 		uses = append(uses, "#[cfg(feature = \"server\")]\nuse crate::interfaces::WebhookVerifier;")
 	}
 	if o.HasTraits() || o.HasTenantBucketHelpers() {
 		// The Jobs, Workers, derivers' traits, and SharedBucket impl, after
-		// crate's paths, as rustfmt orders them.
+		// the crate's paths.
 		uses = append(uses, "use async_trait::async_trait;")
 	}
 	if o.HasDerivers() {
@@ -656,7 +656,7 @@ func (o *APIOutput) DepsUses() []string {
 		runtime = append(runtime, "deriver::{DerivationAnswer, DerivationItem}")
 	}
 	if len(runtime) > 0 {
-		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent, runtime))
+		uses = append(uses, rustutil.Use(o.RuntimeCrateIdent, runtime))
 	}
 	return uses
 }
@@ -787,18 +787,13 @@ func (o *APIOutput) DatabaseDialect() string {
 }
 
 // NotImplemented is the body of endpoint's method in the implementation's
-// impl: a 501 naming the method, laid out as rustfmt lays the call out.
+// impl: a 501 naming the method.
 func (s ImplementationScaffold) NotImplemented(endpoint EndpointInfo) string {
 	message := rustString(rustutil.ToSnakeCase(endpoint.Namespace) + "." + endpoint.FunctionName + " is not implemented")
-	if call := "ApiError::not_implemented(" + message + ")"; len(call) <= 60 {
-		return "        Err(" + call + ")"
-	}
-	return "        Err(ApiError::not_implemented(\n            " + message + ",\n        ))"
+	return "        Err(ApiError::not_implemented(" + message + "))"
 }
 
-// rustFn is a function's signature through its opening brace, indented by
-// indent: on one line when it fits in 100 columns, as rustfmt lays it out,
-// and otherwise a parameter to a line.
+// rustFn is a function's signature through its opening brace.
 func rustFn(indent, name string, params []string, result string) string {
 	return rustSignature(indent, name, params, result, " {")
 }
@@ -806,17 +801,7 @@ func rustFn(indent, name string, params []string, result string) string {
 // rustSignature is a function's signature followed by end, its opening
 // brace or, in a trait, a semicolon, laid out as rustFn lays one out.
 func rustSignature(indent, name string, params []string, result, end string) string {
-	line := indent + name + "(" + strings.Join(params, ", ") + ") -> " + result + end
-	if len(line) <= 100 {
-		return line
-	}
-	var b strings.Builder
-	b.WriteString(indent + name + "(\n")
-	for _, param := range params {
-		b.WriteString(indent + "    " + param + ",\n")
-	}
-	b.WriteString(indent + ") -> " + result + end)
-	return b.String()
+	return rustutil.Call(indent, name, params, " -> "+result+end)
 }
 
 // RuntimeFeatures are the HTTP runtime's features the crate turns on:

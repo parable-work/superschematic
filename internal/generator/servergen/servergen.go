@@ -1084,7 +1084,7 @@ var archiveArches = []string{"amd64", "arm64"}
 var reserved = []string{
 	"chi", "chimiddleware", "context", "dependency", "dispatch", "draining", "err", "errors", "fmt", "handler", "http", "json",
 	"logger", "main", "net", "newHandler", "os", "pgxpool", "run", "runtimemiddleware", "serve", "served", "serviceCredential",
-	"signal", "stackconfig", "stop", "atomic", "syscall", "time", "writeJSON", "zap", "connect", "ctx", "api", "apis",
+	"entrypoint", "server", "signal", "stackconfig", "stop", "atomic", "syscall", "time", "writeJSON", "zap", "connect", "ctx", "api", "apis",
 	"serviceauth", "serviceAuthenticator", "endpoint", "cfg", "token", "headers",
 	"connectCloudSQL", "cloudSQLDialer", "cloudSQLDial", "cloudSQLConfig",
 	"identity", "identityConfig", "stdlib", "method", "requested", "idempotency",
@@ -1582,7 +1582,7 @@ func (s *Server) planModule(in Input, dir string) error {
 		if m.Dir == "" {
 			continue
 		}
-		rel, err := naming.RelPath(dir, m.Dir)
+		rel, err := replaceDir(dir, m.Dir)
 		if err != nil {
 			return err
 		}
@@ -1741,8 +1741,8 @@ func checkRoutes(in Input) error {
 // Write writes the entrypoint module into dir: main.go, go.mod,
 // cloudsql.go when some environment places a database of the server on
 // Cloud SQL, buckets.go when its APIs list a bucket (D54), memorystores.go
-// when they list a memory store (D75), and the
-// Dockerfile with its ignore file when s.Docker is planned.
+// when they list a memory store (D75), the providers those files use
+// under internal/, and the Dockerfile with its ignore file when s.Docker is planned.
 //
 // A job's module holds the same files but serviceauth.go and identity.go,
 // and its main.go runs the job (job.go.tmpl); a worker's runs the worker's
@@ -1767,15 +1767,6 @@ func Write(s *Server, dir string) error {
 		{main, MainFile},
 		{"go.mod.tmpl", ModFile},
 	}
-	if len(s.CloudSQL) > 0 {
-		files = append(files, struct{ template, name string }{"cloudsql.go.tmpl", CloudSQLFile})
-	}
-	if len(s.Buckets) > 0 {
-		files = append(files, struct{ template, name string }{"buckets.go.tmpl", BucketsFile})
-	}
-	if len(s.MemoryStores) > 0 {
-		files = append(files, struct{ template, name string }{"memorystores.go.tmpl", MemoryStoresFile})
-	}
 	if s.Docker != nil {
 		files = append(files, struct{ template, name string }{"Dockerfile.tmpl", DockerFile}, struct{ template, name string }{"dockerignore.tmpl", DockerIgnoreFile})
 	}
@@ -1783,6 +1774,9 @@ func Write(s *Server, dir string) error {
 		if err := render(f.template, filepath.Join(dir, f.name), s); err != nil {
 			return fmt.Errorf("servergen: %s %s: %w", s.Kind, s.Name, err)
 		}
+	}
+	if err := writeGoProviders(s, dir); err != nil {
+		return fmt.Errorf("servergen: %s %s: %w", s.Kind, s.Name, err)
 	}
 	if err := writeServiceAuth(s, dir); err != nil {
 		return err
@@ -2150,6 +2144,9 @@ func templateFuncs() template.FuncMap {
 			}
 			return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 		},
+		"anyPrivateAPI": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return !a.Public })
+		},
 		"anyServiceAuth": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.ServiceAuth })
 		},
@@ -2204,9 +2201,6 @@ func templateFuncs() template.FuncMap {
 		"anyCORS": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.CORS })
 		},
-		"anyTenancy": func(apis []*API) bool {
-			return slices.ContainsFunc(apis, func(a *API) bool { return a.HasTenancy })
-		},
 		"anyMainTenancy": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool {
 				return a.BuildsTenantMiddlewareInMain() || a.RestoresMCPDeliveryTenant() || a.RestoresMCPWorkTenant()
@@ -2235,11 +2229,10 @@ func templateFuncs() template.FuncMap {
 			}
 			return joinNames(names)
 		},
-		"rustString":   rustString,
-		"rustLet":      rustLet,
-		"rustLetCall":  rustLetCall,
-		"rustLetChain": rustLetChain,
-		"rustMacro":    rustMacro,
+		"rustString":  rustString,
+		"rustLet":     rustLet,
+		"rustLetCall": rustLetCall,
+		"rustMacro":   rustMacro,
 		// rustDocLine is a path or name inside one line of a Rust comment,
 		// rustFormatText one inside the format string of format!.
 		"rustDocLine":    rustutil.DocLine,

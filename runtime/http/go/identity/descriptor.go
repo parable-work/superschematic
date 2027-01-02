@@ -10,265 +10,54 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parable-work/superschematic/runtime/schema/go/share"
+	identitydesc "github.com/parable-work/superschematic/ir/descriptor/identity"
 )
 
 // DescriptorVersion is the identity descriptor format the store reads.
-const DescriptorVersion = 1
+const DescriptorVersion = identitydesc.Version
 
 // Descriptor is a schema's identity descriptor: the tables that hold its
 // users, sessions, credentials, API keys, roles and role grants, and which
 // column of each plays which part. The DB build writes it as
 // identity/<schema>.json and as the Go types' IdentityDescriptor constant;
 // internal/generator/identitydesc/README.md is its contract.
-type Descriptor struct {
-	Version    int                  `json:"version"`
-	User       DescriptorUser       `json:"user"`
-	Session    DescriptorSession    `json:"session"`
-	Credential DescriptorCredential `json:"credential"`
-	// APIKey is nil in a descriptor written before the UserApiKey table
-	// (D114): its store has no API keys.
-	APIKey *DescriptorAPIKey `json:"apiKey,omitempty"`
-	// OAuth is nil in a descriptor written before the OAuth tables (#695).
-	// The Go server serves no OAuth yet; it reads the member so a
-	// descriptor that has it parses.
-	OAuth *DescriptorOAuth `json:"oauth,omitempty"`
-	// Role and RoleGrant are nil when the schema has no UserRole table.
-	Role      *DescriptorRole      `json:"role,omitempty"`
-	RoleGrant *DescriptorRoleGrant `json:"roleGrant,omitempty"`
-	// RoleProposal is nil unless the UserRole table declares review (#625).
-	RoleProposal *DescriptorRoleProposal `json:"roleProposal,omitempty"`
-	// ChannelIdentity is the schema's @channelIdentities table (#815),
-	// present when its login is an email address and its user key an
-	// Identity.UUID: the store writes a login there as its user's email
-	// identity. A descriptor written before #815 has none.
-	ChannelIdentity *DescriptorChannelIdentity `json:"channelIdentity,omitempty"`
-	// Tenancy describes the schema's @tenant table and optional @tenantMembers
-	// membership table (#923). Nil when the schema declares no @tenant table.
-	Tenancy *TenancyDescriptor `json:"tenancy,omitempty"`
-	// ExternalIdentity is the UserExternalIdentity table (#1323), which a
-	// schema has when the project's auth provider signs its users in. This
-	// runtime reads no external token, so its store holds the table's names
-	// to the descriptor's rules and writes no row of it.
-	ExternalIdentity *ExternalIdentityDescriptor `json:"externalIdentity,omitempty"`
-	// Directory is the tables an issuer's directory keeps teams in (#1323),
-	// which this runtime holds to the descriptor's rules and does not write.
-	Directory *DirectoryDescriptor `json:"directory,omitempty"`
-	// Invitation is the @invitations table and the tables it invites an
-	// address to a row of (#1360); nil for a schema without one.
-	Invitation *share.Invitation `json:"invitation,omitempty"`
-}
+type Descriptor = identitydesc.Descriptor
 
 // DirectoryDescriptor is the @team, @teamMembers and DirectorySync tables of
 // a schema whose teams an issuer's directory keeps some of (#1323).
-type DirectoryDescriptor struct {
-	Team struct {
-		Table      string `json:"table"`
-		NameScalar string `json:"nameScalar"`
-		Columns    struct {
-			Key        string `json:"key"`
-			Name       string `json:"name"`
-			ExternalID string `json:"externalId"`
-			SyncedAt   string `json:"syncedAt"`
-		} `json:"columns"`
-	} `json:"team"`
-	TeamMember struct {
-		Table   string `json:"table"`
-		Columns struct {
-			ID        string `json:"id"`
-			Team      string `json:"team"`
-			Member    string `json:"member"`
-			CreatedAt string `json:"createdAt"`
-			SyncedAt  string `json:"syncedAt"`
-		} `json:"columns"`
-	} `json:"teamMember"`
-	Sync struct {
-		Table   string `json:"table"`
-		Columns struct {
-			ID        string `json:"id"`
-			StartedAt string `json:"startedAt"`
-		} `json:"columns"`
-	} `json:"sync"`
-}
+type DirectoryDescriptor = identitydesc.Directory
 
 // ExternalIdentityDescriptor is the UserExternalIdentity table (#1323).
-type ExternalIdentityDescriptor struct {
-	Table   string `json:"table"`
-	Columns struct {
-		ID         string `json:"id"`
-		User       string `json:"user"`
-		Issuer     string `json:"issuer"`
-		Subject    string `json:"subject"`
-		CreatedAt  string `json:"createdAt"`
-		LastSeenAt string `json:"lastSeenAt"`
-		// DeactivatedAt and RemovedAt are the directory sync's, and go
-		// together: a project without one has neither.
-		DeactivatedAt string `json:"deactivatedAt,omitempty"`
-		RemovedAt     string `json:"removedAt,omitempty"`
-	} `json:"columns"`
-}
+type ExternalIdentityDescriptor = identitydesc.ExternalIdentity
 
 // TenancyDescriptor describes a DB schema's @tenant table and optional
 // @tenantMembers membership table (#923).
-type TenancyDescriptor struct {
-	TenantTable string                   `json:"tenantTable"`
-	TenantKey   string                   `json:"tenantKey"`
-	HostColumn  string                   `json:"hostColumn,omitempty"`
-	Members     *TenantMembersDescriptor `json:"members,omitempty"`
-}
+type TenancyDescriptor = identitydesc.Tenancy
 
 // TenantMembersDescriptor describes the @tenantMembers membership table (#923).
-type TenantMembersDescriptor struct {
-	Table   string               `json:"table"`
-	Columns TenantMembersColumns `json:"columns"`
-}
+type TenantMembersDescriptor = identitydesc.TenantMembers
 
 // TenantMembersColumns are the columns of the @tenantMembers table (#923).
-type TenantMembersColumns struct {
-	ID        string `json:"id"`
-	Tenant    string `json:"tenant"`
-	User      string `json:"user"`
-	CreatedAt string `json:"createdAt"`
-	RevokedAt string `json:"revokedAt"`
-	// Guest is "" unless the table marks its guests (#1360).
-	Guest string `json:"guest,omitempty"`
-}
+type TenantMembersColumns = identitydesc.TenantMembersColumns
 
 // DescriptorUser is the table with the User trait.
-type DescriptorUser struct {
-	Type    string `json:"type"`
-	Table   string `json:"table"`
-	Columns struct {
-		Key   string `json:"key"`
-		Login string `json:"login"`
-		Name  string `json:"name"`
-		// Guest is "" unless the User trait names the field that says a
-		// user is a guest (#1360).
-		Guest string `json:"guest,omitempty"`
-	} `json:"columns"`
-	KeyScalar   string `json:"keyScalar"`
-	LoginScalar string `json:"loginScalar"`
-	NameScalar  string `json:"nameScalar"`
-	// LoginRules are the login field's own Validate rules (#1035). Nil
-	// when the field declares none, and in a descriptor written before
-	// them.
-	LoginRules *LoginRules `json:"loginRules,omitempty"`
-}
+type DescriptorUser = identitydesc.User
 
 // DescriptorSession is the Session table the loader adds.
-type DescriptorSession struct {
-	Table   string `json:"table"`
-	Columns struct {
-		ID         string `json:"id"`
-		User       string `json:"user"`
-		TokenHash  string `json:"tokenHash"`
-		CreatedAt  string `json:"createdAt"`
-		ExpiresAt  string `json:"expiresAt"`
-		LastSeenAt string `json:"lastSeenAt"`
-		RevokedAt  string `json:"revokedAt"`
-	} `json:"columns"`
-}
+type DescriptorSession = identitydesc.Session
 
 // DescriptorCredential is the UserCredential table the loader adds.
-type DescriptorCredential struct {
-	Table   string `json:"table"`
-	Columns struct {
-		ID                string `json:"id"`
-		User              string `json:"user"`
-		PasswordHash      string `json:"passwordHash"`
-		PasswordChangedAt string `json:"passwordChangedAt"`
-		DisabledAt        string `json:"disabledAt"`
-		PendingAt         string `json:"pendingAt"`
-	} `json:"columns"`
-}
+type DescriptorCredential = identitydesc.Credential
 
 // DescriptorAPIKey is the UserApiKey table the loader adds (D114).
-type DescriptorAPIKey struct {
-	Table   string `json:"table"`
-	Columns struct {
-		ID               string `json:"id"`
-		User             string `json:"user"`
-		Name             string `json:"name"`
-		TokenHash        string `json:"tokenHash"`
-		TokenHint        string `json:"tokenHint,omitempty"`
-		Permissions      string `json:"permissions"`
-		AllowedOrigins   string `json:"allowedOrigins,omitempty"`
-		AllowedAddresses string `json:"allowedAddresses,omitempty"`
-		CreatedAt        string `json:"createdAt"`
-		ExpiresAt        string `json:"expiresAt"`
-		LastUsedAt       string `json:"lastUsedAt"`
-		RevokedAt        string `json:"revokedAt"`
-	} `json:"columns"`
-}
+type DescriptorAPIKey = identitydesc.APIKey
 
 // DescriptorOAuth is the four tables of an OAuth authorization server
 // (#695).
-type DescriptorOAuth struct {
-	Client struct {
-		Table   string `json:"table"`
-		Columns struct {
-			ID           string `json:"id"`
-			ClientID     string `json:"clientId"`
-			Kind         string `json:"kind"`
-			Name         string `json:"name"`
-			URI          string `json:"uri"`
-			RedirectURIs string `json:"redirectUris"`
-			CreatedAt    string `json:"createdAt"`
-			RefreshedAt  string `json:"refreshedAt"`
-			FreshUntil   string `json:"freshUntil"`
-			LastUsedAt   string `json:"lastUsedAt"`
-		} `json:"columns"`
-	} `json:"client"`
-	Grant struct {
-		Table   string `json:"table"`
-		Columns struct {
-			ID          string `json:"id"`
-			User        string `json:"user"`
-			Client      string `json:"client"`
-			Permissions string `json:"permissions"`
-			Resource    string `json:"resource"`
-			CreatedAt   string `json:"createdAt"`
-			ExpiresAt   string `json:"expiresAt"`
-			LastUsedAt  string `json:"lastUsedAt"`
-			RevokedAt   string `json:"revokedAt"`
-		} `json:"columns"`
-	} `json:"grant"`
-	Code struct {
-		Table   string `json:"table"`
-		Columns struct {
-			ID            string `json:"id"`
-			Client        string `json:"client"`
-			User          string `json:"user"`
-			Grant         string `json:"grant"`
-			RedirectURI   string `json:"redirectUri"`
-			CodeChallenge string `json:"codeChallenge"`
-			State         string `json:"state"`
-			Scope         string `json:"scope"`
-			Resource      string `json:"resource"`
-			Nonce         string `json:"nonce"`
-			CodeHash      string `json:"codeHash"`
-			CreatedAt     string `json:"createdAt"`
-			ExpiresAt     string `json:"expiresAt"`
-			UsedAt        string `json:"usedAt"`
-		} `json:"columns"`
-	} `json:"code"`
-	Token struct {
-		Table   string `json:"table"`
-		Columns struct {
-			ID        string `json:"id"`
-			Grant     string `json:"grant"`
-			Kind      string `json:"kind"`
-			TokenHash string `json:"tokenHash"`
-			CreatedAt string `json:"createdAt"`
-			ExpiresAt string `json:"expiresAt"`
-			UsedAt    string `json:"usedAt"`
-			RevokedAt string `json:"revokedAt"`
-		} `json:"columns"`
-	} `json:"token"`
-}
+type DescriptorOAuth = identitydesc.OAuth
 
-// names adds the member path of each of o's names to names.
-func (o *DescriptorOAuth) names(names map[string]string) {
+// addOAuthNames collects the OAuth table and column names by descriptor path.
+func addOAuthNames(o *DescriptorOAuth, names map[string]string) {
 	add := func(prefix string, table string, columns any) {
 		names[prefix+".table"] = table
 		v := reflect.ValueOf(columns)
@@ -284,70 +73,19 @@ func (o *DescriptorOAuth) names(names map[string]string) {
 }
 
 // DescriptorRole is the table with the UserRole trait.
-type DescriptorRole struct {
-	Type    string `json:"type"`
-	Table   string `json:"table"`
-	Columns struct {
-		Key         string `json:"key"`
-		Name        string `json:"name"`
-		Permissions string `json:"permissions"`
-	} `json:"columns"`
-	KeyScalar string `json:"keyScalar"`
-}
+type DescriptorRole = identitydesc.Role
 
 // DescriptorRoleGrant is the UserRoleGrant table the loader adds beside a
 // UserRole table.
-type DescriptorRoleGrant struct {
-	Table   string `json:"table"`
-	Columns struct {
-		ID        string `json:"id"`
-		User      string `json:"user"`
-		Role      string `json:"role"`
-		GrantedAt string `json:"grantedAt"`
-		Tenant    string `json:"tenant,omitempty"`
-	} `json:"columns"`
-}
+type DescriptorRoleGrant = identitydesc.RoleGrant
 
 // DescriptorRoleProposal is the UserRoleProposal table the loader adds
 // beside a UserRole table that requires review (#625).
-type DescriptorRoleProposal struct {
-	Table   string `json:"table"`
-	Columns struct {
-		ID          string `json:"id"`
-		Kind        string `json:"kind"`
-		Status      string `json:"status"`
-		Role        string `json:"role"`
-		User        string `json:"user"`
-		RoleName    string `json:"roleName"`
-		Permissions string `json:"permissions"`
-		ProposedBy  string `json:"proposedBy"`
-		ProposedAt  string `json:"proposedAt"`
-		DecidedBy   string `json:"decidedBy"`
-		DecidedAt   string `json:"decidedAt"`
-		Tenant      string `json:"tenant,omitempty"`
-	} `json:"columns"`
-}
+type DescriptorRoleProposal = identitydesc.RoleProposal
 
 // DescriptorChannelIdentity is the @channelIdentities table (D153, #815):
 // the columns the store writes and reads a login's email identity by.
-type DescriptorChannelIdentity struct {
-	Table   string `json:"table"`
-	Columns struct {
-		ID            string `json:"id"`
-		Kind          string `json:"kind"`
-		Address       string `json:"address"`
-		PrincipalKind string `json:"principalKind"`
-		Principal     string `json:"principal"`
-		Trust         string `json:"trust"`
-		VerifiedAt    string `json:"verifiedAt"`
-		CreatedAt     string `json:"createdAt"`
-		RevokedAt     string `json:"revokedAt"`
-		LoginOwned    string `json:"loginOwned,omitempty"`
-		// Tenant is the column of the row's tenant, when the table is
-		// @tenantScoped (#923).
-		Tenant string `json:"tenant,omitempty"`
-	} `json:"columns"`
-}
+type DescriptorChannelIdentity = identitydesc.ChannelIdentity
 
 // ParseDescriptor reads an identity descriptor. It refuses any version but
 // DescriptorVersion, unknown members, an empty name, a role table without
@@ -407,7 +145,7 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		}
 	}
 	if o := d.OAuth; o != nil {
-		o.names(names)
+		addOAuthNames(o, names)
 	}
 	if r := d.Role; r != nil {
 		names["role.type"], names["role.table"], names["role.keyScalar"] = r.Type, r.Table, r.KeyScalar

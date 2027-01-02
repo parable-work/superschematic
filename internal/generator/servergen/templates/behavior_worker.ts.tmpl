@@ -42,12 +42,13 @@
 
 import { {{ join .RuntimeImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}';
 {{- if .PostgresDatabases }}
-import { connectPostgres, queueWakesSettled } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
+import { connectPostgres } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
 {{- end }}
 {{- if .SQLiteDatabases }}
 import { openSqlite, sqliteFile, type SqliteDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/sqlite';
 {{- end }}
 import { runWorkers, workerConcurrency, workerDrain } from '{{ .Naming.HTTPRuntimeNpmPackage }}/worker';
+import { runProcess, type ProcessContext } from '{{ .Naming.HTTPRuntimeNpmPackage }}/entrypoint';
 import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/telemetry';
 {{- if .PostgresDatabases }}
 import type { Pool } from 'pg';
@@ -73,14 +74,9 @@ const GRACE_MS = {{ .Worker.GraceSeconds }} * 1000;
 
 const logger = createLogger({ stack: {{ tsQuote .Stack }}, worker: {{ tsQuote .Name }} });
 
-/**
- * Builds the worker from the environment and claims and handles the
- * messages of each of its queues until signal aborts, when SIGTERM or
- * SIGINT arrives, then stops within the grace. Each pool it opens goes in
- * pools, which main ends, and so does its telemetry, which main flushes.
- */
-async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Promise<void> {
-{{- template "ts-background-connections" . }}
+/** Build dependencies from the environment and run until interrupted or complete. */
+async function run({ signal, resources }: ProcessContext): Promise<void> {
+{{- template "ts-connections" . }}
 
 {{- if .Worker.Behavior.BuildsDeps }}
 
@@ -127,7 +123,6 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
     { signal, concurrency, graceMs: GRACE_MS, logger, ...(drain ? { drain } : {}) }
   );
 }
-{{ template "ts-background-main" . }}
 
 {{ template "ts-configure" . }}
 
@@ -147,4 +142,4 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
 {{- end }}
 {{- template "ts-clients" . }}
 
-main();
+{{ template "ts-process" . }}

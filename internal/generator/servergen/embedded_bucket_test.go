@@ -98,8 +98,16 @@ func TestEmbeddedCrateWithABucket(t *testing.T) {
 	lib := string(libBytes)
 	for _, want := range []string{
 		"use superschematic_http_runtime::bucket::{self, Bucket, ContentBucket};",
-		`bind_directory(&data, "RS_BLOBS_BUCKET_ROOT", "buckets/rs-blobs")?;`,
-		`bind_directory(&data, "RS_MEDIA_BUCKET_ROOT", "buckets/rs-media")?;`,
+		`bind_directory(
+        &data,
+        "RS_BLOBS_BUCKET_ROOT",
+        "buckets/rs-blobs",
+    )?;`,
+		`bind_directory(
+        &data,
+        "RS_MEDIA_BUCKET_ROOT",
+        "buckets/rs-media",
+    )?;`,
 		"let rs_blobs_bucket = open_bucket(\n        \"rs-blobs\",\n        \"RS_BLOBS_BUCKET\",\n        &rs_catalog_config.rs_blobs_bucket,\n    )?;",
 		"let rs_media_bucket = open_bucket(\n        \"rs-media\",\n        \"RS_MEDIA_BUCKET\",\n        &rs_catalog_config.rs_media_bucket,\n    )?;",
 		"media: Arc::clone(&rs_media_bucket),",

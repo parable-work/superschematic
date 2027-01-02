@@ -191,12 +191,16 @@ func TestEmbeddedCrateGolden(t *testing.T) {
 		servergen.EmbeddedLibFile: {
 			`pub const FIXTURE_TRACKER_API_PATH: &str = "/api/fixture-tracker-api";`,
 			`pub const FIXTURE_TRACKER_DB_FILE: &str = "databases/fixture_tracker_db.sqlite";`,
-			`migrate_file(&data, "fixture-tracker-db", FIXTURE_TRACKER_DB_FILE)?;`,
+			`migrate_file(
+        &data,
+        "fixture-tracker-db",
+        FIXTURE_TRACKER_DB_FILE,
+    )?;`,
 			`"FIXTURE_TRACKER_DB_DATABASE_URL",`,
 			`fixture_tracker_api_api::Api::new(`,
 			`pub const DEFAULT_PORT: u16 = 4170;`,
 		},
-		servergen.RustMainFile: {`--every-interface`, `Ipv4Addr::LOCALHOST`},
+		servergen.RustMainFile: {`--every-interface`, `embedded::main(`, `embedded::serve(`},
 		servergen.EmbeddedCarriedSource: {
 			`pub(crate) const DATABASES: &[CarriedDatabase] = &[];`,
 			`pub(crate) const SITE: &[SiteFile] = &[];`,
@@ -305,8 +309,8 @@ func TestEmbeddedCarriedIsWrittenWhole(t *testing.T) {
 }
 
 // TestEmbeddedCrateBuilds: the crate builds in the output root's
-// workspace with the implementation's scaffold and passes clippy, and
-// main.rs's own tests hold its listener to loopback (D116).
+// workspace with the implementation's scaffold and passes clippy.
+// The runtime tests hold its listener to loopback (D116).
 func TestEmbeddedCrateBuilds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping cargo clippy in -short mode")
@@ -1243,7 +1247,7 @@ func TestEmbeddedCrateWithMemoryStore(t *testing.T) {
 		}
 		lib := string(libBytes)
 		for _, want := range []string{
-			"use superschematic_http_runtime::mcp::{\n    EndpointOptions, MemoryStoreConfirmationStore, MCP_MAX_BODY_BYTES, MCP_PATH,\n};",
+			"use superschematic_http_runtime::mcp::{EndpointOptions, MemoryStoreConfirmationStore, MCP_MAX_BODY_BYTES, MCP_PATH};",
 			"use superschematic_http_runtime::memorystore::{InProcessMemoryStore, MemoryStore};",
 			`Arc::new(InProcessMemoryStore::new("rs-cache"));`,
 			`rate_limits: RateLimits::with_store("rs-catalog", Arc::clone(&rs_cache_store)),`,

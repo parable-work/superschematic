@@ -45,7 +45,7 @@ func TestTypeScriptMemoryStoreWiring(t *testing.T) {
 		"import { openRedisMemoryStore } from '@superschematic/http-runtime/redis';",
 		"tsCache: tsCacheStore,",
 		"rateLimit: { store: memoryStoreRateLimitStore(tsCacheStore, 'ts-shop') }",
-		".finally(() => Promise.allSettled(memoryStores.map(store => store.close())))",
+		"resources.defer(() => tsCacheStore.close());",
 		"return disabledMemoryStore(service);",
 	} {
 		if !strings.Contains(main, want) {

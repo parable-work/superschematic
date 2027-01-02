@@ -77,6 +77,8 @@
 //! - {{ .Service }}: {{ .ImplCrate }}{{ if .ImplDir }}, at {{ rustDocLine .ImplDir }}{{ end }}
 {{- end }}
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 // What the binary carries is data, whose lines are as long as the paths
 // it names.
 #[rustfmt::skip]
@@ -142,7 +144,6 @@ const SITE_FALLBACK: Option<&str> = {{ if .Site.Fallback }}Some({{ rustString .S
 
 /// The APIs the site's config names, each with its path on the origin.
 {{- if .Site.APIs }}
-#[rustfmt::skip]
 const SITE_APIS: &[(&str, &str)] = &[
 {{- range .Site.APIs }}
     ({{ rustString . }}, {{ rustString (printf "/api/%s" .) }}),
@@ -163,7 +164,6 @@ const SITE_APIS: &[(&str, &str)] = &[];
 /// What the environment binds for its servers, by variable: `open` sets
 /// each the process's environment leaves unset.
 {{- if .Bound }}
-#[rustfmt::skip]
 const BOUND: &[(&str, &str)] = &[
 {{- range .Bound }}
     ({{ rustString .Name }}, {{ rustString .Value }}),

@@ -30,6 +30,8 @@
 //! output root's `impl/<service>`, the mirror this crate builds against
 //! (section 8.6): schemas-roster-api-implementation, at rust/roster-api
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,27 +67,12 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
+    let defaults = Defaults {
         stack: STACK,
         kind: logging::WORKER,
         name: NAME,
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{NAME}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
     };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "worker failed");
-            ExitCode::FAILURE
-        }
-    }
+    telemetry::main(defaults, run()).await
 }
 
 /// Builds the worker from the environment and claims and handles messages
@@ -121,17 +108,10 @@ async fn run() -> Result<(), Failure> {
         .await
         .map_err(|err| format!("implementation of roster-api: {err}"))?;
     // Its importers settle the lines of each part of an import (#820).
-    let roster_api_imports =
-        roster_api_api::importers::importers(&roster_api_deps, &roster_api_handlers)
-            .map_err(|err| format!("importers of roster-api: {err}"))?;
+    let roster_api_imports = roster_api_api::importers::importers(&roster_api_deps, &roster_api_handlers)
+        .map_err(|err| format!("importers of roster-api: {err}"))?;
     let concurrency = worker::concurrency_from_env(CONCURRENCY)?;
-    tracing::info!(
-        api = "roster-api",
-        class = "RunImports",
-        queue = "RosterImportWork",
-        concurrency,
-        "worker started"
-    );
+    tracing::info!(api = "roster-api", class = "RunImports", queue = "RosterImportWork", concurrency, "worker started");
     // In drain mode, which the platform sets (WORKER_MODE), the worker
     // takes a slot of its queue and exits once the queue is empty (D145).
     let drain = worker::drain_from_env()?;

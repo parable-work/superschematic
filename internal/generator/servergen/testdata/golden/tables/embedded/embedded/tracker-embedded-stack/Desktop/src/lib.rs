@@ -38,6 +38,8 @@
 //!
 //! - fixture-tracker-api: schemas-fixture-tracker-api-implementation, at rust/fixture-tracker-api
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 // What the binary carries is data, whose lines are as long as the paths
 // it names.
 #[rustfmt::skip]
@@ -220,7 +222,11 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
 
     // Before any request is served, each file goes to the model the
     // carried plans end at (D116).
-    migrate_file(&data, "fixture-tracker-db", FIXTURE_TRACKER_DB_FILE)?;
+    migrate_file(
+        &data,
+        "fixture-tracker-db",
+        FIXTURE_TRACKER_DB_FILE,
+    )?;
 
     // What the environment binds, where the process's environment says
     // nothing, and each database field's file.
@@ -236,10 +242,7 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
     );
 
     // Each API's configuration, from the environment.
-    let fixture_tracker_api_config = configure(
-        "fixture-tracker-api",
-        fixture_tracker_api_api::config::load_env_config(),
-    )?;
+    let fixture_tracker_api_config = configure("fixture-tracker-api", fixture_tracker_api_api::config::load_env_config())?;
 
     // One open file per database, shared by every API on it: a write
     // waits its turn on the file's one writing connection.
@@ -260,12 +263,8 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
     let fixture_tracker_api_handlers = fixture_tracker_api_impl::create(fixture_tracker_api_deps)
         .await
         .map_err(|err| format!("implementation of fixture-tracker-api: {err}"))?;
-    let fixture_tracker_api_implementations = fixture_tracker_api_api::Implementations::new(
-        fixture_tracker_api_handlers,
-        fixture_tracker_db_pool.clone(),
-    );
-    let fixture_tracker_api_router =
-        fixture_tracker_api_api::Api::new(fixture_tracker_api_implementations);
+    let fixture_tracker_api_implementations = fixture_tracker_api_api::Implementations::new(fixture_tracker_api_handlers, fixture_tracker_db_pool.clone());
+    let fixture_tracker_api_router = fixture_tracker_api_api::Api::new(fixture_tracker_api_implementations);
     hold(&apis.fixture_tracker_api, Some(fixture_tracker_api_router));
 
     tracing::info!(

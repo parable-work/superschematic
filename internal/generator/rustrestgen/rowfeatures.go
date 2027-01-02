@@ -164,7 +164,7 @@ func (o *APIOutput) RowFeatureBucketContentAddressed() bool {
 }
 
 // RowFeaturesNewSignature is the signature of RowFeatures::new, indented as a
-// method of an impl, formatted as rustfmt lays it out.
+// method of an impl.
 func (o *APIOutput) RowFeaturesNewSignature() string {
 	params := []string{"db: " + o.DatabaseType()}
 	if o.RowFeatureFieldKeys() {
@@ -190,7 +190,7 @@ func (o *APIOutput) RowFeaturesInterfacesUse() string {
 		}
 	}
 	slices.Sort(names)
-	return rustutil.UseLine("crate::interfaces", names)
+	return rustutil.Use("crate::interfaces", names)
 }
 
 // RowFeaturesUseTypes reports whether a row feature operation answers a

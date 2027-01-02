@@ -2042,10 +2042,12 @@ only what the last build wrote.
   names, a manual route included. The routes every API registers, its
   index, OpenAPI document and docs, answer for the first API by name;
 - answers `GET /healthz` while the process runs, and `GET /readyz` while
-  every database answers a ping and the server is not shutting down;
+  every database answers a ping and the server is not shutting down.
+  Pings run in parallel with a shared two-second deadline.
 - listens on `$PORT`, 8080 when unset, logs JSON through zap, and on
   SIGTERM or SIGINT stops taking requests and gives those in flight 10
-  seconds to finish;
+  seconds to finish. After that it closes active HTTP connections. A second
+  signal can terminate any draining Go command immediately.
 - sets no idle timeout on its `http.Server`, so it keeps an idle
   connection open until the client closes it, and states no `Keep-Alive`.
   The HTTP runtime's `middleware.KeepAliveHint` is around the handler, and
@@ -2109,7 +2111,8 @@ no other server should carry. The servers do not depend on an
 environment, but the build knows the stack's environments: the `server`
 generator resolves each, as `stack` does, and a server whose database
 some environment's sql edge connects with a `cloudSql` value gets
-`cloudsql.go` beside `main.go`, and its `go.mod` requires
+`cloudsql.go` beside `main.go` and a generated `internal/cloudsql` package.
+Its `go.mod` requires
 `cloud.google.com/go/cloudsqlconn`. Its `connect` hands a Cloud SQL
 configuration to `connectCloudSQL`, in `cloudsql.go`, and a connection
 string to pgx as before, so one binary runs locally and on gcp. It builds
@@ -2848,7 +2851,8 @@ as they are, with no build step (D51). The pieces mirror Go's:
     it sets as `Bun.serve`'s `idleTimeout`, and states the same constant in
     the `Keep-Alive: timeout=10` header of each response;
   - on SIGTERM or SIGINT stops taking requests, gives those in flight ten
-    seconds, ends the pools and exits; a second signal exits at once.
+    seconds, waits for queue wakes, releases resources and flushes
+    telemetry. A second signal exits at once.
 
   Bun runs `main.ts` as it is. A mismatch between the implementation and
   `Deps` shows when `tsc` checks the package, as the generated CI's
@@ -4096,8 +4100,8 @@ export default defineConfig({ name: "shop-api", kind: SchemaKind.API, authDb: Sh
   bucket links nothing of Google's. Every bucket connection is GCS's
   today, gcp's and the local emulator's, so the build decides by the
   bucket alone, where Cloud SQL's connector is decided per environment.
-  `buckets.go` opens each bucket with the runtime's `bucket.Open`, handing
-  it the GCS opener it writes. A TypeScript server opens each with
+  `buckets.go` calls the generated `internal/buckets` package. It passes the
+  GCS opener to the runtime's `bucket.Open`. A TypeScript server opens each with
   `openBucket` from the HTTP runtime's `./buckets` entry, which imports
   the `./gcs` entry, whose `@google-cloud/storage` is an optional peer,
   only for a connection on GCS, and its `package.json` depends on it only
@@ -4623,7 +4627,8 @@ never waits for it.
   every API that lists it, and closes it on shutdown; a field that is
   unset, or that the client cannot use, opens a disabled store after one
   log line. Only a workload whose APIs list a store links a client:
-  go-redis in the `memorystores.go` the build writes beside `main.go`,
+  go-redis in the generated `internal/redisstore` package called from
+  `memorystores.go` beside `main.go`,
   `@redis/client` from the TypeScript runtime's `./redis` entry, and the
   Rust runtime's `memorystore-redis` feature over the `redis` crate. Open
   never fails for a server that is down: it pings once within a second,

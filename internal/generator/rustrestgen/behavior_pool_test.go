@@ -166,7 +166,7 @@ func TestWriteRustAPIGoldenPool(t *testing.T) {
 			"pub fn account_rechecks_events(",
 			"pub async fn run_account_rechecks_event(",
 			"pub struct EventRun<'a> {",
-			"let spent = postgres::spend_event(&host, &*tx, \"Account\", Some(&claim)).await?;",
+			"let spent = postgres::spend_event(\n        &host,\n        &*tx,\n        \"Account\",\n        Some(&claim),\n    ).await?;",
 			"(\"Pool\", \"recheck\") => {",
 			"workers.account_rechecks_pool_recheck(typed, run).await",
 			"behavior worker AccountRechecks: no Workers method takes event {kind} of {use_id} on Account {} (D104)",

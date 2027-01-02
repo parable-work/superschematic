@@ -31,7 +31,7 @@
 
 import { {{ join .RuntimeImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}';
 {{- if .PostgresDatabases }}
-import { {{ if .CloudSQL }}{{ end }}connectPostgres{{ if not $db.SQLite }}, postgresQueue{{ end }}, queueWakesSettled } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
+import { {{ if .CloudSQL }}{{ end }}connectPostgres{{ if not $db.SQLite }}, postgresQueue{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
 {{- end }}
 {{- if .SQLiteDatabases }}
 import { {{ if $db.SQLite }}claimsOver, {{ end }}openSqlite, sqliteFile, type SqliteDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/sqlite';
@@ -43,6 +43,7 @@ import { mcpTaskPrincipalOf, mcpTaskRunner } from '{{ .Naming.HTTPRuntimeNpmPack
 import { identityTaskPrincipal } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
 {{- end }}
 {{- end }}
+import { runProcess, type ProcessContext } from '{{ .Naming.HTTPRuntimeNpmPackage }}/entrypoint';
 import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/telemetry';
 {{- if .Identity }}
 import { parseIdentityConfigJSON, {{ join .IdentityStoreImports ", " }}, type IdentityConfig } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
@@ -80,14 +81,9 @@ const GRACE_MS = {{ .Worker.GraceSeconds }} * 1000;
 
 const logger = createLogger({ stack: {{ tsQuote .Stack }}, worker: {{ tsQuote .Name }} });
 
-/**
- * Builds the worker from the environment and claims and handles messages
- * until signal aborts, when SIGTERM or SIGINT arrives, then stops within
- * the grace. Each pool it opens goes in pools, which main ends, and so does
- * its telemetry, which main flushes.
- */
-async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Promise<void> {
-{{- template "ts-background-connections" . }}
+/** Build dependencies from the environment and run until interrupted or complete. */
+async function run({ signal, resources }: ProcessContext): Promise<void> {
+{{- template "ts-connections" . }}
 
   // {{ $api.Service }}: its workers, built from its Deps.
 {{- range .Databases }}
@@ -176,7 +172,6 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
     { signal, concurrency, graceMs: GRACE_MS, logger, drain: workerDrain() }
   );
 }
-{{ template "ts-background-main" . }}
 
 {{ template "ts-configure" . }}
 {{- if .Identity }}
@@ -207,4 +202,4 @@ function identityConfig(field: string): IdentityConfig | undefined {
 {{- end }}
 {{- template "ts-clients" . }}
 
-main();
+{{ template "ts-process" . }}

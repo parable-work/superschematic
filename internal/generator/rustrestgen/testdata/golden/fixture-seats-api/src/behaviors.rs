@@ -26,12 +26,8 @@ use serde_json::Value;
 use superschematic_http_runtime::postgres::Pool;
 use superschematic_http_runtime::queue::{PostgresQueue, QueueDefinition};
 use superschematic_http_runtime::worker::{Claimed, SelfCompleting};
-use superschematic_http_runtime::{
-    matched_permissions, wake, ApiError, Authenticator, BoxError, RequestContext,
-};
-use superschematic_rules_adapter::{
-    postgres, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal,
-};
+use superschematic_http_runtime::{matched_permissions, wake, ApiError, Authenticator, BoxError, RequestContext};
+use superschematic_rules_adapter::{postgres, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal};
 
 use crate::database_types::{SandboxDeadline, SANDBOX_DEADLINE_QUEUE};
 
@@ -520,15 +516,7 @@ impl Behaviors {
 /// The permissions the API's catalog and its behavior operations name: the
 /// ones a caller's permissions are matched against under an authenticator
 /// with a rule of its own (`Behaviors::matched_by`).
-const BEHAVIOR_PERMISSIONS: &[&str] = &[
-    "problems.assign",
-    "problems.override",
-    "problems.own",
-    "problems.release",
-    "problems.work",
-    "sandboxes.observe",
-    "sandboxes.stop",
-];
+const BEHAVIOR_PERMISSIONS: &[&str] = &["problems.assign", "problems.override", "problems.own", "problems.release", "problems.work", "sandboxes.observe", "sandboxes.stop"];
 
 /// The core with the behaviors superschematic-rules-behaviors registers,
 /// built once per process: a `Core` is `Send` and `Sync`, so one serves
@@ -705,9 +693,7 @@ fn sandbox_deadlines_caller() -> Caller {
 /// fixture-seats-db's SandboxDeadline, on `pool`, a pool of fixture-seats-db:
 /// a queue whose handler, `run_sandbox_deadlines_deadline`, completes each message
 /// itself, which `worker::run_worker` runs.
-pub fn sandbox_deadlines_deadlines(
-    pool: &Pool,
-) -> Result<SelfCompleting<PostgresQueue<SandboxDeadline>>, BoxError> {
+pub fn sandbox_deadlines_deadlines(pool: &Pool) -> Result<SelfCompleting<PostgresQueue<SandboxDeadline>>, BoxError> {
     let definition = QueueDefinition::parse(SANDBOX_DEADLINE_QUEUE)?;
     let queue = PostgresQueue::new(pool.clone(), definition);
     Ok(SelfCompleting::new(queue))
@@ -721,10 +707,7 @@ pub fn sandbox_deadlines_deadlines(
 /// again in a minute, each of which it logs; a refusal or a failure of the
 /// database rolls the transaction back and fails the message, which the
 /// queue retries after its backoff.
-pub async fn run_sandbox_deadlines_deadline(
-    pool: &Pool,
-    claimed: Claimed<SandboxDeadline>,
-) -> Result<(), BoxError> {
+pub async fn run_sandbox_deadlines_deadline(pool: &Pool, claimed: Claimed<SandboxDeadline>) -> Result<(), BoxError> {
     let deadline = deadline_of(&claimed.message)?;
     let claim = Claim {
         id: claimed.id.clone(),
@@ -740,8 +723,7 @@ pub async fn run_sandbox_deadlines_deadline(
         &deadline,
         sandbox_deadlines_caller(),
         Some(&claim),
-    )
-    .await?;
+    ).await?;
     tx.commit().await?;
     if !matches!(run, DeadlineRun::Ran(_)) {
         tracing::info!(

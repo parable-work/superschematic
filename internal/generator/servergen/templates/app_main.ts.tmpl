@@ -20,6 +20,7 @@
 // template: {{ .App.Package }}{{ if .App.Dir }}, at {{ .App.Dir }}{{ end }}
 
 import { {{ join .RuntimeImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}';
+import { listenPort, runProcess, type ProcessContext } from '{{ .Naming.HTTPRuntimeNpmPackage }}/entrypoint';
 import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/telemetry';
 {{- if .Identity }}
 import { parseIdentityConfigJSON, {{ join .IdentityStoreImports ", " }}, type IdentityConfig } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
@@ -51,21 +52,13 @@ import { identityDescriptor as {{ .Descriptor }} } from '{{ .DescriptorModule }}
 {{- end }}
 {{- end }}
 
-/** The port the app listens on when $PORT is unset. */
-const DEFAULT_PORT = 8080;
-
 const logger = createLogger({ stack: {{ tsQuote .Stack }}, app: {{ tsQuote .Name }} });
 
-/**
- * Builds the app's parts from the environment and calls the app's serve
- * until it settles; signal aborts when SIGTERM or SIGINT arrives. Each pool
- * it opens goes in pools, which main ends, and so does its telemetry, which
- * main flushes.
- */
-async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Promise<void> {
+/** Build dependencies from the environment and run until interrupted or complete. */
+async function run({ signal, resources }: ProcessContext): Promise<void> {
   const port = listenPort();
   const addr = `:${port}`;
-{{- template "ts-background-connections" . }}
+{{- template "ts-connections" . }}
 {{- range .Databases }}
 {{- if .Store }}
 {{- if .SQLite }}
@@ -122,19 +115,6 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   };
   logger.info('app starting', { api: {{ tsQuote $api.Service }}, class: {{ tsQuote .App.Name }}, addr });
   await {{ .App.Module }}.serve(parts);
-  logger.info('stopped');
-}
-{{ template "ts-background-main" . }}
-
-/** The port $PORT names, or DEFAULT_PORT when it is unset. */
-function listenPort(): number {
-  const value = process.env.PORT;
-  if (value === undefined || value === '') return DEFAULT_PORT;
-  const port = Number(value);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error(`PORT is ${JSON.stringify(value)}, which is no port`);
-  }
-  return port;
 }
 
 {{ template "ts-configure" . }}
@@ -172,4 +152,4 @@ function identityConfig(field: string): IdentityConfig | undefined {
 {{- end }}
 {{- template "ts-clients" . }}
 
-main();
+{{ template "ts-process" . }}

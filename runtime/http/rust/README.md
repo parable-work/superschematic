@@ -209,6 +209,11 @@ by the application keep their transport settings.
 
 ## Running in a stack (D57, D65)
 
+Generated commands call `telemetry::main` to start logging and flush
+telemetry on exit. The `entrypoint` module serves HTTP and runs registered
+cleanup even on startup errors. It drains pending work before closing the
+memory stores that work uses. The embedded CLI lives in `entrypoint::embedded`.
+
 A generated Rust server, job or worker in a stack reads its configuration
 from the environment, opens its databases and its buckets, calls other APIs
 with a service credential, enqueues and claims queue messages, stops on a

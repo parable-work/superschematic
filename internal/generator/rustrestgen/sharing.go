@@ -128,11 +128,11 @@ func (o *APIOutput) ShareInterfacesUse() string {
 		}
 	}
 	slices.Sort(names)
-	return rustutil.UseLine("crate::interfaces", names)
+	return rustutil.Use("crate::interfaces", names)
 }
 
 // SharingNewSignature is the signature of Sharing::new, indented as a method
-// of an impl, formatted as rustfmt lays it out.
+// of an impl.
 func (o *APIOutput) SharingNewSignature() string {
 	params := []string{"db: " + o.DatabaseType()}
 	if o.ShareFieldKeys() {

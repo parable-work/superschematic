@@ -55,7 +55,7 @@ func (o *APIOutput) ErasureDatabase() string {
 }
 
 // ErasureTableLines are the fields of table's TablePlan that are not its
-// type's defaults, as rustfmt lays a struct's out.
+// type's defaults.
 func ErasureTableLines(table sqlutil.ErasureTable) []string {
 	owned := func(s string) string { return rustString(s) + ".to_owned()" }
 	list := func(names []string) string {

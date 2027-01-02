@@ -73,7 +73,7 @@ func TestRustBehaviorOperationsPublishSignals(t *testing.T) {
 	}
 	for file, wants := range map[string][]string{
 		"behaviors.rs": {
-			"use superschematic_http_runtime::subscribe::{\n    publish_behavior_signals, BehaviorSignal, SubscriptionHub,\n};",
+			"use superschematic_http_runtime::subscribe::{publish_behavior_signals, BehaviorSignal, SubscriptionHub};",
 			"pub fn publishing_to(mut self, hub: SubscriptionHub) -> Self {",
 			"let host = sent.held_by(host);",
 			"sent.publish(behaviors);",
@@ -86,12 +86,7 @@ func TestRustBehaviorOperationsPublishSignals(t *testing.T) {
 				t.Errorf("src/%s lacks %q", file, want)
 			}
 		}
-		// behaviors.rs is laid out as rustfmt lays it out; router.rs is not.
-		if rustfmt, err := exec.LookPath("rustfmt"); err == nil && file == "behaviors.rs" {
-			if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", filepath.Join(crate.dir, "src", file)).CombinedOutput(); err != nil {
-				t.Errorf("rustfmt lays out src/%s otherwise: %v\n%s", file, err, diff)
-			}
-		}
+		checkGeneratedModule(t, filepath.Join(crate.dir, "src", file))
 	}
 }
 

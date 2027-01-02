@@ -34,9 +34,12 @@ func TestGoContentAddressedBucketWiring(t *testing.T) {
 		t.Errorf("shop-reviews' Deps of a plain bucket:\n%s", deps)
 	}
 	if buckets := read(plain, "server", "shop-stack", "Storefront", servergen.BucketsFile); !strings.Contains(buckets, "func contentBucket(raw bucket.Bucket, maxBytes int64) *bucket.ContentBucket {") ||
-		!strings.Contains(buckets, "object = object.If(storage.Conditions{DoesNotExist: true})") ||
-		!strings.Contains(buckets, "func (b *gcsBucket) Head(ctx context.Context, name string) (bucket.Object, bool, error) {") {
-		t.Errorf("buckets.go lacks the content bucket, the put if absent or the head:\n%s", buckets)
+		!strings.Contains(buckets, "return buckets.Open(ctx, field, conn)") {
+		t.Errorf("buckets.go lacks the content bucket or its provider:\n%s", buckets)
+	}
+	if provider := read(plain, "server", "shop-stack", "Storefront", "internal", "buckets", "provider.go"); !strings.Contains(provider, "object = object.If(storage.Conditions{DoesNotExist: true})") ||
+		!strings.Contains(provider, "func (b *gcsBucket) Head(ctx context.Context, name string) (bucket.Object, bool, error) {") {
+		t.Errorf("bucket provider lacks the put if absent or the head:\n%s", provider)
 	}
 
 	content := t.TempDir()

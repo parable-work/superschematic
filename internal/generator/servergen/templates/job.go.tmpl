@@ -22,38 +22,16 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/signal"
-	"syscall"
-	"time"
 {{ template "imports" . }}
 )
 
 func main() {
-	logger, err := zap.NewProduction()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "{{ .Name }}: build the logger: %v\n", err)
-		os.Exit(1)
-	}
-	logger = logger.With(zap.String("stack", {{ quote .Stack }}), zap.String("job", {{ quote .Name }}))
-	started := time.Now()
-	err = run(logger)
-	if err != nil {
-		logger.Error("job failed", zap.Duration("took", time.Since(started)), zap.Error(err))
-	} else {
-		logger.Info("job done", zap.Duration("took", time.Since(started)))
-	}
-	_ = logger.Sync()
-	if err != nil {
-		os.Exit(1)
-	}
+	entrypoint.Main({{ quote .Stack }}, "job", {{ quote .Name }}, run)
 }
 
 // run builds the job from the environment and runs it once, until its
 // method returns or SIGTERM or SIGINT cancels its context.
-func run(logger *zap.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
+func run(ctx context.Context, logger *zap.Logger) error {
 {{- template "telemetry" . }}
 {{- template "connections" . }}
 

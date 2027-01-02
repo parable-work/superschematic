@@ -2,7 +2,6 @@ package rustrestgen
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,18 +70,6 @@ func TestRustBehaviorWorkerNotifierAutoWiring(t *testing.T) {
 		return out
 	}
 
-	checkRustfmt := func(t *testing.T, path string) {
-		t.Helper()
-		rustfmt, err := exec.LookPath("rustfmt")
-		if err != nil {
-			return
-		}
-		cmd := exec.Command(rustfmt, "--edition", "2021", "--check", path)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("rustfmt --check %s failed: %v\n%s", path, err, out)
-		}
-	}
-
 	for _, sqlite := range []bool{false, true} {
 		dialect := "postgres"
 		if sqlite {
@@ -113,7 +100,7 @@ func TestRustBehaviorWorkerNotifierAutoWiring(t *testing.T) {
 			if strings.Contains(text, "pub struct EventRun") || strings.Contains(text, "dyn crate::Workers") {
 				t.Errorf("notifier-only behaviors.rs (%s) should omit EventRun and Workers:\n%s", dialect, text)
 			}
-			checkRustfmt(t, behaviorsPath)
+			checkGeneratedModule(t, behaviorsPath)
 		})
 
 		t.Run("mixed_"+dialect, func(t *testing.T) {
@@ -137,7 +124,7 @@ func TestRustBehaviorWorkerNotifierAutoWiring(t *testing.T) {
 			if strings.Contains(text, "ticket_events_comments_mentioned") {
 				t.Errorf("mixed behaviors.rs (%s) should not call Workers for Comments:\n%s", dialect, text)
 			}
-			checkRustfmt(t, behaviorsPath)
+			checkGeneratedModule(t, behaviorsPath)
 		})
 	}
 }
@@ -168,10 +155,5 @@ func TestHeldDatabaseGeneratesReachCheckedRunView(t *testing.T) {
 	if !strings.Contains(text, "pub async fn run_view<K, R>(") || !strings.Contains(text, "reach_row(&tx, ctx, type_name, &key, false).await") {
 		t.Errorf("held behaviors.rs missing reach-checked run_view:\n%s", text)
 	}
-	if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
-		cmd := exec.Command(rustfmt, "--edition", "2021", "--check", behaviorsPath)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("rustfmt --check %s failed: %v\n%s", behaviorsPath, err, out)
-		}
-	}
+	checkGeneratedModule(t, behaviorsPath)
 }

@@ -36,10 +36,13 @@
 //! output root's `impl/<service>`, the mirror this crate builds against
 //! (section 8.6): schemas-fixture-pool-api-implementation
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use superschematic_http_runtime::entrypoint;
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::postgres::{self, Pool};
 use superschematic_http_runtime::stackconfig::Database;
@@ -70,38 +73,22 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
+    let defaults = Defaults {
         stack: STACK,
         kind: logging::WORKER,
         name: NAME,
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{NAME}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
     };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "worker failed");
-            ExitCode::FAILURE
-        }
-    }
+    telemetry::main(defaults, entrypoint::with_cleanup(run)).await
 }
 
 /// Builds the worker from the environment and claims and runs its table's
 /// behavior queues until SIGTERM or SIGINT, then stops within the grace. A
 /// second signal ends the process at once.
-async fn run() -> Result<(), Failure> {
+async fn run(cleanup: &mut entrypoint::Cleanup) -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
-    let fixture_pool_api_config = configure(
-        "fixture-pool-api",
-        fixture_pool_api_api::config::load_env_config(),
-    )?;
+    // Wait for enqueues' wake requests even if the worker or job fails (D145).
+    cleanup.after(wake::settled());
+    let fixture_pool_api_config = configure("fixture-pool-api", fixture_pool_api_api::config::load_env_config())?;
 
     // One pool per database, which connects when it is first used.
     let fixture_pool_db_pool = connect(
@@ -120,13 +107,7 @@ async fn run() -> Result<(), Failure> {
         .await
         .map_err(|err| format!("workers of fixture-pool-api: {err}"))?;
     let concurrency = worker::concurrency_from_env(CONCURRENCY)?;
-    tracing::info!(
-        api = "fixture-pool-api",
-        class = "AccountRechecks",
-        queues = "AccountDeadline, AccountEvent",
-        concurrency,
-        "worker started"
-    );
+    tracing::info!(api = "fixture-pool-api", class = "AccountRechecks", queues = "AccountDeadline, AccountEvent", concurrency, "worker started");
     // In drain mode, which the platform sets (WORKER_MODE), the worker
     // takes a slot and exits once its queues are empty (D145).
     let drain = worker::drain_from_env()?;
@@ -139,14 +120,11 @@ async fn run() -> Result<(), Failure> {
     };
 
     // Account's deadlines, AccountDeadline of fixture-pool-db (D103).
-    let deadlines =
-        fixture_pool_api_api::behaviors::account_rechecks_deadlines(&fixture_pool_db_pool)?;
+    let deadlines = fixture_pool_api_api::behaviors::account_rechecks_deadlines(&fixture_pool_db_pool)?;
     let pool = fixture_pool_db_pool.clone();
     let run_deadlines = move |claimed| {
         let pool = pool.clone();
-        async move {
-            fixture_pool_api_api::behaviors::run_account_rechecks_deadline(&pool, claimed).await
-        }
+        async move { fixture_pool_api_api::behaviors::run_account_rechecks_deadline(&pool, claimed).await }
     };
 
     // Account's events, AccountEvent of fixture-pool-db (D104), each handed to
@@ -156,12 +134,7 @@ async fn run() -> Result<(), Failure> {
     let run_events = move |claimed| {
         let pool = pool.clone();
         let workers = Arc::clone(&workers);
-        async move {
-            fixture_pool_api_api::behaviors::run_account_rechecks_event(
-                &pool, &*workers, claimed,
-            )
-            .await
-        }
+        async move { fixture_pool_api_api::behaviors::run_account_rechecks_event(&pool, &*workers, claimed).await }
     };
     // The queues run together: in drain mode one slot for them all, and
     // they stop together, once none was busy for the idle time (D145).
@@ -173,9 +146,6 @@ async fn run() -> Result<(), Failure> {
         group.run(deadlines, run_deadlines, options),
         group.run(events, run_events, options),
     );
-    // The wakes its handlers' commands sent are answered before it ends
-    // (D145, D151).
-    wake::settled().await;
     ran.0?;
     ran.1?;
     Ok(())

@@ -23,12 +23,11 @@ func TestTypeScriptServerWiresPostgresSubscriptions(t *testing.T) {
 	for _, want := range []string{
 		"createSubscriptionHub",
 		"createPostgresSubscriptionListener",
-		"type PostgresSubscriptionListener",
 		"const shopDbSubscriptions = createSubscriptionHub();",
 		"const shopDbSubscriptionListener = createPostgresSubscriptionListener(",
 		"await shopDbSubscriptionListener.start();",
 		"subscriptions: shopDbSubscriptions",
-		"subscriptionListeners.map(listener => listener.close())",
+		"resources.onDrain(() => shopDbSubscriptionListener.close());",
 	} {
 		if !strings.Contains(mainTS, want) {
 			t.Errorf("main.ts missing %q:\n%s", want, mainTS)
@@ -50,7 +49,7 @@ func TestTypeScriptServerWiresSQLiteSubscriptions(t *testing.T) {
 		"const shopDbSubscriptions = createSubscriptionHub();",
 		"attachSqliteSubscriptions(shopDbDatabase, shopDbSubscriptions);",
 		"subscriptions: shopDbSubscriptions",
-		"shopDbSubscriptions.drain(),",
+		"resources.onDrain(() => shopDbSubscriptions.drain());",
 	} {
 		if !strings.Contains(mainTS, want) {
 			t.Errorf("main.ts missing %q:\n%s", want, mainTS)
@@ -76,13 +75,13 @@ func TestTypeScriptServerMountsTheMultiplexedSocket(t *testing.T) {
 		t.Fatal("expected HasMultiplexWebSocket() == true")
 	}
 	for _, want := range []string{
-		"multiplexWebSockets, type MultiplexServerSocket, type MultiplexSocketData",
+		"multiplexWebSockets",
 		"const multiplex = multiplexWebSockets([",
 		"path: shopApiApi.multiplexWebSocketPath,",
 		"operations: shopApiApi.createMultiplexOperations(",
 		"const upgraded = multiplex.upgrade(request, srv);",
 		"websocket: multiplex.websocket,",
-		"requestIP?(request: Request): { readonly address: string } | null;",
+		"await serveBun({ signal, resources }, logger, {",
 	} {
 		if !strings.Contains(mainTS, want) {
 			t.Errorf("main.ts missing %q:\n%s", want, mainTS)
@@ -136,8 +135,8 @@ func TestTypeScriptServerSharesSubscriptionsThroughAMemoryStore(t *testing.T) {
 			"attachMemoryStoreSubscriptions,",
 			"subscriptionChangesRef,",
 			"const detachShopDbSubscriptions = await attachMemoryStoreSubscriptions(shopCacheStore, subscriptionChangesRef('shop-db'), shopDbSubscriptions);",
-			"const subscriptionBridges: readonly (() => Promise<void>)[] = [detachShopDbSubscriptions];",
-			".finally(() => Promise.allSettled(subscriptionBridges.map(detach => detach())))",
+			"resources.defer(detachShopDbSubscriptions);",
+			"resources.defer(() => shopCacheStore.close());",
 		} {
 			if !strings.Contains(mainTS, want) {
 				t.Errorf("main.ts (dialect %q) missing %q:\n%s", dialect, want, mainTS)
@@ -146,7 +145,8 @@ func TestTypeScriptServerSharesSubscriptionsThroughAMemoryStore(t *testing.T) {
 		if open, attach := strings.Index(mainTS, "const shopCacheStore = "), strings.Index(mainTS, "await attachMemoryStoreSubscriptions("); open < 0 || attach < open {
 			t.Errorf("main.ts attaches the hub before it opens the store:\n%s", mainTS)
 		}
-		if detach, closeStores := strings.Index(mainTS, "subscriptionBridges.map(detach"), strings.Index(mainTS, "memoryStores.map(store => store.close())"); detach < 0 || closeStores < detach {
+		// Deferred actions run in reverse registration order.
+		if detach, closeStores := strings.Index(mainTS, "resources.defer(detachShopDbSubscriptions)"), strings.Index(mainTS, "resources.defer(() => shopCacheStore.close())"); closeStores < 0 || detach < closeStores {
 			t.Errorf("main.ts closes the stores before it detaches the hubs:\n%s", mainTS)
 		}
 	}
@@ -169,7 +169,7 @@ func TestTypeScriptServerResolvesTheMultiplexedSocketsTenant(t *testing.T) {
 	}
 	for _, want := range []string{
 		"resolveTenant: shopApiApi.multiplexTenantResolver(",
-		"Promise<Response | undefined> | undefined;",
+		"if (upgraded !== null) return upgraded;",
 		"const upgraded = multiplex.upgrade(request, srv);",
 	} {
 		if !strings.Contains(mainTS, want) {

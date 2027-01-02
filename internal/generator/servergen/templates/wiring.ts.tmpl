@@ -310,6 +310,7 @@ import { stripTypeScriptTypes } from '{{ .Naming.HTTPRuntimeNpmPackage }}/formul
   // never asks for one.
 {{- range .MemoryStores }}
   const {{ .Var }} = await openMemoryStore({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
+  resources.defer(() => {{ .Var }}.close());
 {{- end }}
 {{- end }}
 {{- end }}
@@ -546,49 +547,34 @@ function {{ .Constructor }}(endpoint: Service, fetch: Telemetry['fetch']): {{ .M
 {{- end }}
 {{- end }}
 
-{{- define "ts-background-connections" }}
-  // Trace export, on when the environment names an OTLP endpoint (D67); main
-  // flushes the spans as it ends the pools.
+{{- define "ts-connections" }}
+  // Flush telemetry last, even when setting up a later resource fails (D67).
   const telemetry = startTelemetry({ service: {{ tsQuote .Name }}, stack: {{ tsQuote .Stack }}, kind: {{ if .App }}'server'{{ else }}{{ tsQuote .Kind }}{{ end }}, logger });
-  pools.push({ end: () => telemetry.shutdown() });
+  resources.defer(() => telemetry.shutdown());
 {{- range .APIs }}
 {{- if .Config }}
   const {{ .Config }} = configure({{ tsQuote .Service }}, () => {{ .Module }}.{{ .ConfigLoader }}());
 {{- end }}
 {{- end }}
-{{- if .SQLiteDatabases }}
-{{- if .PostgresDatabases }}
+{{- if .Databases }}
 
-  // One connection per database: a pool, which connects when it is first
-  // used, or for a database whose DB service lists sqlite first the SQLite
-  // file its URL names (D64).
-{{- else }}
-
-  // One SQLite file per database, the file its URL names: its DB service
-  // lists sqlite first (D64).
-{{- end }}
+  // Share each connection or SQLite file across the APIs that use it.
 {{- range .Databases }}
 {{- if .SQLite }}
   const {{ .Var }} = openDatabase({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
-  pools.push({ end: async () => {{ .Var }}.close() });
+  resources.defer(() => {{ .Var }}.close());
 {{- else }}
   const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ if .LoadFromEnv }}configure({{ tsQuote .Service }}, () => loadDatabase({{ tsQuote .Field }})){{ else }}{{ .From }}{{ end }});
-  pools.push({{ .Var }});
+  resources.defer(() => {{ .Var }}.end());
 {{- end }}
 {{- end }}
-{{- else if .Databases }}
-
-  // One pool per database, which connects when it is first used.
-{{- range .Databases }}
-  const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ if .LoadFromEnv }}configure({{ tsQuote .Service }}, () => loadDatabase({{ tsQuote .Field }})){{ else }}{{ .From }}{{ end }});
-  pools.push({{ .Var }});
 {{- end }}
-{{- end }}
+{{- template "ts-loopback" . }}
 {{- if .Clients }}
 
   // One client per API called.
 {{- range .Clients }}
-  const {{ .Var }} = {{ .Constructor }}({{ .From }}, telemetry.fetch);
+  const {{ .Var }} = {{ .Constructor }}({{ .From }}, telemetry.fetch{{ if .Loopback }}, {{ $.Loopback.Var }}{{ end }});
 {{- end }}
 {{- end }}
 {{- if .Buckets }}
@@ -600,58 +586,9 @@ function {{ .Constructor }}(endpoint: Service, fetch: Telemetry['fetch']): {{ .M
 {{- end }}
 {{- end }}
 {{- template "ts-memory-stores" . }}
-{{- range .MemoryStores }}
-  pools.push({ end: () => {{ .Var }}.close() });
-{{- end }}
 {{- template "ts-formulas" . }}
 {{- end }}
 
-{{- define "ts-background-main" }}
-/** The exit status of a process a signal ends at once: 128 and its number. */
-const exitCodes: Readonly<Record<string, number>> = { SIGINT: 130, SIGTERM: 143 };
-
-/**
- * Runs the {{ .Kind }} until it ends or SIGTERM or SIGINT stops it{{ if .Databases }}, then ends
- * the pools{{ end }}. A second signal exits at once.
- */
-function main(): void {
-  const stop = new AbortController();
-  let stopping = false;
-  const onSignal = (signal: string): void => {
-    if (stopping) process.exit(exitCodes[signal] ?? 1);
-    stopping = true;
-    stop.abort(new Error(`${signal} stopped the {{ .Kind }}`));
-  };
-  process.on('SIGTERM', () => onSignal('SIGTERM'));
-  process.on('SIGINT', () => onSignal('SIGINT'));
-  const pools: { end(): Promise<void> }[] = [];
-{{- if .Job }}
-  const started = Date.now();
-{{- end }}
-  const end = (code: number): void => {
-{{- if and (or .Job .Worker) .PostgresDatabases }}
-    // The wakes its enqueues and its commands sent go out before it exits
-    // (D145, D151): only a queue on Postgres sends one.
-    void Promise.allSettled([queueWakesSettled(), ...pools.map(pool => pool.end())]).then(() => process.exit(code));
-{{- else }}
-    void Promise.allSettled(pools.map(pool => pool.end())).then(() => process.exit(code));
-{{- end }}
-  };
-  run(stop.signal, pools).then(
-    () => {
-{{- if .Job }}
-      logger.info('job done', { took: (Date.now() - started) / 1000 });
-{{- end }}
-      end(0);
-    },
-    (error: unknown) => {
-{{- if .Job }}
-      logger.error('job failed', { took: (Date.now() - started) / 1000, error });
-{{- else }}
-      logger.error('{{ .Kind }} failed', { error });
-{{- end }}
-      end(1);
-    }
-  );
-}
+{{- define "ts-process" -}}
+void runProcess({ kind: {{ if .App }}'app'{{ else }}{{ tsQuote .Kind }}{{ end }}, logger, run });
 {{- end }}

@@ -28,6 +28,7 @@
 import { createLogger, type DatabaseConnection } from '@superschematic/http-runtime';
 import { claimsOver, openSqlite, sqliteFile, type SqliteDatabase } from '@superschematic/http-runtime/sqlite';
 import { runWorker, workerConcurrency, workerDrain } from '@superschematic/http-runtime/worker';
+import { runProcess, type ProcessContext } from '@superschematic/http-runtime/entrypoint';
 import { startTelemetry } from '@superschematic/http-runtime/telemetry';
 import { noteWrittenQueue } from '@schemas/ts-notes-db-types/queues';
 import * as tsNotesApi from '@schemas/ts-notes-api';
@@ -39,23 +40,16 @@ const GRACE_MS = 2 * 1000;
 
 const logger = createLogger({ stack: 'ts-lite-stack', worker: 'ts-notes-index-notes' });
 
-/**
- * Builds the worker from the environment and claims and handles messages
- * until signal aborts, when SIGTERM or SIGINT arrives, then stops within
- * the grace. Each pool it opens goes in pools, which main ends, and so does
- * its telemetry, which main flushes.
- */
-async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Promise<void> {
-  // Trace export, on when the environment names an OTLP endpoint (D67); main
-  // flushes the spans as it ends the pools.
+/** Build dependencies from the environment and run until interrupted or complete. */
+async function run({ signal, resources }: ProcessContext): Promise<void> {
+  // Flush telemetry last, even when setting up a later resource fails (D67).
   const telemetry = startTelemetry({ service: 'ts-notes-index-notes', stack: 'ts-lite-stack', kind: 'worker', logger });
-  pools.push({ end: () => telemetry.shutdown() });
+  resources.defer(() => telemetry.shutdown());
   const tsNotesConfig = configure('ts-notes', () => tsNotesApi.loadEnvConfig());
 
-  // One SQLite file per database, the file its URL names: its DB service
-  // lists sqlite first (D64).
+  // Share each connection or SQLite file across the APIs that use it.
   const tsNotesDbDatabase = openDatabase('ts-notes-db', 'TS_NOTES_DB_DATABASE', tsNotesConfig.TS_NOTES_DB_DATABASE);
-  pools.push({ end: async () => tsNotesDbDatabase.close() });
+  resources.defer(() => tsNotesDbDatabase.close());
 
   // ts-notes: its workers, built from its Deps.
   const tsNotesDeps: tsNotesApi.Deps = {
@@ -88,38 +82,6 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
       nextDue: () => queue.nextDue(),
     },
     { signal, concurrency, graceMs: GRACE_MS, logger, drain: workerDrain() }
-  );
-}
-
-/** The exit status of a process a signal ends at once: 128 and its number. */
-const exitCodes: Readonly<Record<string, number>> = { SIGINT: 130, SIGTERM: 143 };
-
-/**
- * Runs the worker until it ends or SIGTERM or SIGINT stops it, then ends
- * the pools. A second signal exits at once.
- */
-function main(): void {
-  const stop = new AbortController();
-  let stopping = false;
-  const onSignal = (signal: string): void => {
-    if (stopping) process.exit(exitCodes[signal] ?? 1);
-    stopping = true;
-    stop.abort(new Error(`${signal} stopped the worker`));
-  };
-  process.on('SIGTERM', () => onSignal('SIGTERM'));
-  process.on('SIGINT', () => onSignal('SIGINT'));
-  const pools: { end(): Promise<void> }[] = [];
-  const end = (code: number): void => {
-    void Promise.allSettled(pools.map(pool => pool.end())).then(() => process.exit(code));
-  };
-  run(stop.signal, pools).then(
-    () => {
-      end(0);
-    },
-    (error: unknown) => {
-      logger.error('worker failed', { error });
-      end(1);
-    }
   );
 }
 
@@ -161,4 +123,4 @@ function openDatabase(service: string, field: string, db: DatabaseConnection): S
   }
 }
 
-main();
+void runProcess({ kind: 'worker', logger, run });

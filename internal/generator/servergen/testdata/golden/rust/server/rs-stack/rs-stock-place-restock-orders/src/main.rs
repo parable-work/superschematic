@@ -21,11 +21,13 @@
 //! output root's `impl/<service>`, the mirror this crate builds against
 //! (section 8.6): schemas-rs-stock-implementation, at rust/rs-stock
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
 
 use superschematic_http_runtime::bucket::{self, Bucket};
+use superschematic_http_runtime::entrypoint;
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::memorystore;
 use superschematic_http_runtime::postgres::{self, Pool};
@@ -48,45 +50,29 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
+    let defaults = Defaults {
         stack: STACK,
         kind: logging::JOB,
         name: NAME,
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{NAME}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
     };
-    let started = Instant::now();
-    match run().await {
-        Ok(()) => {
-            tracing::info!(took = started.elapsed().as_secs_f64(), "job done");
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            tracing::error!(took = started.elapsed().as_secs_f64(), error = %err, "job failed");
-            ExitCode::FAILURE
-        }
-    }
+    telemetry::main(defaults, entrypoint::with_cleanup(run)).await
 }
 
 /// Builds the job from the environment and runs it once, until its method
 /// returns. SIGTERM or SIGINT cancels the `Shutdown` the method is given; a
 /// second signal ends the process at once.
-async fn run() -> Result<(), Failure> {
+async fn run(cleanup: &mut entrypoint::Cleanup) -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
-    let rs_stock_config = configure(
-        "rs-stock",
-        rs_stock_api::config::load_background_env_config(),
-    )?;
+    // Wait for enqueues' wake requests even if the worker or job fails (D145).
+    cleanup.after(wake::settled());
+    let rs_stock_config = configure("rs-stock", rs_stock_api::config::load_background_env_config())?;
 
     // One pool per database, which connects when it is first used.
-    let rs_db_pool = connect("rs-db", "RS_DB_DATABASE", &rs_stock_config.rs_db_database)?;
+    let rs_db_pool = connect(
+        "rs-db",
+        "RS_DB_DATABASE",
+        &rs_stock_config.rs_db_database,
+    )?;
 
     // One client per API called.
     let rs_pricing_client = new_rs_pricing_client(&rs_stock_config.rs_pricing_service)?;
@@ -104,8 +90,8 @@ async fn run() -> Result<(), Failure> {
         "rs-cache",
         "RS_CACHE_MEMORY_STORE",
         rs_stock_config.rs_cache_memory_store.as_ref(),
-    )
-    .await;
+    ).await;
+    cleanup.store(&rs_cache_store);
 
     // rs-stock: its jobs, built from its Deps.
     let rs_stock_deps = rs_stock_api::Deps {
@@ -119,17 +105,8 @@ async fn run() -> Result<(), Failure> {
     let jobs = rs_stock_impl::create_jobs(rs_stock_deps)
         .await
         .map_err(|err| format!("jobs of rs-stock: {err}"))?;
-    tracing::info!(
-        api = "rs-stock",
-        class = "PlaceRestockOrders",
-        "job started"
-    );
-    let ran = telemetry::job("PlaceRestockOrders", jobs.place_restock_orders(shutdown)).await;
-    // The wakes its enqueues sent are answered before the job ends (D145).
-    wake::settled().await;
-    // Each memory store closes once the job ends.
-    rs_cache_store.close().await;
-    ran
+    tracing::info!(api = "rs-stock", class = "PlaceRestockOrders", "job started");
+    telemetry::job("PlaceRestockOrders", jobs.place_restock_orders(shutdown)).await
 }
 
 /// An API's configuration, or a failure naming the API and each variable

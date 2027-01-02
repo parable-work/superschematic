@@ -16,9 +16,7 @@
 use std::sync::Arc;
 
 use crate::interfaces::{Implementations, TicketImplementation};
-use superschematic_http_runtime::{
-    bucket::Bucket, postgres::Pool, providers::Providers, Authenticator,
-};
+use superschematic_http_runtime::{bucket::Bucket, postgres::Pool, providers::Providers, Authenticator};
 
 /// What the implementation of fixture-references-api is built from. The server's
 /// entrypoint fills it from the connections and clients the server shares
@@ -61,7 +59,11 @@ impl Implementations {
     /// `attachments` is the bucket that holds the files of the row feature
     /// operations, fixture-references-files, whose URLs a file's upload and download sign
     /// (#723): what `Deps.fixture_references_files` holds.
-    pub fn new(handlers: Handlers, db: Pool, attachments: Arc<dyn Bucket>) -> Self {
+    pub fn new(
+        handlers: Handlers,
+        db: Pool,
+        attachments: Arc<dyn Bucket>,
+    ) -> Self {
         Self {
             ticket: handlers.ticket,
             authenticator: handlers.authenticator,

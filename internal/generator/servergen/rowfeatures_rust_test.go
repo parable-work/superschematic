@@ -169,7 +169,7 @@ func TestRustRowFeaturesServerContentBucketAndFieldKeys(t *testing.T) {
 		}
 	}
 	if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
-		for _, file := range []string{mainPath, rfPath} {
+		for _, file := range []string{mainPath, filepath.Join(filepath.Dir(rfPath), "lib.rs")} {
 			if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", file).CombinedOutput(); err != nil {
 				t.Errorf("rustfmt lays out %s otherwise: %v\n%s", file, err, diff)
 			}

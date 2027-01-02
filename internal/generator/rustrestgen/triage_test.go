@@ -2,7 +2,6 @@ package rustrestgen
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -132,13 +131,8 @@ func TestTriageOperationsOnARustServer(t *testing.T) {
 				}
 			}
 
-			if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
-				for _, rel := range []string{"src/triage.rs", "src/deps.rs", "src/wiring.rs"} {
-					cmd := exec.Command(rustfmt, "--edition", "2021", "--check", filepath.Join(dir, rel))
-					if out, err := cmd.CombinedOutput(); err != nil {
-						t.Errorf("rustfmt --check %s failed: %v\n%s", rel, err, out)
-					}
-				}
+			for _, rel := range []string{"src/triage.rs", "src/deps.rs", "src/wiring.rs"} {
+				checkGeneratedModule(t, filepath.Join(dir, rel))
 			}
 		})
 	}

@@ -147,6 +147,9 @@ pub mod search;
 mod service_auth;
 // What a database says of its share links, invitations and mentions (#1360).
 pub mod share;
+// Process startup, HTTP serving and ordered cleanup for generated hosts.
+#[cfg(feature = "server")]
+pub mod entrypoint;
 // The cancellation a stack's job and worker stop on (D65).
 mod shutdown;
 mod sql_text;

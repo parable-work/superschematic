@@ -179,35 +179,20 @@ pub struct Derivers {
 #[async_trait]
 pub trait FillAllDeriver: Send + Sync {
     /// Derives Article.summary from body, with the model `simple`.
-    async fn article_summary(
-        &self,
-        item: DerivedItem<ArticleSummaryInputs>,
-    ) -> Result<DerivedAnswer<String>, BoxError>;
+    async fn article_summary(&self, item: DerivedItem<ArticleSummaryInputs>) -> Result<DerivedAnswer<String>, BoxError>;
     /// Derives Ticket.category from subject and body, with the model `standard`.
-    async fn ticket_category(
-        &self,
-        item: DerivedItem<TicketCategoryInputs>,
-    ) -> Result<DerivedAnswer<database_types::Category>, BoxError>;
+    async fn ticket_category(&self, item: DerivedItem<TicketCategoryInputs>) -> Result<DerivedAnswer<database_types::Category>, BoxError>;
     /// Derives Ticket.priority from subject and body, with the model `standard`.
-    async fn ticket_priority(
-        &self,
-        item: DerivedItem<TicketPriorityInputs>,
-    ) -> Result<DerivedAnswer<String>, BoxError>;
+    async fn ticket_priority(&self, item: DerivedItem<TicketPriorityInputs>) -> Result<DerivedAnswer<String>, BoxError>;
 }
 
 /// The methods of the deriver TriageTickets, one per derived field it fills.
 #[async_trait]
 pub trait TriageTicketsDeriver: Send + Sync {
     /// Derives Ticket.category from subject and body, with the model `standard`.
-    async fn ticket_category(
-        &self,
-        item: DerivedItem<TicketCategoryInputs>,
-    ) -> Result<DerivedAnswer<database_types::Category>, BoxError>;
+    async fn ticket_category(&self, item: DerivedItem<TicketCategoryInputs>) -> Result<DerivedAnswer<database_types::Category>, BoxError>;
     /// Derives Ticket.priority from subject and body, with the model `standard`.
-    async fn ticket_priority(
-        &self,
-        item: DerivedItem<TicketPriorityInputs>,
-    ) -> Result<DerivedAnswer<String>, BoxError>;
+    async fn ticket_priority(&self, item: DerivedItem<TicketPriorityInputs>) -> Result<DerivedAnswer<String>, BoxError>;
 }
 
 /// The inputs of Article.summary: each field it is derived from, absent when it

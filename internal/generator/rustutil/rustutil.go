@@ -214,12 +214,13 @@ func PrimitiveToRustType(value string) (string, bool) {
 	}
 }
 
-// UseLine renders a use declaration of items under path, as rustfmt lays
-// one out: `use path::item;` for one, `use path::{a, b};` for more, the
-// items sorted with self first, then lower case, then upper case, and,
-// when the line passes 98 columns, the items on lines of their own
-// indented four spaces, as many to a line as fit.
-func UseLine(path string, items []string) string {
+// Use renders a generated import in a stable order. A single item
+// needs braces only when the item is self.
+func Use(path string, items []string) string {
+	return useStatement(path, sortedUseItems(items))
+}
+
+func sortedUseItems(items []string) []string {
 	items = append([]string(nil), items...)
 	rank := func(item string) int {
 		switch {
@@ -238,13 +239,24 @@ func UseLine(path string, items []string) string {
 		}
 		return items[i] < items[j]
 	})
+	return items
+}
+
+func useStatement(path string, items []string) string {
 	if len(items) == 1 && items[0] != "self" {
 		return "use " + path + "::" + items[0] + ";"
 	}
-	line := "use " + path + "::{" + strings.Join(items, ", ") + "};"
+	return "use " + path + "::{" + strings.Join(items, ", ") + "};"
+}
+
+// UseLine keeps the wrapped imports of editable scaffolds and generators
+// whose modules are still formatted by rustfmt.
+func UseLine(path string, items []string) string {
+	items = sortedUseItems(items)
+	line := useStatement(path, items)
 	// rustfmt keeps a braced list on the use's line up to 98 columns: a
 	// line of 99 or 100 it breaks too.
-	if len(line) <= 98 {
+	if len(items) == 1 || len(line) <= 98 {
 		return line
 	}
 	var b strings.Builder
@@ -353,4 +365,15 @@ func DocText(s string) string {
 // "//": DocText's text with each line break a space.
 func DocLine(s string) string {
 	return strings.ReplaceAll(DocText(s), "\n", " ")
+}
+
+// Call renders a generated Rust call or signature. A list of three or
+// more arguments puts each on a separate line, independent of the length
+// of the generated identifiers. Tail follows the closing parenthesis.
+func Call(indent, head string, args []string, tail string) string {
+	if len(args) < 3 {
+		return indent + head + "(" + strings.Join(args, ", ") + ")" + tail
+	}
+	next := "\n" + indent + "    "
+	return indent + head + "(" + next + strings.Join(args, ","+next) + ",\n" + indent + ")" + tail
 }

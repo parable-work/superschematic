@@ -32,12 +32,13 @@
 import { Hono } from 'hono';
 import { {{ join .RuntimeImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}';
 import { errorHandler, notFoundHandler{{ if .HasTenancyRuntimeRoutes }}, tenantMiddleware, type TenantMiddlewareOptions{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/hono';
+import { IDLE_TIMEOUT_SECONDS, listenPort, serveBun, {{ if .AnyCORS }}type BunServer, {{ end }}runProcess, type ProcessContext } from '{{ .Naming.HTTPRuntimeNpmPackage }}/entrypoint';
 import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/telemetry';
 {{- if .Identity }}
 import { {{ if .RoutesIdentity }}identityAuthenticator, {{ end }}parseIdentityConfigJSON, {{ join .IdentityStoreImports ", " }}, type IdentityConfig } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
 {{- end }}
 {{- if .PostgresDatabases }}
-import { {{ if .HasPostgresSubscriptions }}createPostgresSubscriptionListener, type PostgresSubscriptionListener, {{ end }}connectPostgres, ping } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
+import { {{ if .HasPostgresSubscriptions }}createPostgresSubscriptionListener, {{ end }}connectPostgres, ping } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
 import type { Pool } from 'pg';
 {{- end }}
 {{- if .AccessImports }}
@@ -68,162 +69,30 @@ import { identityDescriptor as {{ .Descriptor }} } from '{{ .DescriptorModule }}
 {{- end }}
 {{- end }}
 
-/** The port the server listens on when $PORT is unset. */
-const DEFAULT_PORT = 8080;
-
-/** How long the requests in flight at SIGTERM or SIGINT have to finish. */
-const SHUTDOWN_TIMEOUT_MS = 10_000;
-
-/** How often the drain looks at the requests still in flight. */
-const DRAIN_POLL_MS = 20;
-
-/**
- * How long Bun keeps an idle connection, in seconds, which is Bun's own
- * default. The server sets it and each response states it in Keep-Alive, so
- * the two read one value. A generated SDK keeps its idle connection for
- * less, so it sends no request on a connection Bun is closing.
- */
-const IDLE_TIMEOUT_SECONDS = 10;
+const logger = createLogger({ stack: {{ tsQuote .Stack }}, server: {{ tsQuote .Name }} });
 {{- if .Databases }}
-
-/** How long each check /readyz makes may take. */
 const READINESS_TIMEOUT_MS = 2_000;
 {{- end }}
 
-/**
- * What main.ts uses of Bun's server. It declares it rather than depend on
- * Bun's types, which only this file would read.
- */
-interface BunServer {
-  readonly port: number;
-  /** The requests the server has taken and not yet answered in full. */
-  readonly pendingRequests: number;
-{{- if .HasMultiplexWebSocket }}
-  upgrade(request: Request, options: { data: MultiplexSocketData }): boolean;
-  /** The peer's address, the multiplexed socket's client when no proxy names one. */
-  requestIP?(request: Request): { readonly address: string } | null;
-{{- end }}
-  stop(closeActiveConnections?: boolean): Promise<void>;
-}
-
-interface BunRuntime {
-  serve(options: {
-    port: number;
-    development: boolean;
-    /** Seconds Bun keeps a connection that sends and receives nothing. */
-    idleTimeout: number;
-    fetch: (request: Request, server: BunServer) => Response | Promise<Response>{{ if .HasMultiplexWebSocket }} | Promise<Response | undefined> | undefined{{ end }};
-{{- if .HasMultiplexWebSocket }}
-    websocket?: {
-      open?(ws: MultiplexServerSocket): void;
-      message(ws: MultiplexServerSocket, message: string | Uint8Array): void;
-      close?(ws: MultiplexServerSocket): void;
-    };
-{{- end }}
-  }): BunServer;
-}
-
-const logger = createLogger({ stack: {{ tsQuote .Stack }}, server: {{ tsQuote .Name }} });
-{{- if .SQLiteDatabases }}
-
-/** A database /readyz checks by a ping and the shutdown closes, by its service. */
-interface Dependency {
-  readonly name: string;
-  check(): Promise<void>;
-  close(): Promise<void>;
-}
-{{- else if .Databases }}
-
-/** What /readyz checks, by its name: a database, by a ping. */
-interface Dependency {
-  readonly name: string;
-  check(): Promise<void>;
-}
-{{- end }}
-
-/** The exit status of a process a signal ends at once: 128 and its number. */
-const exitCodes: Readonly<Record<string, number>> = { SIGINT: 130, SIGTERM: 143 };
-
-/** Builds the server from the environment and serves until SIGTERM or SIGINT. */
-async function main(): Promise<void> {
-  // Trace export, on when the environment names an OTLP endpoint (D67).
-  const telemetry = startTelemetry({ service: {{ tsQuote .Name }}, stack: {{ tsQuote .Stack }}, kind: 'server', logger });
+async function run({ signal, resources }: ProcessContext): Promise<void> {
+{{- template "ts-connections" . }}
   const port = listenPort();
 {{- range .APIs }}
-{{- if .Config }}
-  const {{ .Config }} = configure({{ tsQuote .Service }}, () => {{ .Module }}.{{ .ConfigLoader }}());
-{{- end }}
 {{- if .CORS }}
-  // The origins of the sites that call {{ .Service }}, which its CORS field lists (section 8.10).
   const {{ .CORS }} = configure({{ tsQuote .Service }}, () => loadCors({{ tsQuote .CORSField }}));
 {{- end }}
 {{- end }}
-{{- if .SQLiteDatabases }}
-{{- if .PostgresDatabases }}
-
-  // One connection per database, shared by every API on it: a pool, which
-  // connects when it is first used, so the server starts while its database
-  // is not up yet and /readyz reports it, or for a database whose DB service
-  // lists sqlite first the SQLite file its URL names, opened now (D64).
-{{- else }}
-
-  // One SQLite file per database, shared by every API on it, the file its
-  // URL names, opened now: its DB service lists sqlite first (D64).
-{{- end }}
+{{- if .Databases }}
+  const dependencies = [
 {{- range .Databases }}
-{{- if .SQLite }}
-  const {{ .Var }} = openDatabase({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ .From }});
-{{- else }}
-  const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ if .LoadFromEnv }}configure({{ tsQuote .Service }}, () => loadDatabase({{ tsQuote .Field }})){{ else }}{{ .From }}{{ end }});
-{{- end }}
-{{- end }}
-  const dependencies: readonly Dependency[] = [
-{{- range .Databases }}
-{{- if .SQLite }}
-    { name: {{ tsQuote .Service }}, check: () => pingSqlDatabase({{ .Var }}, READINESS_TIMEOUT_MS), close: async () => {{ .Var }}.close() },
-{{- else }}
-    { name: {{ tsQuote .Service }}, check: () => ping({{ .Var }}, READINESS_TIMEOUT_MS), close: () => {{ .Var }}.end() },
-{{- end }}
+    { name: {{ tsQuote .Service }}, check: () => {{ if .SQLite }}pingSqlDatabase{{ else }}ping{{ end }}({{ .Var }}, READINESS_TIMEOUT_MS) },
 {{- end }}
   ];
 {{- range .Databases }}
 {{- if .Store }}
-{{- if .SQLite }}
-
-  // The identity store of the user model in {{ .Service }} (D50), over the
-  // same SQLite file, whose turns it takes with the repositories (D116),
-  // for every API that authenticates its users against it.
-  const {{ .Store }} = sqlDatabaseIdentityStore({{ .Var }}, {{ .Descriptor }});
-{{- else }}
-
-  // The identity store of the user model in {{ .Service }} (D50), over the
-  // same pool, for every API that authenticates its users against it.
-  const {{ .Store }} = postgresIdentityStore({{ .Var }}, {{ .Descriptor }});
+  const {{ .Store }} = {{ if .SQLite }}sqlDatabaseIdentityStore{{ else }}postgresIdentityStore{{ end }}({{ .Var }}, {{ .Descriptor }});
 {{- end }}
 {{- end }}
-{{- end }}
-{{- else if .Databases }}
-
-  // One pool per database, shared by every API on it. A pool connects when
-  // it is first used, so the server starts while its database is not up yet
-  // and /readyz reports it.
-{{- range .Databases }}
-  const {{ .Var }} = await connect({{ tsQuote .Service }}, {{ tsQuote .Field }}, {{ if .LoadFromEnv }}configure({{ tsQuote .Service }}, () => loadDatabase({{ tsQuote .Field }})){{ else }}{{ .From }}{{ end }});
-{{- end }}
-  const pools: readonly Pool[] = [{{ range $i, $d := .Databases }}{{ if $i }}, {{ end }}{{ $d.Var }}{{ end }}];
-{{- range .Databases }}
-{{- if .Store }}
-
-  // The identity store of the user model in {{ .Service }} (D50), over the
-  // same pool, for every API that authenticates its users against it.
-  const {{ .Store }} = postgresIdentityStore({{ .Var }}, {{ .Descriptor }});
-{{- end }}
-{{- end }}
-  const dependencies: readonly Dependency[] = [
-{{- range .Databases }}
-    { name: {{ tsQuote .Service }}, check: () => ping({{ .Var }}, READINESS_TIMEOUT_MS) },
-{{- end }}
-  ];
 {{- end }}
 {{- if .HasPostgresSubscriptions }}
 
@@ -235,9 +104,9 @@ async function main(): Promise<void> {
     {{ .SubscriptionsHub }},
     { onError: error => logger.warn('postgres subscription listener error', { database: {{ tsQuote .Service }}, error }) }
   );
+  resources.onDrain(() => {{ .SubscriptionsListener }}.close({{ if gt $.DrainJitterMs 0 }}{{ $.DrainJitterMs }}{{ end }}));
   await {{ .SubscriptionsListener }}.start();
 {{- end }}
-  const subscriptionListeners: readonly PostgresSubscriptionListener[] = [{{ range $i, $d := .SubscriptionDatabases }}{{ if $i }}, {{ end }}{{ $d.SubscriptionsListener }}{{ end }}];
 {{- end }}
 {{- if .SQLiteSubscriptionDatabases }}
 
@@ -245,30 +114,10 @@ async function main(): Promise<void> {
   // in this process (#891).
 {{- range .SQLiteSubscriptionDatabases }}
   const {{ .SubscriptionsHub }} = createSubscriptionHub();
+  resources.onDrain(() => {{ .SubscriptionsHub }}.drain({{ if gt $.DrainJitterMs 0 }}{{ $.DrainJitterMs }}{{ end }}));
   attachSqliteSubscriptions({{ .Var }}, {{ .SubscriptionsHub }});
 {{- end }}
 {{- end }}
-{{- template "ts-loopback" . }}
-{{- if .Clients }}
-
-  // One client per API called, shared by every API that calls it.
-{{- range .Clients }}
-  const {{ .Var }} = {{ .Constructor }}({{ .From }}, telemetry.fetch{{ if .Loopback }}, {{ $.Loopback.Var }}{{ end }});
-{{- end }}
-{{- end }}
-{{- if .Buckets }}
-
-  // One handle per bucket, shared by every API that lists it, on the
-  // provider its connection names, under its prefix (D54, #1088).
-{{- range .Buckets }}
-  const {{ .Var }} = await openBucket({{ .From }});
-{{- end }}
-{{- end }}
-{{- template "ts-memory-stores" . }}
-{{- if .MemoryStores }}
-  const memoryStores: readonly MemoryStore[] = [{{ range $i, $m := .MemoryStores }}{{ if $i }}, {{ end }}{{ $m.Var }}{{ end }}];
-{{- end }}
-{{- template "ts-formulas" . }}
 {{- if .SubscriptionBridges }}
 
   // Each database's subscription hub shares the notices of its writes with
@@ -277,8 +126,8 @@ async function main(): Promise<void> {
   // replica's streams; a disabled store leaves the hub to its own.
 {{- range .SubscriptionBridges }}
   const {{ .SubscriptionsDetach }} = await attachMemoryStoreSubscriptions({{ .SubscriptionsStore.Var }}, subscriptionChangesRef({{ tsQuote .Service }}), {{ .SubscriptionsHub }});
+  resources.defer({{ .SubscriptionsDetach }});
 {{- end }}
-  const subscriptionBridges: readonly (() => Promise<void>)[] = [{{ range $i, $d := .SubscriptionBridges }}{{ if $i }}, {{ end }}{{ $d.SubscriptionsDetach }}{{ end }}];
 {{- end }}
 
   const app = new Hono();
@@ -290,10 +139,9 @@ async function main(): Promise<void> {
   });
   // With trace export on, each request but the probes is a server span.
   app.use(telemetry.middleware());
-  let draining = false;
   app.get('/healthz', c => c.json({ status: 'ok' }));
   app.get('/readyz', async c => {
-    if (draining) return c.json({ status: 'draining' }, 503);
+    if (signal.aborted) return c.json({ status: 'draining' }, 503);
 {{- if .Databases }}
     const failed = await Promise.all(
       dependencies.map(dependency =>
@@ -338,7 +186,6 @@ async function main(): Promise<void> {
   );
 {{- end }}
 
-  const bun = (globalThis as unknown as { Bun: BunRuntime }).Bun;
 {{- if .HasMultiplexWebSocket }}
   // Single-socket multiplexed WebSocket subscription endpoints (#927): the
   // runtime upgrades each socket's path, gives each connection a session
@@ -366,94 +213,19 @@ async function main(): Promise<void> {
 {{- end }}
   ]);
 {{- end }}
-  let server: BunServer;
-  try {
-    // Hono hands Bun's server to the routes as their bindings, from which
-    // the runtime reads the peer's address.
+  await serveBun({ signal, resources }, logger, {
+    port,
+    fetch: (request, srv) => {
 {{- if .HasMultiplexWebSocket }}
-    server = bun.serve({
-      port,
-      development: false,
-      idleTimeout: IDLE_TIMEOUT_SECONDS,
-      fetch: (request, srv) => {
-        const upgraded = multiplex.upgrade(request, srv);
-        if (upgraded !== null) return upgraded;
-        return {{ if .AnyCORS }}handle(request, srv){{ else }}app.fetch(request, srv){{ end }};
-      },
-      websocket: multiplex.websocket,
-    });
-{{- else if .AnyCORS }}
-    server = bun.serve({ port, development: false, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: (request, srv) => handle(request, srv) });
-{{- else }}
-    server = bun.serve({ port, development: false, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: (request, srv) => app.fetch(request, srv) });
+      const upgraded = multiplex.upgrade(request, srv);
+      if (upgraded !== null) return upgraded;
 {{- end }}
-  } catch (error) {
-    throw new Error(`listen on :${port}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-  }
-  logger.info('listening', { addr: `:${server.port}` });
-
-  let stopping = false;
-  const shutdown = (signal: string): void => {
-    if (stopping) {
-      // A second signal ends the process at once.
-      process.exit(exitCodes[signal] ?? 1);
-    }
-    stopping = true;
-    draining = true;
-    logger.info('shutting down', { signal });
-    // The spans still buffered are flushed once the requests are done.
-{{- if and .HasPostgresSubscriptions (not .SQLiteSubscriptionDatabases) }}
-    // End SSE streams and LISTEN connections first so open streams reconnect cleanly before drain.
-    Promise.allSettled(subscriptionListeners.map(listener => listener.close({{ if gt .DrainJitterMs 0 }}{{ .DrainJitterMs }}{{ end }})))
-      .then(() => drain(server{{ if .SQLiteDatabases }}, dependencies{{ else if .Databases }}, pools{{ end }}))
-{{- else if .SQLiteSubscriptionDatabases }}
-    // End SSE streams first so open streams reconnect cleanly before drain.
-    Promise.allSettled([
-{{- if .HasPostgresSubscriptions }}
-      ...subscriptionListeners.map(listener => listener.close({{ if gt .DrainJitterMs 0 }}{{ .DrainJitterMs }}{{ end }})),
+      return {{ if .AnyCORS }}handle(request, srv){{ else }}app.fetch(request, srv){{ end }};
+    },
+{{- if .HasMultiplexWebSocket }}
+    websocket: multiplex.websocket,
 {{- end }}
-{{- range .SQLiteSubscriptionDatabases }}
-      {{ .SubscriptionsHub }}.drain({{ if gt $.DrainJitterMs 0 }}{{ $.DrainJitterMs }}{{ end }}),
-{{- end }}
-    ])
-      .then(() => drain(server{{ if .SQLiteDatabases }}, dependencies{{ else if .Databases }}, pools{{ end }}))
-{{- else }}
-    drain(server{{ if .SQLiteDatabases }}, dependencies{{ else if .Databases }}, pools{{ end }})
-{{- end }}
-{{- if .MemoryStores }}
-{{- if .SubscriptionBridges }}
-      // The hubs leave their memory stores, which close once the requests are done.
-      .finally(() => Promise.allSettled(subscriptionBridges.map(detach => detach())))
-{{- else }}
-      // The memory stores close once the requests are done.
-{{- end }}
-      .finally(() => Promise.allSettled(memoryStores.map(store => store.close())))
-{{- end }}
-      .finally(() => telemetry.shutdown())
-      .then(
-        () => {
-          logger.info('stopped');
-          process.exit(0);
-        },
-        (error: unknown) => {
-          logger.error('server stopped', { error });
-          process.exit(1);
-        }
-      );
-  };
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
-  process.on('SIGINT', () => shutdown('SIGINT'));
-}
-
-/** The port $PORT names, or DEFAULT_PORT when it is unset. */
-function listenPort(): number {
-  const value = process.env.PORT;
-  if (value === undefined || value === '') return DEFAULT_PORT;
-  const port = Number(value);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error(`PORT is ${JSON.stringify(value)}, which is no port`);
-  }
-  return port;
+  });
 }
 
 {{ template "ts-configure" . }}
@@ -493,34 +265,4 @@ function identityConfig(field: string): IdentityConfig | undefined {
 {{- end }}
 {{- template "ts-clients" . }}
 
-/**
- * Stops taking requests and gives those in flight SHUTDOWN_TIMEOUT_MS to
- * finish, then closes the connections still open. It waits on the
- * requests, not on Bun's stop(), which also waits for an idle keep-alive
- * connection until Bun closes it at its idle timeout, as long as the
- * grace: a client or a load balancer that keeps a connection open would
- * make every stop late.{{ if .SQLiteDatabases }} It closes the databases last.{{ else if .Databases }} It ends the pools last.{{ end }}
- * It rejects when requests were still in flight.
- */
-async function drain(server: BunServer{{ if .SQLiteDatabases }}, databases: readonly Dependency[]{{ else if .Databases }}, pools: readonly Pool[]{{ end }}): Promise<void> {
-  const stopped = server.stop();
-  const deadline = Date.now() + SHUTDOWN_TIMEOUT_MS;
-  while (server.pendingRequests > 0 && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, DRAIN_POLL_MS));
-  }
-  const pending = server.pendingRequests;
-  const late = pending > 0;
-  await server.stop(true);
-  await stopped;
-{{- if .SQLiteDatabases }}
-  await Promise.allSettled(databases.map(database => database.close()));
-{{- else if .Databases }}
-  await Promise.allSettled(pools.map(pool => pool.end()));
-{{- end }}
-  if (late) throw new Error(`${pending} request(s) were still in flight ${SHUTDOWN_TIMEOUT_MS} ms after the signal`);
-}
-
-main().catch((error: unknown) => {
-  logger.error('server stopped', { error });
-  process.exit(1);
-});
+{{ template "ts-process" . }}

@@ -1,8 +1,6 @@
-package main
+package redisstore
 
-// This test is copied into the entrypoint module of a server whose APIs
-// list a memory store, beside the memorystores.go the build wrote, by
-// TestMemoryStoresOnRedis (D75). The tests against a real server read
+// Tests against a real server read
 // SUPERSCHEMATIC_TEST_MEMORY_STORE, a redis:// URL of a loopback host and
 // a database other than 0, so they never touch a running stack dev's keys,
 // and skip when it is unset. The sets' test also reads the shared vectors
@@ -712,7 +710,7 @@ func TestMemoryStoreSendsNoClientCommand(t *testing.T) {
 }
 
 // TestMemoryStoreRefusals: a connection the store cannot use is refused at
-// open, and openMemoryStore runs disabled after one error line; an unset
+// open, and Open runs disabled after one error line; an unset
 // field runs disabled after one info line.
 func TestMemoryStoreRefusals(t *testing.T) {
 	for name, conn := range map[string]stackconfig.MemoryStore{
@@ -725,14 +723,14 @@ func TestMemoryStoreRefusals(t *testing.T) {
 				t.Error("opened")
 			}
 			logger, logs := observed()
-			s := openMemoryStore(context.Background(), logger, "shop-cache", "SHOP_CACHE_MEMORY_STORE", conn)
+			s := Open(context.Background(), logger, "server", "shop-cache", "SHOP_CACHE_MEMORY_STORE", conn)
 			if !memorystore.IsDisabled(s) || logs.FilterLevelExact(zap.ErrorLevel).Len() != 1 {
 				t.Errorf("store %T, logs %v", s, logs.All())
 			}
 		})
 	}
 	logger, logs := observed()
-	if s := openMemoryStore(context.Background(), logger, "shop-cache", "SHOP_CACHE_MEMORY_STORE", stackconfig.MemoryStore{}); !memorystore.IsDisabled(s) || s.Name() != "shop-cache" {
+	if s := Open(context.Background(), logger, "server", "shop-cache", "SHOP_CACHE_MEMORY_STORE", stackconfig.MemoryStore{}); !memorystore.IsDisabled(s) || s.Name() != "shop-cache" {
 		t.Errorf("an unset field opened %T %s", s, s.Name())
 	}
 	if logs.FilterMessage("the memory store is disabled: its field is unset").Len() != 1 {

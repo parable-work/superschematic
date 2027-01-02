@@ -31,8 +31,9 @@
 // minutes.
 
 import { createLogger, type Database } from '@superschematic/http-runtime';
-import { connectPostgres, queueWakesSettled } from '@superschematic/http-runtime/postgres';
+import { connectPostgres } from '@superschematic/http-runtime/postgres';
 import { runWorkers, workerConcurrency, workerDrain } from '@superschematic/http-runtime/worker';
+import { runProcess, type ProcessContext } from '@superschematic/http-runtime/entrypoint';
 import { startTelemetry } from '@superschematic/http-runtime/telemetry';
 import type { Pool } from 'pg';
 import * as fixtureEventSinksApiApi from '@schemas/fixture-event-sinks-api-api';
@@ -44,22 +45,16 @@ const GRACE_MS = 8 * 1000;
 
 const logger = createLogger({ stack: 'event-sinks-ts-stack', worker: 'fixture-event-sinks-api-problem-wake-ups' });
 
-/**
- * Builds the worker from the environment and claims and handles the
- * messages of each of its queues until signal aborts, when SIGTERM or
- * SIGINT arrives, then stops within the grace. Each pool it opens goes in
- * pools, which main ends, and so does its telemetry, which main flushes.
- */
-async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Promise<void> {
-  // Trace export, on when the environment names an OTLP endpoint (D67); main
-  // flushes the spans as it ends the pools.
+/** Build dependencies from the environment and run until interrupted or complete. */
+async function run({ signal, resources }: ProcessContext): Promise<void> {
+  // Flush telemetry last, even when setting up a later resource fails (D67).
   const telemetry = startTelemetry({ service: 'fixture-event-sinks-api-problem-wake-ups', stack: 'event-sinks-ts-stack', kind: 'worker', logger });
-  pools.push({ end: () => telemetry.shutdown() });
+  resources.defer(() => telemetry.shutdown());
   const fixtureEventSinksApiConfig = configure('fixture-event-sinks-api', () => fixtureEventSinksApiApi.loadEnvConfig());
 
-  // One pool per database, which connects when it is first used.
+  // Share each connection or SQLite file across the APIs that use it.
   const fixtureSchedulesDbPool = await connect('fixture-schedules-db', 'FIXTURE_SCHEDULES_DB_DATABASE', fixtureEventSinksApiConfig.FIXTURE_SCHEDULES_DB_DATABASE);
-  pools.push(fixtureSchedulesDbPool);
+  resources.defer(() => fixtureSchedulesDbPool.end());
 
   // fixture-event-sinks-api's Deps, from which the host's dispatcher of its event sinks is built (#1096).
   const fixtureEventSinksApiDeps: fixtureEventSinksApiApi.Deps = {
@@ -90,40 +85,6 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
         })),
     })),
     { signal, concurrency, graceMs: GRACE_MS, logger, ...(drain ? { drain } : {}) }
-  );
-}
-
-/** The exit status of a process a signal ends at once: 128 and its number. */
-const exitCodes: Readonly<Record<string, number>> = { SIGINT: 130, SIGTERM: 143 };
-
-/**
- * Runs the worker until it ends or SIGTERM or SIGINT stops it, then ends
- * the pools. A second signal exits at once.
- */
-function main(): void {
-  const stop = new AbortController();
-  let stopping = false;
-  const onSignal = (signal: string): void => {
-    if (stopping) process.exit(exitCodes[signal] ?? 1);
-    stopping = true;
-    stop.abort(new Error(`${signal} stopped the worker`));
-  };
-  process.on('SIGTERM', () => onSignal('SIGTERM'));
-  process.on('SIGINT', () => onSignal('SIGINT'));
-  const pools: { end(): Promise<void> }[] = [];
-  const end = (code: number): void => {
-    // The wakes its enqueues and its commands sent go out before it exits
-    // (D145, D151): only a queue on Postgres sends one.
-    void Promise.allSettled([queueWakesSettled(), ...pools.map(pool => pool.end())]).then(() => process.exit(code));
-  };
-  run(stop.signal, pools).then(
-    () => {
-      end(0);
-    },
-    (error: unknown) => {
-      logger.error('worker failed', { error });
-      end(1);
-    }
   );
 }
 
@@ -167,4 +128,4 @@ async function connect(service: string, field: string, db: Database): Promise<Po
   }
 }
 
-main();
+void runProcess({ kind: 'worker', logger, run });

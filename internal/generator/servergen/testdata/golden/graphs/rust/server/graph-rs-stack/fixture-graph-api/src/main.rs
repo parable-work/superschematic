@@ -22,7 +22,8 @@
 //!
 //! - fixture-graph-api: schemas-fixture-graph-api-implementation, at rust/fixture-graph-api
 
-use std::net::SocketAddr;
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -34,20 +35,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
+use superschematic_http_runtime::entrypoint;
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::postgres::{self, Pool};
 use superschematic_http_runtime::stackconfig::Database;
 use superschematic_http_runtime::telemetry::{self, Defaults};
-use tokio::signal::unix::{signal, Signal, SignalKind};
 
 use schemas_fixture_graph_api_api as fixture_graph_api_api;
 use schemas_fixture_graph_api_implementation as fixture_graph_api_impl;
-
-/// The port the server listens on when $PORT is unset.
-const DEFAULT_PORT: u16 = 8080;
-
-/// How long the requests in flight at SIGTERM or SIGINT have to finish.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long each check /readyz makes may take.
 const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -71,37 +66,19 @@ struct Dependency {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
+    let defaults = Defaults {
         stack: "graph-rs-stack",
         kind: logging::SERVER,
         name: "fixture-graph-api",
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("fixture-graph-api: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
     };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "server stopped");
-            ExitCode::FAILURE
-        }
-    }
+    telemetry::main(defaults, run()).await
 }
 
 /// Builds the server from the environment and serves until SIGTERM or
 /// SIGINT.
 async fn run() -> Result<(), Failure> {
-    let port = listen_port()?;
-    let fixture_graph_api_config = configure(
-        "fixture-graph-api",
-        fixture_graph_api_api::config::load_env_config(),
-    )?;
+    let port = entrypoint::listen_port()?;
+    let fixture_graph_api_config = configure("fixture-graph-api", fixture_graph_api_api::config::load_env_config())?;
 
     // One pool per database, shared by every API on it. A pool connects
     // when it is first used, so the server starts while its database is
@@ -121,12 +98,8 @@ async fn run() -> Result<(), Failure> {
     let fixture_graph_api_handlers = fixture_graph_api_impl::create(fixture_graph_api_deps)
         .await
         .map_err(|err| format!("implementation of fixture-graph-api: {err}"))?;
-    let fixture_graph_api_implementations = fixture_graph_api_api::Implementations::new(
-        fixture_graph_api_handlers,
-        fixture_version_graph_db_pool.clone(),
-    );
-    let fixture_graph_api_router =
-        fixture_graph_api_api::build_router(fixture_graph_api_implementations);
+    let fixture_graph_api_implementations = fixture_graph_api_api::Implementations::new(fixture_graph_api_handlers, fixture_version_graph_db_pool.clone());
+    let fixture_graph_api_router = fixture_graph_api_api::build_router(fixture_graph_api_implementations);
 
     let readiness = Arc::new(Readiness {
         draining: AtomicBool::new(false),
@@ -142,21 +115,11 @@ async fn run() -> Result<(), Failure> {
         .fallback_service(fixture_graph_api_router);
     // With trace export on, each request but the probes is a server span,
     // named by the route of the operation that takes it.
-    let app = app.layer(telemetry::ServerLayer::new(&[
-        fixture_graph_api_api::operations::ALL,
-    ]));
-    serve(port, app, readiness).await
-}
-
-/// The port $PORT names, or DEFAULT_PORT when it is unset.
-fn listen_port() -> Result<u16, Failure> {
-    match std::env::var("PORT") {
-        Ok(value) if !value.is_empty() => value
-            .parse()
-            .map_err(|_| format!("PORT is {value:?}, which is no port").into()),
-        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(DEFAULT_PORT),
-        Err(err) => Err(format!("PORT: {err}").into()),
-    }
+    let app = app.layer(telemetry::ServerLayer::new(&[fixture_graph_api_api::operations::ALL]));
+    entrypoint::serve(port, app, async {
+        readiness.draining.store(true, Ordering::SeqCst);
+    })
+    .await
 }
 
 /// An API's configuration, or a failure naming the API and each variable
@@ -206,80 +169,4 @@ async fn readyz(State(readiness): State<Arc<Readiness>>) -> Response {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
     }
     Json(json!({ "status": "ready" })).into_response()
-}
-
-/// SIGTERM and SIGINT, which stop the server.
-struct Signals {
-    terminate: Signal,
-    interrupt: Signal,
-}
-
-impl Signals {
-    fn new() -> Result<Signals, Failure> {
-        Ok(Signals {
-            terminate: signal(SignalKind::terminate())?,
-            interrupt: signal(SignalKind::interrupt())?,
-        })
-    }
-
-    /// The next signal's name, and the status a process it ends at once
-    /// exits with: 128 and its number.
-    async fn next(&mut self) -> (&'static str, u8) {
-        tokio::select! {
-            _ = self.terminate.recv() => ("SIGTERM", 143),
-            _ = self.interrupt.recv() => ("SIGINT", 130),
-        }
-    }
-}
-
-/// Serves `app` on `port` until SIGTERM or SIGINT. Then it answers /readyz
-/// 503, stops taking connections and gives the requests in flight
-/// SHUTDOWN_TIMEOUT to finish. A second signal ends the process at once.
-async fn serve(port: u16, app: Router, readiness: Arc<Readiness>) -> Result<(), Failure> {
-    let mut signals = Signals::new()?;
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
-        .await
-        .map_err(|err| format!("listen on :{port}: {err}"))?;
-    let addr = listener.local_addr()?;
-    tracing::info!(addr = %format_args!(":{}", addr.port()), "listening");
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let mut server = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .await
-    });
-    let name = tokio::select! {
-        served = &mut server => return Err(format!("serve on :{port}: {}", stopped_early(served)).into()),
-        (name, _) = signals.next() => name,
-    };
-    readiness.draining.store(true, Ordering::SeqCst);
-    tracing::info!(signal = name, "shutting down");
-    let _ = stop.send(());
-    tokio::select! {
-        served = &mut server => {
-            served??;
-            tracing::info!("stopped");
-            Ok(())
-        }
-        () = tokio::time::sleep(SHUTDOWN_TIMEOUT) => Err(format!(
-            "requests were still in flight {} s after the signal",
-            SHUTDOWN_TIMEOUT.as_secs()
-        )
-        .into()),
-        (_, status) = signals.next() => std::process::exit(i32::from(status)),
-    }
-}
-
-/// Why the server stopped serving before a signal asked it to.
-fn stopped_early(served: Result<std::io::Result<()>, tokio::task::JoinError>) -> String {
-    match served {
-        Ok(Ok(())) => "the server stopped".to_string(),
-        Ok(Err(err)) => err.to_string(),
-        Err(err) => err.to_string(),
-    }
 }

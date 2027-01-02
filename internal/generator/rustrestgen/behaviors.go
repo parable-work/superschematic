@@ -485,7 +485,7 @@ func (o *APIOutput) RulesLayout() string {
 
 // BehaviorUses are src/behaviors.rs's use declarations of the adapter's
 // items, the HTTP runtime's and, for its behavior workers, the database's
-// Rust types', in the order rustfmt sorts them: what its behavior
+// Rust types': what its behavior
 // operations name, and what its behavior workers name.
 func (o *APIOutput) BehaviorUses() []string {
 	adapter := []string{"postgres", "Core", "Host", "Layout"}
@@ -545,9 +545,9 @@ func (o *APIOutput) BehaviorUses() []string {
 		// (D103).
 		runtime = append(runtime, "orm")
 	}
-	pool := rustutil.UseLine(o.RuntimeCrateIdent+"::postgres", postgresItems)
+	pool := rustutil.Use(o.RuntimeCrateIdent+"::postgres", postgresItems)
 	uses := []string{
-		rustutil.UseLine(strings.ReplaceAll(RulesAdapterCrate, "-", "_"), adapter),
+		rustutil.Use(strings.ReplaceAll(RulesAdapterCrate, "-", "_"), adapter),
 		pool,
 	}
 	if o.HasNotifierEvents() {
@@ -560,67 +560,21 @@ func (o *APIOutput) BehaviorUses() []string {
 		)
 	}
 	if o.HasBehaviorBatches() {
-		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::batch", []string{"database_busy", "ended", "run_on_pool", "Batch", "BatchResult", "BatchRows"}))
+		uses = append(uses, rustutil.Use(o.RuntimeCrateIdent+"::batch", []string{"database_busy", "ended", "run_on_pool", "Batch", "BatchResult", "BatchRows"}))
 	}
 	if o.BehaviorSignals() {
 		// The signals a committed operation sent go to the API's hub
 		// (#1169).
-		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::subscribe", []string{"publish_behavior_signals", "BehaviorSignal", "SubscriptionHub"}))
+		uses = append(uses, rustutil.Use(o.RuntimeCrateIdent+"::subscribe", []string{"publish_behavior_signals", "BehaviorSignal", "SubscriptionHub"}))
 	}
 	if len(runtime) > 0 {
-		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent, runtime))
+		uses = append(uses, rustutil.Use(o.RuntimeCrateIdent, runtime))
 	}
-	slices.SortFunc(uses, compareUses)
+	slices.Sort(uses)
 	if len(types) > 0 {
-		// The crate's own, in a group of their own after the crates', the
-		// types before the constants, as rustfmt orders them.
-		slices.SortFunc(types, func(a, b string) int {
-			if ca, cb := a == strings.ToUpper(a), b == strings.ToUpper(b); ca != cb {
-				if ca {
-					return 1
-				}
-				return -1
-			}
-			return strings.Compare(a, b)
-		})
-		uses = append(uses, "\n"+bracedUse("crate::"+DatabaseTypesModule, types))
+		uses = append(uses, "\n"+rustutil.Use("crate::"+DatabaseTypesModule, types))
 	}
 	return uses
-}
-
-// bracedUse is the use declaration of items of path in their order, as
-// rustfmt lays it out: one item bare; a braced list on the use's line up to
-// 98 columns; else, on lines of their own and indented, every item on one
-// row when that row fits in 100 columns, or rows of items up to 99 columns
-// (rustfmt keeps a column for the separator of a row that is not the list's
-// only one).
-func bracedUse(path string, items []string) string {
-	if len(items) == 1 {
-		return "use " + path + "::" + items[0] + ";"
-	}
-	if line := "use " + path + "::{" + strings.Join(items, ", ") + "};"; len(line) <= 98 {
-		return line
-	}
-	var b strings.Builder
-	b.WriteString("use " + path + "::{\n")
-	if one := strings.Join(items, ", ") + ","; 4+len(one) <= 100 {
-		b.WriteString("    " + one + "\n};")
-		return b.String()
-	}
-	row := ""
-	for _, item := range items {
-		next := item + ","
-		if row != "" && 4+len(row)+1+len(next) > 99 {
-			b.WriteString("    " + row + "\n")
-			row = ""
-		}
-		if row != "" {
-			row += " "
-		}
-		row += next
-	}
-	b.WriteString("    " + row + "\n};")
-	return b.String()
 }
 
 // BehaviorWorkerCaller is the body of a behavior worker's caller function:
@@ -634,17 +588,17 @@ func (w WorkerInfo) BehaviorWorkerCaller() string {
 		}
 		permissions = "[" + strings.Join(quoted, ", ") + "]"
 	}
-	return rustCall("    ", "Caller::new", []string{rustString(w.Behavior.Subject), permissions}, "")
+	return rustutil.Call("    ", "Caller::new", []string{rustString(w.Behavior.Subject), permissions}, "")
 }
 
 // RunDeadlineCall is the handler's call of the adapter's run_deadline for
-// the worker's table, as rustfmt lays it out.
+// the worker's table.
 // With now, the table's updatedAt column (APIOutput.WorkerNowColumn), it
 // calls run_deadline_with, the row's write stamped from the database's
 // clock.
 func (w WorkerInfo) RunDeadlineCall(now string) string {
 	fn, args := stampedRun("postgres::run_deadline", []string{"&host", "&*tx", rustString(w.Behavior.Table), "&deadline", w.CallerFunc() + "()", "Some(&claim)"}, now)
-	return rustCall("    ", "let run = "+fn, args, ".await?;")
+	return rustutil.Call("    ", "let run = "+fn, args, ".await?;")
 }
 
 // stampedRun is the adapter's run fn with args, or, with now, a column
@@ -658,11 +612,11 @@ func stampedRun(fn string, args []string, now string) (string, []string) {
 }
 
 // RunChangeCall is the handler's call of the adapter's run_change for the
-// worker's table, as rustfmt lays it out.
+// worker's table.
 // With now it calls run_change_with, as RunDeadlineCall says.
 func (w WorkerInfo) RunChangeCall(now string) string {
 	fn, args := stampedRun("postgres::run_change", []string{"&host", "&*tx", rustString(w.Behavior.Table), "&change", w.CallerFunc() + "()", "Some(&claim)"}, now)
-	return rustCall("    ", "let run = "+fn, args, ".await?;")
+	return rustutil.Call("    ", "let run = "+fn, args, ".await?;")
 }
 
 // ModuleDoc is the paragraph of src/behaviors.rs's module doc that says
@@ -799,34 +753,8 @@ func (q BehaviorQueue) HandlerSignature() string {
 	return rustFn("", "pub async fn "+q.Handler, []string{"pool: &Pool", "claimed: Claimed<" + q.Queue + ">"}, "Result<(), BoxError>")
 }
 
-// rustCall is a call of fn with args, indented by indent, as rustfmt lays
-// it out: on one line when its arguments take 60 columns at most
-// (fn_call_width) and the line 100, each argument on a line of its own
-// otherwise. A tail that is a method call (".await?;") follows on a line
-// of its own after a call laid out so, and on the call's line after one
-// that fits; any other tail follows the call.
-func rustCall(indent, fn string, args []string, tail string) string {
-	joined := strings.Join(args, ", ")
-	line := indent + fn + "(" + joined + ")" + tail
-	if len(joined) <= 60 && len(line) <= 100 {
-		return line
-	}
-	var b strings.Builder
-	b.WriteString(indent + fn + "(\n")
-	for _, arg := range args {
-		b.WriteString(indent + "    " + arg + ",\n")
-	}
-	b.WriteString(indent + ")")
-	if strings.HasPrefix(tail, ".") {
-		b.WriteString("\n" + indent + tail)
-	} else {
-		b.WriteString(tail)
-	}
-	return b.String()
-}
-
 // BehaviorCall is the handler's call of the behavior operation the
-// endpoint runs, as rustfmt lays it out: behaviors::run_operation with the
+// endpoint runs: behaviors::run_operation with the
 // router's Behaviors, the request's context, the table, the row's key from
 // its Args, the use, the operation and its input, or, for an operation
 // whose parameters declare no property, the empty object the Go and
@@ -924,7 +852,7 @@ func (o *APIOutput) BehaviorsTemplate() string {
 }
 
 // SQLiteBehaviorUses are src/behaviors.rs's use declarations on a SQLite
-// file (D116), in the order rustfmt sorts them: the adapter's items, the
+// file (D116): the adapter's items, the
 // HTTP runtime's, and the queues' messages and descriptors from the
 // database's Rust types.
 func (o *APIOutput) SQLiteBehaviorUses() []string {
@@ -984,12 +912,12 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 		uses = append(uses, "use "+o.RuntimeCrateIdent+"::orm::notify::Notifier;")
 	}
 	if o.HasBehaviorBatches() {
-		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::batch", []string{"run_on_file", "Batch", "BatchResult"}))
+		uses = append(uses, rustutil.Use(o.RuntimeCrateIdent+"::batch", []string{"run_on_file", "Batch", "BatchResult"}))
 	}
 	if o.BehaviorSignals() {
 		// The signals a committed operation sent go to the API's hub
 		// (#1169).
-		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::subscribe", []string{"publish_behavior_signals", "BehaviorSignal", "SubscriptionHub"}))
+		uses = append(uses, rustutil.Use(o.RuntimeCrateIdent+"::subscribe", []string{"publish_behavior_signals", "BehaviorSignal", "SubscriptionHub"}))
 	}
 	for _, w := range o.BehaviorWorkers {
 		for _, q := range w.BehaviorQueues {
@@ -997,53 +925,14 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 		}
 	}
 	uses = append(uses,
-		rustutil.UseLine(strings.ReplaceAll(RulesAdapterCrate, "-", "_"), adapter),
-		rustutil.UseLine(o.RuntimeCrateIdent, root),
+		rustutil.Use(strings.ReplaceAll(RulesAdapterCrate, "-", "_"), adapter),
+		rustutil.Use(o.RuntimeCrateIdent, root),
 	)
-	slices.SortFunc(uses, compareUses)
+	slices.Sort(uses)
 	if len(types) > 0 {
-		slices.SortFunc(types, func(a, b string) int {
-			if ca, cb := a == strings.ToUpper(a), b == strings.ToUpper(b); ca != cb {
-				if ca {
-					return 1
-				}
-				return -1
-			}
-			return strings.Compare(a, b)
-		})
-		uses = append(uses, "\n"+bracedUse("crate::"+DatabaseTypesModule, types))
+		uses = append(uses, "\n"+rustutil.Use("crate::"+DatabaseTypesModule, types))
 	}
 	return uses
-}
-
-// compareUses orders two use declarations as rustfmt does: by their
-// paths, a module before a type of the same parent, and a braced list
-// after both.
-func compareUses(a, b string) int {
-	key := func(use string) []string {
-		path := strings.TrimSuffix(strings.TrimPrefix(use, "use "), ";")
-		return strings.Split(path, "::")
-	}
-	rank := func(segment string) int {
-		switch {
-		case strings.HasPrefix(segment, "{"):
-			return 2
-		case segment != "" && strings.ToLower(segment[:1]) != segment[:1]:
-			return 1
-		}
-		return 0
-	}
-	ka, kb := key(a), key(b)
-	for i := 0; i < len(ka) && i < len(kb); i++ {
-		if ka[i] == kb[i] {
-			continue
-		}
-		if ra, rb := rank(ka[i]), rank(kb[i]); ra != rb {
-			return ra - rb
-		}
-		return strings.Compare(ka[i], kb[i])
-	}
-	return len(ka) - len(kb)
 }
 
 // WorkerFunc is the function of src/behaviors.rs that builds a behavior
@@ -1069,7 +958,7 @@ func (w WorkerInfo) SQLiteWorkerSignature() string {
 }
 
 // SQLiteEventDispatchCall formats the call to the worker's event dispatcher
-// inside a SQLite event handler, matching rustfmt's fn_call_width (60).
+// inside a SQLite event handler.
 func (w WorkerInfo) SQLiteEventDispatchCall() string {
 	var args []string
 	if w.NeedsWorkers() {
@@ -1083,25 +972,10 @@ func (w WorkerInfo) SQLiteEventDispatchCall() string {
 	} else {
 		args = append(args, "unit", "&claimed.message")
 	}
-	fn := w.EventDispatchFunc()
-	joined := strings.Join(args, ", ")
-	call := fn + "(" + joined + ")"
 	if w.NeedsWorkers() {
-		if len(call) <= 60 && len("    block_on("+call+")") <= 100 {
-			return "    block_on(" + call + ")"
-		}
-		var b strings.Builder
-		b.WriteString("    block_on(" + fn + "(\n")
-		for _, arg := range args {
-			b.WriteString("        " + arg + ",\n")
-		}
-		b.WriteString("    ))")
-		return b.String()
+		return rustutil.Call("    ", "block_on("+w.EventDispatchFunc(), args, ")")
 	}
-	if len(call) <= 60 && len("    "+call) <= 100 {
-		return "    " + call
-	}
-	return rustCall("    ", fn, args, "")
+	return rustutil.Call("    ", w.EventDispatchFunc(), args, "")
 }
 
 // SQLiteQueueVar is the variable the worker's function holds a behavior
@@ -1129,28 +1003,13 @@ func (w WorkerInfo) SQLiteHandlerSignature(q BehaviorQueue) string {
 	return rustFn("", "pub fn "+q.Handler, params, "Result<(), BoxError>")
 }
 
-// sqliteUnitCall is a handler's statement `let name = unit.with(|connection|
-// fn(args))?;`, as rustfmt lays it out: on one line when its arguments take
-// 60 columns at most and the line 100; the call on the line below the `=`
-// when that fits; and in the closure's block, an argument to a line,
-// otherwise.
+// sqliteUnitCall runs a synchronous adapter operation on the current SQLite unit.
 func sqliteUnitCall(name, fn string, args []string) string {
-	const indent = "    "
-	head := indent + "let " + name + " ="
-	call := "unit.with(|connection| " + fn + "(" + strings.Join(args, ", ") + "))?;"
-	if len(strings.Join(args, ", ")) <= 60 {
-		if line := head + " " + call; len(line) <= 100 {
-			return line
-		}
-		if line := indent + indent + call; len(line) <= 100 {
-			return head + "\n" + line
-		}
-	}
-	return head + " unit.with(|connection| {\n" + rustCall(indent+indent, fn, args, "") + "\n" + indent + "})?;"
+	return rustutil.Call("    ", "let "+name+" = unit.with(|connection| "+fn, args, ")?;")
 }
 
 // SQLiteRunDeadlineCall is the handler's call of the adapter's
-// sqlite::run_deadline for the worker's table, as rustfmt lays it out.
+// sqlite::run_deadline for the worker's table.
 // With now it calls run_deadline_with, as RunDeadlineCall says.
 func (w WorkerInfo) SQLiteRunDeadlineCall(now string) string {
 	fn, args := stampedRun("sqlite::run_deadline", []string{"&host", "connection", rustString(w.Behavior.Table), "&deadline", w.CallerFunc() + "()", "Some(&claim)"}, now)
@@ -1158,7 +1017,7 @@ func (w WorkerInfo) SQLiteRunDeadlineCall(now string) string {
 }
 
 // SQLiteRunChangeCall is the handler's call of the adapter's
-// sqlite::run_change for the worker's table, as rustfmt lays it out.
+// sqlite::run_change for the worker's table.
 // With now it calls run_change_with, as RunDeadlineCall says.
 func (w WorkerInfo) SQLiteRunChangeCall(now string) string {
 	fn, args := stampedRun("sqlite::run_change", []string{"&host", "connection", rustString(w.Behavior.Table), "&change", w.CallerFunc() + "()", "Some(&claim)"}, now)
@@ -1166,7 +1025,7 @@ func (w WorkerInfo) SQLiteRunChangeCall(now string) string {
 }
 
 // SQLiteSpendEventCall is the event handler's call of the adapter's
-// sqlite::spend_event for the worker's table, as rustfmt lays it out.
+// sqlite::spend_event for the worker's table.
 func (w WorkerInfo) SQLiteSpendEventCall() string {
 	return sqliteUnitCall("spent", "sqlite::spend_event", []string{"&host", "connection", rustString(w.Behavior.Table), "Some(&claim)"})
 }

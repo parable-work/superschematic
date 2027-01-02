@@ -41,6 +41,7 @@ import { openSqlite, {{ if .SQLiteFieldKeys }}parseFieldKeys, {{ end }}sqliteFil
 {{- end }}
 import { deriverFromEnv, runDeriver, type DerivationAnswer, type DerivationItem, type DerivedTable } from '{{ .Naming.HTTPRuntimeNpmPackage }}/deriver';
 import { workerConcurrency } from '{{ .Naming.HTTPRuntimeNpmPackage }}/worker';
+import { runProcess, type ProcessContext } from '{{ .Naming.HTTPRuntimeNpmPackage }}/entrypoint';
 import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/telemetry';
 {{- if .PostgresDatabases }}
 import type { Pool } from 'pg';
@@ -61,13 +62,9 @@ import * as {{ .Module }} from '{{ .Package }}';
 
 const logger = createLogger({ stack: {{ tsQuote .Stack }}, deriver: {{ tsQuote .Name }} });
 
-/**
- * Builds the deriver from the environment and fills its fields until signal
- * aborts, when SIGTERM or SIGINT arrives. Each pool it opens goes in pools,
- * which main ends, and so does its telemetry, which main flushes.
- */
-async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Promise<void> {
-{{- template "ts-background-connections" . }}
+/** Build dependencies from the environment and run until interrupted or complete. */
+async function run({ signal, resources }: ProcessContext): Promise<void> {
+{{- template "ts-connections" . }}
 
   // {{ $api.Service }}: its derivers, built from its Deps.
   {{ template "ts-deps" $api }}
@@ -127,7 +124,6 @@ function answer(
   }
   return { failure: { class: 'unknown', message: `deriver {{ .Deriver.Name }} has no method for ${table}.${item.field}` } };
 }
-{{ template "ts-background-main" . }}
 
 {{ template "ts-configure" . }}
 
@@ -147,4 +143,4 @@ function answer(
 {{- end }}
 {{- template "ts-clients" . }}
 
-main();
+{{ template "ts-process" . }}

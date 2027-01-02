@@ -20,9 +20,10 @@
 // {{ $api.ImplPackage }}{{ if $api.ImplDir }}, at {{ $api.ImplDir }}{{ end }}
 
 import { {{ join .RuntimeImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}';
+import { runProcess, type ProcessContext } from '{{ .Naming.HTTPRuntimeNpmPackage }}/entrypoint';
 import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/telemetry';
 {{- if .PostgresDatabases }}
-import { {{ if .CloudSQL }}{{ end }}connectPostgres, queueWakesSettled } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
+import { {{ if .CloudSQL }}{{ end }}connectPostgres } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
 import type { Pool } from 'pg';
 {{- end }}
 {{- if .SQLiteDatabases }}
@@ -44,14 +45,9 @@ import * as {{ .Module }} from '{{ .Package }}';
 
 const logger = createLogger({ stack: {{ tsQuote .Stack }}, job: {{ tsQuote .Name }} });
 
-/**
- * Builds the job from the environment and runs it once, until its method
- * settles; signal aborts when SIGTERM or SIGINT arrives. Each pool it opens
- * goes in pools, which main ends, and so does its telemetry, which main
- * flushes.
- */
-async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Promise<void> {
-{{- template "ts-background-connections" . }}
+/** Build dependencies from the environment and run until interrupted or complete. */
+async function run({ signal, resources }: ProcessContext): Promise<void> {
+{{- template "ts-connections" . }}
 
   // {{ $api.Service }}: its jobs, built from its Deps.
   {{ template "ts-deps" $api }}
@@ -59,7 +55,6 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   logger.info('job started', { api: {{ tsQuote $api.Service }}, class: {{ tsQuote .Job.Name }} });
   await telemetry.job({{ tsQuote .Job.Name }}, () => jobs.{{ .Job.Method }}(signal));
 }
-{{ template "ts-background-main" . }}
 
 {{ template "ts-configure" . }}
 
@@ -78,4 +73,4 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
 {{- end }}
 {{- template "ts-clients" . }}
 
-main();
+{{ template "ts-process" . }}

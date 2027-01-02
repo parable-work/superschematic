@@ -19,8 +19,9 @@
 // @schemas/ts-shop-implementation, at typescript/ts-shop
 
 import { createLogger, serviceCredentialFor, type Database, type Service, disabledMemoryStore, type MemoryStore, type MemoryStoreConnection } from '@superschematic/http-runtime';
+import { runProcess, type ProcessContext } from '@superschematic/http-runtime/entrypoint';
 import { startTelemetry, type Telemetry } from '@superschematic/http-runtime/telemetry';
-import { connectPostgres, queueWakesSettled } from '@superschematic/http-runtime/postgres';
+import { connectPostgres } from '@superschematic/http-runtime/postgres';
 import type { Pool } from 'pg';
 import { openBucket } from '@superschematic/http-runtime/buckets';
 import { openRedisMemoryStore } from '@superschematic/http-runtime/redis';
@@ -31,22 +32,16 @@ import * as tsPricingSdk from '@schemas/ts-pricing-sdk';
 
 const logger = createLogger({ stack: 'ts-stack', job: 'ts-shop-sweep-carts' });
 
-/**
- * Builds the job from the environment and runs it once, until its method
- * settles; signal aborts when SIGTERM or SIGINT arrives. Each pool it opens
- * goes in pools, which main ends, and so does its telemetry, which main
- * flushes.
- */
-async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Promise<void> {
-  // Trace export, on when the environment names an OTLP endpoint (D67); main
-  // flushes the spans as it ends the pools.
+/** Build dependencies from the environment and run until interrupted or complete. */
+async function run({ signal, resources }: ProcessContext): Promise<void> {
+  // Flush telemetry last, even when setting up a later resource fails (D67).
   const telemetry = startTelemetry({ service: 'ts-shop-sweep-carts', stack: 'ts-stack', kind: 'job', logger });
-  pools.push({ end: () => telemetry.shutdown() });
+  resources.defer(() => telemetry.shutdown());
   const tsShopConfig = configure('ts-shop', () => tsShopApi.loadEnvConfig());
 
-  // One pool per database, which connects when it is first used.
+  // Share each connection or SQLite file across the APIs that use it.
   const tsDbPool = await connect('ts-db', 'TS_DB_DATABASE', tsShopConfig.TS_DB_DATABASE);
-  pools.push(tsDbPool);
+  resources.defer(() => tsDbPool.end());
 
   // One client per API called.
   const tsPricingClient = newTsPricingClient(tsShopConfig.TS_PRICING_SERVICE, telemetry.fetch);
@@ -60,7 +55,7 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // store that is down, which reconnects in the background, and readiness
   // never asks for one.
   const tsCacheStore = await openMemoryStore('ts-cache', 'TS_CACHE_MEMORY_STORE', tsShopConfig.TS_CACHE_MEMORY_STORE);
-  pools.push({ end: () => tsCacheStore.close() });
+  resources.defer(() => tsCacheStore.close());
 
   // ts-shop: its jobs, built from its Deps.
   const tsShopDeps: tsShopApi.Deps = {
@@ -75,42 +70,6 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const jobs = await construct('ts-shop', 'jobs', () => tsShopImpl.createJobs(tsShopDeps));
   logger.info('job started', { api: 'ts-shop', class: 'SweepCarts' });
   await telemetry.job('SweepCarts', () => jobs.sweepCarts(signal));
-}
-
-/** The exit status of a process a signal ends at once: 128 and its number. */
-const exitCodes: Readonly<Record<string, number>> = { SIGINT: 130, SIGTERM: 143 };
-
-/**
- * Runs the job until it ends or SIGTERM or SIGINT stops it, then ends
- * the pools. A second signal exits at once.
- */
-function main(): void {
-  const stop = new AbortController();
-  let stopping = false;
-  const onSignal = (signal: string): void => {
-    if (stopping) process.exit(exitCodes[signal] ?? 1);
-    stopping = true;
-    stop.abort(new Error(`${signal} stopped the job`));
-  };
-  process.on('SIGTERM', () => onSignal('SIGTERM'));
-  process.on('SIGINT', () => onSignal('SIGINT'));
-  const pools: { end(): Promise<void> }[] = [];
-  const started = Date.now();
-  const end = (code: number): void => {
-    // The wakes its enqueues and its commands sent go out before it exits
-    // (D145, D151): only a queue on Postgres sends one.
-    void Promise.allSettled([queueWakesSettled(), ...pools.map(pool => pool.end())]).then(() => process.exit(code));
-  };
-  run(stop.signal, pools).then(
-    () => {
-      logger.info('job done', { took: (Date.now() - started) / 1000 });
-      end(0);
-    },
-    (error: unknown) => {
-      logger.error('job failed', { took: (Date.now() - started) / 1000, error });
-      end(1);
-    }
-  );
 }
 
 /** Loads an API's configuration, naming the API when it fails. */
@@ -186,4 +145,4 @@ function newTsPricingClient(endpoint: Service, fetch: Telemetry['fetch']): tsPri
   return new tsPricingSdk.TsPricingSDK({ baseUrl: endpoint.url, serviceCredential: serviceCredentialFor(endpoint.credential), fetch });
 }
 
-main();
+void runProcess({ kind: 'job', logger, run });

@@ -611,7 +611,7 @@ func (o *APIOutput) checkTableDeps() error {
 // TablesInterfacesUse is src/tables.rs's import of the table operations'
 // Args structs.
 func (o *APIOutput) TablesInterfacesUse() string {
-	return rustutil.UseLine("crate::interfaces", o.TableArgs())
+	return rustutil.Use("crate::interfaces", o.TableArgs())
 }
 
 // checkSQLiteDeps refuses what a Rust server on a SQLite file does not run

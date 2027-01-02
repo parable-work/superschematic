@@ -63,6 +63,8 @@
 //! output root's `impl/<service>`, the mirror this crate builds against
 //! (section 8.6): {{ $api.ImplCrate }}{{ if $api.ImplDir }}, at {{ rustDocLine $api.ImplDir }}{{ end }}
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -102,38 +104,13 @@ const BATCH_SIZE: usize = {{ .Deriver.BatchSize }};
 /// failed.
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
-        stack: STACK,
-        kind: logging::DERIVER,
-        name: NAME,
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{NAME}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "deriver failed");
-            ExitCode::FAILURE
-        }
-    }
-}
+{{ template "rs-main" . }}
 
 /// Builds the deriver from the environment and fills its fields until
 /// SIGTERM or SIGINT. A second signal ends the process at once.
-async fn run() -> Result<(), Failure> {
-    let shutdown = Shutdown::on_signals()?;
-{{- template "rs-formulas" . }}
+{{ template "rs-run" . }}
 {{- template "rs-background-deps" . }}
-{{ rustLetChain "derivers" (printf "%s::create_derivers(%s)" $api.ImplAlias $api.Deps) "await" (printf "map_err(|err| format!(\"derivers of %s: {err}\"))?" $api.Service) }}
+{{ rustLet "derivers" (printf "%s::create_derivers(%s)" $api.ImplAlias $api.Deps) "await" (printf "map_err(|err| format!(\"derivers of %s: {err}\"))?" $api.Service) }}
     let deriver = derivers.{{ .Deriver.Field }};
     let concurrency = worker::concurrency_from_env(CONCURRENCY)?;
     let (models, daily_cost_cap_micros) = deriver::from_env()?;
@@ -163,15 +140,7 @@ async fn run() -> Result<(), Failure> {
         let deriver = Arc::clone(&deriver);
         async move { answer(deriver.as_ref(), &table, item).await }
     };
-    let derived =
-        deriver::run_deriver(tables, call, answer, options, shutdown.cancelled_owned()).await;
-{{- if .MemoryStores }}
-    // Each memory store closes once the deriver stops.
-{{- range .MemoryStores }}
-    {{ .Var }}.close().await;
-{{- end }}
-{{- end }}
-    derived?;
+    deriver::run_deriver(tables, call, answer, options, shutdown.cancelled_owned()).await?;
     Ok(())
 }
 

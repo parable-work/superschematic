@@ -29,21 +29,14 @@ use http::StatusCode;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
-use superschematic_http_runtime::orm;
 use superschematic_http_runtime::orm::sqlite::Database;
+use superschematic_http_runtime::orm;
 use superschematic_http_runtime::queue::QueueDefinition;
 use superschematic_http_runtime::worker::{Claimed, SqliteWorker, Unit};
-use superschematic_http_runtime::{
-    matched_permissions, ApiError, Authenticator, BoxError, RequestContext,
-};
-use superschematic_rules_adapter::{
-    sqlite, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal,
-    TableChange,
-};
+use superschematic_http_runtime::{matched_permissions, ApiError, Authenticator, BoxError, RequestContext};
+use superschematic_rules_adapter::{sqlite, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal, TableChange};
 
-use crate::database_types::{
-    TicketChange, TicketDeadline, TICKET_CHANGE_QUEUE, TICKET_DEADLINE_QUEUE,
-};
+use crate::database_types::{TicketChange, TicketDeadline, TICKET_CHANGE_QUEUE, TICKET_DEADLINE_QUEUE};
 
 /// The layout document of fixture-timers-db's tables that compose
 /// behaviors (internal/generator/behaviorlayout), as the Go ORM's RulesLayout
@@ -832,16 +825,14 @@ pub fn run_ticket_timers_deadline(
         token: claimed.token.clone(),
     };
     let host = host_at(now);
-    let run = unit.with(|connection| {
-        sqlite::run_deadline(
-            &host,
-            connection,
-            "Ticket",
-            &deadline,
-            ticket_timers_caller(),
-            Some(&claim),
-        )
-    })?;
+    let run = unit.with(|connection| sqlite::run_deadline(
+        &host,
+        connection,
+        "Ticket",
+        &deadline,
+        ticket_timers_caller(),
+        Some(&claim),
+    ))?;
     if !matches!(run, DeadlineRun::Ran(_)) {
         tracing::info!(
             message = claimed.id.as_str(),
@@ -870,16 +861,14 @@ pub fn run_ticket_timers_change(
         token: claimed.token.clone(),
     };
     let host = host_at(now);
-    let run = unit.with(|connection| {
-        sqlite::run_change(
-            &host,
-            connection,
-            "Ticket",
-            &change,
-            ticket_timers_caller(),
-            Some(&claim),
-        )
-    })?;
+    let run = unit.with(|connection| sqlite::run_change(
+        &host,
+        connection,
+        "Ticket",
+        &change,
+        ticket_timers_caller(),
+        Some(&claim),
+    ))?;
     if !run.ran() {
         tracing::info!(
             message = claimed.id.as_str(),

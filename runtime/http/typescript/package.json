@@ -130,6 +130,10 @@
       "types": "./dist/r2.d.ts",
       "import": "./dist/r2.js"
     },
+    "./entrypoint": {
+      "types": "./dist/entrypoint.d.ts",
+      "import": "./dist/entrypoint.js"
+    },
     "./telemetry": {
       "types": "./dist/telemetry.d.ts",
       "import": "./dist/telemetry.js"

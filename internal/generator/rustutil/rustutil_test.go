@@ -179,3 +179,17 @@ func TestQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestGeneratedLayoutIgnoresIdentifierLength(t *testing.T) {
+	for _, name := range []string{"api", strings.Repeat("api_", 30)} {
+		if got, want := Use(name, []string{"TABLE", "Client", "self"}), "use "+name+"::{self, Client, TABLE};"; got != want {
+			t.Errorf("generated use = %q, want %q", got, want)
+		}
+		if got, want := Call("    ", name, []string{"pool", "message"}, ".await?;"), "    "+name+"(pool, message).await?;"; got != want {
+			t.Errorf("generated call = %q, want %q", got, want)
+		}
+		if got, want := Call("    ", name, []string{"pool", "message", "caller"}, ".await?;"), "    "+name+"(\n        pool,\n        message,\n        caller,\n    ).await?;"; got != want {
+			t.Errorf("generated call = %q, want %q", got, want)
+		}
+	}
+}

@@ -16,9 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 use superschematic_http_runtime::postgres::Pool;
 use superschematic_http_runtime::{wake, ApiError, RequestContext};
-use superschematic_rules_adapter::{
-    postgres, Assurance, Caller, Core, Error, Host, Layout, Refusal,
-};
+use superschematic_rules_adapter::{postgres, Assurance, Caller, Core, Error, Host, Layout, Refusal};
 
 /// The layout document of fixture-numbering-db's tables that compose
 /// behaviors (internal/generator/behaviorlayout), as the Go ORM's RulesLayout

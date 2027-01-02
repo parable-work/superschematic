@@ -154,9 +154,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/signal"
-	"syscall"
 	"time"
 {{ template "imports" . }}
 {{- if and .Worker.TenantScoped (not .BehaviorWorker) (not .Worker.Runtime) }}
@@ -165,27 +162,12 @@ import (
 )
 
 func main() {
-	logger, err := zap.NewProduction()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "{{ .Name }}: build the logger: %v\n", err)
-		os.Exit(1)
-	}
-	logger = logger.With(zap.String("stack", {{ quote .Stack }}), zap.String("worker", {{ quote .Name }}))
-	err = run(logger)
-	if err != nil {
-		logger.Error("worker failed", zap.Error(err))
-	}
-	_ = logger.Sync()
-	if err != nil {
-		os.Exit(1)
-	}
+	entrypoint.Main({{ quote .Stack }}, "worker", {{ quote .Name }}, run)
 }
 
 // run builds the worker from the environment and claims and handles
 // messages until SIGTERM or SIGINT, then stops within the grace.
-func run(logger *zap.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
+func run(ctx context.Context, logger *zap.Logger) error {
 {{- template "telemetry" . }}
 {{- template "connections" . }}
 {{- if .BehaviorWorker }}

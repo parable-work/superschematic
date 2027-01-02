@@ -169,10 +169,10 @@ func (w WorkerInfo) EventHandlerSignature(q BehaviorQueue) string {
 }
 
 // SpendEventCall is the event handler's call of the adapter's spend_event
-// for the worker's table, as rustfmt lays it out.
+// for the worker's table.
 func (w WorkerInfo) SpendEventCall() string {
 	args := []string{"&host", "&*tx", rustString(w.Behavior.Table), "Some(&claim)"}
-	return rustCall("    ", "let spent = postgres::spend_event", args, ".await?;")
+	return rustutil.Call("    ", "let spent = postgres::spend_event", args, ".await?;")
 }
 
 // EventHandlerDoc is the line of an event handler's method doc that says

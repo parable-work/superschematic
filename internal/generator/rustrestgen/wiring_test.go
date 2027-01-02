@@ -2,7 +2,6 @@ package rustrestgen
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -315,12 +314,7 @@ func TestIdentityAPIWiringEmitsWrapAuthenticator(t *testing.T) {
 			t.Errorf("wiring.rs for identity API unexpectedly contains %q:\n%s", absent, text)
 		}
 	}
-	if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
-		cmd := exec.Command(rustfmt, "--edition", "2021", "--check", wiringPath)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("rustfmt --check on identity wiring.rs failed: %v\n%s", err, out)
-		}
-	}
+	checkGeneratedModule(t, wiringPath)
 }
 
 // Rust needs the roles repository for grants and a runs queue for inbound.

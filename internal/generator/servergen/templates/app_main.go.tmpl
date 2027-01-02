@@ -21,39 +21,17 @@ package main
 import (
 	"context"
 	"fmt"
-	"net"
-	"os"
-	"os/signal"
-	"syscall"
 {{ template "imports" . }}
 	{{ .App.Package }} "{{ .App.Import }}"
 )
 
-// defaultPort is the port the app listens on when $PORT is unset.
-const defaultPort = "8080"
-
 func main() {
-	logger, err := zap.NewProduction()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "{{ .Name }}: build the logger: %v\n", err)
-		os.Exit(1)
-	}
-	logger = logger.With(zap.String("stack", {{ quote .Stack }}), zap.String("app", {{ quote .Name }}))
-	err = run(logger)
-	if err != nil {
-		logger.Error("app stopped", zap.Error(err))
-	}
-	_ = logger.Sync()
-	if err != nil {
-		os.Exit(1)
-	}
+	entrypoint.Main({{ quote .Stack }}, "app", {{ quote .Name }}, run)
 }
 
 // run builds the app's parts from the environment and calls the app's Serve
 // until it returns or SIGTERM or SIGINT cancels its context.
-func run(logger *zap.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
+func run(ctx context.Context, logger *zap.Logger) error {
 {{- template "telemetry" . }}
 {{- template "connections" . }}
 
@@ -102,11 +80,7 @@ func run(logger *zap.Logger) error {
 	}
 {{- end }}
 
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = defaultPort
-	}
-	addr := net.JoinHostPort("", port)
+	addr := entrypoint.Address()
 	parts := {{ $api.Package }}.{{ .App.Parts }}{
 		Deps:            {{ $api.Var }}Deps,
 		Implementations: {{ $api.Var }}Implementations,

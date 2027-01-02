@@ -54,10 +54,8 @@ func TestRustMcpOptionsWireTheDurableStores(t *testing.T) {
 // leaves, and an API that serves none passes nothing of them.
 func TestRustRouterOptionsWireTheWebhookEndpoints(t *testing.T) {
 	long := "a_service_with_a_name_of_many_words_that_goes_on"
-	for wired, want := range map[string]string{
-		"api_wired":     "        webhook_endpoints: Some(api_wired.webhook_endpoints()),\n",
-		long + "_wired": "        webhook_endpoints: Some(\n            " + long + "_wired.webhook_endpoints(),\n        ),\n",
-	} {
+	for _, wired := range []string{"api_wired", long + "_wired"} {
+		want := "        webhook_endpoints: Some(" + wired + ".webhook_endpoints()),\n"
 		api := &RustAPI{RouterOptions: "options", Alias: "api", Wiring: &RustWiring{Wired: wired, WebhookEndpoints: true}}
 		if got := api.RouterOptionsLet(); !strings.Contains(got, want) {
 			t.Errorf("RouterOptionsLet lacks %s:\n%s", want, got)

@@ -33,23 +33,15 @@ use http::StatusCode;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use superschematic_http_runtime::orm;
-use superschematic_http_runtime::orm::sqlite::rusqlite::Connection;
 use superschematic_http_runtime::orm::sqlite::Database;
+use superschematic_http_runtime::orm::sqlite::rusqlite::Connection;
+use superschematic_http_runtime::orm;
 use superschematic_http_runtime::queue::QueueDefinition;
 use superschematic_http_runtime::worker::{Claimed, SqliteWorker, Unit};
-use superschematic_http_runtime::{
-    block_on, matched_permissions, ApiError, Authenticator, BoxError, RequestContext,
-};
-use superschematic_rules_adapter::{
-    sqlite, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal,
-    TableChange,
-};
+use superschematic_http_runtime::{block_on, matched_permissions, ApiError, Authenticator, BoxError, RequestContext};
+use superschematic_rules_adapter::{sqlite, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal, TableChange};
 
-use crate::database_types::{
-    ProblemChange, ProblemDeadline, ProblemEvent, PROBLEM_CHANGE_QUEUE, PROBLEM_DEADLINE_QUEUE,
-    PROBLEM_EVENT_QUEUE,
-};
+use crate::database_types::{ProblemChange, ProblemDeadline, ProblemEvent, PROBLEM_CHANGE_QUEUE, PROBLEM_DEADLINE_QUEUE, PROBLEM_EVENT_QUEUE};
 
 /// The layout document of fixture-schedules-db's tables that compose
 /// behaviors (internal/generator/behaviorlayout), as the Go ORM's RulesLayout
@@ -655,10 +647,7 @@ fn unconverted(err: serde_json::Error) -> Error {
 /// The caller ProblemWakeUps's commands run as (D103): the worker, not a user,
 /// holding the permissions its @behaviorWorker grants.
 fn problem_wake_ups_caller() -> Caller {
-    Caller::new(
-        "fixture-schedules-api/ProblemWakeUps",
-        ["problems.schedule"],
-    )
+    Caller::new("fixture-schedules-api/ProblemWakeUps", ["problems.schedule"])
 }
 
 /// The behavior worker ProblemWakeUps as a worker a host drains (D116):
@@ -700,16 +689,14 @@ pub fn run_problem_wake_ups_deadline(
         token: claimed.token.clone(),
     };
     let host = host_at(now);
-    let run = unit.with(|connection| {
-        sqlite::run_deadline(
-            &host,
-            connection,
-            "Problem",
-            &deadline,
-            problem_wake_ups_caller(),
-            Some(&claim),
-        )
-    })?;
+    let run = unit.with(|connection| sqlite::run_deadline(
+        &host,
+        connection,
+        "Problem",
+        &deadline,
+        problem_wake_ups_caller(),
+        Some(&claim),
+    ))?;
     if !matches!(run, DeadlineRun::Ran(_)) {
         tracing::info!(
             message = claimed.id.as_str(),
@@ -738,16 +725,14 @@ pub fn run_problem_wake_ups_change(
         token: claimed.token.clone(),
     };
     let host = host_at(now);
-    let run = unit.with(|connection| {
-        sqlite::run_change(
-            &host,
-            connection,
-            "Problem",
-            &change,
-            problem_wake_ups_caller(),
-            Some(&claim),
-        )
-    })?;
+    let run = unit.with(|connection| sqlite::run_change(
+        &host,
+        connection,
+        "Problem",
+        &change,
+        problem_wake_ups_caller(),
+        Some(&claim),
+    ))?;
     if !run.ran() {
         tracing::info!(
             message = claimed.id.as_str(),
@@ -777,8 +762,12 @@ pub fn run_problem_wake_ups_event(
         token: claimed.token.clone(),
     };
     let host = host_at(now);
-    let spent =
-        unit.with(|connection| sqlite::spend_event(&host, connection, "Problem", Some(&claim)))?;
+    let spent = unit.with(|connection| sqlite::spend_event(
+        &host,
+        connection,
+        "Problem",
+        Some(&claim),
+    ))?;
     if !spent.ran() {
         tracing::info!(
             message = claimed.id.as_str(),
@@ -792,7 +781,11 @@ pub fn run_problem_wake_ups_event(
         caller: problem_wake_ups_caller(),
         now,
     };
-    block_on(problem_wake_ups_event(workers, &run, &claimed.message))
+    block_on(problem_wake_ups_event(
+        workers,
+        &run,
+        &claimed.message,
+    ))
 }
 
 /// Hands an event of Problem's event queue to the Workers method of its use

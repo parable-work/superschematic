@@ -1164,12 +1164,25 @@ func bucketVariables(t *testing.T, field, endpoint string) []string {
 	return env
 }
 
+// copyProviderTest runs the same package tests against generated source,
+// with the entrypoint's own go.mod and its selected provider files.
+func copyProviderTest(t *testing.T, dir, pkg, file string) {
+	t.Helper()
+	unit, err := os.ReadFile(filepath.Join("_providers", pkg, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "internal", pkg, file), unit, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestBucketsReachTheEmulator: the buckets.go a server whose APIs list a
 // bucket gets builds with GCS's Go client and reaches fake-gcs-server,
 // which a container runs, through the derived variables of a bucket
 // connection to it: it puts, gets, lists and deletes objects and signs
 // URLs the emulator takes, and opens a connection on a local directory
-// through the HTTP runtime's bucket.Open (testdata/buckets_test.go, run in
+// through the HTTP runtime's bucket.Open (_providers/buckets/provider_test.go, run in
 // Storefront's module). It needs Docker and the module proxy, and skips without them.
 func TestBucketsReachTheEmulator(t *testing.T) {
 	if testing.Short() {
@@ -1189,13 +1202,7 @@ func TestBucketsReachTheEmulator(t *testing.T) {
 		t.Skipf("go mod tidy failed (likely offline): %v\n%s", err, out)
 	}
 	goCommand(t, dir, "vet", ".")
-	unit, err := os.ReadFile(filepath.Join("testdata", "buckets_test.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "buckets_test.go"), unit, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	copyProviderTest(t, dir, "buckets", "provider_test.go")
 
 	port := freePort(t)
 	name := "servergen-buckets-" + port
@@ -1222,7 +1229,7 @@ func TestBucketsReachTheEmulator(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	test := exec.Command("go", "test", "-v", "-count=1", "-run", "^(TestBucketOnTheEmulator|TestPutIfAbsentFindsATakenObjectPastAChunk|TestBucketOnALocalDirectory)$", ".")
+	test := exec.Command("go", "test", "-v", "-count=1", "-run", "^(TestBucketOnTheEmulator|TestPutIfAbsentFindsATakenObjectPastAChunk|TestBucketOnALocalDirectory)$", "./internal/buckets")
 	test.Dir = dir
 	// PWD keeps go in dir as the build saw it, through a symlinked
 	// temporary directory, which the replaces' relative paths count from.
@@ -1236,7 +1243,7 @@ func TestBucketsReachTheEmulator(t *testing.T) {
 
 // TestMemoryStoresOnRedis: Storefront, whose APIs list shop-cache, links
 // go-redis through the memorystores.go its build wrote, which vets and
-// passes testdata/memorystores_test.go: against a fake server that refuses
+// passes _providers/redisstore/provider_test.go: against a fake server that refuses
 // CLIENT, over TLS with auth iam and a fake metadata server, a server that
 // is not there, a pool held busy, and, with Docker, a Valkey container of
 // the test's own, which SUPERSCHEMATIC_TEST_MEMORY_STORE names unless the
@@ -1257,13 +1264,7 @@ func TestMemoryStoresOnRedis(t *testing.T) {
 		t.Skipf("go mod tidy failed (likely offline): %v\n%s", err, out)
 	}
 	goCommand(t, dir, "vet", ".")
-	unit, err := os.ReadFile(filepath.Join("testdata", "memorystores_test.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "memorystores_test.go"), unit, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	copyProviderTest(t, dir, "redisstore", "provider_test.go")
 	goCommand(t, dir, "mod", "tidy")
 
 	server := os.Getenv("SUPERSCHEMATIC_TEST_MEMORY_STORE")
@@ -1285,7 +1286,7 @@ func TestMemoryStoresOnRedis(t *testing.T) {
 			server = "redis://127.0.0.1:" + port + "/2"
 		}
 	}
-	test := exec.Command("go", "test", "-v", "-count=1", "-run", "^TestMemoryStore", ".")
+	test := exec.Command("go", "test", "-v", "-count=1", "-run", "^TestMemoryStore", "./internal/redisstore")
 	test.Dir = dir
 	vectors := filepath.Join(testpaths.RepoRoot(t), "runtime", "http", "testdata", "memorystore_parity.json")
 	test.Env = append(os.Environ(), "SUPERSCHEMATIC_TEST_MEMORY_STORE="+server, "SUPERSCHEMATIC_TEST_MEMORY_STORE_VECTORS="+vectors, "PWD="+dir)
@@ -1381,7 +1382,7 @@ func offlineCredentials(t *testing.T) []string {
 // binary connects either way. cloudsql.go's cloudSQLConfig turns the
 // derived variables of a Cloud SQL connection into a pool that logs in as
 // the IAM user over the dialer's connection, which a fake Postgres answers
-// (testdata/cloudsql_test.go, run in the module). The binary serves on a
+// (_providers/cloudsql/provider_test.go, run in the module). The binary serves on a
 // connection string, as the local target derives it; on a Cloud SQL
 // configuration it starts without dialing, and /readyz reports the
 // database while the connector cannot fetch a token. The modules come
@@ -1404,15 +1405,9 @@ func TestCloudSQLEntrypointConnectsBothWays(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "Storefront")
 	goCommand(t, dir, "build", "-o", binary, ".")
 
-	unit, err := os.ReadFile(filepath.Join("testdata", "cloudsql_test.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "cloudsql_test.go"), unit, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	copyProviderTest(t, dir, "cloudsql", "provider_test.go")
 	cloudSQL := cloudSQLVariables(t, "SHOP_DB_DATABASE")
-	test := exec.Command("go", "test", "-v", "-count=1", "-run", "^TestCloudSQLConfig$", ".")
+	test := exec.Command("go", "test", "-v", "-count=1", "-run", "^TestCloudSQLConfig$", "./internal/cloudsql")
 	test.Dir = dir
 	// PWD keeps go in dir as the build saw it, through a symlinked
 	// temporary directory, which the replaces' relative paths count from;

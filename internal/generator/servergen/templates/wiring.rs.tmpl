@@ -3,6 +3,49 @@ The Rust entrypoints' shared Rust (D57, D65): main.rs.tmpl, job.rs.tmpl and
 worker.rs.tmpl each execute these with the planned RustServer.
 */ -}}
 
+{{- define "rs-main" -}}
+#[tokio::main]
+async fn main() -> ExitCode {
+    let defaults = Defaults {
+{{- if .Background }}
+        stack: STACK,
+        kind: logging::{{ if .Job }}JOB{{ else if .Worker }}WORKER{{ else }}DERIVER{{ end }},
+        name: NAME,
+{{- else }}
+        stack: {{ rustString .Stack }},
+        kind: {{ if .App }}KIND{{ else }}logging::SERVER{{ end }},
+        name: {{ rustString .Name }},
+{{- end }}
+    };
+{{- if .Closes }}
+    telemetry::main(defaults, entrypoint::with_cleanup(run)).await
+{{- else }}
+    telemetry::main(defaults, run()).await
+{{- end }}
+}
+{{- end }}
+
+{{- define "rs-run" -}}
+async fn run({{ if .Closes }}cleanup: &mut entrypoint::Cleanup{{ end }}) -> Result<(), Failure> {
+{{- if .Background }}
+    let shutdown = Shutdown::on_signals()?;
+{{- if .SettlesWakes }}
+    // Wait for enqueues' wake requests even if the worker or job fails (D145).
+    cleanup.after(wake::settled());
+{{- end }}
+{{- else }}
+    let port = entrypoint::listen_port()?;
+{{- end }}
+{{- template "rs-formulas" . }}
+{{- end }}
+
+{{- define "rs-open-stores" }}
+{{- range .MemoryStores }}
+{{ .OpenLet }}
+    cleanup.store(&{{ .Var }});
+{{- end }}
+{{- end }}
+
 {{- define "rs-api-deps" }}
 {{- if .Wiring }}
 {{ .WiringLets }}
@@ -389,9 +432,7 @@ fn open_bucket(
 
     // One memory store per MemoryStore service (D75), disabled while its
     // field is unset or its connection refused.
-{{- range .MemoryStores }}
-{{ .OpenLet }}
-{{- end }}
+{{- template "rs-open-stores" . }}
 {{- end }}
 
     // {{ $api.Service }}: its {{ .Kind }}s, built from its Deps.

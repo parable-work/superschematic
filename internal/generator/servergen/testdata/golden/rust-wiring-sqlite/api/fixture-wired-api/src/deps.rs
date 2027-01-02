@@ -29,10 +29,7 @@ use std::sync::Arc;
 use crate::config::EnvConfig;
 use crate::interfaces::{Implementations, WorkImplementation};
 use async_trait::async_trait;
-use superschematic_http_runtime::{
-    orm::agents::Agents, orm::inbound::Inbound, orm::notify::Notifier, orm::sqlite::Database,
-    providers::Providers, Authenticator,
-};
+use superschematic_http_runtime::{orm::agents::Agents, orm::inbound::Inbound, orm::notify::Notifier, orm::sqlite::Database, providers::Providers, Authenticator};
 
 /// What the implementation of fixture-wired-api is built from. The server's
 /// entrypoint fills it from the connections and clients the server shares

@@ -13,9 +13,7 @@ use std::sync::OnceLock;
 use serde_json::Value;
 
 use crate::database_types;
-use crate::interfaces::{
-    IssuesCreateIssueArgs, IssuesGetIssueArgs, TeamsCreateTeamArgs, TeamsCreateTeamStateArgs,
-};
+use crate::interfaces::{IssuesCreateIssueArgs, IssuesGetIssueArgs, TeamsCreateTeamArgs, TeamsCreateTeamStateArgs};
 use crate::runtime::orm::routes::{input_of, TableOperation, TableRequest};
 use crate::runtime::{ApiError, Principal, ServiceCaller};
 /// What the router serves the table operations from: the repositories of

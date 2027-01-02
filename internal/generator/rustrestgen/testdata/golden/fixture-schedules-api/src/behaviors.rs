@@ -31,18 +31,10 @@ use serde_json::{Map, Value};
 use superschematic_http_runtime::postgres::{tokio_postgres, Pool};
 use superschematic_http_runtime::queue::{PostgresQueue, QueueDefinition};
 use superschematic_http_runtime::worker::{Claimed, SelfCompleting};
-use superschematic_http_runtime::{
-    matched_permissions, wake, ApiError, Authenticator, BoxError, RequestContext,
-};
-use superschematic_rules_adapter::{
-    postgres, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal,
-    TableChange,
-};
+use superschematic_http_runtime::{matched_permissions, wake, ApiError, Authenticator, BoxError, RequestContext};
+use superschematic_rules_adapter::{postgres, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal, TableChange};
 
-use crate::database_types::{
-    ProblemChange, ProblemDeadline, ProblemEvent, PROBLEM_CHANGE_QUEUE, PROBLEM_DEADLINE_QUEUE,
-    PROBLEM_EVENT_QUEUE,
-};
+use crate::database_types::{ProblemChange, ProblemDeadline, ProblemEvent, PROBLEM_CHANGE_QUEUE, PROBLEM_DEADLINE_QUEUE, PROBLEM_EVENT_QUEUE};
 
 /// The layout document of fixture-schedules-db's tables that compose
 /// behaviors (internal/generator/behaviorlayout), as the Go ORM's RulesLayout
@@ -614,19 +606,14 @@ fn unconverted(err: serde_json::Error) -> Error {
 /// The caller ProblemWakeUps's commands run as (D103): the worker, not a user,
 /// holding the permissions its @behaviorWorker grants.
 fn problem_wake_ups_caller() -> Caller {
-    Caller::new(
-        "fixture-schedules-api/ProblemWakeUps",
-        ["problems.schedule"],
-    )
+    Caller::new("fixture-schedules-api/ProblemWakeUps", ["problems.schedule"])
 }
 
 /// The deadline queue of the behavior worker ProblemWakeUps (D103),
 /// fixture-schedules-db's ProblemDeadline, on `pool`, a pool of fixture-schedules-db:
 /// a queue whose handler, `run_problem_wake_ups_deadline`, completes each message
 /// itself, which `worker::run_worker` runs.
-pub fn problem_wake_ups_deadlines(
-    pool: &Pool,
-) -> Result<SelfCompleting<PostgresQueue<ProblemDeadline>>, BoxError> {
+pub fn problem_wake_ups_deadlines(pool: &Pool) -> Result<SelfCompleting<PostgresQueue<ProblemDeadline>>, BoxError> {
     let definition = QueueDefinition::parse(PROBLEM_DEADLINE_QUEUE)?;
     let queue = PostgresQueue::new(pool.clone(), definition);
     Ok(SelfCompleting::new(queue))
@@ -640,10 +627,7 @@ pub fn problem_wake_ups_deadlines(
 /// again in a minute, each of which it logs; a refusal or a failure of the
 /// database rolls the transaction back and fails the message, which the
 /// queue retries after its backoff.
-pub async fn run_problem_wake_ups_deadline(
-    pool: &Pool,
-    claimed: Claimed<ProblemDeadline>,
-) -> Result<(), BoxError> {
+pub async fn run_problem_wake_ups_deadline(pool: &Pool, claimed: Claimed<ProblemDeadline>) -> Result<(), BoxError> {
     let deadline = deadline_of(&claimed.message)?;
     let claim = Claim {
         id: claimed.id.clone(),
@@ -659,8 +643,7 @@ pub async fn run_problem_wake_ups_deadline(
         &deadline,
         problem_wake_ups_caller(),
         Some(&claim),
-    )
-    .await?;
+    ).await?;
     tx.commit().await?;
     if !matches!(run, DeadlineRun::Ran(_)) {
         tracing::info!(
@@ -676,9 +659,7 @@ pub async fn run_problem_wake_ups_deadline(
 /// fixture-schedules-db's ProblemChange, on `pool`, a pool of fixture-schedules-db:
 /// a queue whose handler, `run_problem_wake_ups_change`, completes each message
 /// itself, which `worker::run_worker` runs.
-pub fn problem_wake_ups_changes(
-    pool: &Pool,
-) -> Result<SelfCompleting<PostgresQueue<ProblemChange>>, BoxError> {
+pub fn problem_wake_ups_changes(pool: &Pool) -> Result<SelfCompleting<PostgresQueue<ProblemChange>>, BoxError> {
     let definition = QueueDefinition::parse(PROBLEM_CHANGE_QUEUE)?;
     let queue = PostgresQueue::new(pool.clone(), definition);
     Ok(SelfCompleting::new(queue))
@@ -691,10 +672,7 @@ pub fn problem_wake_ups_changes(
 /// which it logs; a refusal or a failure of the database rolls the
 /// transaction back and fails the message, which the queue retries after its
 /// backoff.
-pub async fn run_problem_wake_ups_change(
-    pool: &Pool,
-    claimed: Claimed<ProblemChange>,
-) -> Result<(), BoxError> {
+pub async fn run_problem_wake_ups_change(pool: &Pool, claimed: Claimed<ProblemChange>) -> Result<(), BoxError> {
     let change = change_of(&claimed.message)?;
     let claim = Claim {
         id: claimed.id.clone(),
@@ -710,8 +688,7 @@ pub async fn run_problem_wake_ups_change(
         &change,
         problem_wake_ups_caller(),
         Some(&claim),
-    )
-    .await?;
+    ).await?;
     tx.commit().await?;
     if !run.ran() {
         tracing::info!(
@@ -727,9 +704,7 @@ pub async fn run_problem_wake_ups_change(
 /// fixture-schedules-db's ProblemEvent, on `pool`, a pool of fixture-schedules-db:
 /// a queue whose handler, `run_problem_wake_ups_event`, completes each message
 /// itself, which `worker::run_worker` runs.
-pub fn problem_wake_ups_events(
-    pool: &Pool,
-) -> Result<SelfCompleting<PostgresQueue<ProblemEvent>>, BoxError> {
+pub fn problem_wake_ups_events(pool: &Pool) -> Result<SelfCompleting<PostgresQueue<ProblemEvent>>, BoxError> {
     let definition = QueueDefinition::parse(PROBLEM_EVENT_QUEUE)?;
     let queue = PostgresQueue::new(pool.clone(), definition);
     Ok(SelfCompleting::new(queue))
@@ -754,7 +729,12 @@ pub async fn run_problem_wake_ups_event(
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
     let host = host();
-    let spent = postgres::spend_event(&host, &*tx, "Problem", Some(&claim)).await?;
+    let spent = postgres::spend_event(
+        &host,
+        &*tx,
+        "Problem",
+        Some(&claim),
+    ).await?;
     if !spent.ran() {
         tracing::info!(
             message = claimed.id.as_str(),

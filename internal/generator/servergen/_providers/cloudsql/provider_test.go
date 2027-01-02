@@ -1,13 +1,9 @@
-package main
-
-// This test is copied into the entrypoint module of a server some
-// environment places on Cloud SQL, beside the cloudsql.go the build wrote,
-// by TestCloudSQLEntrypointConnectsBothWays, which sets the derived
-// variables of a Cloud SQL connection in the environment.
+package cloudsql
 
 import (
 	"context"
 	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -22,6 +18,14 @@ import (
 // used, then dials the instance through the connector and logs in to the
 // database as the IAM user, with no password and no TLS of its own.
 func TestCloudSQLConfig(t *testing.T) {
+	// TestCloudSQLEntrypointConnectsBothWays supplies the stack's derived
+	// settings. The standalone package test uses a synthetic connection.
+	if os.Getenv("SHOP_DB_DATABASE_CLOUD_SQL_INSTANCE") == "" {
+		t.Setenv("SHOP_DB_DATABASE_URL", "")
+		t.Setenv("SHOP_DB_DATABASE_CLOUD_SQL_INSTANCE", "acme-staging:us-east1:shop-db")
+		t.Setenv("SHOP_DB_DATABASE_CLOUD_SQL_DATABASE", "shop_db")
+		t.Setenv("SHOP_DB_DATABASE_CLOUD_SQL_USER", "storefront@acme-staging.iam")
+	}
 	db, err := stackconfig.LoadDatabase("SHOP_DB_DATABASE")
 	if err != nil {
 		t.Fatal(err)

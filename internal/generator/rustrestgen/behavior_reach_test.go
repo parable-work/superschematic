@@ -68,24 +68,25 @@ func TestTheBehaviorOperationsOfAHeldDatabaseCheckTheCallersReach(t *testing.T) 
 	if err := held.checkBehaviorDeps(&deps); err != nil {
 		t.Errorf("a SQLite crate whose Deps names the held database's Rust types: %v", err)
 	}
-	if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
-		for _, hasTenancy := range []bool{false, true} {
-			out := audienceBehaviorsFixture.generate(t, db)
-			out.HasTenancy = hasTenancy
-			sqliteDeps := deps
-			sqliteDeps.DatabaseTypesPath = "../../types/rust/" + audienceBehaviorsFixture.db
-			if err := out.SetDeps(sqliteDeps); err != nil {
-				t.Fatalf("set sqlite deps (tenancy=%v): %v", hasTenancy, err)
-			}
-			dir := t.TempDir()
-			if err := WriteAPI(out, dir); err != nil {
-				t.Fatalf("write api (tenancy=%v): %v", hasTenancy, err)
-			}
-			source := filepath.Join(dir, "src", "behaviors.rs")
-			if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", source).CombinedOutput(); err != nil {
-				t.Errorf("rustfmt lays out SQLite held src/behaviors.rs otherwise (tenancy=%v): %v\n%s", hasTenancy, err, diff)
-			}
+	for _, hasTenancy := range []bool{false, true} {
+		out := audienceBehaviorsFixture.generate(t, db)
+		out.HasTenancy = hasTenancy
+		sqliteDeps := deps
+		sqliteDeps.DatabaseTypesPath = "../../types/rust/" + audienceBehaviorsFixture.db
+		if err := out.SetDeps(sqliteDeps); err != nil {
+			t.Fatalf("set sqlite deps (tenancy=%v): %v", hasTenancy, err)
 		}
+		dir := t.TempDir()
+		if err := WriteAPI(out, dir); err != nil {
+			t.Fatalf("write api (tenancy=%v): %v", hasTenancy, err)
+		}
+		source := filepath.Join(dir, "src", "behaviors.rs")
+		checkGeneratedModule(t, source)
+		content, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkSQLiteReach(t, content, false, hasTenancy)
 	}
 }
 
