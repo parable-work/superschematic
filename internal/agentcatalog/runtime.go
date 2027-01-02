@@ -388,14 +388,14 @@ var runtimeCatalogs = map[string]runtimePage{
 					signature: "pub fn with_caller(mut self, caller: Caller) -> Self {",
 					from:      rustORM,
 					use:       "With `orm::routes::caller(principal, service_caller)`, which builds the caller of a request. Do not build one out of the principal's fields.",
-					source:    "runtime/http/rust/src/orm/store.rs",
+					source:    "runtime/http/rust/src/orm/facade.rs",
 				},
 				{
 					need:      "Act as the system",
 					signature: "pub fn as_system(mut self) -> Self {",
 					from:      rustORM,
 					use:       "For a job's or a worker's writes. It reads every row, so never return what it read to a caller without checking who may see it.",
-					source:    "runtime/http/rust/src/orm/store.rs",
+					source:    "runtime/http/rust/src/orm/facade.rs",
 				},
 			}},
 			{title: "Signing people in yourself", intro: "For an app that verifies who a person is at an identity provider, over `@userSessions({ passwords: false })`.", helpers: []runtimeHelper{

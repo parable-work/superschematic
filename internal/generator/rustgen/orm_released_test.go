@@ -76,6 +76,29 @@ func publicMethods(t *testing.T, source, opens, indent string) []string {
 	return names
 }
 
+// expandTypedMethods substitutes the shared typed_methods! body at the
+// driver's invocation so publicMethods also sees the shared reads and
+// writes. Leave driver-specific methods in the same inventory.
+func expandTypedMethods(t *testing.T, source, facade string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(facade, "macro_rules! typed_methods {\n")
+	if !ok {
+		t.Fatal("missing typed_methods macro")
+	}
+	_, rest, ok = strings.Cut(rest, " => {\n")
+	body, _, closed := strings.Cut(rest, "\n    };\n}")
+	if !ok || !closed {
+		t.Fatal("missing typed_methods body")
+	}
+	call := regexp.MustCompile(`(?m)^    typed_methods!\(\[(async)?\] \[(?:\.await)?\]\);$`)
+	if len(call.FindAllStringIndex(source, -1)) != 1 {
+		t.Fatal("expected one typed_methods invocation")
+	}
+	body = strings.ReplaceAll("\n"+body, "\n    ", "\n")
+	body = strings.ReplaceAll(body, "pub $($async_kw)* fn ", "pub fn ")
+	return call.ReplaceAllStringFunc(source, func(string) string { return body })
+}
+
 // ormModule is the text of the module `pub mod name` of orm.rs.
 func ormModule(t *testing.T, orm, name string) string {
 	t.Helper()
@@ -150,6 +173,11 @@ func TestReleasedRowsRepositoryOnlyReads(t *testing.T) {
 	}
 
 	root := testpaths.RepoRoot(t)
+	ormDir := filepath.Join(root, "runtime", "http", "rust", "src", "orm")
+	facade, err := os.ReadFile(filepath.Join(ormDir, "facade.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, dialect := range []struct {
 		name, client, on string
 	}{
@@ -157,14 +185,15 @@ func TestReleasedRowsRepositoryOnlyReads(t *testing.T) {
 		{"sqlite", "<'a>", "a SQLite connection"},
 	} {
 		t.Run(dialect.name, func(t *testing.T) {
-			source, err := os.ReadFile(filepath.Join(root, "runtime", "http", "rust", "src", "orm", dialect.name+".rs"))
+			source, err := os.ReadFile(filepath.Join(ormDir, dialect.name+".rs"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			// Every method of the runtime's repository is one this test
 			// names a read or a write, so a read it gains is one the
 			// released rows' repository must gain too.
-			runtime := publicMethods(t, string(source), `impl<[^\n]*> Typed<[^\n]*>\nwhere\n(?:    [^\n]+\n)+`, "")
+			expanded := expandTypedMethods(t, string(source), string(facade))
+			runtime := publicMethods(t, expanded, `impl<[^\n]*> Typed<[^\n]*>\nwhere\n(?:    [^\n]+\n)+`, "")
 			named := slices.Concat(repositoryReads, repositoryWrites)
 			slices.Sort(named)
 			if !slices.Equal(runtime, named) {

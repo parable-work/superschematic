@@ -14,194 +14,49 @@
 //! the connection, and the bucket's call is awaited after them. On a
 //! blocking thread of tokio, block on one with its runtime's handle.
 
-use std::collections::HashSet;
-use std::future::Future;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use rusqlite::params_from_iter;
-use rusqlite::types::{Value as SqlValue, ValueRef};
-use serde_json::{json, Value};
+use serde_json::Value;
 
+use super::host::{Features, Reads};
 use super::shared::{
-    content_held, delete_object_keys, holder_needs_media, key_batches, key_field, keys_of,
-    resolve_variant_key, scoped_by_tenant, sign_download_key, sign_upload, upload,
-    wake_files_search, AttachmentsIn, BeginFile, FileOnto, ReferencesIn, RowHost, Sql,
+    content_held, delete_object_keys, holder_needs_media, resolve_variant_key, sign_download_key,
+    sign_upload, upload, AttachmentsIn, BeginFile, FileOnto, ReferencesIn,
 };
 use super::{
     Attachment, AttachmentBucketRef, AttachmentsHolder, Backlinks, Download, FileRef,
-    FinishProcessingInput, PendingFile, Processed, ProcessingKind, Reference, RowRef,
-    RowReferencesDefinition, Upload,
+    FinishProcessingInput, PendingFile, Processed, ProcessingKind, Reference, RowRef, Upload,
 };
-use crate::orm::sqlite::{failure, Repositories};
-use crate::orm::{AccessCaller, Error, FindOptions, Values};
+pub(in crate::orm) use crate::orm::run::finish as now;
+use crate::orm::sqlite::{Repositories, SqliteClient};
+use crate::orm::{Definition, Error, FindOptions, Values};
 use crate::providers::FileProcessor;
 
-/// The SQLite repositories as the members' host.
-pub(super) struct SqliteHost<'r, 'a> {
-    repositories: &'r Repositories<'a>,
-}
+type SqliteHost<'r, 'a> = Features<'r, Repositories<'a>, SqliteClient<'r>>;
 
-/// A JSON value as SQLite binds it: a string its text, a number an
-/// integer or a real, a boolean 1 or 0, null NULL, and a list or an object
-/// its JSON text.
-fn bind(value: &Value) -> SqlValue {
-    match value {
-        Value::Null => SqlValue::Null,
-        Value::Bool(b) => SqlValue::Integer(i64::from(*b)),
-        Value::Number(n) => match (n.as_i64(), n.as_f64()) {
-            (Some(i), _) => SqlValue::Integer(i),
-            (None, Some(x)) => SqlValue::Real(x),
-            _ => SqlValue::Text(n.to_string()),
-        },
-        Value::String(text) => SqlValue::Text(text.clone()),
-        other => SqlValue::Text(other.to_string()),
+impl Reads for Repositories<'_> {
+    fn definition(&self) -> &Definition {
+        self.definition()
     }
-}
-
-/// A cell as JSON: text a string, an integer or a real a number, NULL
-/// null.
-fn cell(value: ValueRef<'_>) -> Result<Value, String> {
-    Ok(match value {
-        ValueRef::Null => Value::Null,
-        ValueRef::Integer(i) => Value::from(i),
-        ValueRef::Real(x) => Value::from(x),
-        ValueRef::Text(text) => Value::String(
-            std::str::from_utf8(text)
-                .map_err(|err| err.to_string())?
-                .to_owned(),
-        ),
-        ValueRef::Blob(_) => return Err("a blob is no value a row feature reads".to_owned()),
-    })
-}
-
-impl RowHost for SqliteHost<'_, '_> {
-    fn sql(&self) -> Sql {
-        Sql::SQLITE
-    }
-
-    fn tenant_scoped(&self, table: &str) -> bool {
-        scoped_by_tenant(self.repositories.definition(), table)
-    }
-
-    fn references(&self) -> Option<&RowReferencesDefinition> {
-        self.repositories.definition().references.as_ref()
-    }
-
-    async fn query(&self, sql: &str, args: &[Value]) -> Result<Vec<Vec<Value>>, Error> {
-        if let Some(trace) = self.repositories.session().trace {
-            trace(sql);
-        }
-        let connection = self.repositories.connection();
-        let mut prepared = connection
-            .prepare_cached(sql)
-            .map_err(|err| failure(sql, &err))?;
-        let columns = prepared.column_count();
-        let mut rows = prepared
-            .query(params_from_iter(args.iter().map(bind)))
-            .map_err(|err| failure(sql, &err))?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().map_err(|err| failure(sql, &err))? {
-            let mut cells = Vec::with_capacity(columns);
-            for i in 0..columns {
-                let value = row.get_ref(i).map_err(|err| failure(sql, &err))?;
-                cells.push(cell(value).map_err(|err| Error::Definition(format!("{sql}: {err}")))?);
-            }
-            out.push(cells);
-        }
-        Ok(out)
-    }
-
-    async fn execute(&self, sql: &str, args: &[Value]) -> Result<u64, Error> {
-        if let Some(trace) = self.repositories.session().trace {
-            trace(sql);
-        }
-        let changed = self
-            .repositories
-            .connection()
-            .prepare_cached(sql)
-            .and_then(|mut prepared| prepared.execute(params_from_iter(args.iter().map(bind))))
-            .map_err(|err| failure(sql, &err))?;
-        Ok(changed as u64)
-    }
-
     fn in_transaction(&self) -> bool {
-        !self.repositories.connection().is_autocommit()
+        !self.connection().is_autocommit()
     }
 
-    async fn visible_keys(&self, table: &str, keys: &[String]) -> Result<HashSet<String>, Error> {
-        let key = key_field(self.repositories.definition(), table)?;
-        let mut seen = HashSet::new();
-        for (filter, limit) in key_batches(key, keys) {
-            let options = FindOptions {
-                limit: Some(limit),
-                skip_count: true,
-                ..FindOptions::default()
-            };
-            let found = self
-                .repositories
-                .table(table)?
-                .find_many(Some(&filter), &options)?;
-            seen.extend(keys_of(key, &found.rows));
-        }
-        Ok(seen)
+    async fn find(
+        &self,
+        table: &str,
+        filter: &Values,
+        options: &FindOptions,
+    ) -> Result<Vec<Values>, Error> {
+        Ok(self.table(table)?.find_many(Some(filter), options)?.rows)
     }
 
-    async fn sees(&self, table: &str, key: &str) -> Result<bool, Error> {
-        let column = key_field(self.repositories.definition(), table)?;
-        let filter = Values::from_iter([(column.to_owned(), json!({ "eq": key }))]);
-        Ok(self.repositories.table(table)?.count(Some(&filter))? > 0)
+    async fn count(&self, table: &str, filter: &Values) -> Result<u64, Error> {
+        self.table(table)?.count(Some(filter))
     }
 
     async fn require_write(&self, table: &str, key: &str) -> Result<(), Error> {
-        self.repositories
-            .table(table)?
-            .reach(&Value::from(key), true)
-    }
-
-    fn files_changed(&self, table: &str) {
-        wake_files_search(self.repositories.definition(), table);
-    }
-
-    fn user(&self) -> Option<&str> {
-        self.repositories.session().user.as_deref()
-    }
-
-    fn subject(&self) -> Option<&str> {
-        self.repositories
-            .session()
-            .access
-            .as_ref()
-            .and_then(|a| a.subject.as_deref())
-    }
-
-    fn caller(&self) -> Option<&AccessCaller> {
-        self.repositories.session().access.as_ref()
-    }
-
-    fn tenant(&self) -> Option<&str> {
-        self.repositories
-            .session()
-            .tenant
-            .as_ref()
-            .map(crate::tenancy::TenantContext::tenant_id)
-    }
-
-    fn system_bypass(&self) -> bool {
-        self.repositories.session().system_bypass
-    }
-}
-
-/// Runs work whose statements run on a SQLite connection, which never
-/// waits.
-pub(in crate::orm) fn now<T>(work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
-    let mut work = pin!(work);
-    match work.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(out) => out,
-        Poll::Pending => Err(Error::Database(
-            "the SQLite repository waited, which it never does".to_owned(),
-        )),
+        self.table(table)?.reach(&Value::from(key), true)
     }
 }
 
@@ -215,7 +70,11 @@ pub struct References<'r, 'a>(ReferencesIn<'a, SqliteHost<'r, 'a>>);
 impl<'r, 'a> References<'r, 'a> {
     pub(in crate::orm) fn new(repositories: &'r Repositories<'a>) -> Result<Self, Error> {
         let definition = repositories.definition().references.as_ref();
-        ReferencesIn::new(SqliteHost { repositories }, definition).map(Self)
+        ReferencesIn::new(
+            SqliteHost::new(repositories, repositories.sql_host()),
+            definition,
+        )
+        .map(Self)
     }
 
     /// Makes `from` point at `to` with `role` (`""` for none), once per
@@ -258,7 +117,11 @@ pub struct Attachments<'r, 'a>(AttachmentsIn<'a, SqliteHost<'r, 'a>>);
 impl<'r, 'a> Attachments<'r, 'a> {
     pub(in crate::orm) fn new(repositories: &'r Repositories<'a>) -> Result<Self, Error> {
         let definition = repositories.definition().attachments.as_ref();
-        AttachmentsIn::new(SqliteHost { repositories }, definition).map(Self)
+        AttachmentsIn::new(
+            SqliteHost::new(repositories, repositories.sql_host()),
+            definition,
+        )
+        .map(Self)
     }
 
     /// Starts an upload of a file to its row: the file, written in the

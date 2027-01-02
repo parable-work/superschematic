@@ -1,7 +1,7 @@
 //! Concurrent external hooks and steering on one Postgres run (#1485).
 
 use std::future::Future;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -17,7 +17,7 @@ use deadpool_postgres::{tokio_postgres, Pool};
 fn definition() -> Result<&'static Definition, Error> {
     static DEFINITION: OnceLock<Definition> = OnceLock::new();
     Ok(DEFINITION.get_or_init(|| {
-        let columns = "id, reads, untrusted_calls, transcript, input";
+        let columns = "id, reads, untrusted_calls, transcript, input, transcript_object";
         let mut tables = vec![json!({
             "name": "AgentRun", "agents": "runs", "table": "agent_run", "key": "id",
             "columns": [
@@ -25,7 +25,8 @@ fn definition() -> Result<&'static Definition, Error> {
                 {"name":"reads","column":"reads"},
                 {"name":"untrustedCalls","column":"untrusted_calls","json":true},
                 {"name":"transcript","column":"transcript","json":true},
-                {"name":"input","column":"input","json":true}
+                {"name":"input","column":"input","json":true},
+                {"name":"transcriptObject","column":"transcript_object"}
             ],
             "statements": {
                 "columns": columns,
@@ -35,6 +36,10 @@ fn definition() -> Result<&'static Definition, Error> {
                 "returning": format!(" RETURNING {columns}")
             }
         })];
+        for column in tables[0]["columns"].as_array_mut().unwrap() {
+            column["qualified"] =
+                json!(format!("agent_run.{}", column["column"].as_str().unwrap()));
+        }
         // The dispatcher requires descriptors for its other parts, but these
         // hook calls touch only the run table.
         for part in ["definitions", "controls", "policies", "approvals"] {
@@ -50,7 +55,7 @@ fn definition() -> Result<&'static Definition, Error> {
                     "eq":"%s = $%d", "ne":"", "gt":"", "gte":"", "lt":"", "lte":"",
                     "ilike":"", "in":"", "noneOf":"", "isNull":"", "isNotNull":"",
                     "search":"", "exists":"", "notExists":"", "set":"%s = $%d",
-                    "setNull":"", "pageKey":"", "placeholder":"$%d", "or":" OR ",
+                    "setNull":"%s = NULL", "pageKey":"", "placeholder":"$%d", "or":" OR ",
                     "group":"(%s)", "where":" WHERE ", "and":" AND ", "orderBy":"",
                     "orderTerm":"", "limit":"", "offset":"", "changed":"", "never":"", "null":""
                 }
@@ -110,6 +115,15 @@ async fn contend<A: Future, B: Future>(pool: &Pool, a: A, b: B) -> (A::Output, B
 
 #[tokio::test]
 async fn concurrent_run_updates_keep_counters_entries_and_steering() {
+    concurrent_updates(false).await;
+}
+
+#[tokio::test]
+async fn competing_spills_keep_every_winner_and_discard_private_losing_segments() {
+    concurrent_updates(true).await;
+}
+
+async fn concurrent_updates(spill: bool) {
     let Some(url) = std::env::var("SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL")
         .ok()
         .filter(|url| !url.is_empty())
@@ -128,8 +142,8 @@ async fn concurrent_run_updates_keep_counters_entries_and_steering() {
         .batch_execute(&format!(
             "CREATE SCHEMA {schema};
          CREATE TABLE agent_run (id text PRIMARY KEY, reads bigint, untrusted_calls jsonb,
-                                 transcript jsonb, input jsonb);
-         INSERT INTO agent_run VALUES ('one', 7, '[]', '[]', '{{\"keep\":true}}');"
+                                 transcript jsonb, input jsonb, transcript_object text);
+         INSERT INTO agent_run VALUES ('one', 7, '[]', '[]', '{{\"keep\":true}}', NULL);"
         ))
         .await
         .unwrap();
@@ -139,6 +153,14 @@ async fn concurrent_run_updates_keep_counters_entries_and_steering() {
         "https://example.test/agents",
     )
     .unwrap();
+    let bucket = Arc::new(crate::bucket::InMemoryBucket::default());
+    let agents = if spill {
+        agents
+            .with_transcript_bucket(bucket.clone())
+            .with_live_transcript_threshold(2)
+    } else {
+        agents
+    };
     let args = Values::new();
     let call = |id| {
         agents.record_call(
@@ -149,6 +171,7 @@ async fn concurrent_run_updates_keep_counters_entries_and_steering() {
             Some(id),
             &[("reads", 1)],
             true,
+            false,
         )
     };
     let (a, b) = contend(&pool, call("a"), call("b")).await;
@@ -169,6 +192,10 @@ async fn concurrent_run_updates_keep_counters_entries_and_steering() {
     };
     let (a, b) = contend(&pool, steer("first"), steer("second")).await;
     let row = agents.run_row("one").await.unwrap().unwrap();
+    let head = agents.run_head("one").await.unwrap().unwrap();
+    assert_eq!(head["reads"], 9);
+    assert!(!head.contains_key("transcript"));
+    let entries = agents.load_transcript("one").await.unwrap();
     pool.get()
         .await
         .unwrap()
@@ -178,7 +205,34 @@ async fn concurrent_run_updates_keep_counters_entries_and_steering() {
 
     assert_eq!(row["reads"], 9);
     assert_eq!(row["untrustedCalls"], json!(["a", "b"]));
-    let entries = row["transcript"].as_array().unwrap();
+    check_entries(&row, &entries, spill, &bucket);
+    assert_eq!(row["input"]["keep"], Value::Bool(true));
+    let mut sent = [a.unwrap(), b.unwrap()];
+    sent.sort_by_key(|m| m.seq);
+    assert_eq!([sent[0].seq, sent[1].seq], [1, 2]);
+    assert_eq!(Agents::steering_of(&row), sent);
+}
+
+fn check_entries(
+    row: &Values,
+    entries: &[Value],
+    spill: bool,
+    bucket: &crate::bucket::InMemoryBucket,
+) {
+    if spill {
+        assert!(row.get("transcript").is_none_or(Value::is_null));
+        let objects = bucket.raw_names();
+        assert_eq!(
+            objects.len(),
+            5,
+            "two inline entries spill as one, then four more"
+        );
+        assert!(objects
+            .iter()
+            .all(|k| k.starts_with("agent-runs/one/live/")));
+    } else {
+        assert_eq!(row["transcript"], json!(entries));
+    }
     assert_eq!(entries.len(), 6);
     for id in ["a", "b"] {
         assert!(entries.iter().any(|e| e["ref"] == id));
@@ -186,9 +240,4 @@ async fn concurrent_run_updates_keep_counters_entries_and_steering() {
     for text in ["left", "right"] {
         assert!(entries.iter().any(|e| e["content"] == text));
     }
-    assert_eq!(row["input"]["keep"], Value::Bool(true));
-    let mut sent = [a.unwrap(), b.unwrap()];
-    sent.sort_by_key(|m| m.seq);
-    assert_eq!([sent[0].seq, sent[1].seq], [1, 2]);
-    assert_eq!(Agents::steering_of(&row), sent);
 }

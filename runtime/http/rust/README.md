@@ -207,6 +207,29 @@ trust store for discovery, key retrieval and token exchange. The built-in
 Perceptions client treats its own CA file the same way. Clients supplied
 by the application keep their transport settings.
 
+## Agent transcripts
+
+Use `Agents::transcript(run_id)` to read the redacted history. Run metadata
+passed to tools can omit the `transcript` member. A history can span a
+legacy archive, immutable live segments and the inline entries on the run.
+
+With `Agents::with_transcript_bucket` or `Agents::with_transcripts`, live
+runs move into object storage at 20 entries by default. Set the threshold
+with `with_live_transcript_threshold`. The run row names the latest object
+in `transcriptObject`. Completion publishes an archive under a fresh key.
+Configure the same store for all readers, writers and retention jobs.
+Upgrade all readers, including Go and TypeScript services sharing the
+database, to understand linked segments before enabling these writers.
+
+Without a store, entries stay inline. Images and documents become
+`document_ref` blocks. The bucket adapter stores the bytes separately.
+A custom `TranscriptStore` must implement `put_bytes` to keep the bytes.
+An unavailable upload, invalid base64 or a text-only store leaves just
+the metadata. A missing object key means there is no stored attachment.
+
+A lost commit acknowledgement may leave extra objects. Check live and
+archived references before removing any of them.
+
 ## Running in a stack (D57, D65)
 
 A generated Rust server, job or worker in a stack reads its configuration

@@ -395,7 +395,7 @@ impl Agents {
     /// Returns the persisted IFC [`FlowStateSnapshot`] of `run_id`.
     pub async fn flow_state_of(&self, run_id: &str) -> Result<FlowStateSnapshot> {
         let run = self
-            .run_row(run_id)
+            .run_head(run_id)
             .await?
             .ok_or_else(|| AgentsError::new(404, "not_found", "no such run"))?;
         let flow = FlowState::parse_value(run.get("ifcFlowState"))
@@ -525,7 +525,7 @@ impl Agents {
         principal: &Principal,
         input: CheckEgressInput,
     ) -> Result<EgressOutcome> {
-        let run = self.run_of(principal).await?;
+        let run = self.run_for_flow(principal).await?;
         let run_id = string(&run, "id");
         let definition = self.definition_row(&string(&run, "agent")).await?;
         let mode = self.ifc_mode_of(definition.as_ref());
@@ -673,7 +673,7 @@ impl Agents {
             )
             .await?;
             if self.table_has_field(runs_table, "ifcDeclassifications") {
-                let fresh = self.run_row(&run_id).await?.unwrap_or_else(|| run.clone());
+                let fresh = self.run_head(&run_id).await?.unwrap_or_else(|| run.clone());
                 self.update(
                     runs_table,
                     &run_id,
@@ -838,7 +838,7 @@ impl Agents {
         values: &Values,
         opts: PrepareNewRowOptions,
     ) -> Result<Values> {
-        let run = self.run_of(principal).await?;
+        let run = self.run_for_flow(principal).await?;
         let flow = FlowState::parse_value(run.get("ifcFlowState"))
             .map_err(|err| AgentsError::new(403, "invalid_snapshot", err.to_string()))?;
         if !flow.is_tainted() {

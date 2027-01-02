@@ -18,13 +18,14 @@
 //! grant that ended by its target's state counts as ended after, since the
 //! row does not say when.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::store::{Db, PgClient, StoreRepositories};
-use super::{Definition, Error, FindOptions, Values, ACCESS_GRANTS, ACCESS_ROLES};
+use super::{Definition, Error, FindOptions, Table, Values, ACCESS_GRANTS, ACCESS_ROLES};
 use crate::access::{reaches_of, ActiveGrantsFilter};
 use crate::auth::{GrantReach, Principal, PrincipalKind};
 use crate::civil::parse_rfc3339;
@@ -74,35 +75,151 @@ fn text(row: &Values, member: &str) -> String {
     }
 }
 
-fn strings(row: Option<&Values>, member: &str) -> Vec<String> {
-    row.and_then(|row| row.get(member))
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+fn string_items(value: Option<&Value>) -> Option<impl Iterator<Item = &str>> {
+    Some(value?.as_array()?.iter().filter_map(Value::as_str))
 }
 
-/// The role named `name`, a row of the UserRole table, read through
-/// `system`, the system's repositories; none for a database without one, or
-/// no such role.
-pub(crate) async fn role_named<C: PgClient>(
-    system: &StoreRepositories<'_, C>,
-    name: &str,
-) -> Result<Option<Values>, Error> {
-    let Some(roles) = system.definition().access_table(ACCESS_ROLES) else {
-        return Ok(None);
+/// The generated `UserRoleGrant.role` relation names the UserRole table
+/// even on databases without per-record access. Older definitions may
+/// only mark it as `ACCESS_ROLES`. Where both say, they must agree.
+pub(crate) fn user_roles_table(definition: &Definition) -> Option<&Table> {
+    let grants = definition.table("UserRoleGrant").ok()?;
+    let access = definition.access_table(ACCESS_ROLES);
+    let mut roles = grants.relations.iter().filter(|r| r.field == "role");
+    if grants.many.iter().any(|r| r.name == "role") {
+        return None;
+    }
+    let Some(relation) = roles.next() else {
+        return access;
     };
-    let mut filter = Values::new();
-    filter.insert("name".to_owned(), json!({ "eq": name }));
-    system
+    if roles.next().is_some() || access.is_some_and(|t| t.name != relation.target) {
+        return None;
+    }
+    definition.table(&relation.target).ok()
+}
+
+/// One role read for the distinct keys in a set of grants. Both sides of
+/// a UUID relation come from the same repositories in their wire form.
+/// Iterating grants in their original order preserves permission order.
+async fn roles_by<C: PgClient>(
+    system: &StoreRepositories<'_, C>,
+    roles: &Table,
+    key: &str,
+    grants: &[Values],
+    member: &str,
+) -> Result<BTreeMap<String, Values>, Error> {
+    let keys: BTreeSet<_> = grants
+        .iter()
+        .filter_map(|grant| grant.get(member)?.as_str())
+        .filter(|key| !key.is_empty())
+        .collect();
+    if keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let filter = Values::from_iter([(key.to_owned(), json!({ "in": keys }))]);
+    let options = FindOptions {
+        limit: u32::try_from(keys.len()).ok(),
+        skip_count: true,
+        ..FindOptions::default()
+    };
+    let found = system
         .table(&roles.name)?
-        .find_one(Some(&filter), &FindOptions::default())
+        .find_many(Some(&filter), &options)
+        .await?;
+    Ok(found
+        .rows
+        .into_iter()
+        .filter_map(|row| Some((row.get(key)?.as_str()?.to_owned(), row)))
+        .collect())
+}
+
+fn permissions<'a>(roles: impl Iterator<Item = &'a Values>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    roles
+        .flat_map(|role| string_items(role.get("permissions")).into_iter().flatten())
+        .filter(|permission| seen.insert(*permission))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A user's permissions through their role grants, for both agent runs
+/// and notifications. With no tenant a tenant's rows confer nothing.
+pub(crate) async fn user_permissions<C: PgClient>(
+    system: &StoreRepositories<'_, C>,
+    user: &str,
+) -> Result<Vec<String>, Error> {
+    let Some(roles) = user_roles_table(system.definition()) else {
+        return Ok(Vec::new());
+    };
+    let filter = Values::from_iter([("userId".to_owned(), json!({ "eq": user }))]);
+    let options = FindOptions {
+        limit: Some(1000),
+        skip_count: true,
+        ..FindOptions::default()
+    };
+    let grants = match system
+        .table("UserRoleGrant")?
+        .find_many(Some(&filter), &options)
         .await
+    {
+        Err(Error::NoTenant(_)) => return Ok(Vec::new()),
+        found => found?.rows,
+    };
+    let by_id = match roles_by(system, roles, "id", &grants, "roleId").await {
+        Err(Error::NoTenant(_)) => return Ok(Vec::new()),
+        found => found?,
+    };
+    Ok(permissions(grants.iter().filter_map(|grant| {
+        by_id.get(grant.get("roleId")?.as_str()?)
+    })))
+}
+
+/// What a party or an agent holds through active per-record grants.
+/// Access grants reference the role by name.
+pub(crate) struct GrantAccess {
+    pub(crate) permissions: Vec<String>,
+    pub(crate) grants: Vec<GrantReach>,
+}
+
+pub(crate) async fn grant_access<C: PgClient>(
+    system: &StoreRepositories<'_, C>,
+    holder: &str,
+    grant: Option<&str>,
+    now: SystemTime,
+) -> Result<GrantAccess, Error> {
+    let mut active = system
+        .active_grants(&ActiveGrantsFilter {
+            holder: Some(holder.to_owned()),
+            now: Some(now),
+            ..ActiveGrantsFilter::default()
+        })
+        .await?;
+    if let Some(grant) = grant {
+        active.retain(|row| same_uuid(&text(row, "id"), grant));
+    }
+    let by_name = match system.definition().access_table(ACCESS_ROLES) {
+        Some(roles) => roles_by(system, roles, "name", &active, "role").await?,
+        None => BTreeMap::new(),
+    };
+    let role = |row: &Values| by_name.get(row.get("role")?.as_str()?);
+    let permissions = permissions(active.iter().filter_map(role));
+    let grants = active
+        .iter()
+        .map(|row| GrantReach {
+            id: text(row, "id"),
+            target_type: text(row, "targetType"),
+            target_id: text(row, "targetId"),
+            reaches: reaches_of(
+                string_items(role(row).and_then(|r| r.get("reaches")))
+                    .into_iter()
+                    .flatten(),
+            ),
+        })
+        .collect();
+    Ok(GrantAccess {
+        permissions,
+        grants,
+    })
 }
 
 /// The principal `party` is (D157): kind party, its subject the row's key,
@@ -129,37 +246,10 @@ pub(crate) async fn party_principal_as<C: PgClient>(
     grant: Option<&str>,
     now: SystemTime,
 ) -> Result<Principal, Error> {
-    let active = system
-        .active_grants(&ActiveGrantsFilter {
-            holder: Some(party.key.clone()),
-            now: Some(now),
-            ..ActiveGrantsFilter::default()
-        })
-        .await?;
-    let mut permissions: Vec<String> = Vec::new();
-    let mut grants = Vec::new();
-    for row in active {
-        let id = text(&row, "id");
-        if grant.is_some_and(|grant| !same_uuid(&id, grant)) {
-            continue;
-        }
-        let role = role_named(system, &text(&row, "role")).await?;
-        for permission in strings(role.as_ref(), "permissions") {
-            if !permissions.contains(&permission) {
-                permissions.push(permission);
-            }
-        }
-        let reaches = strings(role.as_ref(), "reaches");
-        grants.push(GrantReach {
-            id,
-            target_type: text(&row, "targetType"),
-            target_id: text(&row, "targetId"),
-            reaches: reaches_of(reaches.iter().map(String::as_str)),
-        });
-    }
-    Ok(Principal::new(party.key.clone(), permissions)
+    let access = grant_access(system, &party.key, grant, now).await?;
+    Ok(Principal::new(party.key.clone(), access.permissions)
         .of_kind(PrincipalKind::Party)
-        .with_grants(grants))
+        .with_grants(access.grants))
 }
 
 fn time(row: &Values, member: &str) -> Option<SystemTime> {

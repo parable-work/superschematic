@@ -17,7 +17,7 @@ use super::super::inbound::{
     SteerRunInput, SteerRunOutcome,
 };
 use super::super::notify::{Notifier, NotifierError, RaiseInput, ReplyAction, ReplyContext};
-use super::super::parties::{party_principal_as, role_named, same_uuid, PartyRef};
+use super::super::parties::{grant_access, same_uuid, user_permissions, PartyRef};
 #[cfg(feature = "postgres")]
 use super::super::postgres::deadpool_postgres;
 use super::super::rowfeatures::RowRef;
@@ -56,10 +56,8 @@ use super::{
     narrow_reaches, narrow_trust, params_hash, permissions, redact_text, trust_of, Autonomy,
     OperationClass, PolicyRow, RunTrust, DEFAULT_TRANSCRIPT_RETENTION_DAYS,
 };
-use crate::access::{reaches_of, ActiveGrantsFilter, IssueGrant, GRANT_TOKEN_PREFIX};
-use crate::auth::{
-    has_any_permission, ActingFor, Authenticator, GrantReach, Principal, PrincipalKind,
-};
+use crate::access::{ActiveGrantsFilter, IssueGrant, GRANT_TOKEN_PREFIX};
+use crate::auth::{has_any_permission, ActingFor, Authenticator, Principal, PrincipalKind};
 use crate::civil::parse_rfc3339;
 use crate::mcp::{canonical_json, ToolSet};
 use crate::orm::routes::acting;
@@ -401,12 +399,23 @@ pub struct TranscriptEntry {
     pub r#ref: Option<String>,
 }
 
-/// Where a run's transcript is kept once it ends: a bucket's objects.
+/// Bucket objects holding an archived transcript or its live segments.
 #[async_trait]
 pub trait TranscriptStore: Send + Sync {
     async fn put(&self, name: &str, body: String) -> Result<(), BoxError>;
     async fn get(&self, name: &str) -> Result<Option<String>, BoxError>;
     async fn delete(&self, name: &str) -> Result<(), BoxError>;
+
+    /// Store a binary block in its original media type. A text-only store
+    /// can leave this unsupported; its transcript keeps the metadata only.
+    async fn put_bytes(
+        &self,
+        _name: &str,
+        _body: Vec<u8>,
+        _media_type: &str,
+    ) -> Result<(), BoxError> {
+        Err("transcript store does not support binary content".into())
+    }
 }
 
 /// What a tool of the app is given: the repositories of a transaction
@@ -613,6 +622,7 @@ pub(super) struct Inner {
     pub notifier: OnceLock<Notifier>,
     pub inbound: OnceLock<Inbound>,
     pub transcripts: Option<Arc<dyn TranscriptStore>>,
+    pub live_transcript_threshold: usize,
     pub tools: BTreeMap<String, AgentTool>,
     pub sandbox_tools: Vec<AgentSandboxTool>,
     pub search: Option<SearchOptions>,
@@ -673,6 +683,21 @@ pub(super) struct Inner {
 #[derive(Clone)]
 pub struct Agents {
     pub(super) inner: Arc<Inner>,
+    // Only a route processing a verified run has a head. Never put the
+    // row (or the token) in user-visible claims or on the shared Inner.
+    authenticated: Option<Arc<AuthenticatedRun>>,
+}
+
+struct AuthenticatedRun {
+    principal: Principal,
+    tenant: Option<TenantContext>,
+    head: Values,
+    trust: Option<RunTrust>,
+}
+
+enum VerifiedGrant {
+    Run(AuthenticatedRun),
+    Party(Principal),
 }
 
 impl fmt::Debug for Agents {
@@ -739,7 +764,7 @@ pub(super) fn key(id: &str) -> Value {
     Value::String(id.to_owned())
 }
 
-fn ended(status: &str) -> bool {
+pub(super) fn ended(status: &str) -> bool {
     matches!(status, "done" | "failed" | "cancelled")
 }
 
@@ -857,6 +882,7 @@ impl Agents {
         let action_secrets: Arc<dyn EphemeralSecretStore> =
             Arc::new(MemoryEphemeralSecretStore::new(None).map_err(AgentsError::from)?);
         Ok(Self {
+            authenticated: None,
             inner: Arc::new(Inner {
                 tables,
                 queue,
@@ -870,6 +896,7 @@ impl Agents {
                 notifier: OnceLock::new(),
                 inbound: OnceLock::new(),
                 transcripts: None,
+                live_transcript_threshold: 20,
                 tools: BTreeMap::new(),
                 sandbox_tools: Vec::new(),
                 search: None,
@@ -974,11 +1001,23 @@ impl Agents {
         self.edit(|inner| inner.model_slot = Some(slot))
     }
 
-    /// Where a run's transcript goes when it ends; on the run row alone
-    /// without one.
+    /// A store for live transcript segments and final archives. Without a
+    /// store the transcript stays inline, with binary data stripped.
     #[must_use]
     pub fn with_transcripts(self, transcripts: Arc<dyn TranscriptStore>) -> Self {
         self.edit(|inner| inner.transcripts = Some(transcripts))
+    }
+
+    /// Use a bucket for transcript JSON and the bytes of images and documents.
+    #[must_use]
+    pub fn with_transcript_bucket(self, bucket: Arc<dyn crate::bucket::Bucket>) -> Self {
+        self.with_transcripts(Arc::new(super::transcript::TranscriptBucket(bucket)))
+    }
+
+    /// Spill to `with_transcripts` at this many entries (20 by default).
+    #[must_use]
+    pub fn with_live_transcript_threshold(self, entries: usize) -> Self {
+        self.edit(|inner| inner.live_transcript_threshold = entries)
     }
 
     /// The app's tool `name`.
@@ -1249,7 +1288,7 @@ impl Agents {
         &self,
         run_id: &str,
     ) -> Result<Vec<HarnessIssueReport>, AgentsError> {
-        let Some(run) = self.run_row(run_id).await? else {
+        let Some(run) = self.run_head(run_id).await? else {
             return Ok(Vec::new());
         };
         let raw = run
@@ -1284,7 +1323,7 @@ impl Agents {
                 "an agent run may not read harness issues",
             ));
         }
-        let Some(run) = self.run_row(run_id).await? else {
+        let Some(run) = self.run_head(run_id).await? else {
             return Err(AgentsError::new(
                 404,
                 "not_found",
@@ -1560,7 +1599,7 @@ impl Agents {
         Ok(answer)
     }
 
-    fn owns(&self, table: &str, column: &str) -> bool {
+    pub(super) fn owns(&self, table: &str, column: &str) -> bool {
         self.inner
             .definition
             .table(table)
@@ -1583,6 +1622,47 @@ impl Agents {
         }
         self.find_one(&self.inner.parts.runs, json!({ "id": { "eq": id } }))
             .await
+    }
+
+    /// A run's metadata and counters without reading or decoding its transcript.
+    pub(super) async fn run_head(&self, id: &str) -> Result<Option<Values>> {
+        if id.is_empty() {
+            return Ok(None);
+        }
+        Ok(in_task_tenant!(self.store(), |db, _tenant| {
+            self.run_head_on(db, id).await?
+        }))
+    }
+
+    /// Same projection on a connection already scoped to the caller's tenant.
+    pub(super) async fn run_head_on<C: PgClient>(
+        &self,
+        db: Db<'_, C>,
+        id: &str,
+    ) -> Result<Option<Values>> {
+        if id.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .sys_of(db, crate::tenancy::current_tenant().as_ref())?
+            .table(&self.inner.parts.runs)?
+            .find_one_excluding(
+                Some(&obj(json!({"id": eq(id)}))),
+                &FindOptions::default(),
+                "transcript",
+            )
+            .await?)
+    }
+
+    async fn run_heads(&self, filter: Value, options: &FindOptions) -> Result<Vec<Values>> {
+        let filter = obj(filter);
+        Ok(in_task_tenant!(self.store(), |db, tenant| {
+            self.sys_of(db, tenant)?
+                .table(&self.inner.parts.runs)?
+                .find_many_excluding(Some(&filter), options, "transcript")
+                .await?
+                .rows
+        }))
     }
 
     pub(super) async fn definition_row(&self, id: &str) -> Result<Option<Values>> {
@@ -1610,9 +1690,8 @@ impl Agents {
         }
     }
 
-    /// Compute a patch from the latest run while holding its row lock.
-    /// Each external hook can arrive on a different pool connection. Keep
-    /// its counters and transcript entry together in a single update.
+    /// Compute a metadata patch while holding the row lock. Transcript
+    /// writers use the same lock when publishing an immutable head.
     pub(super) async fn modify_run<T>(
         &self,
         run: &str,
@@ -1624,7 +1703,10 @@ impl Agents {
             let repositories = self.sys_tx(tx.db(), None)?;
             let runs = repositories.table(&self.inner.parts.runs)?;
             let by_id = obj(json!({"id": eq(run)}));
-            let Some(row) = runs.find_one_for_update(&by_id).await? else {
+            let Some(row) = runs
+                .find_one_for_update_excluding(&by_id, "transcript")
+                .await?
+            else {
                 return Ok(None);
             };
             let mut update = Values::new();
@@ -1658,36 +1740,6 @@ impl Agents {
         })
         .await?
         .ok_or_else(|| AgentsError::new(404, "not_found", "no such run"))
-    }
-
-    /// Append entries to a locked run's patch. Redact each entry except
-    /// for a completion's providerState, which later turns pass back as is.
-    pub(super) fn append_entries(&self, row: &Values, update: &mut Values, entries: Vec<Value>) {
-        let mut next: Vec<Value> = row
-            .get("transcript")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let at = rfc3339_millis(self.now());
-        for entry in entries {
-            let mut entry = obj(entry);
-            let state = entry.remove("providerState");
-            let mut written = Values::new();
-            written.insert("at".to_owned(), json!(at));
-            written.extend(entry);
-            let mut written = obj(self.redact(&Value::Object(written)));
-            if let Some(state) = state.filter(|s| !s.is_null()) {
-                written.insert("providerState".to_owned(), state);
-            }
-            next.push(Value::Object(written));
-        }
-        update.insert("transcript".to_owned(), Value::Array(next));
-    }
-
-    pub(super) async fn append(&self, run: &str, entries: Vec<Value>) -> Result<()> {
-        self.modify_run(run, |row, update| self.append_entries(row, update, entries))
-            .await?;
-        Ok(())
     }
 
     // ---- definitions, controls and budgets ----
@@ -1940,7 +1992,7 @@ impl Agents {
         }
         let mut options = WriteOptions::default();
         if operation != "acquire" {
-            let token = match self.run_row(run).await {
+            let token = match self.run_head(run).await {
                 Ok(Some(row)) => row.get("leaseToken").filter(|t| !t.is_null()).cloned(),
                 _ => None,
             };
@@ -1976,7 +2028,7 @@ impl Agents {
         if !extra.is_empty() {
             self.update(runs, run, Value::Object(extra)).await?;
         }
-        let Some(current) = self.run_row(run).await? else {
+        let Some(current) = self.run_head(run).await? else {
             return Ok(());
         };
         let from = string(&current, "status");
@@ -2021,28 +2073,6 @@ impl Agents {
         }
     }
 
-    /// The transcript a run leaves, redacted whole, its completions'
-    /// `providerState` with the rest, since no later turn passes it back:
-    /// in the bucket, when there is one, or on the run row. Answers the
-    /// row's transcript and its object.
-    async fn leave_transcript(&self, run_id: &str, run: &Values) -> Result<(Value, Value)> {
-        let entries = self.redact(&run.get("transcript").cloned().unwrap_or(json!([])));
-        let entries = if entries.is_null() {
-            json!([])
-        } else {
-            entries
-        };
-        let Some(store) = &self.inner.transcripts else {
-            let object = run.get("transcriptObject").cloned().unwrap_or(Value::Null);
-            return Ok((entries, object));
-        };
-        let name = format!("agent-runs/{run_id}.json");
-        store
-            .put(&name, serde_json::to_string(&entries).unwrap_or_default())
-            .await?;
-        Ok((Value::Null, json!(name)))
-    }
-
     /// Ends a run: its token revoked, its instance's cost metered, its
     /// transcript written, its outcome recorded and its lease released.
     pub(super) async fn finish(
@@ -2051,7 +2081,7 @@ impl Agents {
         outcome: &str,
         detail: Option<&str>,
     ) -> Result<()> {
-        let Some(run) = self.run_row(run_id).await? else {
+        let Some(run) = self.run_head(run_id).await? else {
             return Ok(());
         };
         let run_id = &string(&run, "id");
@@ -2060,31 +2090,31 @@ impl Agents {
         }
         self.revoke_grants_of(run_id).await?;
         let spent = self.instance_cost(&run).await;
-        let cost = number(&run, "cost") + spent;
-        let (transcript, transcript_object) = self.leave_transcript(run_id, &run).await?;
         let status = match outcome {
             "done" => "done",
             "failed" => "failed",
             _ => "cancelled",
         };
-        // A run that asked and then ended runs again on its way to done or
-        // failed.
-        if string(&run, "status") == "waiting" && status != "cancelled" {
-            self.move_run(run_id, "running", json!({})).await?;
-        }
-        self.move_run(
-            run_id,
-            status,
-            json!({
-                "outcome": outcome,
-                "detail": detail,
-                "cost": cost,
-                "transcript": transcript,
-                "transcriptObject": transcript_object,
-                "endedAt": at_text(self.now()),
-            }),
-        )
-        .await?;
+        let Some(run) = self
+            .write_transcript(
+                run_id,
+                super::transcript::Edit::Finish(status),
+                Vec::new(),
+                |current, update| {
+                    update.extend(obj(json!({
+                        "outcome": outcome,
+                        "detail": detail,
+                        "cost": number(current, "cost") + spent,
+                        "endedAt": at_text(self.now()),
+                    })));
+                    current.clone()
+                },
+            )
+            .await?
+        else {
+            // Another finisher won the lock. Only it releases and meters.
+            return Ok(());
+        };
         // The lease is given back once the run has ended, so its end moves
         // no state of a run in flight.
         self.lease_call(run_id, "release").await;
@@ -2175,7 +2205,7 @@ impl Agents {
         outcome: Option<&str>,
         detail: Option<&str>,
     ) -> Result<()> {
-        let Some(run) = self.run_row(run_id).await? else {
+        let Some(run) = self.run_head(run_id).await? else {
             return Ok(());
         };
         if ended(&string(&run, "status")) {
@@ -2480,7 +2510,7 @@ impl Agents {
         request: &AgentRunRequest,
     ) -> Result<Option<(Option<Values>, Option<Values>)>> {
         if let Some(run) = &request.run {
-            let Some(row) = self.run_row(run).await? else {
+            let Some(row) = self.run_head(run).await? else {
                 return Ok(None);
             };
             if !matches!(string(&row, "status").as_str(), "queued" | "waiting") {
@@ -2808,17 +2838,18 @@ impl Agents {
     }
 
     async fn ensure_task_entry(&self, run: &Values, definition: &Values) -> Result<()> {
-        let has_transcript = run
-            .get("transcript")
-            .and_then(Value::as_array)
-            .is_some_and(|t| !t.is_empty());
-        if !has_transcript {
-            let mut entry = json!({ "kind": "task", "role": "user", "content": Self::task_of(run, definition) });
-            if string(run, "trigger") == "inbound" {
-                entry["untrusted"] = json!(true);
-            }
-            self.append(&string(run, "id"), vec![entry]).await?;
+        let mut entry =
+            json!({ "kind": "task", "role": "user", "content": Self::task_of(run, definition) });
+        if string(run, "trigger") == "inbound" {
+            entry["untrusted"] = json!(true);
         }
+        self.write_transcript(
+            &string(run, "id"),
+            super::transcript::Edit::Initial,
+            vec![entry],
+            |_, _| (),
+        )
+        .await?;
         Ok(())
     }
 
@@ -3169,7 +3200,7 @@ impl Agents {
     }
 
     async fn watch(&self, run_id: &str) -> Result<()> {
-        let Some(run) = self.run_row(run_id).await? else {
+        let Some(run) = self.run_head(run_id).await? else {
             return Ok(());
         };
         let (Some(instance), Some(slot)) = (opt(&run, "instance"), opt(&run, "sandboxSlot")) else {
@@ -3235,7 +3266,7 @@ impl Agents {
         let (Some(ask), Some(run_id)) = (&request.ask, &request.run) else {
             return Ok(());
         };
-        let Some(run) = self.run_row(run_id).await? else {
+        let Some(run) = self.run_head(run_id).await? else {
             return Ok(());
         };
         let row = RowRef::new(ask.table.clone(), ask.key.clone());
@@ -3376,70 +3407,15 @@ impl Agents {
         table: Option<&str>,
         grant: Option<&str>,
     ) -> Result<Vec<String>> {
-        let definition = self.inner.definition;
-        let Some(roles) = definition.access_table(ACCESS_ROLES) else {
-            return Ok(Vec::new());
-        };
-        let mut out: Vec<String> = Vec::new();
-        let mut add = |role: Option<Values>| {
-            for p in role
-                .and_then(|r| r.get("permissions").cloned())
-                .and_then(|p| p.as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(Value::as_str)
-            {
-                if !out.iter().any(|q| q == p) {
-                    out.push(p.to_owned());
-                }
-            }
-        };
         if kind == "user" {
-            let Ok(grants) = definition.table("UserRoleGrant") else {
-                return Ok(Vec::new());
-            };
-            let rows = system
-                .table(&grants.name)?
-                .find_many(
-                    Some(&obj(json!({ "userId": { "eq": subject } }))),
-                    &many(1000),
-                )
-                .await?
-                .rows;
-            for grant in rows {
-                let role = system
-                    .table(&roles.name)?
-                    .find_one(
-                        Some(&obj(json!({ "id": { "eq": grant.get("roleId").cloned().unwrap_or(Value::Null) } }))),
-                        &FindOptions::default(),
-                    )
-                    .await?;
-                add(role);
-            }
-        } else if let Some(table) = table {
-            // A party is what D157's party principal says it is: its active
-            // grants' roles, or the one grant the run is under.
-            return Ok(party_principal_as(
-                system,
-                &PartyRef::new(table, subject),
-                grant,
-                self.now(),
-            )
-            .await?
-            .permissions);
-        } else {
-            for grant in system
-                .active_grants(&ActiveGrantsFilter {
-                    holder: Some(subject.to_owned()),
-                    now: Some(self.now()),
-                    ..ActiveGrantsFilter::default()
-                })
-                .await?
-            {
-                add(role_named(system, &string(&grant, "role")).await?);
-            }
+            return Ok(user_permissions(system, subject).await?);
         }
-        Ok(out)
+        if self.inner.definition.access_table(ACCESS_ROLES).is_none() {
+            return Ok(Vec::new());
+        }
+        Ok(grant_access(system, subject, table.and(grant), self.now())
+            .await?
+            .permissions)
     }
 
     /// The active grants of `holder`, read in the task's tenant (#923).
@@ -3457,33 +3433,6 @@ impl Agents {
         }))
     }
 
-    async fn role_reaches(&self, name: &str) -> Result<BTreeMap<String, Vec<String>>> {
-        let role = in_task_tenant!(self.store(), |db, tenant| {
-            role_named(&self.sys(db)?.system_in(tenant), name).await?
-        });
-        let entries: Vec<String> = role
-            .and_then(|r| r.get("reaches").cloned())
-            .and_then(|r| r.as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        Ok(reaches_of(entries.iter().map(String::as_str)))
-    }
-
-    /// Whether a run for a principal reads as a guest (#1360): what the
-    /// person is now, asked at each request, and not what the agent is.
-    async fn for_a_guest(&self, kind: &str, subject: &str) -> Result<bool> {
-        if matches!(kind, "party" | "agent") {
-            return Ok(false);
-        }
-        Ok(in_task_tenant!(self.store(), |db, tenant| {
-            let system = self.sys(db)?.system_in(tenant);
-            standing_of(&system, subject).await?.guest
-        }))
-    }
-
     /// The principal a run's token resolves to (D158, D183), or none for a
     /// token that is no running run's: kind agent, acting for whom the run
     /// acts for, its permissions the role's narrowed to that principal's,
@@ -3496,26 +3445,59 @@ impl Agents {
     /// task's tenant alone, which the tenant layer sets, and no run's with
     /// no tenant.
     pub async fn principal_of(&self, token: &str) -> Result<Option<Principal>> {
+        Ok(self.verified_run(token).await?.map(|run| run.principal))
+    }
+
+    /// The run's HTTP handler owns the authenticated row only for this
+    /// request. A later request, even with the same token, starts afresh.
+    #[cfg(feature = "server")]
+    pub(super) async fn for_run(&self, token: &str) -> Result<Option<(Self, Principal)>> {
+        Ok(self.verified_run(token).await?.map(|run| {
+            let principal = run.principal.clone();
+            let handler = Self {
+                inner: Arc::clone(&self.inner),
+                authenticated: Some(Arc::new(run)),
+            };
+            (handler, principal)
+        }))
+    }
+
+    async fn verified_run(&self, token: &str) -> Result<Option<AuthenticatedRun>> {
+        Ok(match self.verify_grant(token).await? {
+            Some(VerifiedGrant::Run(run)) => Some(run),
+            _ => None,
+        })
+    }
+
+    async fn verify_grant(&self, token: &str) -> Result<Option<VerifiedGrant>> {
         if !token.starts_with(GRANT_TOKEN_PREFIX) {
             return Ok(None);
         }
-        let mut authenticator = StoreGrants::new(self.inner.tables.clone())?.admitting_runs();
+        let mut grants = StoreGrants::new(self.inner.tables.clone())?.admitting_runs();
         if let Some(now) = self.inner.now.clone() {
-            authenticator = authenticator.with_clock(now);
+            grants = grants.with_clock(now);
         }
-        let (parts, ()) = http::Request::builder()
-            .header(http::header::AUTHORIZATION, format!("Bearer {token}"))
-            .body(())
-            .map_err(AgentsError::failed)?
-            .into_parts();
-        // An unknown, revoked or ended grant: no running run holds it.
-        let Ok(Some(base)) = authenticator.authenticate(&parts).await else {
+        Ok(in_task_tenant!(self.store(), |db, tenant| {
+            let system = self.sys(db)?.system_in(tenant);
+            self.verify_grant_as(&system, &grants, token).await?
+        }))
+    }
+
+    async fn verify_grant_as<C: PgClient>(
+        &self,
+        system: &StoreRepositories<'_, C>,
+        grants: &StoreGrants,
+        token: &str,
+    ) -> Result<Option<VerifiedGrant>> {
+        // Unknown, revoked or ended grants establish no run. A valid party
+        // needs no second authentication on a route admitting ordinary grants.
+        let Ok(base) = grants.authenticate_as(system, token).await else {
             return Ok(None);
         };
         if base.kind != PrincipalKind::Agent {
-            return Ok(None);
+            return Ok(Some(VerifiedGrant::Party(base)));
         }
-        let Some(run) = self.run_row(&base.subject).await? else {
+        let Some(run) = self.run_head_on(system.db(), &base.subject).await? else {
             return Ok(None);
         };
         if !live(&string(&run, "status")) {
@@ -3525,78 +3507,52 @@ impl Agents {
             (Some(kind), Some(subject)) => Some((kind, subject)),
             _ => None,
         };
-        let input = run
+        let run_grant = run
             .get("input")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let run_grant = input
-            .get("grant")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        // A run acting for a party reaches through no path the party's
-        // grant does not (D183): the grant it runs under, or each active
-        // grant of the party, read on every call, so a grant that ended
-        // narrows it to nothing.
-        let mut party_grants: Option<Vec<PartyReach>> = None;
-        if let Some((kind, subject)) = &acting_for {
-            if kind == "party" {
-                let grants = self.grants_of(subject).await?;
-                let mut held = Vec::new();
-                for grant in grants {
-                    if run_grant.as_deref().is_some_and(|g| {
-                        !super::super::parties::same_uuid(&string(&grant, "id"), g)
-                    }) {
-                        continue;
-                    }
-                    held.push((
-                        string(&grant, "targetType"),
-                        string(&grant, "targetId"),
-                        self.role_reaches(&string(&grant, "role")).await?,
-                    ));
-                }
-                party_grants = Some(held);
+            .and_then(|input| input.get("grant"))
+            .and_then(Value::as_str);
+        // A party's permissions and reaches must come from the same active
+        // grants. If its selected grant ended, both narrow to nothing.
+        let now = self.now();
+        let party = match &acting_for {
+            Some((kind, subject)) if kind == "party" => {
+                Some(grant_access(system, subject, run_grant, now).await?)
             }
-        }
-        let own_grants = self.grants_of(&base.subject).await?;
-        let mut reaches = Vec::new();
-        for grant in own_grants {
-            let target_type = string(&grant, "targetType");
-            let target_id = string(&grant, "targetId");
-            let own = self.role_reaches(&string(&grant, "role")).await?;
-            let narrowed = match &party_grants {
-                Some(party) => {
-                    let of_target: Vec<BTreeMap<String, Vec<String>>> = party
-                        .iter()
-                        .filter(|(ty, id, _)| {
-                            *ty == target_type && super::super::parties::same_uuid(id, &target_id)
-                        })
-                        .map(|(_, _, r)| r.clone())
-                        .collect();
-                    narrow_reaches(&own, &of_target)
-                }
-                None => own,
-            };
-            reaches.push(GrantReach {
-                id: string(&grant, "id"),
-                target_type,
-                target_id,
-                reaches: narrowed,
-            });
+            _ => None,
+        };
+        let mut reaches = grant_access(system, &base.subject, None, now).await?.grants;
+        if let Some(party) = &party {
+            for grant in &mut reaches {
+                let of_target: Vec<_> = party
+                    .grants
+                    .iter()
+                    .filter(|other| {
+                        other.target_type == grant.target_type
+                            && same_uuid(&other.target_id, &grant.target_id)
+                    })
+                    .map(|other| other.reaches.clone())
+                    .collect();
+                grant.reaches = narrow_reaches(&grant.reaches, &of_target);
+            }
         }
         let raw_permissions = match &acting_for {
             Some((kind, subject)) => {
-                let actor = self
-                    .permissions_of(
-                        kind,
-                        subject,
-                        opt(&run, "actingForTable").as_deref(),
-                        run_grant.as_deref(),
-                    )
-                    .await?;
+                let actor = match party {
+                    Some(party) => party.permissions,
+                    None => {
+                        self.permissions_as(
+                            system,
+                            kind,
+                            subject,
+                            opt(&run, "actingForTable").as_deref(),
+                            run_grant,
+                        )
+                        .await?
+                    }
+                };
                 narrow_permissions(&base.permissions, &actor)
             }
-            None => base.permissions.clone(),
+            None => base.permissions,
         };
         let permissions = if self.inner.plane == AgentPlane::Product {
             strip_platform_permissions(&raw_permissions)
@@ -3607,7 +3563,10 @@ impl Agents {
             .of_kind(PrincipalKind::Agent)
             .with_grants(reaches);
         if let Some((kind, subject)) = acting_for {
-            principal.guest = self.for_a_guest(&kind, &subject).await?;
+            // A person's current guest standing, checked on each request (#1360).
+            if !matches!(kind.as_str(), "party" | "agent") {
+                principal.guest = standing_of(system, &subject).await?.guest;
+            }
             principal = principal.acting_for(ActingFor {
                 kind: Some(match kind.as_str() {
                     "party" => PrincipalKind::Party,
@@ -3633,29 +3592,25 @@ impl Agents {
         principal
             .claims
             .insert("plane".to_owned(), json!(self.inner.plane.as_str()));
-        if let Some(trust) = self.run_trust_of(&run).await? {
+        let trust = self.run_trust_as(system, &run).await?;
+        if let Some(trust) = trust {
             principal
                 .claims
                 .insert("trust".to_owned(), json!(trust.as_str()));
         }
-        Ok(Some(principal))
+        Ok(Some(VerifiedGrant::Run(AuthenticatedRun {
+            principal,
+            tenant: crate::tenancy::current_tenant(),
+            head: run,
+            trust,
+        })))
     }
 
-    async fn channel_trust_level(&self, channel: &str) -> Result<Option<String>> {
-        let Some(table) = &self.inner.channel_trust else {
-            return Ok(Some("low".to_owned()));
-        };
-        let row = self
-            .find_one(table, json!({ "channelKind": { "eq": channel } }))
-            .await?;
-        Ok(Some(
-            row.as_ref()
-                .and_then(|r| opt(r, "level"))
-                .unwrap_or_else(|| "low".to_owned()),
-        ))
-    }
-
-    async fn run_trust_of(&self, run: &Values) -> Result<Option<RunTrust>> {
+    async fn run_trust_as<C: PgClient>(
+        &self,
+        system: &StoreRepositories<'_, C>,
+        run: &Values,
+    ) -> Result<Option<RunTrust>> {
         let Some(raw) = opt(run, "trust") else {
             return Ok(None);
         };
@@ -3669,8 +3624,21 @@ impl Agents {
         let Some(channel) = channel else {
             return Ok(Some(recorded));
         };
-        let level = self.channel_trust_level(channel).await?;
-        Ok(Some(narrow_trust(recorded, level.as_deref())))
+        let level = match &self.inner.channel_trust {
+            Some(table) => system
+                .table(table)?
+                .find_one(
+                    Some(&obj(json!({ "channelKind": { "eq": channel } }))),
+                    &FindOptions::default(),
+                )
+                .await?
+                .and_then(|row| opt(&row, "level")),
+            None => None,
+        };
+        Ok(Some(narrow_trust(
+            recorded,
+            Some(level.as_deref().unwrap_or("low")),
+        )))
     }
 
     /// The authenticator of a run's token (D158): a request whose bearer is
@@ -3700,16 +3668,32 @@ impl Agents {
         })
     }
 
+    fn authenticated_run(&self, principal: &Principal) -> Option<&AuthenticatedRun> {
+        self.authenticated.as_deref().filter(|run| {
+            &run.principal == principal && run.tenant == crate::tenancy::current_tenant()
+        })
+    }
+
     pub(super) async fn run_of(&self, principal: &Principal) -> Result<Values> {
-        let id = principal
-            .claims
-            .get("run")
-            .and_then(Value::as_str)
-            .unwrap_or(&principal.subject)
-            .to_owned();
-        self.run_row(&id)
+        if let Some(run) = self.authenticated_run(principal) {
+            return Ok(run.head.clone());
+        }
+        self.fresh_run_of(principal).await
+    }
+
+    async fn fresh_run_of(&self, principal: &Principal) -> Result<Values> {
+        self.run_head(run_id_of(principal))
             .await?
-            .ok_or_else(|| AgentsError::new(401, "unauthorized", "no such run"))
+            .ok_or_else(no_run)
+    }
+
+    /// A read can tighten the persisted flow after authentication, even
+    /// inside this request. Egress and writes need the latest label.
+    pub(super) async fn run_for_flow(&self, principal: &Principal) -> Result<Values> {
+        if self.table_has_field(&self.inner.parts.runs, "ifcFlowState") {
+            return self.fresh_run_of(principal).await;
+        }
+        self.run_of(principal).await
     }
 
     // ---- autonomy ----
@@ -3851,13 +3835,25 @@ impl Agents {
         class: Option<OperationClass>,
         mode: Option<Autonomy>,
     ) -> Result<GateOutcome> {
-        let run = self.run_of(principal).await?;
-        let run_id = string(&run, "id");
+        let (run, trust) = match self.authenticated_run(principal) {
+            Some(run) => (run.head.clone(), run.trust),
+            // Gates called directly, outside a run route, must not trust a
+            // caller-supplied row or trust claim. Read both in this tenant.
+            None => in_task_tenant!(self.store(), |db, tenant| {
+                let run = self
+                    .run_head_on(db, run_id_of(principal))
+                    .await?
+                    .ok_or_else(no_run)?;
+                let system = self.sys(db)?.system_in(tenant);
+                let trust = self.run_trust_as(&system, &run).await?;
+                (run, trust)
+            }),
+        };
         let class = class.unwrap_or(OperationClass::InternalWrite);
+        let run_id = string(&run, "id");
         let policy = self
             .policy_mode(&string(&run, "agent"), operation, class)
             .await?;
-        let trust: Option<RunTrust> = self.run_trust_of(&run).await?;
         let chosen = policy
             .as_ref()
             .and_then(|p| Autonomy::parse(&p.mode))
@@ -4054,7 +4050,7 @@ impl Agents {
             }
             if let Some(run) = opt(&approval, "run") {
                 if self
-                    .run_row(&run)
+                    .run_head(&run)
                     .await?
                     .is_some_and(|r| string(&r, "status") == "waiting")
                 {
@@ -4120,7 +4116,7 @@ impl Agents {
         let Some(run_id) = opt(approval, "run") else {
             return Ok(());
         };
-        let Some(run) = self.run_row(&run_id).await? else {
+        let Some(run) = self.run_head(&run_id).await? else {
             return Ok(());
         };
         let Some(cp) = Self::checkpoint_of(&run) else {
@@ -4238,36 +4234,37 @@ impl Agents {
         run_id: &str,
         msg: SteeringMessage,
     ) -> Result<SteeringMessage> {
-        self.modify_run(run_id, |row, update| {
-            let mut list = Self::steering_of(row);
-            let next_seq = list.iter().map(|m| m.seq).max().unwrap_or(0) + 1;
-            let saved = SteeringMessage {
-                seq: next_seq,
-                at: rfc3339_millis(self.now()),
-                from: msg.from,
-                channel: msg.channel,
-                thread_id: msg.thread_id,
-                message: self.redact_text(&msg.message),
-            };
-            list.push(saved.clone());
-            let mut input = row
-                .get("input")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            input.insert("_steering".to_owned(), json!(list));
-            update.insert("input".to_owned(), Value::Object(input));
-            self.append_entries(
-                row,
-                update,
-                vec![json!({
-                    "kind": "note",
-                    "role": "user",
-                    "content": format!("[steer from {}]: {}", saved.from, saved.message),
-                })],
-            );
-            saved
-        })
+        let message = self.redact_text(&msg.message);
+        let entry = json!({
+            "kind":"note", "role":"user",
+            "content":format!("[steer from {}]: {}", msg.from, message),
+        });
+        self.write_transcript(
+            run_id,
+            super::transcript::Edit::Append,
+            vec![entry],
+            |row, update| {
+                let mut list = Self::steering_of(row);
+                let next_seq = list.iter().map(|m| m.seq).max().unwrap_or(0) + 1;
+                let saved = SteeringMessage {
+                    seq: next_seq,
+                    at: rfc3339_millis(self.now()),
+                    from: msg.from,
+                    channel: msg.channel,
+                    thread_id: msg.thread_id,
+                    message,
+                };
+                list.push(saved.clone());
+                let mut input = row
+                    .get("input")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                input.insert("_steering".to_owned(), json!(list));
+                update.insert("input".to_owned(), Value::Object(input));
+                saved
+            },
+        )
         .await?
         .ok_or_else(|| AgentsError::new(404, "not_found", "no such run"))
     }
@@ -4303,7 +4300,7 @@ impl Agents {
                 "steering message must not be empty",
             ));
         }
-        let Some(run) = self.run_row(run_id).await? else {
+        let Some(run) = self.run_head(run_id).await? else {
             return Err(AgentsError::new(404, "not_found", "no such run"));
         };
         if ended(&string(&run, "status")) {
@@ -4333,8 +4330,7 @@ impl Agents {
             return Ok(None);
         }
         let active = self
-            .find_many(
-                &self.inner.parts.runs,
+            .run_heads(
                 json!({ "status": { "in": ["running", "waiting", "queued"] } }),
                 &many(200),
             )
@@ -4509,7 +4505,7 @@ impl Agents {
                 },
             )
             .await;
-        if let Some(run) = self.run_row(&rec.run_id).await? {
+        if let Some(run) = self.run_head(&rec.run_id).await? {
             if let Some(cp) = Self::checkpoint_of(&run) {
                 if cp.suspended
                     && cp
@@ -4657,9 +4653,7 @@ impl Agents {
         if let Some(agent) = agent {
             filter["agent"] = json!({ "eq": agent });
         }
-        let runs = self
-            .find_many(&self.inner.parts.runs, filter, &many(10_000))
-            .await?;
+        let runs = self.run_heads(filter, &many(10_000)).await?;
         let budget = reason == Some("budget");
         let detail = if budget {
             "the agent reached its budget's cap".to_owned()
@@ -4904,7 +4898,7 @@ impl Agents {
                 "an agent run may not read run activity feeds",
             ));
         }
-        let Some(run) = self.run_row(run_id).await? else {
+        let Some(run) = self.run_head(run_id).await? else {
             return Err(AgentsError::new(
                 404,
                 "not_found",
@@ -5110,20 +5104,11 @@ impl Agents {
         out
     }
 
-    /// A run's redacted transcript: the bucket's once the run ended, else
-    /// the run row's, its completions' provider state redacted with the
-    /// rest.
+    /// A run's redacted transcript. Reads both inline and bucket-backed
+    /// runs, including a live run written by the TypeScript dispatcher.
     pub async fn transcript(&self, run_id: &str) -> Result<Vec<TranscriptEntry>> {
-        let Some(run) = self.run_row(run_id).await? else {
-            return Ok(Vec::new());
-        };
-        let entries = match (&self.inner.transcripts, opt(&run, "transcriptObject")) {
-            (Some(store), Some(object)) if opt(&run, "transcriptPrunedAt").is_none() => {
-                let text = store.get(&object).await?.unwrap_or_else(|| "[]".to_owned());
-                serde_json::from_str(&text).unwrap_or(json!([]))
-            }
-            _ => self.redact(&run.get("transcript").cloned().unwrap_or(json!([]))),
-        };
+        let mut entries = self.redact(&Value::Array(self.load_transcript(run_id).await?));
+        super::transcript::text_blocks(&mut entries);
         Ok(serde_json::from_value(entries).unwrap_or_default())
     }
 
@@ -5135,8 +5120,7 @@ impl Agents {
         };
         let before = self.now() - Duration::from_secs(self.inner.retention_days * 86_400);
         let old = self
-            .find_many(
-                &self.inner.parts.runs,
+            .run_heads(
                 json!({
                     "endedAt": { "lt": at_text(before) },
                     "transcriptObject": { "isNull": false },
@@ -5146,7 +5130,12 @@ impl Agents {
             )
             .await?;
         for run in &old {
-            store.delete(&string(run, "transcriptObject")).await?;
+            super::transcript::prune(
+                store.as_ref(),
+                &string(run, "id"),
+                &string(run, "transcriptObject"),
+            )
+            .await?;
             self.update(
                 &self.inner.parts.runs,
                 &string(run, "id"),
@@ -5212,9 +5201,17 @@ impl Agents {
     }
 }
 
-/// A grant of the party a run acts for: its target's type and key, and the
-/// paths its role reaches.
-type PartyReach = (String, String, BTreeMap<String, Vec<String>>);
+fn run_id_of(principal: &Principal) -> &str {
+    principal
+        .claims
+        .get("run")
+        .and_then(Value::as_str)
+        .unwrap_or(&principal.subject)
+}
+
+fn no_run() -> AgentsError {
+    AgentsError::new(401, "unauthorized", "no such run")
+}
 
 /// Where an agent stands.
 pub(super) struct Standing {
@@ -5238,13 +5235,14 @@ impl Authenticator for RunAuthenticator {
     ) -> Result<Option<Principal>, crate::ApiError> {
         match crate::auth::bearer_token(&request.headers) {
             Some(token) if token.starts_with(GRANT_TOKEN_PREFIX) => {
-                let resolved = self.agents.principal_of(token);
+                let resolved = self.agents.verify_grant(token);
                 let resolved = match tenant_of(&request.extensions) {
                     Some(tenant) => scope_tenant(tenant, resolved).await,
                     None => resolved.await,
                 };
                 match resolved {
-                    Ok(Some(principal)) => Ok(Some(principal)),
+                    Ok(Some(VerifiedGrant::Run(run))) => Ok(Some(run.principal)),
+                    Ok(Some(VerifiedGrant::Party(principal))) => Ok(Some(principal)),
                     // A grant's token that is no running run's is any other
                     // grant's.
                     _ => self.grants.authenticate(request).await,
@@ -5304,7 +5302,10 @@ impl ReplyAction for Decide {
             .agents
             .upgrade()
             .ok_or("the agent dispatcher is gone")?;
-        let agents = Agents { inner };
+        let agents = Agents {
+            inner,
+            authenticated: None,
+        };
         let id = ctx
             .subject_key()
             .ok_or("the notice is about no approval")?
@@ -5334,7 +5335,10 @@ impl SendApproval for SendPolicy {
             .agents
             .upgrade()
             .ok_or("the agent dispatcher is gone")?;
-        let agents = Agents { inner };
+        let agents = Agents {
+            inner,
+            authenticated: None,
+        };
         let params = Agents::send_params(
             &input.party,
             &input.channel,

@@ -605,6 +605,8 @@ pub const ROW_FEATURE_STATUS: u16 = 422;
 /// Zero-dependency magic-byte sniffer and header-only image dimension reader (#933).
 pub use crate::media_sniff;
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod host;
 /// The handlers of a generated router's row feature operations (#723).
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub mod routes;

@@ -40,6 +40,7 @@ pub use rusqlite;
 use super::plan::{Plan, Statement};
 use super::routes::{self, Routes, TableOperation, TableOutcome, TableRequest};
 use super::run::{finish, Client, Runner};
+use super::sql_host::{self, Input, Projection, SqlHost};
 use super::{
     row, values, wire, AccessCaller, AudienceNeed, Bound, Caller, Column, Constraint,
     ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore,
@@ -140,106 +141,11 @@ impl<'a> Repositories<'a> {
         })
     }
 
-    /// The repositories acting as `user`, whose id a create, an update and
-    /// a delete stamp (D87); `None` acts as no one.
-    #[must_use]
-    pub fn acting(mut self, user: Option<String>) -> Self {
-        self.session.user = user;
-        self
-    }
-
-    /// The repositories acting as the database's system actor (D87),
-    /// which reads every row (D156) and enables `system_bypass` (#923).
-    #[must_use]
-    pub fn as_system(mut self) -> Self {
-        self.session.user = Some(self.definition.system_actor_id().to_owned());
-        self.session.access = None;
-        self.session.system_bypass = true;
-        self
-    }
-
-    /// The repositories acting as the system actor in `tenant`'s rows alone
-    /// (#923), as what runs for a request reads. With no tenant they refuse
-    /// a tenant's table ([`Error::NoTenant`]), where
-    /// [`Repositories::as_system`] reads every tenant's rows.
-    #[must_use]
-    pub(crate) fn system_in(self, tenant: Option<&TenantContext>) -> Self {
-        let mut system = self.as_system();
-        system.session.system_bypass = false;
-        system.session.tenant = tenant.cloned();
-        system
-    }
-
-    /// Scopes the repositories to `tenant` for `@tenantScoped` tables (#923).
-    #[must_use]
-    pub fn with_tenant(mut self, tenant: TenantContext) -> Self {
-        self.session.tenant = Some(tenant);
-        self
-    }
-
-    /// The repositories keeping every read and write to what `caller` sees
-    /// (D156): an `@audience` table's rows whose audience, a JSON array a
-    /// trigger keeps, holds the caller (D182, #611), and for a party or an
-    /// agent run the rows its grants reach.
-    #[must_use]
-    pub fn with_access(mut self, caller: AccessCaller) -> Self {
-        self.session.access = Some(caller);
-        self
-    }
-
-    /// The repositories with the session's settings: who a behavior's
-    /// command runs as, the keys of the encrypted fields and a clock.
-    #[must_use]
-    pub fn with_session(mut self, session: Session<'a>) -> Self {
-        self.session = session;
-        self
-    }
-
-    /// The repositories telling `trace` each statement's text as it runs.
-    #[must_use]
-    pub fn with_trace(mut self, trace: &'a (dyn Fn(&str) + Sync)) -> Self {
-        self.session.trace = Some(trace);
-        self
-    }
-
-    /// The repositories with the keys of the database's `Encrypted<T>`
-    /// fields (D85).
-    #[must_use]
-    pub fn with_keys(mut self, keys: &'a dyn FieldKeys) -> Self {
-        self.session.keys = Some(keys);
-        self
-    }
-
-    /// The repositories with what runs the behaviors of the tables that
-    /// compose them (D103).
-    #[must_use]
-    pub fn with_rules(mut self, rules: &'a dyn Rules) -> Self {
-        self.rules = Some(rules);
-        self
-    }
-
-    /// The repositories running each behavior's command as `caller`, whose
-    /// permissions the core's guards read (D103); the acting user, holding
-    /// none, unless set.
-    #[must_use]
-    pub fn with_caller(mut self, caller: Caller) -> Self {
-        self.session.caller = Some(caller);
-        self
-    }
+    repository_settings!(dyn Rules);
 
     /// The connection the repositories run on.
     pub fn connection(&self) -> &'a Connection {
         self.connection
-    }
-
-    /// The session the repositories act in.
-    pub fn session(&self) -> &Session<'a> {
-        &self.session
-    }
-
-    /// The definition of the database the repositories serve.
-    pub fn definition(&self) -> &'a Definition {
-        self.definition
     }
 
     /// The references of the database's rows (D154, #611), as the
@@ -255,14 +161,15 @@ impl<'a> Repositories<'a> {
         super::rowfeatures::sqlite::Attachments::new(self)
     }
 
+    pub(super) fn sql_host(&self) -> SqliteClient<'_> {
+        SqliteClient::new(self.connection, &self.session, self.rules)
+    }
+
     /// The repository of the table type `name`.
     pub fn table(&self, name: &str) -> Result<Repository<'_>, Error> {
         let table = self.definition.table(name)?;
         Ok(Repository {
-            client: SqliteClient {
-                connection: self.connection,
-                rules: self.rules,
-            },
+            client: self.sql_host(),
             plan: Plan::new(self.definition, table, &self.session)?,
             table,
         })
@@ -345,53 +252,11 @@ impl Tables {
         }
     }
 
-    /// Returns a clone of these tables scoped to `tenant` (#923).
-    #[must_use]
-    pub fn in_tenant(&self, tenant: TenantContext) -> Self {
-        let mut cloned = self.clone();
-        cloned.tenant = Some(tenant);
-        cloned
-    }
-
-    /// The tenant these tables are scoped to, if any ([`Tables::in_tenant`]).
-    pub(crate) fn tenant(&self) -> Option<&TenantContext> {
-        self.tenant.as_ref()
-    }
-
-    /// The tables with the keys of the database's `Encrypted<T>` fields.
-    #[must_use]
-    pub fn with_keys(mut self, keys: Arc<dyn FieldKeys>) -> Self {
-        self.keys = Some(keys);
-        self
-    }
-
-    /// The tables with what runs the behaviors of the tables that compose
-    /// them.
-    #[must_use]
-    pub fn with_rules(mut self, rules: Arc<dyn Rules>) -> Self {
-        self.rules = Some(rules);
-        self
-    }
+    table_settings!(dyn Rules);
 
     /// The file the tables are in.
     pub fn database(&self) -> &Arc<Database> {
         &self.database
-    }
-
-    /// The keys of the database's `Encrypted<T>` fields, when given.
-    pub fn keys(&self) -> Option<&Arc<dyn FieldKeys>> {
-        self.keys.as_ref()
-    }
-
-    /// What runs the behaviors of the tables that compose them, when
-    /// given.
-    pub fn rules(&self) -> Option<&Arc<dyn Rules>> {
-        self.rules.as_ref()
-    }
-
-    /// The definition of the database's tables.
-    pub fn definition(&self) -> Result<&'static Definition, Error> {
-        (self.definition)()
     }
 
     /// Runs `operation` for `principal` scoped to `tenant` (#923).
@@ -546,268 +411,7 @@ where
         &self.repository
     }
 
-    fn filter(filter: Option<&Filter>) -> Result<Option<Values>, Error> {
-        filter.map(values).transpose()
-    }
-
-    /// The live row whose key is `key`; [`Error::NotFound`] when there is
-    /// none.
-    pub fn get_one(&self, key: &Key) -> Result<Row, Error> {
-        row(self.repository.get_one(&wire(key)?)?)
-    }
-
-    /// The first row `filter` finds, in the options' order, or none.
-    pub fn find_one(
-        &self,
-        filter: Option<&Filter>,
-        options: &FindOptions,
-    ) -> Result<Option<Row>, Error> {
-        let filter = Self::filter(filter)?;
-        self.repository
-            .find_one(filter.as_ref(), options)?
-            .map(row)
-            .transpose()
-    }
-
-    /// The rows `filter` finds, in the options' order, a limit of them at
-    /// a time, and how many it finds in all, unless the options skip the
-    /// count.
-    pub fn find_many(
-        &self,
-        filter: Option<&Filter>,
-        options: &FindOptions,
-    ) -> Result<Found<Row>, Error> {
-        let filter = Self::filter(filter)?;
-        let found = self.repository.find_many(filter.as_ref(), options)?;
-        Ok(Found {
-            rows: found.rows.into_iter().map(row).collect::<Result<_, _>>()?,
-            total: found.total,
-        })
-    }
-
-    /// A page of the rows `filter` finds, in the sort's order, after the
-    /// key of the page before (D60, amended).
-    pub fn find_page(
-        &self,
-        filter: Option<&Filter>,
-        options: &PageOptions,
-    ) -> Result<RowPage<Row>, Error> {
-        let filter = Self::filter(filter)?;
-        let page = self.repository.find_page(filter.as_ref(), options)?;
-        Ok(RowPage {
-            rows: page.rows.into_iter().map(row).collect::<Result<_, _>>()?,
-            next: page.next,
-        })
-    }
-
-    /// Reads the live target rows of a one-to-many or `@manyToMany` relation
-    /// for each key in `keys`, grouped by canonical owner key text (D107).
-    pub fn read_many<Target: DeserializeOwned>(
-        &self,
-        relation: &str,
-        keys: &[Key],
-    ) -> Result<std::collections::BTreeMap<String, Vec<Target>>, Error> {
-        let wire_keys: Vec<Value> = keys.iter().map(wire).collect::<Result<_, _>>()?;
-        let grouped = self.repository.read_many(relation, &wire_keys)?;
-        let mut out = std::collections::BTreeMap::new();
-        for (k, rows) in grouped {
-            out.insert(k, rows.into_iter().map(row).collect::<Result<Vec<_>, _>>()?);
-        }
-        Ok(out)
-    }
-
-    /// Reads the live target rows of a one-to-many or `@manyToMany` relation
-    /// for a single owner `key` (D107).
-    pub fn read_many_of<Target: DeserializeOwned>(
-        &self,
-        relation: &str,
-        key: &Key,
-    ) -> Result<Vec<Target>, Error> {
-        let wire_key = wire(key)?;
-        let grouped = self
-            .repository
-            .read_many(relation, std::slice::from_ref(&wire_key))?;
-        let rows = grouped.into_values().next().unwrap_or_default();
-        rows.into_iter().map(row).collect()
-    }
-
-    /// Inserts a row; a member left unset takes its column's default, or
-    /// the schema's.
-    pub fn create_one(&self, input: &Create) -> Result<Row, Error> {
-        row(self.repository.create_one(&values(input)?)?)
-    }
-
-    /// Inserts a row as `create_one` does, with each use's create
-    /// parameters, by its member (#729).
-    pub fn create_one_with(&self, input: &Create, options: &CreateOptions) -> Result<Row, Error> {
-        row(self.repository.create_one_with(&values(input)?, options)?)
-    }
-
-    /// Inserts the rows, in order.
-    pub fn create_many(&self, inputs: &[Create]) -> Result<Vec<Row>, Error> {
-        let inputs = inputs.iter().map(values).collect::<Result<Vec<_>, _>>()?;
-        self.repository
-            .create_many(&inputs)?
-            .into_iter()
-            .map(row)
-            .collect()
-    }
-
-    /// Sets the members `update` sets on the live row whose key is `key`.
-    pub fn update_one(
-        &self,
-        key: &Key,
-        update: &Update,
-        options: &WriteOptions,
-    ) -> Result<Row, Error> {
-        row(self
-            .repository
-            .update_one(&wire(key)?, &values(update)?, options)?)
-    }
-
-    /// Sets the members `update` sets on the live rows `filter` finds, and
-    /// answers how many.
-    pub fn update_many(&self, filter: Option<&Filter>, update: &Update) -> Result<u64, Error> {
-        let filter = Self::filter(filter)?;
-        self.repository
-            .update_many(filter.as_ref(), &values(update)?)
-    }
-
-    /// Inserts `input`, or, when a row already holds its value of the
-    /// unique key `on`, applies `update` to that row instead.
-    pub fn upsert_one(
-        &self,
-        input: &Create,
-        on: &[&str],
-        update: &Update,
-        options: UpsertOptions,
-    ) -> Result<Upserted<Row>, Error> {
-        let upserted =
-            self.repository
-                .upsert_one(&values(input)?, on, &values(update)?, options)?;
-        Ok(Upserted {
-            row: row(upserted.row)?,
-            status: upserted.status,
-        })
-    }
-
-    /// Inserts each of `inputs`, or, when a row already holds its value of
-    /// the unique key `on`, sets on that row each field `fields` names, by
-    /// its member or its field, to the value the input would have inserted
-    /// (D89); each input's row and what the upsert did with it, in order.
-    pub fn upsert_many(
-        &self,
-        inputs: &[Create],
-        on: &[&str],
-        fields: &[&str],
-        options: UpsertManyOptions,
-    ) -> Result<Vec<Upserted<Row>>, Error> {
-        let inputs = inputs.iter().map(values).collect::<Result<Vec<_>, _>>()?;
-        self.repository
-            .upsert_many(&inputs, on, fields, options)?
-            .into_iter()
-            .map(|upserted| {
-                Ok(Upserted {
-                    row: row(upserted.row)?,
-                    status: upserted.status,
-                })
-            })
-            .collect()
-    }
-
-    /// Deletes the live row whose key is `key`, stamping it on a
-    /// soft-deletable table.
-    pub fn delete_one(&self, key: &Key, options: &WriteOptions) -> Result<(), Error> {
-        self.repository.delete_one(&wire(key)?, options)
-    }
-
-    /// Restores the deleted row whose key is `key`, setting `patch`'s
-    /// members in the same statement, and answers it (#1042, #1360): held to
-    /// what `delete_one` is, and the patch to what `update_one` holds it to.
-    /// [`Error::NotFound`] when the key holds no deleted row, a live row's
-    /// among them.
-    pub fn restore(&self, key: &Key, patch: &Update, options: &WriteOptions) -> Result<Row, Error> {
-        row(self
-            .repository
-            .restore(&wire(key)?, &values(patch)?, options)?)
-    }
-
-    /// Removes the row whose key is `key`, deleted or not.
-    pub fn hard_delete_one(&self, key: &Key) -> Result<(), Error> {
-        self.repository.hard_delete_one(&wire(key)?)
-    }
-
-    /// Folds the row `from` into the row `into` (D147), as the untyped
-    /// repository's `merge_into` does.
-    pub fn merge_into(&self, from: &Key, into: &Key) -> Result<super::MergeResult, Error> {
-        self.repository.merge_into(&wire(from)?, &wire(into)?)
-    }
-
-    /// Runs `operation` of the behavior under `member` on the live row
-    /// whose key is `key`, through the behaviors' core (D103), with
-    /// `params`, and answers its result as `R`.
-    pub fn operation<P, R>(
-        &self,
-        member: &str,
-        operation: &str,
-        key: &Key,
-        params: &P,
-        options: &WriteOptions,
-    ) -> Result<R, Error>
-    where
-        P: Serialize + ?Sized,
-        R: DeserializeOwned,
-    {
-        let result =
-            self.repository
-                .operation(member, operation, &wire(key)?, &wire(params)?, options)?;
-        serde_json::from_value(result)
-            .map_err(|err| Error::Definition(format!("the result of {member}.{operation}: {err}")))
-    }
-
-    /// Runs `operation` of the behavior under `member` on the table as a
-    /// whole, through the behaviors' core (D104), with `params`, and
-    /// answers its result as `R`.
-    pub fn table_operation<P, R>(
-        &self,
-        member: &str,
-        operation: &str,
-        params: &P,
-    ) -> Result<R, Error>
-    where
-        P: Serialize + ?Sized,
-        R: DeserializeOwned,
-    {
-        let result = self
-            .repository
-            .table_operation(member, operation, &wire(params)?)?;
-        serde_json::from_value(result)
-            .map_err(|err| Error::Definition(format!("the result of {member}.{operation}: {err}")))
-    }
-
-    /// Reads the live row whose key is `key` through the behaviors' core as
-    /// the repositories' caller (#713), and answers the fields of the use
-    /// under `member` each reader reads its own of.
-    pub fn view(&self, member: &str, key: &Key) -> Result<Values, Error> {
-        self.repository.view(member, &wire(key)?)
-    }
-
-    /// Runs a due deadline of a row of the table through the behaviors' core
-    /// (D103, #622), spending `claim` in the same unit when given.
-    pub fn run_deadline<D: Serialize + ?Sized>(
-        &self,
-        deadline: &D,
-        claim: Option<DeadlineClaim>,
-    ) -> Result<DeadlineRun, Error> {
-        self.repository.run_deadline(&wire(deadline)?, claim)
-    }
-
-    /// Reseals under the current field key every envelope another key
-    /// sealed, `batch` rows at a time, deleted rows among them, and answers
-    /// how many rows it resealed (D85).
-    pub fn reencrypt(&self, batch: Option<u32>) -> Result<u64, Error> {
-        self.repository.reencrypt(batch)
-    }
+    typed_methods!([] []);
 }
 
 /// The repository of one table on a SQLite connection.
@@ -826,311 +430,7 @@ impl Repository<'_> {
         }
     }
 
-    /// The live row whose key is `key`; [`Error::NotFound`] when there is
-    /// none.
-    pub fn get_one(&self, key: &Value) -> Result<Values, Error> {
-        finish(self.runner().get_one(key))
-    }
-
-    /// The first row `filter` finds, in the options' order, or none.
-    pub fn find_one(
-        &self,
-        filter: Option<&Values>,
-        options: &FindOptions,
-    ) -> Result<Option<Values>, Error> {
-        finish(self.runner().find_one(filter, options))
-    }
-
-    /// The rows `filter` finds, in the options' order, a limit of them at
-    /// a time, and how many it finds in all, unless the options skip the
-    /// count.
-    pub fn find_many(
-        &self,
-        filter: Option<&Values>,
-        options: &FindOptions,
-    ) -> Result<Found<Values>, Error> {
-        finish(self.runner().find_many(filter, options))
-    }
-
-    /// A page of the rows `filter` finds, in the sort's order, after the
-    /// key of the page before (D60, amended).
-    pub fn find_page(
-        &self,
-        filter: Option<&Values>,
-        options: &PageOptions,
-    ) -> Result<RowPage<Values>, Error> {
-        finish(self.runner().find_page(filter, options))
-    }
-
-    /// How many live rows `filter` finds, read with no row's value, so no
-    /// encrypted field is opened (D156).
-    pub fn count(&self, filter: Option<&Values>) -> Result<u64, Error> {
-        finish(self.runner().count_of(filter))
-    }
-
-    /// Reads the live target rows of a one-to-many or `@manyToMany` relation
-    /// for each key in `keys`, grouped by canonical owner key text (D107).
-    pub fn read_many(
-        &self,
-        relation: &str,
-        keys: &[Value],
-    ) -> Result<std::collections::BTreeMap<String, Vec<Values>>, Error> {
-        finish(self.runner().read_many(relation, keys))
-    }
-
-    /// Inserts a row; a member left unset takes its column's default, or
-    /// the schema's.
-    pub fn create_one(&self, input: &Values) -> Result<Values, Error> {
-        finish(self.runner().create_one(input))
-    }
-
-    /// Inserts a row as `create_one` does, with each use's create
-    /// parameters, by its member (#729): the behaviors' core checks them
-    /// and each use's initializer runs in the create's command.
-    pub fn create_one_with(
-        &self,
-        input: &Values,
-        options: &CreateOptions,
-    ) -> Result<Values, Error> {
-        finish(self.runner().create_one_with(input, options))
-    }
-
-    /// Inserts the rows, in order, a statement a row: a VALUES list on
-    /// SQLite takes no DEFAULT for a column one row sets and another
-    /// leaves.
-    pub fn create_many(&self, inputs: &[Values]) -> Result<Vec<Values>, Error> {
-        finish(self.runner().create_many(inputs))
-    }
-
-    /// Sets the members `update` sets, null setting a column NULL, on the
-    /// live row whose key is `key`; [`Error::NotFound`] when there is none,
-    /// and [`Error::VersionConflict`] when the options fence the write on
-    /// a version the row has moved from.
-    pub fn update_one(
-        &self,
-        key: &Value,
-        update: &Values,
-        options: &WriteOptions,
-    ) -> Result<Values, Error> {
-        finish(self.runner().update_one(key, update, options))
-    }
-
-    /// Sets the members `update` sets on the live rows `filter` finds, and
-    /// answers how many. On a table that composes behaviors it reads the
-    /// rows and runs the core's update of each, in the key's order, so each
-    /// behavior's guards hold every row (D103); a refusal of any is the
-    /// call's, and the caller's transaction rolls back the rows before it.
-    pub fn update_many(&self, filter: Option<&Values>, update: &Values) -> Result<u64, Error> {
-        finish(self.runner().update_many(filter, update))
-    }
-
-    /// Inserts `input`, or, when a row already holds its value of the
-    /// unique key `on`, applies `update` to that row instead (D79, D89).
-    /// On a soft-deletable table a deleted row that holds the key is left
-    /// as it is, and the upsert is [`Error::NotFound`]. On a table that
-    /// composes behaviors it reads whether a row holds the key, then runs
-    /// the core's create of `input` or the core's update of that row
-    /// (D103), and an update that sets no field writes nothing (D105).
-    pub fn upsert_one(
-        &self,
-        input: &Values,
-        on: &[&str],
-        update: &Values,
-        options: UpsertOptions,
-    ) -> Result<Upserted<Values>, Error> {
-        finish(self.runner().upsert_one(input, on, update, options))
-    }
-
-    /// Inserts each of `inputs`, or, when a row already holds its value of
-    /// the unique key `on`, sets on that row each field `fields` names to
-    /// the value the input would have inserted (D89), and answers each
-    /// input's row and what the upsert did with it, in order. A batch's
-    /// rows are as many statements as the sets of columns they set, since
-    /// SQLite's VALUES take no DEFAULT, after one read of the rows that
-    /// hold their keys, which says which rows each inserted; the caller's
-    /// transaction, `TransactionBehavior::Immediate`, holds them together.
-    /// Two inputs of one batch that hold one key are refused, as Postgres
-    /// refuses them, and a table that composes behaviors upserts a row at
-    /// a time with [`Repository::upsert_one`].
-    pub fn upsert_many(
-        &self,
-        inputs: &[Values],
-        on: &[&str],
-        fields: &[&str],
-        options: UpsertManyOptions,
-    ) -> Result<Vec<Upserted<Values>>, Error> {
-        finish(self.runner().upsert_many(inputs, on, fields, options))
-    }
-
-    /// Deletes the live row whose key is `key`, stamping it on a
-    /// soft-deletable table; [`Error::NotFound`] when there is none.
-    pub fn delete_one(&self, key: &Value, options: &WriteOptions) -> Result<(), Error> {
-        finish(self.runner().delete_one(key, options))
-    }
-
-    /// Restores the deleted row whose key is `key`, setting `patch`'s
-    /// members in the same statement, and answers it (#1042, #1360): held to
-    /// what `delete_one` is, and the patch to what `update_one` holds it to.
-    /// [`Error::NotFound`] when the key holds no deleted row, a live row's
-    /// among them.
-    pub fn restore(
-        &self,
-        key: &Value,
-        patch: &Values,
-        options: &WriteOptions,
-    ) -> Result<Values, Error> {
-        finish(self.runner().restore(key, patch, options))
-    }
-
-    /// Removes the row whose key is `key`, deleted or not, whatever the
-    /// table; [`Error::NotFound`] when there is none. On a table that
-    /// composes behaviors a live row is removed by the core's delete, with
-    /// its sub-table rows and its queues' messages (D103).
-    pub fn hard_delete_one(&self, key: &Value) -> Result<(), Error> {
-        finish(self.runner().hard_delete_one(key))
-    }
-
-    /// Folds the row `from` into the row `into` (D147), in a savepoint: of
-    /// the caller's transaction, or the merge's own when it opened none,
-    /// for SQLite's one writer holds the database once the merge writes.
-    /// What it does and refuses is the Postgres repository's `merge_into`'s.
-    pub fn merge_into(&self, from: &Value, into: &Value) -> Result<super::MergeResult, Error> {
-        finish(self.runner().merge_into(from, into))
-    }
-
-    /// Runs `operation` of the behavior under `member`, the use's field
-    /// or the behavior's own member, on the live row whose key is `key`,
-    /// through the behaviors' core (D103): a Workflow's `transition` of
-    /// `status`, say, with its parameters in their wire form. It answers
-    /// the operation's result; the core's refusal is [`Error::Refused`],
-    /// and a key no live row holds [`Error::NotFound`], as is, opened for a
-    /// caller (D156), a row the caller may not write, or for an operation
-    /// that writes nothing does not see.
-    pub fn operation(
-        &self,
-        member: &str,
-        operation: &str,
-        key: &Value,
-        params: &Value,
-        options: &WriteOptions,
-    ) -> Result<Value, Error> {
-        finish(
-            self.runner()
-                .operation(member, operation, key, params, options),
-        )
-    }
-
-    /// Refuses, as [`Error::NotFound`], the row whose key is `key` when the
-    /// caller the repositories keep to (D156) does not see it, or with
-    /// `write` may not write it, as an update, a delete and a behavior's
-    /// operation are refused before they run: the check of a caller that
-    /// runs the behaviors' core itself, a Rust server's behavior route
-    /// (D181). On a table whose `@audience` lists levels (#1324) `write` may
-    /// be one ([`AudienceNeed`]), and a row the caller sees and may not
-    /// write so is [`Error::AccessRefused`] with what it needs. Opened for no caller, and as the system, every row passes.
-    pub fn reach(&self, key: &Value, write: impl Into<AudienceNeed>) -> Result<(), Error> {
-        finish(self.runner().require_reach(key, write))
-    }
-
-    /// Refuses the rows an operation made beside its own (Tree's copy,
-    /// #1360), whose keys `created` takes, unless the grants the caller calls
-    /// through reach each (D156), as a create of one is refused:
-    /// [`Self::operation`] asks it itself, and a caller that runs the
-    /// behaviors' core, a Rust server's behavior route, asks it here before
-    /// it commits.
-    pub fn reach_created(&self, created: &CreatedKeys) -> Result<(), Error> {
-        finish(self.runner().reach_created(created))
-    }
-
-    /// Refuses `change`, members of the row whose key is `key` by name, when
-    /// the row's audience asks more of an update of them than writing the
-    /// row (#1324): a parent the caller may not write, or whom the row is
-    /// shared with, which its owner changes. An update asks it itself; a
-    /// caller that runs the behaviors' core on a proposal of Revisions, a
-    /// Rust server's behavior route, asks it here.
-    pub fn require_change(&self, key: &Value, change: &Values) -> Result<(), Error> {
-        finish(self.runner().require_change(key, change))
-    }
-
-    /// Refuses a caller who may not change whom the row whose key is `key`
-    /// is shared with, before a link or an invitation is made (#1360);
-    /// `include_deleted` asks it of a row in the trash too.
-    pub(crate) fn require_share(&self, key: &Value, include_deleted: bool) -> Result<(), Error> {
-        finish(self.runner().require_share(key, include_deleted))
-    }
-
-    /// What the caller may do with the live row whose key is `key` (#1400).
-    pub(crate) fn access(&self, key: &Value) -> Result<crate::orm::RowAccess, Error> {
-        finish(self.runner().access(key))
-    }
-
-    /// Reads the live row whose key is `key` if the caller has what `need`
-    /// asks of it, and refuses otherwise as a write of it does.
-    pub(crate) fn require_reach(
-        &self,
-        key: &Value,
-        need: crate::orm::AudienceNeed,
-    ) -> Result<(), Error> {
-        finish(self.runner().require_tenant_reach(key, need))
-    }
-
-    /// Reads the row whose key is `key` through the behaviors' core as the
-    /// repositories' caller (#713), and answers the fields of the use under
-    /// `member` each reader reads its own of. A key no live row holds is
-    /// [`Error::NotFound`].
-    pub fn view(&self, member: &str, key: &Value) -> Result<Values, Error> {
-        finish(self.runner().view(member, key))
-    }
-
-    /// Runs a due deadline of a row of the table through the behaviors' core
-    /// (D103, #622), spending `claim` in the same unit when given.
-    pub fn run_deadline(
-        &self,
-        deadline: &Value,
-        claim: Option<DeadlineClaim>,
-    ) -> Result<DeadlineRun, Error> {
-        finish(self.runner().run_deadline(deadline, claim))
-    }
-
-    /// Runs `operation` of the behavior under `member` on the table as a
-    /// whole, a command without a row, through the behaviors' core (D104):
-    /// a Pool's `pick`, say. It answers the operation's result; the core's
-    /// refusal is [`Error::Refused`].
-    pub fn table_operation(
-        &self,
-        member: &str,
-        operation: &str,
-        params: &Value,
-    ) -> Result<Value, Error> {
-        finish(self.runner().table_operation(member, operation, params))
-    }
-
-    /// Holds `answer`, what the behaviors' core answered `operation` of the
-    /// behavior under `member` on the table as a whole, to the caller the
-    /// repositories keep to (D156), as [`Repository::table_operation`]
-    /// holds its own: the row an answer names (Aliased's `resolve`, Pool's
-    /// `pick`) is null for a caller who does not see it. The check of a
-    /// caller that runs the core itself, a Rust server's behavior route
-    /// (D181). Opened for no caller, and as the system, every row is seen.
-    pub fn keep_answer(
-        &self,
-        member: &str,
-        operation: &str,
-        answer: &mut Value,
-    ) -> Result<(), Error> {
-        finish(self.runner().keep_answer(member, operation, answer))
-    }
-
-    /// Reseals under the current field key every envelope of the table's
-    /// `Encrypted<T>` columns another key of the keyring sealed, `batch`
-    /// rows at a time (the definition's default limit unless set), deleted
-    /// rows among them, and answers how many rows it resealed (D85). Run it
-    /// after a rotation puts a new key first, before the old one leaves the
-    /// secret. A row a write changes between the read and the reseal keeps
-    /// the write's envelope.
-    pub fn reencrypt(&self, batch: Option<u32>) -> Result<u64, Error> {
-        finish(self.runner().reencrypt(batch))
-    }
+    repository_methods!(sqlite);
 
     /// The conditions that keep a read of the table's rows to what the
     /// repositories' caller sees (D156), each value appended to `args` and
@@ -1153,54 +453,37 @@ pub fn query_rows(
     sql: &str,
     args: &[Bound],
 ) -> Result<Vec<Vec<Value>>, Error> {
-    let params = args
-        .iter()
-        .map(|bound| param(bound).map_err(|err| Error::Invalid(format!("{sql}: {err}"))))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut prepared = connection
-        .prepare_cached(sql)
-        .map_err(|err| failure(sql, &err))?;
-    let columns = prepared.column_count();
-    let mut rows = prepared
-        .query(params_from_iter(params))
-        .map_err(|err| failure(sql, &err))?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().map_err(|err| failure(sql, &err))? {
-        let mut cells = Vec::with_capacity(columns);
-        for i in 0..columns {
-            let cell = row.get_ref(i).map_err(|err| failure(sql, &err))?;
-            cells.push(
-                member(cell, &Column::default())
-                    .map_err(|err| Error::Definition(format!("{sql}: {err}")))?,
-            );
-        }
-        out.push(cells);
-    }
-    Ok(out)
+    finish(SqliteClient::new(connection, &Session::default(), None).raw(sql, args))
 }
 
 /// Runs `sql`, a statement that changes rows, on `connection` with `args`
 /// bound as [`query_rows`] binds them, and answers how many it changed.
 pub fn execute_rows(connection: &Connection, sql: &str, args: &[Bound]) -> Result<u64, Error> {
-    let params = args
-        .iter()
-        .map(|bound| param(bound).map_err(|err| Error::Invalid(format!("{sql}: {err}"))))
-        .collect::<Result<Vec<_>, _>>()?;
-    let changed = connection
-        .prepare_cached(sql)
-        .and_then(|mut prepared| prepared.execute(params_from_iter(params)))
-        .map_err(|err| failure(sql, &err))?;
-    Ok(changed as u64)
+    finish(
+        SqliteClient::new(connection, &Session::default(), None).execute_sql(Input::raw(sql, args)),
+    )
 }
 
-/// A SQLite connection as a repository's runner drives it: each statement
-/// runs as it is called, so each future is ready when first polled.
-struct SqliteClient<'a> {
+/// A SQLite statement finishes on its first poll, on the caller's connection.
+pub(super) struct SqliteClient<'a> {
     connection: &'a Connection,
+    session: &'a Session<'a>,
     rules: Option<&'a dyn Rules>,
 }
 
-impl SqliteClient<'_> {
+impl<'a> SqliteClient<'a> {
+    pub(super) fn new(
+        connection: &'a Connection,
+        session: &'a Session<'a>,
+        rules: Option<&'a dyn Rules>,
+    ) -> Self {
+        Self {
+            connection,
+            session,
+            rules,
+        }
+    }
+
     fn rules(&self, table: &str) -> Result<&dyn Rules, Error> {
         self.rules.ok_or_else(|| {
             Error::Definition(format!(
@@ -1209,137 +492,84 @@ impl SqliteClient<'_> {
         })
     }
 
-    fn params(table: &Table, statement: &Statement) -> Result<Vec<SqlValue>, Error> {
-        statement
-            .args
-            .iter()
-            .map(|bound| {
-                param(bound).map_err(|err| Error::Invalid(format!("{}: {err}", table.name)))
-            })
-            .collect()
-    }
-
     fn prepare_statement<'s>(
         &self,
-        table: &Table,
-        statement: &'s Statement,
+        input: Input<'s>,
     ) -> Result<(Cow<'s, str>, Vec<SqlValue>), Error> {
-        let args = Self::params(table, statement)?;
-        Ok(rewrite_search_fts(self.connection, &statement.sql, args))
+        let args = input
+            .args
+            .iter()
+            .map(|bound| param(bound).map_err(|err| input.invalid(self.dialect(), err)))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Only repository plans use the optional trigram LIKE rewrite.
+        Ok(if input.table.is_some() {
+            rewrite_search_fts(self.connection, input.sql, args)
+        } else {
+            (Cow::Borrowed(input.sql), args)
+        })
     }
 }
 
-impl Client for SqliteClient<'_> {
-    async fn rows(
+impl SqlHost for SqliteClient<'_> {
+    fn dialect(&self) -> Dialect {
+        Dialect::Sqlite
+    }
+
+    fn session(&self) -> &Session<'_> {
+        self.session
+    }
+
+    async fn ensure_tenant_local(&self, _scoped: bool) -> Result<(), Error> {
+        // SQLite statements enforce the tenant with an explicit predicate.
+        Ok(())
+    }
+
+    async fn query<P: Projection>(
         &self,
-        table: &Table,
-        statement: &Statement,
-        extra: usize,
-    ) -> Result<Vec<(Values, Vec<Value>)>, Error> {
-        let (sql, args) = self.prepare_statement(table, statement)?;
-        let context = || format!("{}: {sql}", table.name);
-        let mut prepared = self
-            .connection
-            .prepare_cached(&sql)
-            .map_err(|err| failure(&context(), &err).on(table))?;
-        let mut rows = prepared
-            .query(params_from_iter(args))
-            .map_err(|err| failure(&context(), &err).on(table))?;
+        input: Input<'_>,
+        projection: P,
+    ) -> Result<Vec<P::Output>, Error> {
+        let (sql, args) = self.prepare_statement(input)?;
+        let failed = |err| input.failure(&sql, |context| failure(context, &err));
+        let mut prepared = self.connection.prepare_cached(&sql).map_err(failed)?;
+        let width = prepared.column_count();
+        let mut rows = prepared.query(params_from_iter(args)).map_err(failed)?;
         let mut out = Vec::new();
-        loop {
-            let row = match rows.next() {
-                Ok(Some(row)) => row,
-                Ok(None) => break,
-                Err(err) => return Err(failure(&context(), &err).on(table)),
-            };
-            let mut members = Values::new();
-            for (i, column) in table.columns.iter().enumerate() {
-                let cell = row
-                    .get_ref(i)
-                    .map_err(|err| failure(&context(), &err).on(table))?;
-                let value = member(cell, column).map_err(|err| {
-                    Error::Definition(format!("{}.{}: {err}", table.name, column.name))
-                })?;
-                members.insert(column.name.clone(), value);
+        while let Some(row) = rows.next().map_err(failed)? {
+            out.push(projection.read(width, |i, column| {
+                if P::FIRST_ONLY {
+                    // Scalar plans require SQLite's integer storage class.
+                    return row.get::<_, i64>(i).map(Value::from).map_err(failed);
+                }
+                let cell = row.get_ref(i).map_err(failed)?;
+                if input.feature && matches!(cell, ValueRef::Blob(_)) {
+                    return Err(Error::Definition(format!(
+                        "{}: a blob is no value a row feature reads",
+                        input.sql
+                    )));
+                }
+                member(cell, column).map_err(|err| input.conversion(self.dialect(), column, err))
+            })?);
+            if P::FIRST_ONLY {
+                break;
             }
-            let mut extras = Vec::with_capacity(extra);
-            for i in table.columns.len()..table.columns.len() + extra {
-                let cell = row
-                    .get_ref(i)
-                    .map_err(|err| failure(&context(), &err).on(table))?;
-                extras.push(member(cell, &Column::default()).map_err(Error::Definition)?);
-            }
-            out.push((members, extras));
         }
         Ok(out)
     }
 
-    async fn cells(
-        &self,
-        table: &Table,
-        statement: &Statement,
-        columns: &[&Column],
-    ) -> Result<Vec<Vec<Value>>, Error> {
-        let (sql, args) = self.prepare_statement(table, statement)?;
-        let context = || format!("{}: {sql}", table.name);
-        let mut prepared = self
-            .connection
-            .prepare_cached(&sql)
-            .map_err(|err| failure(&context(), &err).on(table))?;
-        let mut rows = prepared
-            .query(params_from_iter(args))
-            .map_err(|err| failure(&context(), &err).on(table))?;
-        let mut out = Vec::new();
-        loop {
-            let row = match rows.next() {
-                Ok(Some(row)) => row,
-                Ok(None) => break,
-                Err(err) => return Err(failure(&context(), &err).on(table)),
-            };
-            let mut cells = Vec::with_capacity(columns.len());
-            for (i, column) in columns.iter().enumerate() {
-                let cell = row
-                    .get_ref(i)
-                    .map_err(|err| failure(&context(), &err).on(table))?;
-                cells.push(member(cell, column).map_err(|err| {
-                    Error::Definition(format!("{}.{}: {err}", table.name, column.name))
-                })?);
-            }
-            out.push(cells);
-        }
-        Ok(out)
-    }
-
-    async fn execute(&self, table: &Table, statement: &Statement) -> Result<u64, Error> {
-        let (sql, args) = self.prepare_statement(table, statement)?;
-        let context = || format!("{}: {sql}", table.name);
+    async fn execute_sql(&self, input: Input<'_>) -> Result<u64, Error> {
+        let (sql, args) = self.prepare_statement(input)?;
         let changed = self
             .connection
             .prepare_cached(&sql)
             .and_then(|mut prepared| prepared.execute(params_from_iter(args)))
-            .map_err(|err| failure(&context(), &err).on(table))?;
+            .map_err(|err| input.failure(&sql, |context| failure(context, &err)))?;
         Ok(changed as u64)
     }
+}
 
-    async fn scalar(&self, table: &Table, statement: &Statement) -> Result<Option<i64>, Error> {
-        let (sql, args) = self.prepare_statement(table, statement)?;
-        let context = || format!("{}: {sql}", table.name);
-        let mut prepared = self
-            .connection
-            .prepare_cached(&sql)
-            .map_err(|err| failure(&context(), &err).on(table))?;
-        let mut rows = prepared
-            .query(params_from_iter(args))
-            .map_err(|err| failure(&context(), &err).on(table))?;
-        match rows.next() {
-            Ok(Some(row)) => row
-                .get(0)
-                .map(Some)
-                .map_err(|err| failure(&context(), &err).on(table)),
-            Ok(None) => Ok(None),
-            Err(err) => Err(failure(&context(), &err).on(table)),
-        }
-    }
+impl Client for SqliteClient<'_> {
+    sql_host::statements!();
 
     async fn core_create(&self, create: CoreCreate<'_>) -> Result<String, Error> {
         self.rules(&create.table.name)?

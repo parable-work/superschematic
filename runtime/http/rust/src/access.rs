@@ -868,7 +868,7 @@ mod grants {
         }
 
         /// The principal of the grant `token` is, read through `system`.
-        async fn grant_as<C: GenericClient + Sync>(
+        pub(crate) async fn grant_as<C: GenericClient + Sync>(
             &self,
             system: &Repositories<'_, C>,
             token: &str,
