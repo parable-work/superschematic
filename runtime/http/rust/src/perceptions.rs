@@ -208,6 +208,16 @@ pub trait PerceptionsTransport: Send + Sync {
     ) -> PerceptionsFuture<'a>;
 }
 
+// A query may hydrate a page of 200 IDs. Allow a minute for its work
+// while keeping the ordinary response bound and connection deadline.
+#[cfg(feature = "http-client")]
+const PERCEPTIONS: crate::http_client::Policy = crate::http_client::Policy {
+    timeout: Some(std::time::Duration::from_secs(60)),
+    ..crate::http_client::DEFAULT
+};
+
+/// A read-only client with a 60 second deadline and a 1 MiB response
+/// limit. An optional CA bundle replaces the system roots.
 #[cfg(feature = "http-client")]
 #[derive(Clone, Debug)]
 pub struct ReqwestPerceptionsTransport {
@@ -217,15 +227,17 @@ pub struct ReqwestPerceptionsTransport {
 #[cfg(feature = "http-client")]
 impl ReqwestPerceptionsTransport {
     pub fn new(ca_file: Option<&str>) -> Result<Self, String> {
-        let mut builder = reqwest::Client::builder();
-        if let Some(path) = ca_file.map(str::trim).filter(|s| !s.is_empty()) {
+        use crate::http_client::{builder, builder_trusting, DEFAULT_TIMEOUT};
+        let builder = if let Some(path) = ca_file.map(str::trim).filter(|s| !s.is_empty()) {
             let pem = std::fs::read(path)
                 .map_err(|e| format!("failed to read perceptions CA file {path}: {e}"))?;
-            let cert = reqwest::Certificate::from_pem(&pem)
-                .map_err(|e| format!("invalid perceptions CA PEM {path}: {e}"))?;
-            builder = builder.add_root_certificate(cert);
-        }
+            builder_trusting(PERCEPTIONS, &pem)
+                .map_err(|e| format!("invalid perceptions CA PEM {path}: {e}"))?
+        } else {
+            builder(PERCEPTIONS)
+        };
         let client = builder
+            .connect_timeout(DEFAULT_TIMEOUT)
             .build()
             .map_err(|e| format!("failed to build perceptions HTTP client: {e}"))?;
         Ok(Self { client })
@@ -267,7 +279,7 @@ impl PerceptionsTransport for ReqwestPerceptionsTransport {
                 message: e.to_string(),
             })?;
             let status = res.status().as_u16();
-            let body = res.text().await.map_err(|e| PerceptionsError {
+            let body = PERCEPTIONS.text(res).await.map_err(|e| PerceptionsError {
                 status,
                 code: "read_error".to_string(),
                 message: e.to_string(),

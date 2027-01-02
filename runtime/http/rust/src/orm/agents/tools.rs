@@ -1840,7 +1840,7 @@ fn register_memory_tools_offered(definition: &Values, offered: &mut Vec<Offered>
     if allowed(definition, "memory_list") {
         let mut t = tool_of(
             "memory_list",
-            "Lists available durable memory slugs (metadata only).",
+            "Lists available durable memory slugs (metadata only: slug, tier, bytes, version, updatedAt, source).",
             json!({ "type": "object", "properties": {} }),
             false,
         );
@@ -1853,11 +1853,11 @@ fn register_memory_tools_offered(definition: &Values, offered: &mut Vec<Offered>
     if allowed(definition, "memory_get") {
         let mut t = tool_of(
             "memory_get",
-            "Reads a durable memory entry by slug, returning body and optimistic _version.",
+            "Reads a durable memory entry by slug, returning its body and optimistic _version.",
             json!({
                 "type": "object",
                 "required": ["slug"],
-                "properties": { "slug": { "type": "string" } }
+                "properties": { "slug": { "type": "string", "description": "Memory slug (e.g. \"core\" or \"billing/refund-rules\")." } }
             }),
             false,
         );
@@ -1871,16 +1871,16 @@ fn register_memory_tools_offered(definition: &Values, offered: &mut Vec<Offered>
         offered.push(Offered {
             tool: tool_of(
                 "memory_set",
-                "Creates or updates a durable memory entry with optional expectedVersion CAS.",
+                "Creates or updates a durable memory entry. Pass expectedVersion to guard against concurrent edits. Core memory defaults to a 65,535-byte limit.",
                 json!({
                     "type": "object",
                     "required": ["slug", "body"],
                     "properties": {
-                        "slug": { "type": "string" },
-                        "body": { "type": "string" },
-                        "tier": { "type": "string" },
-                        "source": { "type": "string" },
-                        "expectedVersion": { "type": "integer" }
+                        "slug": { "type": "string", "description": "Memory slug (\"core\" or hierarchical cold slug like \"billing/refund-rules\")." },
+                        "body": { "type": "string", "description": "Full Markdown/text content." },
+                        "tier": { "type": "string", "enum": ["core", "cold"] },
+                        "source": { "type": "string", "description": "Optional provenance URI, row ref, or run ID." },
+                        "expectedVersion": { "type": "integer", "description": "Optional optimistic concurrency _version check (0 for create-only)." }
                     }
                 }),
                 false,
@@ -1892,14 +1892,14 @@ fn register_memory_tools_offered(definition: &Values, offered: &mut Vec<Offered>
         offered.push(Offered {
             tool: tool_of(
                 "memory_patch",
-                "Applies a targeted substring replacement to an existing durable memory entry with CAS.",
+                "Applies a targeted text replacement to an existing durable memory entry with optimistic _version CAS.",
                 json!({
                     "type": "object",
                     "required": ["slug", "find", "replace"],
                     "properties": {
                         "slug": { "type": "string" },
-                        "find": { "type": "string" },
-                        "replace": { "type": "string" },
+                        "find": { "type": "string", "description": "Exact substring to replace." },
+                        "replace": { "type": "string", "description": "Replacement text." },
                         "source": { "type": "string" },
                         "expectedVersion": { "type": "integer" }
                     }
@@ -1913,7 +1913,7 @@ fn register_memory_tools_offered(definition: &Values, offered: &mut Vec<Offered>
         offered.push(Offered {
             tool: tool_of(
                 "memory_delete",
-                "Soft-deletes a durable memory entry (defaults to 'ask' autonomy unless overridden by policy).",
+                "Soft-deletes a durable memory entry (defaults to \"ask\" autonomy unless overridden by policy).",
                 json!({
                     "type": "object",
                     "required": ["slug"],

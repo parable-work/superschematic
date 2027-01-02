@@ -138,7 +138,7 @@ func (a *Agents) registerMemoryTools(set *ToolSet, principal RunPrincipal, run o
 	if allowed(definition, "memory_list") {
 		set.add(MCPTool{
 			Name:        "memory_list",
-			Description: "Lists available durable memory slugs (metadata only).",
+			Description: "Lists available durable memory slugs (metadata only: slug, tier, bytes, version, updatedAt, source).",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 			Annotations: map[string]any{"readOnlyHint": true},
 		}, wrap("memory_list", Read, "", func(ctx context.Context, _ map[string]any) (any, error) {
@@ -153,12 +153,12 @@ func (a *Agents) registerMemoryTools(set *ToolSet, principal RunPrincipal, run o
 	if allowed(definition, "memory_get") {
 		set.add(MCPTool{
 			Name:        "memory_get",
-			Description: "Reads a durable memory entry by slug, returning body and optimistic _version.",
+			Description: "Reads a durable memory entry by slug, returning its body and optimistic _version.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"slug"},
 				"properties": map[string]any{
-					"slug": map[string]any{"type": "string"},
+					"slug": map[string]any{"type": "string", "description": "Memory slug (e.g. \"core\" or \"billing/refund-rules\")."},
 				},
 			},
 			Annotations: map[string]any{"readOnlyHint": true},
@@ -181,16 +181,16 @@ func (a *Agents) registerMemoryTools(set *ToolSet, principal RunPrincipal, run o
 	if allowed(definition, "memory_set") {
 		set.add(MCPTool{
 			Name:        "memory_set",
-			Description: "Creates or updates a durable memory entry with optional expectedVersion CAS.",
+			Description: "Creates or updates a durable memory entry. Pass expectedVersion to guard against concurrent edits. Core memory defaults to a 65,535-byte limit.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"slug", "body"},
 				"properties": map[string]any{
-					"slug":            map[string]any{"type": "string"},
-					"body":            map[string]any{"type": "string"},
-					"tier":            map[string]any{"type": "string"},
-					"source":          map[string]any{"type": "string"},
-					"expectedVersion": map[string]any{"type": "integer"},
+					"slug":            map[string]any{"type": "string", "description": "Memory slug (\"core\" or hierarchical cold slug like \"billing/refund-rules\")."},
+					"body":            map[string]any{"type": "string", "description": "Full Markdown/text content."},
+					"tier":            map[string]any{"type": "string", "enum": []string{"core", "cold"}},
+					"source":          map[string]any{"type": "string", "description": "Optional provenance URI, row ref, or run ID."},
+					"expectedVersion": map[string]any{"type": "integer", "description": "Optional optimistic concurrency _version check (0 for create-only)."},
 				},
 			},
 		}, wrap("memory_set", InternalWrite, "", func(ctx context.Context, args map[string]any) (any, error) {
@@ -228,14 +228,14 @@ func (a *Agents) registerMemoryTools(set *ToolSet, principal RunPrincipal, run o
 	if allowed(definition, "memory_patch") {
 		set.add(MCPTool{
 			Name:        "memory_patch",
-			Description: "Applies a targeted substring replacement to an existing durable memory entry with CAS.",
+			Description: "Applies a targeted text replacement to an existing durable memory entry with optimistic _version CAS.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"slug", "find", "replace"},
 				"properties": map[string]any{
 					"slug":            map[string]any{"type": "string"},
-					"find":            map[string]any{"type": "string"},
-					"replace":         map[string]any{"type": "string"},
+					"find":            map[string]any{"type": "string", "description": "Exact substring to replace."},
+					"replace":         map[string]any{"type": "string", "description": "Replacement text."},
 					"source":          map[string]any{"type": "string"},
 					"expectedVersion": map[string]any{"type": "integer"},
 				},
@@ -290,7 +290,7 @@ func (a *Agents) registerMemoryTools(set *ToolSet, principal RunPrincipal, run o
 	if allowed(definition, "memory_delete") {
 		set.add(MCPTool{
 			Name:        "memory_delete",
-			Description: "Soft-deletes a durable memory entry (defaults to 'ask' autonomy unless overridden by policy).",
+			Description: "Soft-deletes a durable memory entry (defaults to \"ask\" autonomy unless overridden by policy).",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"slug"},

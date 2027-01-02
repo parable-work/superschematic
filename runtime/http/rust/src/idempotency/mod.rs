@@ -17,11 +17,13 @@
 //! answer is stored leaves `running`, and a repeat after the time limit
 //! runs the handler again. It is once per key but for that window.
 //!
-//! On tokio the handler runs as a task of its own, so a caller that goes
-//! away does not stop it between its commit and the stored answer, as a Go
-//! handler and a TypeScript one run on; a handler that panics deletes its
-//! row and answers 500. Under a host that drives a request with no runtime
-//! (D116) it runs where it stands.
+//! The server and the direct bytes API share key checks, store decisions
+//! and settlement. On tokio the server runs the handler and settlement in
+//! their own task, so a disconnect does not stop them between commit and
+//! the stored answer. A handler panic abandons the row and answers 500.
+//! The bytes API runs inline even without a runtime (D116). Dropping its
+//! future after starting leaves the row running until its in-flight limit,
+//! just as when the host stops between commit and settlement.
 //!
 //! The store is a [`Store`]: [`MemoryStore`] in the process, and over the
 //! API's database [`PostgresStore`] (the `postgres` feature) or
@@ -35,6 +37,7 @@ mod sql;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -47,7 +50,7 @@ use axum::extract::Request;
 #[cfg(feature = "server")]
 use axum::middleware::Next;
 #[cfg(feature = "server")]
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use bytes::Bytes;
 use http::header::{CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
 use http::{HeaderMap, HeaderValue, StatusCode};
@@ -58,8 +61,6 @@ pub use sql::PostgresStore;
 #[cfg(feature = "sqlite")]
 pub use sql::SqliteStore;
 
-#[cfg(feature = "server")]
-use crate::error_response;
 use crate::response::error_bytes_response;
 use crate::{ApiError, BoxError, Principal, ServiceCaller};
 
@@ -294,10 +295,20 @@ impl Found<'_> {
 
     fn peek(self, attempt: &Attempt) -> Peek {
         match self.decide(attempt) {
-            Decision::Answer(Begin::Replay { status, body }) => Peek::Replay { status, body },
-            Decision::Answer(Begin::Mismatch) => Peek::Mismatch,
-            Decision::Answer(Begin::Running { started_at }) => Peek::Running { started_at },
-            Decision::Answer(Begin::Started) | Decision::TakeOver => Peek::None,
+            Decision::Answer(answer) => answer.existing(),
+            Decision::TakeOver => Peek::None,
+        }
+    }
+}
+
+impl Begin {
+    // Both begin and peek answer an existing live row the same way.
+    fn existing(self) -> Peek {
+        match self {
+            Begin::Replay { status, body } => Peek::Replay { status, body },
+            Begin::Mismatch => Peek::Mismatch,
+            Begin::Running { started_at } => Peek::Running { started_at },
+            Begin::Started => Peek::None,
         }
     }
 }
@@ -458,13 +469,7 @@ fn duration_millis(duration: Duration) -> i64 {
 /// and TypeScript routers name a caller the same way, so servers over one
 /// database share their keys.
 pub fn caller_principal(extensions: &http::Extensions) -> String {
-    if let Some(principal) = extensions.get::<Principal>() {
-        return principal.subject.clone();
-    }
-    if let Some(caller) = extensions.get::<ServiceCaller>() {
-        return format!("service:{}", caller.deployable);
-    }
-    String::new()
+    caller_principal_of(extensions.get(), extensions.get())
 }
 
 /// When each store was last swept, by its address.
@@ -485,50 +490,43 @@ fn sweep_due(store: &Arc<dyn Store>, now: i64) -> bool {
     true
 }
 
-#[cfg(feature = "server")]
-fn problem(error: ApiError) -> Response {
-    error_response(error).into_response()
-}
-
-fn problem_bytes(error: ApiError) -> http::Response<Bytes> {
-    error_bytes_response(error)
-}
-
-#[cfg(feature = "server")]
-fn internal_error() -> Response {
-    problem(ApiError::internal("An unexpected error occurred"))
-}
-
 fn internal_error_bytes() -> http::Response<Bytes> {
-    problem_bytes(ApiError::internal("An unexpected error occurred"))
+    error_bytes_response(ApiError::internal("An unexpected error occurred"))
 }
 
-/// What a request sends of a key.
-enum Sent {
-    None,
-    Invalid,
-    Key(String),
-}
-
-/// The request's key: the header's values joined by a comma and a space, as
-/// a Go server reads a repeated header.
-fn key_of_headers(headers: &HeaderMap) -> Sent {
+/// Validate the key before a server reads the body. An optional missing
+/// key passes the original request through without buffering it.
+fn key_of_headers(
+    headers: &HeaderMap,
+    operation: &str,
+    required: bool,
+) -> Result<Option<String>, ApiError> {
     let mut values = headers.get_all(KEY_HEADER).iter().peekable();
     if values.peek().is_none() {
-        return Sent::None;
+        if required {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                CODE_REQUIRED,
+                format!("{operation} needs an {KEY_HEADER} header"),
+            ));
+        }
+        return Ok(None);
     }
-    values
-        .map(|value| value.to_str().map(str::to_string))
+    // Join repeated values as the Go server does.
+    let key = values
+        .map(HeaderValue::to_str)
         .collect::<Result<Vec<_>, _>>()
         .ok()
         .map(|values| values.join(", "))
         .filter(|key| is_key(key))
-        .map_or(Sent::Invalid, Sent::Key)
-}
-
-#[cfg(feature = "server")]
-fn key_of(request: &Request) -> Sent {
-    key_of_headers(request.headers())
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                CODE_INVALID,
+                format!("{KEY_HEADER} is 1 to 255 printable ASCII characters"),
+            )
+        })?;
+    Ok(Some(key))
 }
 
 /// The 409 of a key whose first request still runs, which started at
@@ -537,7 +535,7 @@ fn key_of(request: &Request) -> Sent {
 fn in_flight_bytes(started_at: i64, in_flight_ms: i64, now: i64) -> http::Response<Bytes> {
     let left = started_at.saturating_add(in_flight_ms).saturating_sub(now);
     let retry_after = ((left + 999) / 1000).max(1);
-    problem_bytes(
+    error_bytes_response(
         ApiError::new(
             StatusCode::CONFLICT,
             CODE_IN_FLIGHT,
@@ -546,11 +544,6 @@ fn in_flight_bytes(started_at: i64, in_flight_ms: i64, now: i64) -> http::Respon
         .with_details(json!({ "retryAfterSeconds": retry_after }))
         .with_header(RETRY_AFTER, HeaderValue::from(retry_after)),
     )
-}
-
-#[cfg(feature = "server")]
-fn in_flight(started_at: i64, in_flight_ms: i64, now: i64) -> Response {
-    in_flight_bytes(started_at, in_flight_ms, now).map(Body::from)
 }
 
 /// The tenant a tenant's keys table names (#1122): the request's, as the
@@ -634,89 +627,23 @@ pub async fn check_bytes(
     principal: Option<&Principal>,
     service_caller: Option<&ServiceCaller>,
 ) -> Option<http::Response<Bytes>> {
-    // The store names the request's tenant (#1122).
+    let key = match key_of_headers(&parts.headers, operation, required) {
+        Ok(Some(key)) => key,
+        Ok(None) => return None,
+        Err(error) => return Some(error_bytes_response(error)),
+    };
+    let request = Keyed {
+        operation,
+        key,
+        ttl,
+        in_flight_limit,
+        principal: caller_principal_of(principal, service_caller),
+    };
     in_tenant(
         tenant_of(&parts.extensions),
-        check_bytes_in(
-            store,
-            operation,
-            ttl,
-            required,
-            in_flight_limit,
-            parts,
-            body,
-            principal,
-            service_caller,
-        ),
+        request.check(store, parts, body),
     )
     .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn check_bytes_in(
-    store: &Arc<dyn Store>,
-    operation: &str,
-    ttl: Duration,
-    required: bool,
-    in_flight_limit: Duration,
-    parts: &http::request::Parts,
-    body: &Bytes,
-    principal: Option<&Principal>,
-    service_caller: Option<&ServiceCaller>,
-) -> Option<http::Response<Bytes>> {
-    let key = match key_of_headers(&parts.headers) {
-        Sent::Key(key) => key,
-        Sent::None if required => {
-            return Some(problem_bytes(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                CODE_REQUIRED,
-                format!("{operation} needs an {KEY_HEADER} header"),
-            )));
-        }
-        Sent::None => return None,
-        Sent::Invalid => {
-            return Some(problem_bytes(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                CODE_INVALID,
-                format!("{KEY_HEADER} is 1 to 255 printable ASCII characters"),
-            )));
-        }
-    };
-    let path_and_query = parts
-        .uri
-        .path_and_query()
-        .map_or_else(|| parts.uri.path().to_string(), ToString::to_string);
-    let principal = caller_principal_of(principal, service_caller);
-    let lookup = lookup(operation, &principal, &key);
-    let started_at = now_millis();
-    let in_flight_ms = duration_millis(in_flight_limit);
-    let keep = duration_millis(ttl.max(in_flight_limit));
-    let attempt = Attempt {
-        lookup,
-        operation: operation.to_string(),
-        principal,
-        key,
-        request_hash: request_hash(parts.method.as_str(), &path_and_query, body),
-        now: started_at,
-        expires_at: started_at.saturating_add(keep),
-        take_over_before: started_at.saturating_sub(in_flight_ms),
-    };
-    match store.peek(&attempt).await {
-        Ok(Peek::None) => None,
-        Ok(Peek::Replay { status, body }) => Some(replay_bytes(status, body)),
-        Ok(Peek::Mismatch) => Some(problem_bytes(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            CODE_REUSED,
-            format!("This {KEY_HEADER} was used for another request"),
-        ))),
-        Ok(Peek::Running {
-            started_at: running,
-        }) => Some(in_flight_bytes(running, in_flight_ms, started_at)),
-        Err(err) => {
-            tracing::error!(error = %err, operation, "idempotency: peek");
-            Some(internal_error_bytes())
-        }
-    }
 }
 
 /// Runs a direct `http::Request<Bytes>` operation under its idempotency key
@@ -738,117 +665,124 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = http::Response<Bytes>> + Send,
 {
-    // The store names the request's tenant (#1122).
-    in_tenant(
-        tenant_of(&parts.extensions),
-        run_bytes_in(
-            store,
+    in_tenant(tenant_of(&parts.extensions), async move {
+        let key = match key_of_headers(&parts.headers, operation, required) {
+            Ok(Some(key)) => key,
+            Ok(None) => return run().await,
+            Err(error) => return error_bytes_response(error),
+        };
+        let request = Keyed {
             operation,
+            key,
             ttl,
-            required,
             in_flight_limit,
-            parts,
-            body,
-            principal,
-            service_caller,
-            run,
-        ),
-    )
+            principal: caller_principal_of(principal, service_caller),
+        };
+        match request.begin(store, parts, body).await {
+            Continue(kept) => kept.settle_bytes(run().await).await,
+            Break(response) => response,
+        }
+    })
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_bytes_in<F, Fut>(
-    store: Arc<dyn Store>,
-    operation: &str,
+/// A validated key and the route's limits. Both transports make the same
+/// attempt and use the same response for a live row.
+struct Keyed<'a> {
+    operation: &'a str,
+    key: String,
     ttl: Duration,
-    required: bool,
     in_flight_limit: Duration,
-    parts: &http::request::Parts,
-    body: &Bytes,
-    principal: Option<&Principal>,
-    service_caller: Option<&ServiceCaller>,
-    run: F,
-) -> http::Response<Bytes>
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = http::Response<Bytes>> + Send,
-{
-    let key = match key_of_headers(&parts.headers) {
-        Sent::Key(key) => key,
-        Sent::None if required => {
-            return problem_bytes(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                CODE_REQUIRED,
-                format!("{operation} needs an {KEY_HEADER} header"),
-            ));
+    principal: String,
+}
+
+impl Keyed<'_> {
+    fn attempt(self, parts: &http::request::Parts, body: &Bytes) -> Attempt {
+        let path = parts
+            .uri
+            .path_and_query()
+            .map_or_else(|| parts.uri.path(), |p| p.as_str());
+        let now = now_millis();
+        // Even a short ttl must keep a running row through the route's
+        // time limit, so that neither a repeat nor a sweep removes it.
+        let keep = duration_millis(self.ttl.max(self.in_flight_limit));
+        Attempt {
+            lookup: lookup(self.operation, &self.principal, &self.key),
+            operation: self.operation.to_owned(),
+            principal: self.principal,
+            key: self.key,
+            request_hash: request_hash(parts.method.as_str(), path, body),
+            now,
+            expires_at: now.saturating_add(keep),
+            take_over_before: now.saturating_sub(duration_millis(self.in_flight_limit)),
         }
-        Sent::None => return run().await,
-        Sent::Invalid => {
-            return problem_bytes(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                CODE_INVALID,
-                format!("{KEY_HEADER} is 1 to 255 printable ASCII characters"),
-            ));
+    }
+
+    async fn check(
+        self,
+        store: &Arc<dyn Store>,
+        parts: &http::request::Parts,
+        body: &Bytes,
+    ) -> Option<http::Response<Bytes>> {
+        let attempt = self.attempt(parts, body);
+        attempt.answer(store.peek(&attempt).await, "peek")
+    }
+
+    async fn begin(
+        self,
+        store: Arc<dyn Store>,
+        parts: &http::request::Parts,
+        body: &Bytes,
+    ) -> ControlFlow<http::Response<Bytes>, Kept> {
+        let attempt = self.attempt(parts, body);
+        let found = store.begin(&attempt).await.map(Begin::existing);
+        if let Some(response) = attempt.answer(found, "begin") {
+            return Break(response);
         }
-    };
-    let path_and_query = parts
-        .uri
-        .path_and_query()
-        .map_or_else(|| parts.uri.path().to_string(), ToString::to_string);
-    let principal = caller_principal_of(principal, service_caller);
-    let lookup = lookup(operation, &principal, &key);
-    let started_at = now_millis();
-    let in_flight_ms = duration_millis(in_flight_limit);
-    let keep = duration_millis(ttl.max(in_flight_limit));
-    let attempt = Attempt {
-        lookup: lookup.clone(),
-        operation: operation.to_string(),
-        principal,
-        key,
-        request_hash: request_hash(parts.method.as_str(), &path_and_query, body),
-        now: started_at,
-        expires_at: started_at.saturating_add(keep),
-        take_over_before: started_at.saturating_sub(in_flight_ms),
-    };
-    match store.begin(&attempt).await {
-        Ok(Begin::Started) => {}
-        Ok(Begin::Replay { status, body }) => return replay_bytes(status, body),
-        Ok(Begin::Mismatch) => {
-            return problem_bytes(ApiError::new(
+        let started_at = attempt.now;
+        if sweep_due(&store, started_at) {
+            let sweeping = Arc::clone(&store);
+            spawn_or_run(async move {
+                let _ = sweeping.sweep(started_at, SWEEP_LIMIT).await;
+            })
+            .await;
+        }
+        Continue(Kept {
+            store,
+            lookup: attempt.lookup,
+            started_at,
+            request_id: parts
+                .headers
+                .get(crate::response::REQUEST_ID_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+        })
+    }
+}
+
+impl Attempt {
+    /// An existing row or store failure answers the request immediately.
+    /// Only a miss lets a check through or starts a handler.
+    fn answer(&self, found: Result<Peek, BoxError>, action: &str) -> Option<http::Response<Bytes>> {
+        match found {
+            Ok(Peek::None) => None,
+            Ok(Peek::Replay { status, body }) => Some(replay_bytes(status, body)),
+            Ok(Peek::Mismatch) => Some(error_bytes_response(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 CODE_REUSED,
                 format!("This {KEY_HEADER} was used for another request"),
-            ));
-        }
-        Ok(Begin::Running {
-            started_at: running,
-        }) => return in_flight_bytes(running, in_flight_ms, started_at),
-        Err(err) => {
-            tracing::error!(error = %err, operation, "idempotency: begin");
-            return internal_error_bytes();
+            ))),
+            Ok(Peek::Running { started_at }) => Some(in_flight_bytes(
+                started_at,
+                self.now.saturating_sub(self.take_over_before),
+                self.now,
+            )),
+            Err(err) => {
+                tracing::error!(error = %err, operation = %self.operation, "idempotency: {action}");
+                Some(internal_error_bytes())
+            }
         }
     }
-    if sweep_due(&store, started_at) {
-        let sweeping = Arc::clone(&store);
-        spawn_or_run(async move {
-            let _ = sweeping.sweep(started_at, SWEEP_LIMIT).await;
-        })
-        .await;
-    }
-    let request_id = parts
-        .headers
-        .get(crate::response::REQUEST_ID_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let response = run().await;
-    let kept = Kept {
-        store: store.as_ref(),
-        lookup: &lookup,
-        started_at,
-        request_id: request_id.as_deref(),
-    };
-    kept.settle_bytes(response).await
 }
 
 fn caller_principal_of(
@@ -866,88 +800,55 @@ fn caller_principal_of(
 
 #[cfg(feature = "server")]
 impl Idempotent {
-    /// Read-only idempotency check for route checks (D98, #594): validates the
-    /// key and peeks the store without inserting or taking over a row. Returns
-    /// cached replays (with `Idempotent-Replay: true`) or mismatch/in-flight/key
-    /// refusals directly, or passes the request on to `next` when no live row
-    /// exists.
-    pub(crate) async fn check(
+    /// The common transport boundary. Validate before collecting the body,
+    /// and hand a checked request back to the handler with its bytes intact.
+    async fn prepare(
         self,
         in_flight_limit: Duration,
         body_limit: usize,
         request: Request,
-        next: Next,
-    ) -> Response {
-        let operation = self.operation.as_ref();
-        let key = match key_of(&request) {
-            Sent::Key(key) => key,
-            Sent::None if self.required => {
-                return problem(ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    CODE_REQUIRED,
-                    format!("{operation} needs an {KEY_HEADER} header"),
-                ));
-            }
-            Sent::None => return next.run(request).await,
-            Sent::Invalid => {
-                return problem(ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    CODE_INVALID,
-                    format!("{KEY_HEADER} is 1 to 255 printable ASCII characters"),
-                ));
-            }
+    ) -> ControlFlow<Response, (Request, Option<Kept>)> {
+        let key = match key_of_headers(request.headers(), &self.operation, self.required) {
+            Ok(Some(key)) => key,
+            Ok(None) => return Continue((request, None)),
+            Err(error) => return Break(error_bytes_response(error).map(Body::from)),
         };
         let (parts, body) = request.into_parts();
         let body = match axum::body::to_bytes(body, body_limit).await {
             Ok(body) => body,
             Err(err) if crate::controls::is_length_limit(&err) => {
-                return crate::controls::too_large();
+                return Break(crate::controls::too_large());
             }
             Err(_) => {
-                return problem(ApiError::bad_request("The request body could not be read"));
+                let error = ApiError::bad_request("The request body could not be read");
+                return Break(error_bytes_response(error).map(Body::from));
             }
         };
-        let path_and_query = parts
-            .uri
-            .path_and_query()
-            .map_or_else(|| parts.uri.path().to_string(), ToString::to_string);
-        let principal = caller_principal(&parts.extensions);
-        let lookup = lookup(operation, &principal, &key);
-        let started_at = now_millis();
-        let in_flight_ms = duration_millis(in_flight_limit);
-        let keep = duration_millis(self.ttl.max(in_flight_limit));
-        let attempt = Attempt {
-            lookup,
-            operation: operation.to_string(),
-            principal,
+        let keyed = Keyed {
+            operation: &self.operation,
             key,
-            request_hash: request_hash(parts.method.as_str(), &path_and_query, &body),
-            now: started_at,
-            expires_at: started_at.saturating_add(keep),
-            take_over_before: started_at.saturating_sub(in_flight_ms),
+            ttl: self.ttl,
+            in_flight_limit,
+            principal: caller_principal(&parts.extensions),
         };
-        match self.store.peek(&attempt).await {
-            Ok(Peek::None) => next.run(Request::from_parts(parts, Body::from(body))).await,
-            Ok(Peek::Replay { status, body }) => replay(status, body),
-            Ok(Peek::Mismatch) => problem(ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                CODE_REUSED,
-                format!("This {KEY_HEADER} was used for another request"),
-            )),
-            Ok(Peek::Running {
-                started_at: running,
-            }) => in_flight(running, in_flight_ms, started_at),
-            Err(err) => {
-                tracing::error!(error = %err, operation, "idempotency: peek");
-                internal_error()
+        let tenant = tenant_of(&parts.extensions);
+        let started = if self.read_only {
+            if let Some(response) = in_tenant(tenant, keyed.check(&self.store, &parts, &body)).await
+            {
+                return Break(response.map(Body::from));
             }
-        }
+            None
+        } else {
+            let kept = in_tenant(tenant, keyed.begin(self.store, &parts, &body))
+                .await
+                .map_break(|response| response.map(Body::from))?;
+            Some(kept)
+        };
+        Continue((Request::from_parts(parts, Body::from(body)), started))
     }
 
-    /// Runs the route under the request's key: `next` runs once per key,
-    /// and a repeat is answered what the first request was. `in_flight` is
-    /// the route's time limit, and `body_limit` the most of the body the
-    /// step reads.
+    /// Pass a check or an unkeyed request through. For a new attempt, keep
+    /// the server handler and settlement alive after a disconnect.
     pub(crate) async fn run(
         self,
         in_flight_limit: Duration,
@@ -955,138 +856,67 @@ impl Idempotent {
         request: Request,
         next: Next,
     ) -> Response {
-        let operation = self.operation.as_ref();
-        let key = match key_of(&request) {
-            Sent::Key(key) => key,
-            Sent::None if self.required => {
-                return problem(ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    CODE_REQUIRED,
-                    format!("{operation} needs an {KEY_HEADER} header"),
-                ));
-            }
-            Sent::None => return next.run(request).await,
-            Sent::Invalid => {
-                return problem(ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    CODE_INVALID,
-                    format!("{KEY_HEADER} is 1 to 255 printable ASCII characters"),
-                ));
-            }
+        let (request, started) = match self.prepare(in_flight_limit, body_limit, request).await {
+            Continue(prepared) => prepared,
+            Break(response) => return response,
         };
-        let (parts, body) = request.into_parts();
-        let body = match axum::body::to_bytes(body, body_limit).await {
-            Ok(body) => body,
-            Err(err) if crate::controls::is_length_limit(&err) => {
-                return crate::controls::too_large();
-            }
-            Err(_) => {
-                return problem(ApiError::bad_request("The request body could not be read"));
-            }
+        let Some(kept) = started else {
+            return next.run(request).await;
         };
-        let path_and_query = parts
-            .uri
-            .path_and_query()
-            .map_or_else(|| parts.uri.path().to_string(), ToString::to_string);
-        let principal = caller_principal(&parts.extensions);
-        let lookup = lookup(operation, &principal, &key);
-        let started_at = now_millis();
-        let in_flight_ms = duration_millis(in_flight_limit);
-        // A row expires no sooner than its in-flight limit, so a ttl shorter
-        // than the route's time limit never lets a repeat take over a first
-        // request that may still be running, nor a sweep delete its row.
-        let keep = duration_millis(self.ttl.max(in_flight_limit));
-        let attempt = Attempt {
-            lookup: lookup.clone(),
-            operation: operation.to_string(),
-            principal,
-            key,
-            request_hash: request_hash(parts.method.as_str(), &path_and_query, &body),
-            now: started_at,
-            expires_at: started_at.saturating_add(keep),
-            take_over_before: started_at.saturating_sub(in_flight_ms),
-        };
-        match self.store.begin(&attempt).await {
-            Ok(Begin::Started) => {}
-            Ok(Begin::Replay { status, body }) => return replay(status, body),
-            Ok(Begin::Mismatch) => {
-                return problem(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    CODE_REUSED,
-                    format!("This {KEY_HEADER} was used for another request"),
-                ));
-            }
-            Ok(Begin::Running {
-                started_at: running,
-            }) => return in_flight(running, in_flight_ms, started_at),
-            Err(err) => {
-                tracing::error!(error = %err, operation, "idempotency: begin");
-                return internal_error();
-            }
-        }
-        let store = Arc::clone(&self.store);
-        if sweep_due(&store, started_at) {
-            let sweeping = Arc::clone(&store);
-            spawn_or_run(async move {
-                let _ = sweeping.sweep(started_at, SWEEP_LIMIT).await;
-            })
-            .await;
-        }
-        // The request's id, which the router's request_ids wrote: a kept
-        // problem names the first request, as a kept envelope does.
-        let request_id = parts
-            .headers
-            .get(crate::response::REQUEST_ID_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-        // The attempt runs as a task of its own, which keeps the request's
-        // tenant for the store's finish (#1122).
-        let tenant = tenant_of(&parts.extensions);
-        let request = Request::from_parts(parts, Body::from(body));
-        let held = lookup.clone();
-        let attempt = async move {
+        let tenant = tenant_of(request.extensions());
+        let store = Arc::clone(&kept.store);
+        let lookup = kept.lookup.clone();
+        let started_at = kept.started_at;
+        let attempt = in_tenant(tenant.clone(), async move {
             let response = next.run(request).await;
-            let kept = Kept {
-                store: store.as_ref(),
-                lookup: &held,
-                started_at,
-                request_id: request_id.as_deref(),
+            // A server error is never stored. Return even a streaming 5xx
+            // as it was without trying to buffer it.
+            if response.status().is_server_error() {
+                kept.abandon().await;
+                return response;
+            }
+            let (parts, body) = response.into_parts();
+            let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+                kept.abandon().await;
+                return internal_error_bytes().map(Body::from);
             };
-            kept.settle(response).await
-        };
-        let attempt = in_tenant(tenant, attempt);
+            kept.settle_bytes(http::Response::from_parts(parts, bytes))
+                .await
+                .map(Body::from)
+        });
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return attempt.await;
         };
-        // The handler runs as a task of its own, which finishes and stores
-        // its answer when the caller goes away.
         use tracing::Instrument as _;
         match runtime.spawn(attempt.in_current_span()).await {
             Ok(response) => response,
             Err(_) => {
-                // A handler that panics stored nothing: the row goes, so a
-                // retry runs again.
-                abandon(self.store.as_ref(), &lookup, started_at).await;
-                internal_error()
+                // A panic stored no answer. Abandon in the same tenant as
+                // begin and finish so the caller can retry immediately.
+                in_tenant(tenant, abandon(store.as_ref(), &lookup, started_at)).await;
+                internal_error_bytes().map(Body::from)
             }
         }
     }
 }
 
-/// The attempt that started a key's row, which settles the handler's
-/// answer.
-struct Kept<'a> {
-    store: &'a dyn Store,
-    lookup: &'a str,
+/// A running attempt. Only the task that started this row may settle it.
+struct Kept {
+    store: Arc<dyn Store>,
+    lookup: String,
     started_at: i64,
-    request_id: Option<&'a str>,
+    request_id: Option<String>,
 }
 
-impl Kept<'_> {
+impl Kept {
+    async fn abandon(&self) {
+        abandon(self.store.as_ref(), &self.lookup, self.started_at).await;
+    }
+
     async fn settle_bytes(&self, response: http::Response<Bytes>) -> http::Response<Bytes> {
         let status = response.status();
         if status.is_server_error() {
-            abandon(self.store, self.lookup, self.started_at).await;
+            self.abandon().await;
             return response;
         }
         let (mut parts, mut bytes) = response.into_parts();
@@ -1094,10 +924,12 @@ impl Kept<'_> {
             bytes = Bytes::from(named);
             parts.headers.remove(http::header::CONTENT_LENGTH);
         }
+        // A failure to store the answer fails no call that committed. The
+        // row stays running and a repeat after the limit can run again.
         let body = String::from_utf8_lossy(&bytes);
         let finished = self
             .store
-            .finish(self.lookup, self.started_at, status.as_u16(), &body)
+            .finish(&self.lookup, self.started_at, status.as_u16(), &body)
             .await;
         if let Err(err) = finished {
             tracing::error!(error = %err, "idempotency: finish");
@@ -1105,45 +937,12 @@ impl Kept<'_> {
         http::Response::from_parts(parts, bytes)
     }
 
-    /// The handler's answer, settled for its key: one of 500 or more
-    /// deletes the row, so a retry runs again; any other is stored as done,
-    /// a problem with the request's id, and passed on as it was.
-    #[cfg(feature = "server")]
-    async fn settle(&self, response: Response) -> Response {
-        let status = response.status();
-        if status.is_server_error() {
-            abandon(self.store, self.lookup, self.started_at).await;
-            return response;
-        }
-        let (mut parts, body) = response.into_parts();
-        let Ok(mut bytes) = axum::body::to_bytes(body, usize::MAX).await else {
-            // The answer broke off while it was read: nothing was answered.
-            abandon(self.store, self.lookup, self.started_at).await;
-            return internal_error();
-        };
-        if let Some(named) = self.named_problem(&parts.headers, &bytes) {
-            bytes = named.into();
-            parts.headers.remove(http::header::CONTENT_LENGTH);
-        }
-        // A failure to store the answer fails no call that committed: the
-        // row stays running, and a repeat after the time limit runs again.
-        let body = String::from_utf8_lossy(&bytes);
-        let finished = self
-            .store
-            .finish(self.lookup, self.started_at, status.as_u16(), &body)
-            .await;
-        if let Err(err) = finished {
-            tracing::error!(error = %err, "idempotency: finish");
-        }
-        Response::from_parts(parts, Body::from(bytes))
-    }
-
     /// A problem body with the request's id as its `requestId`, which the
     /// router's request_ids adds on the way out, so a replay names the
     /// first request as the Go router's does; `None` for any other body,
     /// and one that names its request already.
     fn named_problem(&self, headers: &http::HeaderMap, bytes: &[u8]) -> Option<String> {
-        let id = self.request_id?;
+        let id = self.request_id.as_deref()?;
         let problem = headers
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
@@ -1191,13 +990,6 @@ fn replay_bytes(status: u16, body: String) -> http::Response<Bytes> {
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(REPLAY_HEADER, HeaderValue::from_static("true"));
     response
-}
-
-/// A stored answer, as a repeat is given it: its status and body, JSON or a
-/// problem by its status, marked with `Idempotent-Replay: true`.
-#[cfg(feature = "server")]
-fn replay(status: u16, body: String) -> Response {
-    replay_bytes(status, body).map(Body::from)
 }
 
 /// Runs `work` as a task of its own on tokio, and to its end where it

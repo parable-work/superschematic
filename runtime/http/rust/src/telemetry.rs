@@ -767,8 +767,8 @@ impl GoogleToken {
             .await
             .map_err(|err| fail(err.to_string()))?;
         let status = response.status();
-        let body = response
-            .bytes()
+        let body = crate::http_client::DEFAULT
+            .read(response)
             .await
             .map_err(|err| fail(err.to_string()))?;
         if !status.is_success() {
@@ -808,10 +808,12 @@ struct ExportClient {
 
 impl ExportClient {
     fn new(timeout: Duration, google: Option<GoogleToken>) -> Result<Self, TelemetryError> {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .build()
-            .map_err(|err| TelemetryError::Exporter(err.to_string()))?;
+        let client = crate::http_client::builder(crate::http_client::Policy {
+            timeout: Some(timeout),
+            ..crate::http_client::DEFAULT
+        })
+        .build()
+        .map_err(|err| TelemetryError::Exporter(err.to_string()))?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -839,8 +841,8 @@ impl ExportClient {
         if let Some(headers) = out.headers_mut() {
             *headers = response.headers().clone();
         }
-        let body = response.bytes().await?;
-        Ok(out.body(body)?)
+        let body = crate::http_client::DEFAULT.read(response).await?;
+        Ok(out.body(Bytes::from(body))?)
     }
 }
 

@@ -43,9 +43,6 @@ pub const INTERVAL: Duration = Duration::from_secs(5);
 /// and its tick finds one due later.
 pub const HORIZON: Duration = Duration::from_secs(5 * 60);
 
-/// How long each of a wake's requests, the token's and the wake's, may take.
-const TIMEOUT: Duration = Duration::from_secs(10);
-
 /// How a queue's worker is started (`ir.QueueWake`): a POST of an empty
 /// JSON object to `url`, with a bearer token when `token` says where one
 /// comes from.
@@ -134,8 +131,7 @@ impl Waker {
     pub fn new(wakes: HashMap<String, Vec<Wake>>) -> Self {
         Self {
             wakes,
-            client: reqwest::Client::builder()
-                .timeout(TIMEOUT)
+            client: crate::http_client::builder(crate::http_client::DEFAULT)
                 .build()
                 .map_err(|err| format!("building the HTTP client: {err}")),
             interval: INTERVAL,
@@ -305,7 +301,10 @@ async fn token_of(
         #[serde(default)]
         expires_in: f64,
     }
-    let body = response.bytes().await.map_err(|err| err.to_string())?;
+    let body = crate::http_client::DEFAULT
+        .read(response)
+        .await
+        .map_err(|err| err.to_string())?;
     let answer: Answer = serde_json::from_slice(&body).map_err(|err| err.to_string())?;
     if answer.access_token.is_empty() {
         return Err("the token request answered no access_token".to_string());
