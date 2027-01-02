@@ -97,6 +97,46 @@ for (const kind of databaseKinds) {
       expect(users.map(u => u.id)).toEqual([alice.id, bob.id]);
     });
 
+    test('a login change uses the login scalar even on a case-insensitive column', async () => {
+      const db = await database();
+      const store = db.store(descriptorWith(d => (d.user.loginScalar = 'Identity.Name')));
+      const user = await createUser(store, 'Ada', 'Ada');
+      // Identity.Name preserves case. Both CITEXT and NOCASE consider
+      // these equal, but the new spelling must be written and returned.
+      const changed = await store.changeLogin(user.id, 'ADA', 'unverified', at());
+      expect(changed.login).toBe('ADA');
+      expect((await store.getUser(user.id)).login).toBe('ADA');
+      await expectKind(store.changeLogin(MISSING, 'Ada', 'unverified', at()), 'not_found');
+    });
+
+    test('racing OAuth approvals create one grant and redemption keeps the change count', async () => {
+      const db = await database();
+      const store = db.store();
+      const oauth = store.oauth()!;
+      const user = await createUser(store, 'ada@example.com', 'Ada');
+      const redirectUri = 'http://127.0.0.1/cb';
+      const client = await oauth.registerClient({
+        clientId: 'cli', kind: 'registered', name: 'CLI', uri: null, redirectUris: [redirectUri], at: at(), freshUntil: null,
+      });
+      const request = await oauth.createRequest({
+        clientId: client.id, redirectUri, codeChallenge: 'c'.repeat(43), state: null, scope: 'notes.read',
+        resource: 'https://api.example.com/mcp', nonce: 'nonce', createdAt: at(), expiresAt: at(MINUTE),
+      });
+      const approve = (codeHash: string) => oauth.approveRequest(request.id, {
+        userId: user.id, permissions: ['notes.read'], createdAt: at(), grantExpiresAt: at(HOUR), codeHash, codeExpiresAt: at(MINUTE),
+      }, at());
+      const results = await Promise.allSettled([approve(hashOf(1)), approve(hashOf(2))]);
+      expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+      for (const result of results) {
+        if (result.status === 'rejected') expect(isStoreError(result.reason, 'not_found')).toBe(true);
+      }
+      expect(await db.query('SELECT id FROM oauth_grant')).toHaveLength(1);
+      const [code] = await db.query('SELECT code_hash FROM oauth_code');
+      const redeem = () => oauth.redeemCode(String(code!.code_hash), at(SECOND));
+      const codes = await Promise.all([redeem(), redeem()]);
+      expect(codes.map(c => c.replay).sort()).toEqual([false, true]);
+    });
+
     test('sessions: found by token hash with their user, touched once per interval, revoked alone or with the others', async () => {
       const db = await database();
       const s = db.store();
@@ -208,6 +248,7 @@ for (const kind of databaseKinds) {
         ['writer', ['orders.write', 'orders.read']],
       ]);
 
+      await expectKind(s.updateRole(MISSING, 'writer', []), 'not_found');
       await expectKind(s.updateRole(admin.id, 'writer', []), 'role_name_taken');
       expect(await s.updateRole(admin.id, 'administrator', ['identity', 'orders'])).toEqual({
         id: admin.id,

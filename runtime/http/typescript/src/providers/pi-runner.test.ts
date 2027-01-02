@@ -831,9 +831,10 @@ describe('runPiAgentInstance & dispatcher harness upgrades', () => {
       expect(suspendedRow.status).toBe('waiting');
       expect(suspendedRow.instance).toBeNull();
       expect(suspendedRow.transcript).toBeNull();
-      expect(suspendedRow.transcriptObject).toBe(`agent-runs/${runId}.live.json`);
+      const livePrefix = `agent-runs/${runId}/live/`;
+      expect(suspendedRow.transcriptObject.startsWith(livePrefix)).toBe(true);
       expect(bucket.objects.has(`agent-runs/${runId}/checkpoint.json`)).toBe(true);
-      expect(bucket.objects.has(`agent-runs/${runId}.live.json`)).toBe(true);
+      expect(bucket.objects.has(suspendedRow.transcriptObject)).toBe(true);
 
       // Revoked Container #1 token can no longer hit /task or /turn.
       const revokedRes = await harness.routeFetch('http://app.test/api/agent-endpoint/task', {
@@ -885,16 +886,16 @@ describe('runPiAgentInstance & dispatcher harness upgrades', () => {
       const turn2ToolIds = turn2.messages.filter(m => m.role === 'tool').map(m => m.toolCallId);
       expect(turn2ToolIds).toEqual(['tc-read', 'tc-pay', 'tc-write']);
 
-      // watch() after Container #2 exits archives final transcript, deletes .live.json and checkpoint.json!
+      // watch() after Container #2 exits archives final transcript, deletes all live segments and checkpoint.json.
       harness.instances.clear();
       await harness.agents.handle({ step: 'watch', run: runId });
       const doneRow = await harness.orm.agentRun.findOne({ id: { eq: runId } });
       expect(doneRow.status).toBe('done');
       expect(doneRow.transcript).toBeNull();
-      expect(doneRow.transcriptObject).toBe(`agent-runs/${runId}.json`);
+      expect(doneRow.transcriptObject.startsWith(`agent-runs/${runId}/archive/`)).toBe(true);
       expect((doneRow.input as Row)._checkpoint).toBeUndefined();
-      expect(bucket.objects.has(`agent-runs/${runId}.json`)).toBe(true);
-      expect(bucket.objects.has(`agent-runs/${runId}.live.json`)).toBe(false);
+      expect(Array.isArray(JSON.parse(bucket.objects.get(doneRow.transcriptObject)!))).toBe(true);
+      expect([...bucket.objects.keys()].some(key => key.startsWith(livePrefix))).toBe(false);
       expect(bucket.objects.has(`agent-runs/${runId}/checkpoint.json`)).toBe(false);
 
       const finalTranscript = await harness.agents.transcript(runId);

@@ -95,6 +95,8 @@ pub mod remote;
 mod routes;
 #[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]
 mod tools;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod transcript;
 
 pub use actions::{
     parse_aes256_key, validate_action_spec, ActionBlock, ActionBlockView, ActionContext,

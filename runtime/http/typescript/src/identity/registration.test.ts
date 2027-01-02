@@ -9,9 +9,10 @@ import {
   type EmailVerifier,
   type IdentityServiceOptions,
   type RegistrationOptions,
-  type SqlIdentityStore,
+  SqlIdentityStore,
+  d1Runner,
 } from './index';
-import { at, databaseKinds, descriptorWith, postgresDDL, sqliteDDL, type TestDatabase } from './fixture.testing';
+import { at, databaseKinds, descriptorWith, openMockD1, postgresDDL, sqliteDDL, type TestDatabase } from './fixture.testing';
 
 /*
 The registration modes of D81 end to end through Hono's app.request, on each
@@ -280,6 +281,35 @@ const withChannelIdentity = descriptorWith(d => {
       loginOwned: 'login_owned',
     },
   };
+});
+
+test('a D1 sign-in replans when the login changes between its read and its batch', async () => {
+  const mock = openMockD1(sqliteDDL + CHANNEL_IDENTITY_DDL.sqlite);
+  try {
+    const runner = d1Runner(mock.db);
+    let racing = false;
+    const store = new SqlIdentityStore({
+      ...runner,
+      batch(statements) {
+        if (racing) {
+          racing = false;
+          mock.raw.exec(`UPDATE "user" SET email = 'current@example.com'`);
+        }
+        return runner.batch!(statements);
+      },
+    }, withChannelIdentity);
+    const created = await store.createUser({ login: 'first@example.com', name: 'Ada', passwordHash: 'h', at: at() });
+    mock.raw.exec(`UPDATE "user" SET email = 'stale@example.com'`);
+    racing = true;
+    expect(await store.loginIdentity(created.id, 'unverified', at())).toMatchObject({ address: 'current@example.com' });
+    // Even a revoked identity for the stale read must never have been written.
+    expect(mock.raw.query('SELECT address FROM channel_identity ORDER BY address').all()).toEqual([
+      { address: 'current@example.com' }, { address: 'first@example.com' },
+    ]);
+    expect(mock.raw.query('SELECT address FROM channel_identity WHERE revoked_at IS NULL').all()).toEqual([{ address: 'current@example.com' }]);
+  } finally {
+    mock.close();
+  }
 });
 
 const withLegacyChannelIdentity = descriptorWith(d => {
@@ -732,7 +762,7 @@ CREATE TABLE workspace_member (
 
 const withMembers = (keyScalar?: string) =>
   descriptorWith(d => {
-    // A key that is no UUID takes D1's other batch, which finds the user by login.
+    // The same plan accepts a database-generated key that is no UUID.
     if (keyScalar) d.user.keyScalar = keyScalar;
     d.roleGrant.columns.tenant = 'tenant_id';
     d.tenancy = {
