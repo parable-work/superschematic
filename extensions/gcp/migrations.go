@@ -19,6 +19,7 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The migration runner (docs/stack-model.md, sections 7.2 and 8.4, and
@@ -351,27 +352,7 @@ func nodeString(env *ir.ResolvedEnvironment, id, property string, params map[str
 // literal is a value that is a string, a parameter or their concatenation,
 // with each parameter's value in its place.
 func literal(v any, params map[string]string) (string, error) {
-	switch v := v.(type) {
-	case string:
-		return v, nil
-	case ir.Parameter:
-		value, ok := params[string(v)]
-		if !ok {
-			return "", fmt.Errorf("parameter %s has no value", string(v))
-		}
-		return value, nil
-	case ir.Concat:
-		var b strings.Builder
-		for _, part := range v {
-			s, err := literal(part, params)
-			if err != nil {
-				return "", err
-			}
-			b.WriteString(s)
-		}
-		return b.String(), nil
-	}
-	return "", fmt.Errorf("%v is not a string", v)
+	return (resname.Resolver{Parameters: params}).Resolve(v)
 }
 
 var _ registry.MigrationPreparer = migrationRunner{}
@@ -457,22 +438,30 @@ func (e Extension) migrateImage(ctx context.Context, env *ir.ResolvedEnvironment
 		return "", fmt.Errorf("gcp: this binary was built from a checkout, so it names no release of superschematic-migrate to build the migration job's image from; "+
 			"build one from the checkout and name it with `export %s=\"$(scripts/migrate-dev-image.sh %s %s %s)\"`, run in the Superschematic checkout after `stack bootstrap`", MigrateImageEnv, v.project, v.region, kebab(env.Stack))
 	}
-	dir, err := os.MkdirTemp("", "superschematic-migrate-image-")
+	loc, err := imageLocation(env, migrateImage)
 	if err != nil {
 		return "", err
+	}
+	return e.BuildImage(ctx, loc, ImageBuild{Tag: version, ContextKey: version, Dockerfile: "Dockerfile", Log: log,
+		Archive: func() ([]byte, error) { return migrateArchive(version) },
+	})
+}
+
+func migrateArchive(version string) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "superschematic-migrate-image-")
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	dockerfile := filepath.Join(dir, "Dockerfile")
 	if err := os.WriteFile(dockerfile, []byte(migrateDockerfile(version)), 0o644); err != nil {
-		return "", err
+		return nil, err
 	}
 	var archive bytes.Buffer
 	if _, err := stack.WriteContext(&archive, dir, dockerfile); err != nil {
-		return "", err
+		return nil, err
 	}
-	repo := imageRepository(v, env.Stack, migrateImage)
-	object := buildPrefix + kebab(env.Stack) + "/" + migrateImage + "/" + version + ".tar.gz"
-	return e.build(ctx, v, env.Stack, repo, version, "Dockerfile", "", object, archive.Bytes(), log)
+	return archive.Bytes(), nil
 }
 
 // migrationJobName is the name of the stack's migration job, which no

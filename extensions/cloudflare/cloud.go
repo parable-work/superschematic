@@ -744,10 +744,44 @@ func (c *restCloud) PutObject(ctx context.Context, account, bucket, key string, 
 	return err
 }
 
+// ConditionalCloud is the additional R2 capability needed by deploy
+// locks. GetObjectETag reads the bytes and their strong ETag together.
+// PutObjectIfMatch returns false on contention, leaving the winner intact.
+type ConditionalCloud interface {
+	Cloud
+	GetObjectETag(ctx context.Context, account, bucket, key string) ([]byte, string, error)
+	PutObjectIfMatch(ctx context.Context, account, bucket, key string, data []byte, etag string) (bool, error)
+}
+
+func (c *restCloud) GetObjectETag(ctx context.Context, account, bucket, key string) ([]byte, string, error) {
+	resp, data, err := c.s3(ctx, account, http.MethodGet, bucket, key, nil, nil, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, resp.Header.Get("ETag"), nil
+}
+
+// Only one strong quoted ETag is safe. A wildcard or a list could
+// authorize replacement of another holder's lock.
+func validETag(etag string) bool {
+	return len(etag) > 2 && etag[0] == '"' && etag[len(etag)-1] == '"' && !strings.ContainsAny(etag[1:len(etag)-1], "\"\r\n")
+}
+
+func (c *restCloud) PutObjectIfMatch(ctx context.Context, account, bucket, key string, data []byte, etag string) (bool, error) {
+	if !validETag(etag) {
+		return false, errors.New("cloudflare: conditional PUT needs a single strong ETag")
+	}
+	return c.conditionalPut(ctx, account, bucket, key, data, "If-Match", etag)
+}
+
 func (c *restCloud) CreateObject(ctx context.Context, account, bucket, key string, data []byte) (bool, error) {
+	return c.conditionalPut(ctx, account, bucket, key, data, "If-None-Match", "*")
+}
+
+func (c *restCloud) conditionalPut(ctx context.Context, account, bucket, key string, data []byte, condition, value string) (bool, error) {
 	header := http.Header{}
 	header.Set("Content-Type", "application/octet-stream")
-	header.Set("If-None-Match", "*")
+	header.Set(condition, value)
 	if data == nil {
 		data = []byte{}
 	}

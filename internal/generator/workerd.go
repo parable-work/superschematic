@@ -12,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
@@ -142,6 +143,7 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 				in.NodeCompat = true
 			}
 		}
+		var srvIn servergen.WorkerdServerInput
 		switch d.Kind {
 		case ir.DeployableServer:
 			if d.Language != APILanguageTypeScript {
@@ -152,7 +154,7 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 			for i, s := range d.Services {
 				services[i] = s.Name
 			}
-			srvIn := servergen.WorkerdServerInput{
+			srvIn = servergen.WorkerdServerInput{
 				Deployable:  d.Name,
 				ModuleRel:   fmt.Sprintf("../../../server/%s/%s/fetch.ts", stackName, d.Name),
 				RoutePrefix: routePrefix,
@@ -161,88 +163,6 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 				Vars:        map[string]string{},
 				Modules:     modules,
 			}
-			for _, b := range d.Bindings {
-				switch b.Source {
-				case ir.BindingLiteral, ir.BindingPeer:
-					if s, ok := b.Value.(string); ok {
-						srvIn.Vars[b.Field] = s
-					}
-				case ir.BindingSecret:
-					if b.Secret != "" {
-						srvIn.Secrets = append(srvIn.Secrets, servergen.WorkerdSecretInput{
-							Binding:    b.Field,
-							SecretName: b.Secret,
-						})
-					}
-				case ir.BindingDerived:
-					if b.CallersOf != "" {
-						callers, err := workerdCallersOf(env, d, b)
-						if err != nil {
-							return in, err
-						}
-						maps.Copy(srvIn.Vars, callers.vars)
-						srvIn.VerifiesCalls = srvIn.VerifiesCalls || callers.inBundle
-						continue
-					}
-					e := edgesByID[b.Edge]
-					if e == nil {
-						continue
-					}
-					switch e.Kind {
-					case ir.EdgeSQL:
-						target := env.Deployable(e.To)
-						if target != nil && target.Dialect == "sqlite" {
-							srvIn.D1Databases = append(srvIn.D1Databases, servergen.WorkerdD1Input{
-								Binding:      b.Field,
-								DatabaseName: e.Service.Name,
-								DatabaseID:   servergen.WorkerdD1ID(stackName, env.Environment, e.Service.Name),
-							})
-							srvIn.Vars[b.Field+"_D1_BINDING"] = b.Field
-							srvIn.Vars[b.Field+"_D1_DATABASE"] = e.Service.Name
-						} else {
-							urls, err := workerdPostgresURLs(env, d, b)
-							if err != nil {
-								return in, err
-							}
-							srvIn.PostgresURLs = append(srvIn.PostgresURLs, urls...)
-						}
-					case ir.EdgeBucket:
-						bucketName := strings.ToLower(e.Service.Name)
-						srvIn.R2Buckets = append(srvIn.R2Buckets, servergen.WorkerdR2Input{
-							Binding:    b.Field,
-							BucketName: bucketName,
-						})
-						srvIn.Vars[b.Field+"_NAME"] = bucketName
-						srvIn.Vars[b.Field+"_BINDING"] = b.Field
-					case ir.EdgeMemoryStore:
-						srvIn.MemoryStores = append(srvIn.MemoryStores, servergen.WorkerdMemoryStoreInput{
-							Binding: b.Field,
-							Store:   e.Service.Name,
-						})
-						srvIn.Vars[b.Field+"_STORE"] = e.Service.Name
-						srvIn.Vars[b.Field+"_DURABLE_OBJECT_BINDING"] = b.Field
-						srvIn.Vars[b.Field+"_DURABLE_OBJECT_CLASS_NAME"] = "MemoryStoreObject"
-						srvIn.Vars[b.Field+"_DURABLE_OBJECT_SCRIPT_NAME"] = "workerd-composed"
-					case ir.EdgeHTTP:
-						call, vars, err := workerdCall(env, d, b, e)
-						if err != nil {
-							return in, err
-						}
-						maps.Copy(srvIn.Vars, vars)
-						if call != nil {
-							srvIn.Calls = append(srvIn.Calls, *call)
-							srvIn.SignsCalls = srvIn.SignsCalls || workerdVerifies(env.Deployable(e.To), e.Service.Name)
-						}
-					}
-				}
-			}
-			slices.SortFunc(srvIn.D1Databases, func(a, b servergen.WorkerdD1Input) int { return strings.Compare(a.Binding, b.Binding) })
-			slices.SortFunc(srvIn.R2Buckets, func(a, b servergen.WorkerdR2Input) int { return strings.Compare(a.Binding, b.Binding) })
-			slices.SortFunc(srvIn.MemoryStores, func(a, b servergen.WorkerdMemoryStoreInput) int { return strings.Compare(a.Binding, b.Binding) })
-			slices.SortFunc(srvIn.Secrets, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
-			slices.SortFunc(srvIn.PostgresURLs, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
-			slices.SortFunc(srvIn.Calls, func(a, b servergen.WorkerdServiceCall) int { return strings.Compare(a.Binding, b.Binding) })
-			in.Servers = append(in.Servers, srvIn)
 		case ir.DeployableJob:
 			if d.Language != APILanguageTypeScript || d.Job == nil {
 				continue
@@ -305,100 +225,144 @@ func (r run) workerdInput(stackName string, env *ir.ResolvedEnvironment, tsByNam
 			}
 		}
 
-		// Collect bindings from TS code deployables.
+		// Resolve each binding once for the bundle and the server's own
+		// isolate. Jobs and workers contribute only to the bundle. A named
+		// resource can occur in many servers but only once in the bundle.
 		if !d.Kind.RunsCode() || d.Language != APILanguageTypeScript {
 			continue
 		}
+		server := d.Kind == ir.DeployableServer
+		set := func(name, value string, bundle bool) {
+			if server {
+				srvIn.Vars[name] = value
+			}
+			if bundle {
+				in.Vars[name] = value
+			}
+		}
 		for _, b := range d.Bindings {
-			switch b.Source {
-			case ir.BindingLiteral, ir.BindingPeer:
-				if s, ok := b.Value.(string); ok {
-					in.Vars[b.Field] = s
+			// Derived connections below take provider-specific resources,
+			// including edges whose values only exist outside this bundle.
+			if b.Source != ir.BindingDerived {
+				variables, err := registry.VariablesForBinding(b)
+				if err != nil {
+					return in, fmt.Errorf("environment %s: %s: %w", env.Environment, d.Name, err)
 				}
-			case ir.BindingSecret:
-				if b.Secret != "" && !seenSecrets[b.Field] {
-					seenSecrets[b.Field] = true
-					in.Secrets = append(in.Secrets, servergen.WorkerdSecretInput{
-						Binding:    b.Field,
-						SecretName: b.Secret,
-					})
+				for _, v := range variables {
+					if v.Kind == registry.VariableSecret && v.SecretID != "" {
+						secret := servergen.WorkerdSecretInput{Binding: v.Name, SecretName: v.SecretID}
+						if server {
+							srvIn.Secrets = append(srvIn.Secrets, secret)
+						}
+						if !seenSecrets[v.Name] {
+							seenSecrets[v.Name] = true
+							in.Secrets = append(in.Secrets, secret)
+						}
+					} else if value, ok := v.Value.(string); ok {
+						set(v.Name, value, true)
+					}
 				}
-			case ir.BindingDerived:
-				if b.CallersOf != "" {
-					callers, err := workerdCallersOf(env, d, b)
+				continue
+			}
+			if b.CallersOf != "" {
+				callers, err := workerdCallersOf(env, d, b)
+				if err != nil {
+					return in, err
+				}
+				if server {
+					maps.Copy(srvIn.Vars, callers.vars)
+					srvIn.VerifiesCalls = srvIn.VerifiesCalls || callers.inBundle
+				}
+				maps.Copy(in.Vars, callers.vars)
+				in.ServiceKeys = in.ServiceKeys || callers.inBundle
+				continue
+			}
+			e := edgesByID[b.Edge]
+			if e == nil {
+				continue
+			}
+			switch e.Kind {
+			case ir.EdgeSQL:
+				target := env.Deployable(e.To)
+				if target != nil && target.Dialect == "sqlite" {
+					db := servergen.WorkerdD1Input{
+						Binding: b.Field, DatabaseName: e.Service.Name,
+						DatabaseID: servergen.WorkerdD1ID(stackName, env.Environment, e.Service.Name),
+					}
+					set(b.Field+"_D1_BINDING", b.Field, !seenD1[b.Field])
+					set(b.Field+"_D1_DATABASE", e.Service.Name, !seenD1[b.Field])
+					if server {
+						srvIn.D1Databases = append(srvIn.D1Databases, db)
+					}
+					if !seenD1[b.Field] {
+						seenD1[b.Field] = true
+						in.D1Databases = append(in.D1Databases, db)
+					}
+				} else {
+					in.NodeCompat = true
+					urls, err := workerdPostgresURLs(env, d, b)
 					if err != nil {
 						return in, err
 					}
-					maps.Copy(in.Vars, callers.vars)
-					in.ServiceKeys = in.ServiceKeys || callers.inBundle
-					continue
+					if server {
+						srvIn.PostgresURLs = append(srvIn.PostgresURLs, urls...)
+					}
+					for _, url := range urls {
+						if !slices.Contains(in.PostgresURLs, url) {
+							in.PostgresURLs = append(in.PostgresURLs, url)
+						}
+					}
 				}
-				e := edgesByID[b.Edge]
-				if e == nil {
-					continue
+			case ir.EdgeBucket:
+				bucket := servergen.WorkerdR2Input{Binding: b.Field, BucketName: strings.ToLower(e.Service.Name)}
+				set(b.Field+"_NAME", bucket.BucketName, !seenR2[b.Field])
+				set(b.Field+"_BINDING", b.Field, !seenR2[b.Field])
+				if server {
+					srvIn.R2Buckets = append(srvIn.R2Buckets, bucket)
 				}
-				switch e.Kind {
-				case ir.EdgeSQL:
-					target := env.Deployable(e.To)
-					if target != nil && target.Dialect == "sqlite" {
-						if !seenD1[b.Field] {
-							seenD1[b.Field] = true
-							in.D1Databases = append(in.D1Databases, servergen.WorkerdD1Input{
-								Binding:      b.Field,
-								DatabaseName: e.Service.Name,
-								DatabaseID:   servergen.WorkerdD1ID(stackName, env.Environment, e.Service.Name),
-							})
-							in.Vars[b.Field+"_D1_BINDING"] = b.Field
-							in.Vars[b.Field+"_D1_DATABASE"] = e.Service.Name
-						}
-					} else {
-						in.NodeCompat = true
-						urls, err := workerdPostgresURLs(env, d, b)
-						if err != nil {
-							return in, err
-						}
-						for _, url := range urls {
-							if !slices.Contains(in.PostgresURLs, url) {
-								in.PostgresURLs = append(in.PostgresURLs, url)
-							}
-						}
+				if !seenR2[b.Field] {
+					seenR2[b.Field] = true
+					in.R2Buckets = append(in.R2Buckets, bucket)
+				}
+			case ir.EdgeMemoryStore:
+				store := servergen.WorkerdMemoryStoreInput{Binding: b.Field, Store: e.Service.Name}
+				set(b.Field+"_STORE", e.Service.Name, !seenMS[b.Field])
+				set(b.Field+"_DURABLE_OBJECT_BINDING", b.Field, !seenMS[b.Field])
+				set(b.Field+"_DURABLE_OBJECT_CLASS_NAME", "MemoryStoreObject", !seenMS[b.Field])
+				set(b.Field+"_DURABLE_OBJECT_SCRIPT_NAME", "workerd-composed", !seenMS[b.Field])
+				if server {
+					srvIn.MemoryStores = append(srvIn.MemoryStores, store)
+				}
+				if !seenMS[b.Field] {
+					seenMS[b.Field] = true
+					in.MemoryStores = append(in.MemoryStores, store)
+				}
+			case ir.EdgeHTTP:
+				call, vars, err := workerdCall(env, d, b, e)
+				if err != nil {
+					return in, err
+				}
+				if server {
+					maps.Copy(srvIn.Vars, vars)
+					if call != nil {
+						srvIn.Calls = append(srvIn.Calls, *call)
+						srvIn.SignsCalls = srvIn.SignsCalls || workerdVerifies(env.Deployable(e.To), e.Service.Name)
 					}
-				case ir.EdgeBucket:
-					if !seenR2[b.Field] {
-						seenR2[b.Field] = true
-						bucketName := strings.ToLower(e.Service.Name)
-						in.R2Buckets = append(in.R2Buckets, servergen.WorkerdR2Input{
-							Binding:    b.Field,
-							BucketName: bucketName,
-						})
-						in.Vars[b.Field+"_NAME"] = bucketName
-						in.Vars[b.Field+"_BINDING"] = b.Field
-					}
-				case ir.EdgeMemoryStore:
-					if !seenMS[b.Field] {
-						seenMS[b.Field] = true
-						in.MemoryStores = append(in.MemoryStores, servergen.WorkerdMemoryStoreInput{
-							Binding: b.Field,
-							Store:   e.Service.Name,
-						})
-						in.Vars[b.Field+"_STORE"] = e.Service.Name
-						in.Vars[b.Field+"_DURABLE_OBJECT_BINDING"] = b.Field
-						in.Vars[b.Field+"_DURABLE_OBJECT_CLASS_NAME"] = "MemoryStoreObject"
-						in.Vars[b.Field+"_DURABLE_OBJECT_SCRIPT_NAME"] = "workerd-composed"
-					}
-				case ir.EdgeHTTP:
-					// The callers of one API have the same values, so one
-					// set of variables holds them all.
-					call, vars, err := workerdCall(env, d, b, e)
-					if err != nil {
-						return in, err
-					}
-					maps.Copy(in.Vars, vars)
-					if call != nil && !slices.Contains(in.Calls, *call) {
-						in.Calls = append(in.Calls, *call)
-					}
+				}
+				maps.Copy(in.Vars, vars)
+				if call != nil && !slices.Contains(in.Calls, *call) {
+					in.Calls = append(in.Calls, *call)
 				}
 			}
+		}
+		if server {
+			slices.SortFunc(srvIn.D1Databases, func(a, b servergen.WorkerdD1Input) int { return strings.Compare(a.Binding, b.Binding) })
+			slices.SortFunc(srvIn.R2Buckets, func(a, b servergen.WorkerdR2Input) int { return strings.Compare(a.Binding, b.Binding) })
+			slices.SortFunc(srvIn.MemoryStores, func(a, b servergen.WorkerdMemoryStoreInput) int { return strings.Compare(a.Binding, b.Binding) })
+			slices.SortFunc(srvIn.Secrets, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
+			slices.SortFunc(srvIn.PostgresURLs, func(a, b servergen.WorkerdSecretInput) int { return strings.Compare(a.Binding, b.Binding) })
+			slices.SortFunc(srvIn.Calls, func(a, b servergen.WorkerdServiceCall) int { return strings.Compare(a.Binding, b.Binding) })
+			in.Servers = append(in.Servers, srvIn)
 		}
 	}
 	slices.SortFunc(in.D1Databases, func(a, b servergen.WorkerdD1Input) int { return strings.Compare(a.Binding, b.Binding) })
@@ -513,9 +477,9 @@ func workerdVerifies(d *ir.ResolvedDeployable, api string) bool {
 // value it is: the binding references the database's node, and the node names
 // the secret (extensions/workerd's lowerPostgres).
 func workerdPostgresURLs(env *ir.ResolvedEnvironment, d *ir.ResolvedDeployable, b *ir.Binding) ([]servergen.WorkerdSecretInput, error) {
-	vars, err := ir.DerivedVariables(b.Field, b.Value)
+	vars, err := registry.VariablesForBinding(b)
 	if err != nil {
-		return nil, fmt.Errorf("environment %s: %s: binding %s: %w", env.Environment, d.Name, b.Field, err)
+		return nil, fmt.Errorf("environment %s: %s: %w", env.Environment, d.Name, err)
 	}
 	var out []servergen.WorkerdSecretInput
 	for _, v := range vars {

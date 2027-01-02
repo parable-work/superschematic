@@ -141,7 +141,7 @@ whose queue's database is on D1 is refused (`NoQueueClaims`).
 | --- | --- |
 | `cloudflare.go`, `target.go` | the registration, the values, the state's layout in R2 (`StateBucket`, `StateURL`, and bootstrap's own `BootstrapBucket`, `BootstrapURL`) |
 | `cloud.go`, `sigv4.go` | `Cloud`, what the target calls on Cloudflare outside the provisioner, over the REST API and R2's S3 API with plain `net/http` and SigV4; tests pass a fake |
-| `state.go` | the state store: Pulumi's S3 backend on R2, with no AWS setup of the shell's, the passphrase secrets provider, the manifests with a history copy, and each run's deploy lock, created with `If-None-Match: *` |
+| `state.go` | the state store: Pulumi's S3 backend on R2, with no AWS setup of the shell's, the passphrase secrets provider, the manifests with a history copy, and each run's deploy lock, created with `If-None-Match: *` and released or reacquired with `If-Match` |
 | `secrets.go` | the secret store over the Secrets Store, `<Stack>-<Environment>-<Type>-<FIELD>` |
 | `bootstrap.go`, `github.go` | bootstrap: the state and bootstrap buckets, their passphrases and each one's PBKDF2 check, written once, the Secrets Store, the deployer, planner and preview account tokens, kept in the bootstrap bucket, and `--github` through `gh` |
 | `ci.go` | the CI identity, `cloudflare-api-token`, naming the GitHub secrets each job reads, `<NAME>_<STACK>_<ENV>` |
@@ -171,6 +171,20 @@ bundle, site and state stores, and `PreDestroy`) reads each variable from
 the run's `Env` before the shell's: when the target serves a guest of an
 environment whose target is another provider's, the deploy hands the
 guest's credentials there (`registry.Run.Env`, #643).
+
+## Deploy locks on R2
+
+A lock stays active until the holder releases it or an operator runs
+`stack unlock`. Each release conditionally replaces the lock with a small
+marker at the same key. The next holder replaces that marker. Both writes
+require the ETag of the version just read, so a delayed release cannot
+clear a newer holder's lock. A custom Cloud must implement `ConditionalCloud`
+to deploy.
+
+Drain running deployments and update CLI and CI clients together. The new
+client reads existing lock JSON. An older client treats a release marker
+as an unreadable lock, and its unconditional delete can race a new holder.
+Use the updated CLI to inspect and release existing locks.
 
 ## Servers on Workers
 

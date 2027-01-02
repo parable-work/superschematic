@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
@@ -57,20 +58,21 @@ func hostWorkerdConfig(dep ir.ResolvedDeployable, env *ir.ResolvedEnvironment, m
 	fromEnvironment := func(name string) string { return workerdconfig.EnvironmentBinding(name, name) }
 	text := workerdconfig.TextBinding
 	calls, peers := false, false
-	for _, b := range dep.Bindings {
-		switch b.Source {
-		case ir.BindingSecret:
-			secrets = append(secrets, fromEnvironment(b.Field))
+	variables, err := registry.BindingVariables(dep)
+	if err != nil {
+		return "", err
+	}
+	for _, variable := range variables {
+		b := variable.Binding
+		if variable.Kind == registry.VariableSecret {
+			secrets = append(secrets, fromEnvironment(variable.Name))
 			bindings = append(bindings, fmt.Sprintf("(name = %s, service = (name = \"secrets\", entrypoint = \"Secret\", %s))",
-				quote(b.Field), workerdconfig.CapnpProps("name", b.Field)))
-		case ir.BindingDerived:
-			variables, err := ir.DerivedVariables(b.Field, b.Value)
-			if err != nil {
-				return "", fmt.Errorf("binding %s: %w", b.Field, err)
-			}
-			for _, variable := range variables {
-				bindings = append(bindings, fromEnvironment(variable.Name))
-			}
+				quote(variable.Name), workerdconfig.CapnpProps("name", variable.Name)))
+			continue
+		}
+		peers = peers || b.Source == ir.BindingPeer
+		bindings = append(bindings, fromEnvironment(variable.Name))
+		if variable.Last && b.Source == ir.BindingDerived {
 			// A callers field's value comes of several edges, and names none.
 			i := slices.IndexFunc(env.Edges, func(e *ir.Edge) bool { return e.ID == b.Edge })
 			if i >= 0 && env.Edges[i].Kind == ir.EdgeHTTP {
@@ -81,9 +83,6 @@ func hostWorkerdConfig(dep ir.ResolvedDeployable, env *ir.ResolvedEnvironment, m
 					text(name+"_WORKER", env.Edges[i].To),
 					fmt.Sprintf("(name = %s, service = \"callees\")", quote(name)))
 			}
-		default:
-			peers = peers || b.Source == ir.BindingPeer
-			bindings = append(bindings, fromEnvironment(b.Field))
 		}
 	}
 	telemetry, compatibilityDate := hostWorkerdValues(env)

@@ -30,12 +30,8 @@ import (
 // sqlite_history.go). The model refuses what SQLite has no form of (D27),
 // naming the feature: a history's retention, pins and partitions,
 // projections, GIN and GIST indexes, and types it has no storage for.
-func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, error) {
+func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options, out *sqlgen.DDLOutput) (*Model, error) {
 	m := &Model{Version: ModelVersion, Dialect: SQLite, Service: opts.SchemaName}
-	out, err := sqlgen.Generate(schema, opts)
-	if err != nil {
-		return nil, err
-	}
 	if out == nil {
 		return m, nil
 	}
@@ -145,153 +141,50 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 	for _, o := range out.OptimisticTables {
 		m.Triggers = append(m.Triggers, &Trigger{Name: o.TriggerName, Table: o.TableName, Definition: sqliteBumpTrigger(o), Origin: types[o.TableName]})
 	}
-	for _, e := range out.EnqueueTriggers {
-		when := e.WhenSQL()
-		for i, t := range e.SQLiteTriggers(qs) {
-			trigger := &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: e.Origin, When: when}
-			// The first trigger is the insert's or the update's, which
-			// backfill needs one of (D88).
-			if i == 0 {
-				if e.Backfill {
-					trigger.Backfill = e.SQLiteBackfillSQL(qs)
-				}
-				if e.BackfillOnWhenChange {
-					trigger.BackfillOnWhenChange = e.SQLiteBackfillSQL(qs)
-				}
-			}
-			m.Triggers = append(m.Triggers, trigger)
-		}
-	}
-	// A hearing table's change trigger (D103): one trigger per write, two
-	// when its image is empty, with no backfill.
-	for _, c := range out.ChangeTriggers {
-		for _, t := range c.SQLiteTriggers(qs) {
-			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
-		}
-	}
-	// A relative recurrence's target trigger (#626): one update trigger.
-	for _, c := range out.TargetChangeTriggers {
-		t := c.SQLiteTrigger(qs)
-		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
-	}
-	// A @stateMachine's guard (D118): one trigger, which holds the rule and
-	// refuses a move the machine does not list.
-	for _, g := range out.StateGuards {
-		t := g.SQLiteTrigger(qs)
-		m.Triggers = append(m.Triggers, &Trigger{
-			Name:       t.Name,
-			Table:      t.Table,
-			Definition: t.Definition,
-			Origin:     g.Origin,
-			Refuses:    t.Refuses,
-			StateGuard: modelStateGuard(g),
-		})
-	}
-	// A @fenced counter (D119): one trigger, which holds the rule and
-	// refuses an update that does not advance the fence.
-	for _, f := range out.Fences {
-		t := f.SQLiteTrigger(qs)
-		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: f.Origin, Refuses: t.Refuses})
-	}
-	// Cross-store erasure fence triggers on SQLite (#926).
-	for _, ef := range out.ErasureFenceTriggers {
-		for _, t := range ef.SQLiteTriggers(qs) {
-			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: ef.Origin, Refuses: t.Refuses})
-		}
-	}
-	// An @audience table's insert and update triggers, which refuse an
-	// audience they do not know and resolve the row's, and a parent's
-	// cascade (D156, D182). The update's trigger resolves a table's rows
-	// once when it is created on one that holds rows.
-	for _, a := range out.AudienceTriggers {
-		for _, t := range a.SQLiteTriggers(qs) {
-			trigger := &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: a.Origin, Refuses: t.Refuses, Audience: modelAudience(a)}
-			if strings.HasSuffix(t.Name, "_update") {
-				trigger.Backfill = a.SQLiteBackfillSQL(qs)
-				trigger.BackfillNote = fmt.Sprintf("Backfilling %s resolves the audience of every row of %s.", t.Name, a.Table)
-			}
-			m.Triggers = append(m.Triggers, trigger)
-		}
-	}
-	for _, c := range out.AudienceCascades {
-		t, err := c.SQLiteTrigger(resolved, qs)
+	for _, source := range out.TriggerSources(sqlgen.SQLiteTriggerOrder) {
+		rows, err := source.SQLiteTriggers(resolved, qs)
 		if err != nil {
 			return nil, err
 		}
-		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
-	}
-	// Team membership triggers (#809): insert/update member validation
-	// (Refuses: true) on @teamMembers, and delete cleanup on User and @team.
-	for _, c := range out.TeamMemberChecks {
-		for _, t := range c.SQLiteTriggers(qs) {
-			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin, Refuses: t.Refuses})
-		}
-	}
-	for _, c := range out.TeamMemberClears {
-		t := c.SQLiteTrigger(qs)
-		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
-	}
-	// The guards on the teams an issuer's directory keeps (#1323).
-	for _, g := range out.DirectoryGuards {
-		for _, t := range g.SQLiteTriggers(qs) {
-			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: g.Origin, Refuses: t.Refuses})
-		}
-	}
-	for _, imm := range out.AuditImmutabilities {
-		for _, t := range imm.SQLiteTriggers(qs) {
-			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: imm.Origin, Refuses: t.Refuses})
-		}
-	}
-	// Search's row triggers (D155, D186): each @searchable table's after
-	// each write, which delete its index row with it, copy its audience and
-	// enqueue it, and its sub-tables', which enqueue the row they belong to.
-	for _, s := range out.SearchTriggers {
-		for _, t := range s.SQLiteTriggers(qs) {
-			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: s.Origin})
-		}
-	}
-	for _, c := range out.SearchChildTriggers {
-		for _, t := range c.SQLiteTriggers(qs) {
-			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
-		}
-	}
-	// References' and attachments' row triggers (D154, D182): a target's
-	// clear and a file's release.
-	for _, c := range out.ReferencesClears {
-		t := c.SQLiteTrigger(qs)
-		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
-	}
-	for _, r := range out.AttachmentsReleases {
-		t := r.SQLiteTrigger(qs)
-		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: r.Origin})
-	}
-
-	// The triggers that keep the references a table's documents hold
-	// (#1348). The update's holds the backfill, as an audience's does.
-	for _, d := range out.ReferencesDocuments {
-		for _, t := range d.SQLiteTriggers(qs) {
-			trigger := &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: d.Origin}
-			if strings.HasSuffix(t.Name, "_update") {
-				trigger.Backfill = d.SQLiteBackfillSQL(qs)
-				trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s.", t.Name, d.Table)
-				trigger.When, trigger.BackfillOnWhenChange = d.Reads(), trigger.Backfill
-				trigger.StaleOnWhenChange = d.SQLiteStaleSQL(qs)
-				trigger.Cleanup, trigger.CleanupTable = d.SQLiteCleanupSQL(qs), d.Sub
-			}
-			m.Triggers = append(m.Triggers, trigger)
-		}
-	}
-
-	// The triggers that keep whom a table's documents mention (#1348).
-	for _, d := range out.MentionsTriggers {
-		for _, t := range d.SQLiteTriggers(qs) {
-			trigger := &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: d.Origin}
-			if strings.HasSuffix(t.Name, "_update") {
-				trigger.Backfill = d.SQLiteBackfillSQL(qs)
-				trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s; nobody is told of a mention that is there already.", t.Name, d.Table)
-				trigger.When, trigger.BackfillOnWhenChange = d.Reads(), trigger.Backfill
-				trigger.StaleOnWhenChange = d.SQLiteStaleSQL(qs)
-				trigger.Cleanup, trigger.CleanupTable = d.SQLiteCleanupSQL(qs), d.Sub
+		for i, t := range rows {
+			trigger := &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: source.Origin, Refuses: t.Refuses}
+			switch x := source.Definition.(type) {
+			case *sqlgen.EnqueueTrigger:
+				trigger.When = x.WhenSQL()
+				// The first trigger is the insert's or the update's, which
+				// backfill needs one of (D88).
+				if i == 0 {
+					if x.Backfill {
+						trigger.Backfill = x.SQLiteBackfillSQL(qs)
+					}
+					if x.BackfillOnWhenChange {
+						trigger.BackfillOnWhenChange = x.SQLiteBackfillSQL(qs)
+					}
+				}
+			case *sqlgen.StateGuard:
+				trigger.StateGuard = modelStateGuard(*x)
+			case *sqlgen.AudienceTrigger:
+				trigger.Audience = modelAudience(*x)
+				if strings.HasSuffix(t.Name, "_update") {
+					trigger.Backfill = x.SQLiteBackfillSQL(qs)
+					trigger.BackfillNote = fmt.Sprintf("Backfilling %s resolves the audience of every row of %s.", t.Name, x.Table)
+				}
+			case *sqlgen.ReferencesDocument:
+				if strings.HasSuffix(t.Name, "_update") {
+					trigger.Backfill = x.SQLiteBackfillSQL(qs)
+					trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s.", t.Name, x.Table)
+					trigger.When, trigger.BackfillOnWhenChange = x.Reads(), trigger.Backfill
+					trigger.StaleOnWhenChange = x.SQLiteStaleSQL(qs)
+					trigger.Cleanup, trigger.CleanupTable = x.SQLiteCleanupSQL(qs), x.Sub
+				}
+			case *sqlgen.MentionsTrigger:
+				if strings.HasSuffix(t.Name, "_update") {
+					trigger.Backfill = x.SQLiteBackfillSQL(qs)
+					trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s; nobody is told of a mention that is there already.", t.Name, x.Table)
+					trigger.When, trigger.BackfillOnWhenChange = x.Reads(), trigger.Backfill
+					trigger.StaleOnWhenChange = x.SQLiteStaleSQL(qs)
+					trigger.Cleanup, trigger.CleanupTable = x.SQLiteCleanupSQL(qs), x.Sub
+				}
 			}
 			m.Triggers = append(m.Triggers, trigger)
 		}

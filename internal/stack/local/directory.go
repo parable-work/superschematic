@@ -171,20 +171,14 @@ func RustFeatures(d ir.ResolvedDeployable) ([]string, error) {
 	if d.Language != registry.APILanguageRust {
 		return nil, nil
 	}
-	var out []string
-	for _, b := range d.Bindings {
-		if b.Source != ir.BindingDerived {
-			continue
-		}
-		vars, err := ir.DerivedVariables(b.Field, b.Value)
-		if err != nil {
-			return nil, fmt.Errorf("binding %s: %w", b.Field, err)
-		}
-		for _, v := range vars {
-			if v.Name == ir.DerivedVariableName(b.Field, "provider") && v.Value == LocalProvider && !slices.Contains(out, "bucket-local") {
-				out = append(out, "bucket-local")
-			}
+	variables, err := registry.BindingVariables(d)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range variables {
+		if b := v.Binding; b.Source == ir.BindingDerived && v.Name == ir.DerivedVariableName(b.Field, "provider") && v.Value == LocalProvider {
+			return []string{"bucket-local"}, nil
 		}
 	}
-	return out, nil
+	return nil, nil
 }

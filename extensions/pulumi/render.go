@@ -454,6 +454,12 @@ func renderProgram(env *ir.ResolvedEnvironment, versions, downloads map[string]s
 	if err != nil {
 		return nil, err
 	}
+	return prog.render()
+}
+
+// render serializes the same program used to plan targets and outputs.
+func (prog *program) render() ([]byte, error) {
+	env := prog.env
 	root := mapping()
 	addPair(root, "name", str(prog.project))
 	addPair(root, "runtime", str("yaml"))

@@ -14,13 +14,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/procexec"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // A deploy publishes each site's files (docs/stack-model.md, section 8.10,
@@ -338,7 +338,7 @@ func SiteConfigOf(env *ir.ResolvedEnvironment, site string, parameters map[strin
 	cfg := SiteConfig{APIs: map[string]SiteAPI{}}
 	for _, b := range d.Bindings {
 		value, _ := b.Value.(map[string]any)
-		url, err := resolveString(value["url"], parameters, outputs)
+		url, err := resname.Resolve(value["url"], parameters, outputs)
 		if err != nil {
 			return nil, fmt.Errorf("site %s: the URL of %s: %w", site, b.Field, err)
 		}
@@ -352,49 +352,6 @@ func SiteConfigOf(env *ir.ResolvedEnvironment, site string, parameters map[strin
 		return nil, err
 	}
 	return append(data, '\n'), nil
-}
-
-// resolveString renders a value whose references resolve against a run:
-// a string as it is, a parameter as the run's value, an output as the
-// run's, and a concatenation joined.
-func resolveString(v any, parameters map[string]string, outputs map[string]map[string]any) (string, error) {
-	switch v := v.(type) {
-	case string:
-		return v, nil
-	case ir.Parameter:
-		value, ok := parameters[string(v)]
-		if !ok {
-			return "", fmt.Errorf("the run gives no value for parameter %s", v)
-		}
-		return value, nil
-	case ir.Output:
-		value, ok := outputs[v.Resource][v.Name]
-		if !ok {
-			return "", fmt.Errorf("resource %s has no output %s yet", v.Resource, v.Name)
-		}
-		switch value := value.(type) {
-		case string:
-			return value, nil
-		case float64:
-			return strconv.FormatFloat(value, 'f', -1, 64), nil
-		case int:
-			return strconv.Itoa(value), nil
-		}
-		return "", fmt.Errorf("output %s of resource %s is %v, not a string", v.Name, v.Resource, value)
-	case ir.Concat:
-		var b strings.Builder
-		for _, part := range v {
-			s, err := resolveString(part, parameters, outputs)
-			if err != nil {
-				return "", err
-			}
-			b.WriteString(s)
-		}
-		return b.String(), nil
-	case nil:
-		return "", errors.New("it has no value")
-	}
-	return "", fmt.Errorf("%v is not a string or a reference", v)
 }
 
 // publishSite publishes one site's files and its config for the run,

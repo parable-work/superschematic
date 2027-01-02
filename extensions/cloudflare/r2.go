@@ -551,25 +551,13 @@ func (p destroyPreparer) PrepareDestroy(ctx context.Context, run registry.Run, l
 // runString is a name in a run: a string, or a concatenation with each
 // parameter's value in its place.
 func runString(v any, params map[string]string) (string, error) {
-	switch v := v.(type) {
-	case string:
-		return v, nil
-	case ir.Parameter:
-		value, ok := params[string(v)]
-		if !ok {
-			return "", fmt.Errorf("the run gives parameter %s no value", v)
-		}
-		return value, nil
-	case ir.Concat:
-		var b strings.Builder
-		for _, part := range v {
-			s, err := runString(part, params)
-			if err != nil {
-				return "", err
-			}
-			b.WriteString(s)
-		}
-		return b.String(), nil
-	}
-	return "", fmt.Errorf("the name is %T, not a string or a parameter's concatenation", v)
+	return (resname.Resolver{
+		Parameters: params,
+		MissingParameter: func(p ir.Parameter) error {
+			return fmt.Errorf("the run gives parameter %s no value", p)
+		},
+		Literal: func(v any) (string, error) {
+			return "", fmt.Errorf("the name is %T, not a string or a parameter's concatenation", v)
+		},
+	}).Resolve(v)
 }

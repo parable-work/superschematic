@@ -314,6 +314,7 @@ func Answer(req *Request, env Env) (*Response, error) {
 		env.QueryCheck = &QueryCheck{DatabaseURL: req.DatabaseURL}
 	}
 
+	env = env.forPlan(req.Dialect)
 	schema, plan, err := planDocuments(sources, from, req.Dialect, renames, env)
 	if err != nil {
 		return nil, err

@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // HostOptions configures a host-control operation (`stack host status`,
@@ -244,72 +244,42 @@ func (d *deploy) resolveHostEnv(ctx context.Context, dep *ir.ResolvedDeployable)
 		return hostEnvString(v)
 	}
 
-	var resolveValue func(v any, secret bool) (string, error)
-	resolveValue = func(v any, secret bool) (string, error) {
-		switch val := v.(type) {
-		case string:
-			return val, nil
-		case ir.Parameter:
-			p, ok := d.run.Parameters[string(val)]
-			if !ok {
-				return "", fmt.Errorf("parameter %s has no value", val)
-			}
-			return p, nil
-		case ir.Output:
-			return resolveOutput(val, secret)
-		case ir.Concat:
-			var b strings.Builder
-			for _, part := range val {
-				s, err := resolveValue(part, secret)
-				if err != nil {
-					return "", err
-				}
-				b.WriteString(s)
-			}
-			return b.String(), nil
-		default:
-			return hostEnvString(val)
+	variables, err := registry.BindingVariables(*dep)
+	if err != nil {
+		if source, ok := err.(*registry.BindingSourceError); ok {
+			return nil, fmt.Errorf("binding %s has unsupported source %q", source.Field, source.Source)
 		}
+		return nil, err
 	}
-
-	for _, b := range dep.Bindings {
-		switch b.Source {
-		case ir.BindingLiteral, ir.BindingPeer:
-			s, err := resolveValue(b.Value, false)
+	for _, variable := range variables {
+		b := variable.Binding
+		if variable.Kind == registry.VariableSecret {
+			target := d.targetOf(dep.Name)
+			if target.Secrets == nil {
+				return nil, fmt.Errorf("binding %s: target %s has no SecretStore for secret %s", b.Field, target.Name, variable.SecretID)
+			}
+			raw, err := target.Secrets.Get(ctx, d.env, variable.SecretID)
 			if err != nil {
-				return nil, fmt.Errorf("binding %s: %w", b.Field, err)
+				return nil, fmt.Errorf("binding %s (secret %s): %w", b.Field, variable.SecretID, err)
 			}
-			env[b.Field] = s
-		case ir.BindingParameter:
-			p, ok := d.run.Parameters[b.Parameter]
-			if !ok {
-				return nil, fmt.Errorf("binding %s: parameter %s has no value", b.Field, b.Parameter)
-			}
-			env[b.Field] = p
-		case ir.BindingSecret:
-			if d.targetOf(dep.Name).Secrets == nil {
-				return nil, fmt.Errorf("binding %s: target %s has no SecretStore for secret %s", b.Field, d.targetOf(dep.Name).Name, b.Secret)
-			}
-			raw, err := d.targetOf(dep.Name).Secrets.Get(ctx, d.env, b.Secret)
-			if err != nil {
-				return nil, fmt.Errorf("binding %s (secret %s): %w", b.Field, b.Secret, err)
-			}
-			env[b.Field] = string(raw)
-		case ir.BindingDerived:
-			vars, err := ir.DerivedVariables(b.Field, b.Value)
-			if err != nil {
-				return nil, fmt.Errorf("binding %s: %w", b.Field, err)
-			}
-			for _, variable := range vars {
-				s, err := resolveValue(variable.Value, variable.Secret)
-				if err != nil {
-					return nil, fmt.Errorf("binding %s (%s): %w", b.Field, variable.Name, err)
-				}
-				env[variable.Name] = s
-			}
-		default:
-			return nil, fmt.Errorf("binding %s has unsupported source %q", b.Field, b.Source)
+			env[variable.Name] = string(raw)
+			continue
 		}
+		r := resname.Resolver{
+			Parameters: d.run.Parameters,
+			Output: func(out ir.Output) (string, error) {
+				return resolveOutput(out, variable.Kind == registry.VariableSecretMember)
+			},
+			Literal: hostEnvString,
+		}
+		text, err := r.Resolve(variable.Value)
+		if err != nil {
+			if b.Source == ir.BindingDerived {
+				return nil, fmt.Errorf("binding %s (%s): %w", b.Field, variable.Name, err)
+			}
+			return nil, fmt.Errorf("binding %s: %w", b.Field, err)
+		}
+		env[variable.Name] = text
 	}
 	return env, nil
 }

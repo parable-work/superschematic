@@ -149,6 +149,7 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 
 	result := &Result{}
 	var resume bool
+	var completed map[int]bool
 	err = r.transact(ctx, func(ctx context.Context, conn Conn) error {
 		st, err := readState(ctx, conn, sql, plan.Service)
 		if err != nil {
@@ -182,17 +183,18 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 				return refusef("plan %s is not in progress for service %s: --phase contract runs the contract of the plan in progress once its expand phase has run; apply this plan with --phase expand first, or with --phase all",
 					plan.Hash, plan.Service)
 			}
-			if err := expandFinished(ctx, conn, plan, resume); err != nil {
-				return err
-			}
 		}
-		var finished map[int]bool
 		if resume {
-			if finished, err = finishedSteps(ctx, conn, plan.Hash); err != nil {
+			if completed, err = finishedSteps(ctx, conn, plan.Hash); err != nil {
 				return err
 			}
 		}
-		if err := r.checkBeside(ctx, conn, sql, plan, borrows, finished); err != nil {
+		if phase == Contract {
+			if err := expandFinished(plan, completed); err != nil {
+				return err
+			}
+		}
+		if err := r.checkBeside(ctx, conn, sql, plan, borrows, completed); err != nil {
 			return err
 		}
 		if resume {
@@ -219,11 +221,21 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 			plan.Hash, plan.Service, plan.Dialect, len(plan.Steps), describeModel(plan.From), plan.To)
 	}
 
+	// A D1 lease guards only this service. Within one Apply we can
+	// carry its committed steps forward, but must still recheck what
+	// is published beside it. Local SQLite can have another runner
+	// between transactions, so it reads the log again in each one.
+	guard, ok := r.Driver.(interface{ GuardsService(string) bool })
+	if !ok || !guard.GuardsService(plan.Service) {
+		completed = nil
+	} else if completed == nil {
+		completed = make(map[int]bool)
+	}
 	for _, step := range plan.Steps {
 		if phase != All && step.Phase != phase {
 			continue
 		}
-		outcome, err := r.runStep(ctx, sql, plan, borrows, step)
+		outcome, err := r.runStep(ctx, sql, plan, borrows, step, completed)
 		if err != nil {
 			return result, err
 		}
@@ -231,6 +243,9 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 			r.logf("another runner finished plan %s", plan.Hash)
 			result.ExpandDone, result.Finished = true, true
 			return result, nil
+		}
+		if completed != nil {
+			completed[step.Index] = true
 		}
 		if outcome == ran {
 			result.Ran = append(result.Ran, step.Index)
@@ -331,19 +346,8 @@ func decide(st state, plan *Plan, contractStarted bool) (decision, error) {
 
 // expandFinished is step 5 of apply: --phase contract runs only once every
 // expand step has finished.
-func expandFinished(ctx context.Context, conn Conn, plan *Plan, resume bool) error {
-	expand := plan.steps(Expand)
-	if len(expand) == 0 {
-		return nil
-	}
-	finished := map[int]bool{}
-	if resume {
-		var err error
-		if finished, err = finishedSteps(ctx, conn, plan.Hash); err != nil {
-			return err
-		}
-	}
-	for _, step := range expand {
+func expandFinished(plan *Plan, finished map[int]bool) error {
+	for _, step := range plan.steps(Expand) {
 		if !finished[step.Index] {
 			return refusef("plan %s's expand step %d has not run; apply --phase expand first", plan.Hash, step.Index)
 		}
@@ -403,7 +407,7 @@ const (
 )
 
 // runStep runs one step, retrying it after a lock timeout.
-func (r *Runner) runStep(ctx context.Context, sql dialectSQL, plan *Plan, borrows *borrowed, step *Step) (stepOutcome, error) {
+func (r *Runner) runStep(ctx context.Context, sql dialectSQL, plan *Plan, borrows *borrowed, step *Step, completed map[int]bool) (stepOutcome, error) {
 	waits := r.Waits
 	if waits == nil {
 		waits = DefaultWaits
@@ -414,7 +418,7 @@ func (r *Runner) runStep(ctx context.Context, sql dialectSQL, plan *Plan, borrow
 		var outcome stepOutcome
 		var err error
 		if step.Transactional {
-			outcome, err = r.transactionalStep(ctx, sql, plan, borrows, step)
+			outcome, err = r.transactionalStep(ctx, sql, plan, borrows, step, completed)
 		} else {
 			outcome, err = r.sessionStep(ctx, plan, step)
 		}
@@ -447,11 +451,11 @@ func (r *Runner) runStep(ctx context.Context, sql dialectSQL, plan *Plan, borrow
 // transactionalStep runs a step and its log row in one transaction. On
 // SQLite the transaction is the lock, so it checks the state, and what is
 // beside the plan's service, again first.
-func (r *Runner) transactionalStep(ctx context.Context, sql dialectSQL, plan *Plan, borrows *borrowed, step *Step) (stepOutcome, error) {
+func (r *Runner) transactionalStep(ctx context.Context, sql dialectSQL, plan *Plan, borrows *borrowed, step *Step, completed map[int]bool) (stepOutcome, error) {
 	outcome := ran
 	result := &Result{}
 	err := r.Driver.Transact(ctx, TxOptions{ForeignKeysOff: step.ForeignKeysOff}, func(ctx context.Context, conn Conn) error {
-		st, err := readState(ctx, conn, sql, plan.Service)
+		st, done, err := readStepState(ctx, conn, plan, step)
 		if err != nil {
 			return err
 		}
@@ -462,13 +466,17 @@ func (r *Runner) transactionalStep(ctx context.Context, sql dialectSQL, plan *Pl
 			}
 			return fmt.Errorf("plan %s is no longer in progress for service %s", plan.Hash, plan.Service)
 		}
-		finished, err := finishedSteps(ctx, conn, plan.Hash)
-		if err != nil {
-			return err
-		}
-		if finished[step.Index] {
+		if done {
 			outcome = alreadyRan
 			return nil
+		}
+		finished := completed
+		if finished == nil {
+			if finished, err = finishedSteps(ctx, conn, plan.Hash); err != nil {
+				return err
+			}
+		} else if completed[step.Index] {
+			return fmt.Errorf("the finished log row of plan %s step %d changed during apply", plan.Hash, step.Index)
 		}
 		if plan.Dialect == SQLite {
 			if err := r.checkBeside(ctx, conn, sql, plan, borrows, finished); err != nil {
@@ -484,7 +492,10 @@ func (r *Runner) transactionalStep(ctx context.Context, sql dialectSQL, plan *Pl
 		if err := insertLog(ctx, conn, plan, step, startedAt, now()); err != nil {
 			return err
 		}
+		// advance must see this step inside the transaction. Only Apply
+		// retains it after a successful commit, including across retries.
 		finished[step.Index] = true
+		defer delete(finished, step.Index)
 		return r.advance(ctx, conn, plan, st, finished, result)
 	})
 	if err != nil {

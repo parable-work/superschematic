@@ -51,6 +51,10 @@ func BorrowedTables(schema *ir.Schema, opts sqlgen.Options, dialect Dialect) ([]
 	if err != nil || out == nil {
 		return nil, err
 	}
+	return borrowedTables(schema, out, dialect)
+}
+
+func borrowedTables(schema *ir.Schema, out *sqlgen.DDLOutput, dialect Dialect) ([]*Table, error) {
 	ns := newPGNamespace()
 	var tables []*Table
 	for i := range out.Tables {

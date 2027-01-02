@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"go.yaml.in/yaml/v3"
 
@@ -67,6 +68,32 @@ import (
 // other dependency is the registry's, which the lockfile holds to what
 // was installed.
 func resolveJSPackage(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+	return newJSResolver()(req)
+}
+
+// A plan uses one immutable tree. Share only parsed files and workspace
+// indexes, never a particular task's visited set, paths or generated inputs.
+type jsFiles struct {
+	mu         sync.Mutex
+	packages   map[string]*packageJSON
+	workspaces map[string]*jsWorkspace
+	configs    map[string]*tsConfig
+}
+
+func newJSFiles() *jsFiles {
+	return &jsFiles{packages: map[string]*packageJSON{}, workspaces: map[string]*jsWorkspace{}, configs: map[string]*tsConfig{}}
+}
+
+func newJSResolver() registry.TaskResolveFunc { return newJSFiles().resolve }
+
+func (files *jsFiles) resolution(tree registry.TaskTree) *jsResolution {
+	return &jsResolution{resolution: newResolution(tree), files: files, jsWorkspace: &jsWorkspace{names: map[string]string{}}}
+}
+
+func (files *jsFiles) resolve(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+	files.mu.Lock()
+	defer files.mu.Unlock()
+
 	var spec jsSpec
 	if err := json.Unmarshal(req.Spec, &spec); err != nil {
 		return registry.TaskResolution{}, err
@@ -78,7 +105,7 @@ func resolveJSPackage(req registry.TaskResolveRequest) (registry.TaskResolution,
 	if !has(req.Tree, file(dir, "package.json")) {
 		return registry.TaskResolution{}, fmt.Errorf("the commit holds no JS package at %s: no tracked %s", show(dir), file(dir, "package.json"))
 	}
-	j := &jsResolution{resolution: newResolution(req.Tree), names: map[string]string{}}
+	j := files.resolution(req.Tree)
 	if spec.Workspace != "" {
 		root, err := cleanDir(spec.Workspace)
 		if err != nil {
@@ -90,6 +117,9 @@ func resolveJSPackage(req registry.TaskResolveRequest) (registry.TaskResolution,
 		}
 	} else if err := j.workspace(dir); err != nil {
 		return registry.TaskResolution{}, err
+	}
+	if j.hasWorkspace {
+		j.addRootInputs()
 	}
 	if err := j.pkg(dir, ""); err != nil {
 		return registry.TaskResolution{}, err
@@ -153,7 +183,7 @@ func unitsJSPackage(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) 
 		workspace = show(wsRoot)
 	}
 
-	j := &jsResolution{resolution: newResolution(req.Tree), names: map[string]string{}}
+	j := newJSFiles().resolution(req.Tree)
 	var pkgDirs []string
 	patterns, _, ok, err := j.declared(dir)
 	if err != nil {
@@ -212,6 +242,11 @@ var lockNames = []string{"bun.lock", "package-lock.json", "npm-shrinkwrap.json",
 
 type jsResolution struct {
 	*resolution
+	files *jsFiles
+	*jsWorkspace
+}
+
+type jsWorkspace struct {
 	// wsDir is the workspace root's directory and wsFrom the file that
 	// declares the workspace; hasWorkspace is false for a package that is
 	// in none.
@@ -247,6 +282,9 @@ type packageJSON struct {
 }
 
 func (j *jsResolution) read(dir string) (*packageJSON, error) {
+	if pkg := j.files.packages[dir]; pkg != nil {
+		return pkg, nil
+	}
 	name := file(dir, "package.json")
 	data, err := j.tree.Read(name)
 	if err != nil {
@@ -256,6 +294,7 @@ func (j *jsResolution) read(dir string) (*packageJSON, error) {
 	if err := json.Unmarshal(data, &pkg); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	j.files.packages[dir] = &pkg
 	return &pkg, nil
 }
 
@@ -314,6 +353,12 @@ func (j *jsResolution) declared(dir string) (patterns []string, from string, ok 
 // workspace finds the workspace dir belongs to and reads its members.
 func (j *jsResolution) workspace(dir string) error {
 	for _, above := range ancestors(dir) {
+		// A root supplied by a spec can be generated. Discovery only
+		// considers workspace declarations tracked by the commit.
+		if ws := j.files.workspaces[above]; ws != nil && !ws.wsGenerated {
+			j.jsWorkspace = ws
+			return nil
+		}
 		patterns, from, ok, err := j.declared(above)
 		if err != nil {
 			return err
@@ -330,6 +375,10 @@ func (j *jsResolution) workspace(dir string) error {
 // not hold is one a build writes: its manifest is reported as generated,
 // and its lockfile gives the members.
 func (j *jsResolution) workspaceAt(root string) error {
+	if ws := j.files.workspaces[root]; ws != nil {
+		j.jsWorkspace = ws
+		return nil
+	}
 	patterns, from, ok, err := j.declared(root)
 	if err != nil {
 		return err
@@ -341,12 +390,9 @@ func (j *jsResolution) workspaceAt(root string) error {
 		return fmt.Errorf("%s names %s, whose package.json declares no workspace: it has no `workspaces`, and no pnpm-workspace.yaml sits beside it", specWorkspace, show(root))
 	}
 	j.wsDir, j.wsFrom, j.hasWorkspace, j.wsGenerated = root, specWorkspace, true, true
-	j.generate(file(root, "package.json"), specWorkspace)
-	for _, name := range rootFiles {
-		j.add(file(root, name))
-	}
 	lock := j.lockfile()
 	if lock == nil {
+		j.files.workspaces[root] = j.jsWorkspace
 		return nil
 	}
 	// The lockfile's members stand in for the manifest's patterns: those
@@ -365,16 +411,26 @@ func (j *jsResolution) workspaceAt(root string) error {
 		}
 	}
 	sort.Strings(j.members)
+	j.files.workspaces[root] = j.jsWorkspace
 	return nil
+}
+
+// addRootInputs records the root inputs for each resolution, including
+// the generated manifest of a workspace known only through its lockfile.
+func (j *jsResolution) addRootInputs() {
+	ws := j.jsWorkspace
+	if ws.wsGenerated {
+		j.generate(file(ws.wsDir, "package.json"), specWorkspace)
+	}
+	for _, name := range rootFiles {
+		j.add(file(ws.wsDir, name))
+	}
 }
 
 // tracked takes a workspace whose root the commit holds: the file from
 // declares it at dir, with the member patterns.
 func (j *jsResolution) tracked(dir, from string, patterns []string) error {
 	j.wsDir, j.wsFrom, j.hasWorkspace = dir, from, true
-	for _, name := range rootFiles {
-		j.add(file(j.wsDir, name))
-	}
 	found, unmatched, err := members(j.tree, j.wsDir, patterns, "package.json")
 	if err != nil {
 		return err
@@ -389,6 +445,7 @@ func (j *jsResolution) tracked(dir, from string, patterns []string) error {
 			j.names[pkg.Name] = member
 		}
 	}
+	j.files.workspaces[dir] = j.jsWorkspace
 	return nil
 }
 
@@ -787,6 +844,17 @@ func localPath(spec string) (string, bool) {
 	return "", false
 }
 
+type tsConfig struct {
+	Extends    json.RawMessage `json:"extends"`
+	References []struct {
+		Path string `json:"path"`
+	} `json:"references"`
+	CompilerOptions struct {
+		BaseURL string              `json:"baseUrl"`
+		Paths   map[string][]string `json:"paths"`
+	} `json:"compilerOptions"`
+}
+
 // tsconfigs takes each tsconfig the tsconfig files of dir extend by a
 // path, each project they reference, and each target declared in
 // compilerOptions.paths (including inherited paths along extends chains).
@@ -819,22 +887,17 @@ func (j *jsResolution) tsconfigs(dir string) error {
 		if !j.add(name) {
 			continue
 		}
-		data, err := j.tree.Read(name)
-		if err != nil {
-			return err
-		}
-		var config struct {
-			Extends    json.RawMessage `json:"extends"`
-			References []struct {
-				Path string `json:"path"`
-			} `json:"references"`
-			CompilerOptions struct {
-				BaseURL string              `json:"baseUrl"`
-				Paths   map[string][]string `json:"paths"`
-			} `json:"compilerOptions"`
-		}
-		if err := json.Unmarshal(stripJSONC(data), &config); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+		config := j.files.configs[name]
+		if config == nil {
+			data, err := j.tree.Read(name)
+			if err != nil {
+				return err
+			}
+			config = new(tsConfig)
+			if err := json.Unmarshal(stripJSONC(data), config); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			j.files.configs[name] = config
 		}
 		for _, reference := range config.References {
 			if reference.Path == "" {

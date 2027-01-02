@@ -346,41 +346,30 @@ func lowerWorkload(ctx registry.PlatformContext) (registry.Lowered, workload, er
 	}
 
 	var envs, instances []any
-	for _, b := range d.Bindings {
-		switch b.Source {
-		case ir.BindingLiteral, ir.BindingPeer:
-			value, err := envValue(b.Value)
-			if err != nil {
-				return registry.Lowered{}, workload{}, fmt.Errorf("binding %s: %w", b.Field, err)
-			}
-			envs = append(envs, map[string]any{"name": b.Field, "value": value})
-		case ir.BindingParameter:
-			envs = append(envs, map[string]any{"name": b.Field, "value": ir.Parameter(b.Parameter)})
-		case ir.BindingSecret:
-			nodes, ref := secretNodes(env, v, d.Name, b.Secret, member)
+	variables, err := registry.BindingVariables(d)
+	if err != nil {
+		return registry.Lowered{}, workload{}, err
+	}
+	for _, variable := range variables {
+		b := variable.Binding
+		switch variable.Kind {
+		case registry.VariableSecret:
+			nodes, ref := secretNodes(env, v, d.Name, variable.SecretID, member)
 			add(nodes...)
-			envs = append(envs, map[string]any{"name": b.Field, "valueSource": map[string]any{
+			envs = append(envs, map[string]any{"name": variable.Name, "valueSource": map[string]any{
 				"secretKeyRef": map[string]any{"secret": ref, "version": "latest"},
 			}})
-		case ir.BindingDerived:
-			vars, err := ir.DerivedVariables(b.Field, b.Value)
-			if err != nil {
-				return registry.Lowered{}, workload{}, fmt.Errorf("binding %s: %w", b.Field, err)
-			}
-			for _, variable := range vars {
-				if variable.Secret {
-					nodes, source := secretMemberNodes(env, v, d, variable, member)
-					add(nodes...)
-					envs = append(envs, map[string]any{"name": variable.Name, "valueSource": source})
-					continue
-				}
-				envs = append(envs, map[string]any{"name": variable.Name, "value": variable.Value})
-			}
+		case registry.VariableSecretMember:
+			nodes, source := secretMemberNodes(env, v, d, variable.DerivedVariable(), member)
+			add(nodes...)
+			envs = append(envs, map[string]any{"name": variable.Name, "valueSource": source})
+		case registry.VariableText:
+			envs = append(envs, map[string]any{"name": variable.Name, "value": variable.Value})
+		}
+		if variable.Last && b.Source == ir.BindingDerived {
 			if instance := cloudSQLInstance(b.Value); instance != nil && !containsValue(instances, instance) {
 				instances = append(instances, instance)
 			}
-		default:
-			return registry.Lowered{}, workload{}, fmt.Errorf("binding %s has source %q", b.Field, b.Source)
 		}
 	}
 
@@ -465,7 +454,7 @@ func lowerWorkload(ctx registry.PlatformContext) (registry.Lowered, workload, er
 
 			var sidecarEnvs []any
 			for _, k := range slices.Sorted(maps.Keys(att.Runtime.Env)) {
-				val, err := sidecarEnvValue(att.Runtime.Env[k])
+				val, err := ir.EnvText(att.Runtime.Env[k])
 				if err != nil {
 					return registry.Lowered{}, workload{}, fmt.Errorf("deployable %s: network %s env %s: %w", d.Name, att.Network, k, err)
 				}
@@ -539,30 +528,6 @@ func containsValue(list []any, v any) bool {
 		got, _ := json.Marshal(item)
 		return string(got) == string(want)
 	})
-}
-
-// envString is a literal binding's value as an environment variable's: a
-// string as it is, a number or a boolean in its JSON form.
-func envValue(v any) (any, error) {
-	switch v := v.(type) {
-	case string, ir.Parameter, ir.Output, ir.Concat:
-		return v, nil
-	default:
-		data, err := json.Marshal(v)
-		return string(data), err
-	}
-}
-
-// sidecarEnvValue keeps string values and IR references (Output, Concat,
-// Parameter, Config) as-is and formats scalar literals as strings for Cloud
-// Run's string-typed env var values.
-func sidecarEnvValue(v any) (any, error) {
-	switch v.(type) {
-	case string, ir.Output, ir.Concat, ir.Parameter, ir.Config:
-		return v, nil
-	default:
-		return envValue(v)
-	}
 }
 
 func settingString(settings map[string]any, key, def string) string {

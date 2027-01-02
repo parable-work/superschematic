@@ -166,7 +166,7 @@ func (e Extension) Register(r *registry.Registry) error {
 			{Name: PolicyNothingPublic, Check: checkNothingPublic},
 			{Name: PolicyBucketsNeverPublic, Check: checkBucketsNeverPublic},
 		},
-		State:      stateStore{ext: e},
+		State:      e.stateStore(),
 		Secrets:    secretStore{ext: e},
 		Bootstrap:  bootstrapper{ext: e},
 		Builder:    containerBuilder{ext: e},

@@ -87,14 +87,18 @@ func postgresURLSecrets(all []ir.ResolvedDeployable) map[string]string {
 	return out
 }
 
-// urlSecret is the secret, of postgresURLSecrets', whose value a derived
-// variable's is; "" when the variable is no connection string.
-func urlSecret(v ir.DerivedVariable, secrets map[string]string) string {
-	ref, ok := v.Value.(ir.Output)
-	if !ok {
-		return ""
+// workerSecret maps a stack secret or a Postgres URL reference to its
+// secret ID. Both Workers and Kubernetes need precisely this set of IDs.
+func workerSecret(variable registry.BindingVariable, urlSecrets map[string]string) string {
+	if variable.Kind == registry.VariableSecret {
+		return variable.SecretID
 	}
-	return secrets[ref.Resource]
+	if variable.Binding.Source == ir.BindingDerived {
+		if ref, ok := variable.Value.(ir.Output); ok {
+			return urlSecrets[ref.Resource]
+		}
+	}
+	return ""
 }
 
 func d1ResourceID(deployable, service string) string {
@@ -374,33 +378,19 @@ func clusterResource(env registry.StackEnvironment, v envValues) (*ir.Resource, 
 func workerBindings(d ir.ResolvedDeployable, v envValues, urlSecrets map[string]string) ([]any, []string, error) {
 	var bindings []any
 	var secrets []string
-	for _, b := range d.Bindings {
-		switch b.Source {
-		case ir.BindingDerived:
-			vars, err := ir.DerivedVariables(b.Field, b.Value)
-			if err != nil {
-				return nil, nil, fmt.Errorf("workerd: %s: binding %s: %w", d.Name, b.Field, err)
+	variables, err := registry.BindingVariables(d)
+	if err != nil {
+		return nil, nil, fmt.Errorf("workerd: %s: %w", d.Name, err)
+	}
+	for _, variable := range variables {
+		if secret := workerSecret(variable, urlSecrets); secret != "" || variable.Kind == registry.VariableSecret {
+			bindings = append(bindings, map[string]any{"name": variable.Name, "type": "secrets_store_secret", "secret": secret})
+			if !slices.Contains(secrets, secret) {
+				secrets = append(secrets, secret)
 			}
-			for _, dv := range vars {
-				if secret := urlSecret(dv, urlSecrets); secret != "" {
-					bindings = append(bindings, map[string]any{"name": dv.Name, "type": "secrets_store_secret", "secret": secret})
-					if !slices.Contains(secrets, secret) {
-						secrets = append(secrets, secret)
-					}
-					continue
-				}
-				bindings = append(bindings, map[string]any{"name": dv.Name, "type": "plain_text", "value": dv.Value})
-			}
-		case ir.BindingLiteral, ir.BindingPeer:
-			bindings = append(bindings, map[string]any{"name": b.Field, "type": "plain_text", "value": b.Value})
-		case ir.BindingParameter:
-			bindings = append(bindings, map[string]any{"name": b.Field, "type": "plain_text", "value": ir.Parameter(b.Parameter)})
-		case ir.BindingSecret:
-			bindings = append(bindings, map[string]any{"name": b.Field, "type": "secrets_store_secret", "secret": b.Secret})
-			if !slices.Contains(secrets, b.Secret) {
-				secrets = append(secrets, b.Secret)
-			}
+			continue
 		}
+		bindings = append(bindings, map[string]any{"name": variable.Name, "type": "plain_text", "value": variable.Value})
 	}
 	if v.telemetry != nil && v.telemetry.endpoint != "" {
 		bindings = append(bindings, map[string]any{"name": "OTEL_EXPORTER_OTLP_ENDPOINT", "type": "plain_text", "value": v.telemetry.endpoint})

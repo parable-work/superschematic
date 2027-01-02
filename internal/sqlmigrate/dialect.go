@@ -37,7 +37,7 @@ type dialect interface {
 
 	// model resolves a DB service's schema to its model: exactly what the
 	// dialect's create.sql creates for opts.
-	model(schema *ir.Schema, opts sqlgen.Options) (*Model, error)
+	model(schema *ir.Schema, opts sqlgen.Options, out *sqlgen.DDLOutput) (*Model, error)
 
 	// convert classifies changing a column from one type to another, both
 	// in the dialect's spelling, with what each holds (Column.Holds).
@@ -169,16 +169,36 @@ func dialectFor(d Dialect) (dialect, error) {
 // fails, with the feature and the dialect named. The model of a schema that
 // borrows another service's types holds none of their tables (#1325).
 func BuildModel(schema *ir.Schema, opts sqlgen.Options, dialect Dialect) (*Model, error) {
+	model, _, err := buildModel(schema, opts, dialect)
+	return model, err
+}
+
+// BuildModelWithBorrowed resolves both the service's model and the tables
+// it borrows from the same DDL. The dialect models only lower owned tables.
+func BuildModelWithBorrowed(schema *ir.Schema, opts sqlgen.Options, dialect Dialect) (*Model, []*Table, error) {
+	model, out, err := buildModel(schema, opts, dialect)
+	if err != nil || out == nil {
+		return model, nil, err
+	}
+	tables, err := borrowedTables(schema, out, dialect)
+	return model, tables, err
+}
+
+func buildModel(schema *ir.Schema, opts sqlgen.Options, dialect Dialect) (*Model, *sqlgen.DDLOutput, error) {
 	impl, err := dialectFor(dialect)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	model, err := impl.model(schema, opts)
+	out, err := sqlgen.Generate(schema, opts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	model, err := impl.model(schema, opts, out)
+	if err != nil {
+		return nil, nil, err
 	}
 	markDocuments(schema, model)
-	return model, checkBorrowed(schema, model)
+	return model, out, checkBorrowed(schema, model)
 }
 
 // markDocuments marks the columns that store a RichText field (#1348), by

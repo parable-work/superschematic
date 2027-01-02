@@ -8,6 +8,16 @@
 // is a pure function emitting resource graph nodes checked offline against
 // pinned Pulumi schemas, so both Pulumi today and a future GitOps/ArgoCD
 // renderer consume the exact same environment.json.
+//
+// Application secrets need an external sync in the default secret-manager
+// mode. Provision the Secret Manager secret before running stack secrets
+// set. For stack Shop and field PaymentsSecrets.API_KEY, sync the latest
+// version of Shop-PaymentsSecrets-API_KEY into the workload namespace as
+// Kubernetes Secret shop-paymentssecrets-api-key, key value. The target
+// writes Secret Manager versions and emits a pod reference. It creates
+// neither secret nor a sync controller. Restart pods to pick up rotated
+// environment values. In kubernetes mode, supply existingSecrets bindings
+// explicitly and manage rotation in the cluster.
 package gke
 
 import (
@@ -94,7 +104,10 @@ const targetValues = `{
     "cloudSqlMode": {"enum": ["proxy", "private-ip"]},
     "cloudSqlPrivateIp": {"type": "boolean", "description": "Pass --private-ip to cloud-sql-proxy for private-IP Cloud SQL instances."},
     "cloudSqlProxyImage": {"type": "string", "minLength": 1},
-    "secretsMode": {"enum": ["secret-manager", "kubernetes"]},
+    "secretsMode": {
+      "enum": ["secret-manager", "kubernetes"],
+      "description": "Default secret-manager requires external provisioning and sync from Secret Manager to Kubernetes Secrets in the workload namespace. For stack Shop, sync Shop-PaymentsSecrets-API_KEY to shop-paymentssecrets-api-key under key value. In kubernetes mode, supply existingSecrets explicitly."
+    },
     "gateway": {
       "type": "object",
       "required": ["name"],
@@ -876,9 +889,9 @@ func (e Extension) Register(r *registry.Registry) error {
 			{Name: PolicyConfigMapOwners, Check: checkConfigMapOwners},
 		},
 		Conflicts:  conflicts,
-		State:      stateStore{ext: e},
-		Secrets:    secretStore{ext: e},
-		Builder:    imageBuilder{ext: e},
+		State:      e.GCP.StateStore(Name, stateLocation),
+		Secrets:    e.GCP.SecretStore(secretProject, storedSecretName, externalSecret),
+		Builder:    e.GCP.ImageBuilder(imageLocation),
 		Migrations: migrationRunner{ext: e},
 	})
 }

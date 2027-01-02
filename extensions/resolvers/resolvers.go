@@ -64,8 +64,8 @@ func (Extension) Register(r *registry.Registry) error {
 	for _, spec := range []registry.TaskResolverSpec{
 		{Kind: GoModule, Spec: dirSpec, Resolve: resolveGoModule, ForPlan: newGoResolver, UnitsSpec: optDirUnitsSpec, Units: unitsGoModule, Actions: goActions},
 		{Kind: RustCrate, Spec: dirSpec, Resolve: resolveRustCrate, ForPlan: newCargoResolver, UnitsSpec: optDirUnitsSpec, Units: unitsRustCrate, Actions: rustActions},
-		{Kind: JSPackage, Spec: jsSpecSchema, Resolve: resolveJSPackage, UnitsSpec: jsUnitsSpec, Units: unitsJSPackage, Actions: jsActions},
-		{Kind: Image, Spec: imageSpec, Resolve: resolveImage, UnitsSpec: imageUnitsSpec, Units: unitsImage},
+		{Kind: JSPackage, Spec: jsSpecSchema, Resolve: resolveJSPackage, ForPlan: newJSResolver, UnitsSpec: jsUnitsSpec, Units: unitsJSPackage, Actions: jsActions},
+		{Kind: Image, Spec: imageSpec, Resolve: resolveImage, ForPlan: newImageResolver, UnitsSpec: imageUnitsSpec, Units: unitsImage},
 	} {
 		spec.Extension = Name
 		if err := r.RegisterTaskResolver(spec); err != nil {

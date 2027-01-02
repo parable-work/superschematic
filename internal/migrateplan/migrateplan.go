@@ -134,6 +134,8 @@ type Env struct {
 	// recorded is the model a plan is made from, which its schema keeps the
 	// search index's table of (searchIndexTable).
 	recorded *sqlmigrate.Model
+	// besidePlan lives only on the copy of Env for one Answer or Documents.
+	besidePlan *besidePlan
 	// checkFormulas type-checks the sources the documents' formulas give
 	// (#1314) against what runtime mode hands them: for a request of a
 	// runtime environment, which is about to serve them. A plan of
@@ -341,6 +343,7 @@ func Documents(sources []Source, dialect sqlmigrate.Dialect, env Env) (*ir.Schem
 	if len(deps) > 0 {
 		env.DependencySchemas = deps
 	}
+	env = env.forPlan(dialect)
 	schema, err := Load(sources, dialect, env)
 	if err != nil {
 		return nil, nil, err
@@ -353,18 +356,20 @@ func Documents(sources []Source, dialect sqlmigrate.Dialect, env Env) (*ir.Schem
 			return nil, nil, err
 		}
 	}
-	model, err := Model(schema, dialect, env)
-	if err != nil {
-		return nil, nil, err
-	}
-	compiled, err := env.compiled(dialect)
-	if err != nil {
-		return nil, nil, err
-	}
-	if compiled != nil {
-		if err := compiled.checkBorrowed(schema, model, env); err != nil {
-			return nil, nil, err
+	cfg := &schemaconfig.SchemaConfig{Name: schema.Name, Kind: schema.Kind}
+	opts := generator.SQLOptions(cfg, env.sqlOutputs(), deps, env.Naming)
+	var model *sqlmigrate.Model
+	if b := env.besidePlan; b != nil && b.compiled.model != nil {
+		model, b.tables, err = sqlmigrate.BuildModelWithBorrowed(schema, opts, dialect)
+		if err == nil {
+			b.schema = schema
+			err = b.compiled.checkBorrowed(schema, model, b.tables)
 		}
+	} else {
+		model, err = sqlmigrate.BuildModel(schema, opts, dialect)
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 	return schema, model, nil
 }

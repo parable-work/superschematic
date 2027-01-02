@@ -626,3 +626,38 @@ func TestBesideOpenAudience(t *testing.T) {
 		)
 	})
 }
+
+// One request reuses the compiled service and the borrowed tables. A
+// different request or a previous schema must not see that projection.
+func TestBesidePlanReuse(t *testing.T) {
+	bpDialects(t, func(t *testing.T, dialect sqlmigrate.Dialect) {
+		pages := bpPages("")
+		compiled := bpPlan(t, dialect, nil, nil, pages...)
+		base := Env{Beside: &BesideService{Documents: sources(pages...), Model: compiled.model}}
+		env := base.forPlan(dialect)
+		record := bpRecord("", bpRelation("page", "Page", ""))
+		schema, _, err := Documents(sources(record), dialect, env)
+		require.NoError(t, err)
+		service, err := env.compiled(dialect)
+		require.NoError(t, err)
+		require.Same(t, env.besidePlan.compiled, service)
+		tables, err := env.borrowedTables(schema, dialect)
+		require.NoError(t, err)
+		require.NotEmpty(t, tables)
+		require.Same(t, env.besidePlan.tables[0], tables[0])
+		layout, err := Layout(schema, dialect, env)
+		require.NoError(t, err)
+		standalone, err := Layout(schema, dialect, base)
+		require.NoError(t, err)
+		require.Equal(t, standalone, layout)
+		previous, err := Load(sources(bpRecord("")), dialect, env)
+		require.NoError(t, err)
+		before, err := env.borrowedTables(previous, dialect)
+		require.NoError(t, err)
+		require.Empty(t, before)
+		require.Nil(t, base.besidePlan)
+		other, err := base.forPlan(dialect).compiled(dialect)
+		require.NoError(t, err)
+		require.NotSame(t, service, other)
+	})
+}

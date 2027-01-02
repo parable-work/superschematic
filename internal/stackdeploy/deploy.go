@@ -222,6 +222,9 @@ func Deploy(ctx context.Context, o DeployOptions) (m *Manifest, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if factory, ok := s.prov.(registry.DeployProvisioner); ok {
+		s.prov = factory.ForDeploy()
+	}
 	d := &deploy{session: s, opts: o, now: now, req: req, images: images.images, contexts: images.contexts, sites: sites, bundles: pins, plans: plans, pending: pending}
 	d.manifest = nextManifest(prev, s.run, o.Services, o.Provenance)
 	if err := d.checkpoint(ctx, ""); err != nil {

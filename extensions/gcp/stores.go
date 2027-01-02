@@ -2,15 +2,18 @@ package gcp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/deploylock"
 )
 
 // The gcp target's deploy state and secret store (docs/stack-model.md,
@@ -77,36 +80,87 @@ func (e Extension) cloud() Cloud {
 	return defaultCloud()
 }
 
-// stateStore keeps Pulumi's state and the deploy manifests in the state
-// bucket.
-type stateStore struct{ ext Extension }
+// StateLocation names the provisioner's backend and the storage for a
+// run's manifests and locks. Stack uses the target's spelling. A local
+// directory replaces both the GCS bucket and its prefix.
+type StateLocation struct {
+	Backend                          registry.StateBackend
+	Stack, Bucket, Prefix, Directory string
+}
 
-var _ registry.StateStore = stateStore{}
-
-// Backend is the state bucket, with the KMS key as Pulumi's secrets
-// provider.
-func (s stateStore) Backend(_ context.Context, env *ir.ResolvedEnvironment) (registry.StateBackend, error) {
+func stateLocation(env *ir.ResolvedEnvironment) (StateLocation, error) {
 	v, err := envValues(env)
+	if err != nil {
+		return StateLocation{}, err
+	}
+	bucket := stateBucket(v.project)
+	return StateLocation{Stack: kebab(env.Stack), Bucket: bucket, Backend: registry.StateBackend{
+		URL:             "gs://" + bucket,
+		SecretsProvider: "gcpkms://" + stateKeyName(v),
+	}}, nil
+}
+
+// StateStore shares GCS and file-backed state between targets. Locations
+// are resolved per environment, including members of a parameterized one.
+func (e Extension) StateStore(provider string, locate func(*ir.ResolvedEnvironment) (StateLocation, error)) registry.StateStore {
+	s := stateStore{ext: e, locate: locate}
+	s.Store = deploylock.Store{Provider: provider, Open: s.lockObject}
+	return s
+}
+
+type stateStore struct {
+	deploylock.Store
+	ext    Extension
+	locate func(*ir.ResolvedEnvironment) (StateLocation, error)
+}
+
+var _ registry.StateLocker = stateStore{}
+
+func (s stateStore) Backend(_ context.Context, env *ir.ResolvedEnvironment) (registry.StateBackend, error) {
+	l, err := s.locate(env)
 	if err != nil {
 		return registry.StateBackend{}, err
 	}
-	return registry.StateBackend{
-		URL:             "gs://" + stateBucket(v.project),
-		SecretsProvider: "gcpkms://" + stateKeyName(v),
-	}, nil
+	if l.Directory != "" {
+		if err := os.MkdirAll(l.Directory, 0o755); err != nil {
+			return registry.StateBackend{}, fmt.Errorf("%s: create local state dir %s: %w", s.Provider, l.Directory, err)
+		}
+	}
+	return l.Backend, nil
 }
 
-// manifestObject is where a run's manifest sits in the bucket.
-func manifestObject(run registry.Run) string {
-	return manifestPrefix + kebab(run.Environment.Stack) + "/" + run.Name() + ".json"
+// A configured prefix may already end with the default namespace.
+func prefixedObject(prefix, rel string) string {
+	p := strings.Trim(prefix, "/")
+	if p == "" {
+		return rel
+	}
+	if p == "superschematic" || strings.HasSuffix(p, "/superschematic") {
+		rel = strings.TrimPrefix(rel, "superschematic/")
+	}
+	return p + "/" + rel
+}
+
+func (l StateLocation) object(prefix string, run registry.Run) string {
+	key := prefix + l.Stack + "/" + run.Name() + ".json"
+	if l.Directory != "" {
+		return filepath.Join(l.Directory, filepath.FromSlash(key))
+	}
+	return prefixedObject(l.Prefix, key)
 }
 
 func (s stateStore) ReadManifest(ctx context.Context, run registry.Run) ([]byte, error) {
-	v, err := envValues(run.Environment)
+	l, err := s.locate(run.Environment)
 	if err != nil {
 		return nil, err
 	}
-	data, err := s.ext.cloud().ReadObject(ctx, stateBucket(v.project), manifestObject(run))
+	key := l.object(manifestPrefix, run)
+	var data []byte
+	if l.Directory != "" {
+		data, err = os.ReadFile(key)
+	} else {
+		data, err = s.ext.cloud().ReadObject(ctx, l.Bucket, key)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%s: %w", run.Name(), registry.ErrNoManifest)
 	}
@@ -114,138 +168,75 @@ func (s stateStore) ReadManifest(ctx context.Context, run registry.Run) ([]byte,
 }
 
 func (s stateStore) WriteManifest(ctx context.Context, run registry.Run, data []byte) error {
-	v, err := envValues(run.Environment)
+	l, err := s.locate(run.Environment)
 	if err != nil {
 		return err
 	}
-	return s.ext.cloud().WriteObject(ctx, stateBucket(v.project), manifestObject(run), data)
+	key := l.object(manifestPrefix, run)
+	if l.Directory != "" {
+		if err := os.MkdirAll(filepath.Dir(key), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(key, data, 0o644)
+	}
+	return s.ext.cloud().WriteObject(ctx, l.Bucket, key, data)
 }
 
 func (s stateStore) DeleteManifest(ctx context.Context, run registry.Run) error {
-	v, err := envValues(run.Environment)
+	l, err := s.locate(run.Environment)
 	if err != nil {
 		return err
 	}
-	return s.ext.cloud().DeleteObject(ctx, stateBucket(v.project), manifestObject(run))
-}
-
-// The deploy lock of a run (D46, amended) is an object of the state
-// bucket, superschematic/locks/<stack>/<run>.json, holding the lock's JSON:
-// its ID, the run, the operation, the holder, the host, the process and
-// when it was taken. Lock writes it with ifGenerationMatch=0, so Cloud
-// Storage creates it for one writer only; Unlock deletes it with
-// ifGenerationMatch at the generation it read, after checking the ID, so
-// it removes only the lock it named. The bucket keeps versions, so each
-// lock a deploy held stays readable as a noncurrent version; the
-// precondition reads the live one. `deployer` writes and deletes it with
-// the object admin role it holds on the bucket already.
-
-// lockAttempts bounds Lock and Unlock when the lock changes hands between
-// their read and their write.
-const lockAttempts = 3
-
-// lockObject is where a run's deploy lock sits in the bucket.
-func lockObject(run registry.Run) string {
-	return lockPrefix + kebab(run.Environment.Stack) + "/" + run.Name() + ".json"
-}
-
-var _ registry.StateLocker = stateStore{}
-
-func (s stateStore) Lock(ctx context.Context, run registry.Run, lock registry.DeployLock) error {
-	v, err := envValues(run.Environment)
-	if err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(lock, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	bucket, object := stateBucket(v.project), lockObject(run)
-	cloud := s.ext.cloud()
-	for range lockAttempts {
-		err := cloud.CreateObject(ctx, bucket, object, data)
-		if !errors.Is(err, fs.ErrExist) {
+	key := l.object(manifestPrefix, run)
+	if l.Directory != "" {
+		if err := os.Remove(key); !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		held, _, err := readLock(ctx, cloud, bucket, object)
-		if err != nil {
-			return err
-		}
-		if held != nil {
-			return &registry.LockHeldError{Lock: *held}
-		}
-		// Released between the write and the read: take it again.
+		return nil
 	}
-	return fmt.Errorf("gcp: the deploy lock of %s changed hands %d times while this deploy took it; deploy again", run.Name(), lockAttempts)
+	return s.ext.cloud().DeleteObject(ctx, l.Bucket, key)
 }
 
-func (s stateStore) ReadLock(ctx context.Context, run registry.Run) (*registry.DeployLock, error) {
-	v, err := envValues(run.Environment)
+func (s stateStore) lockObject(run registry.Run) (deploylock.Target, error) {
+	l, err := s.locate(run.Environment)
 	if err != nil {
-		return nil, err
+		return deploylock.Target{}, err
 	}
-	held, _, err := readLock(ctx, s.ext.cloud(), stateBucket(v.project), lockObject(run))
-	return held, err
+	key := l.object(lockPrefix, run)
+	if l.Directory != "" {
+		return deploylock.File(key), nil
+	}
+	uri := "gs://" + l.Bucket + "/" + key
+	return deploylock.Target{
+		Object:   &gcsLock{cloud: s.ext.cloud(), bucket: l.Bucket, key: key},
+		Location: uri, Remove: "gcloud storage rm " + uri,
+	}, nil
 }
 
-func (s stateStore) Unlock(ctx context.Context, run registry.Run, id string) error {
-	v, err := envValues(run.Environment)
-	if err != nil {
-		return err
-	}
-	bucket, object := stateBucket(v.project), lockObject(run)
-	cloud := s.ext.cloud()
-	for range lockAttempts {
-		held, generation, err := readLock(ctx, cloud, bucket, object)
-		switch {
-		case err != nil:
-			return err
-		case held == nil:
-			return nil
-		case held.ID != id:
-			return &registry.LockHeldError{Lock: *held}
-		}
-		deleted, err := cloud.DeleteObjectGeneration(ctx, bucket, object, generation)
-		if err != nil || deleted {
-			return err
-		}
-		// Another version went live between the read and the delete: read
-		// it again.
-	}
-	return fmt.Errorf("gcp: the deploy lock of %s changed %d times while it was released; run `stack unlock` to remove it", run.Name(), lockAttempts)
+// GCS compares the live generation even on a versioned bucket.
+type gcsLock struct {
+	cloud       Cloud
+	bucket, key string
+	generation  int64
 }
 
-// readLock reads a lock object: the lock and its generation, or nil when
-// none is live. An object that holds no lock is refused with how to remove
-// it by hand.
-func readLock(ctx context.Context, cloud Cloud, bucket, object string) (*registry.DeployLock, int64, error) {
-	data, generation, err := cloud.ReadObjectGeneration(ctx, bucket, object)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, 0, nil
+func (l *gcsLock) Create(ctx context.Context, data []byte) (bool, error) {
+	err := l.cloud.CreateObject(ctx, l.bucket, l.key, data)
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
 	}
-	if err != nil {
-		return nil, 0, err
-	}
-	var held registry.DeployLock
-	if err := json.Unmarshal(data, &held); err != nil || held.ID == "" {
-		if err == nil {
-			err = errors.New("it has no id")
-		}
-		return nil, 0, fmt.Errorf("gcp: gs://%s/%s holds no deploy lock superschematic reads (%v); once no deploy runs, delete it with `gcloud storage rm gs://%s/%s`", bucket, object, err, bucket, object)
-	}
-	return &held, generation, nil
+	return err == nil, err
 }
 
-// secretStore keeps secret values in Secret Manager, in the environment's
-// project. An application secret's ID (`PaymentsSecrets.STRIPE_KEY`)
-// names the secret its graph node creates (secretName); a credential's ID
-// is its secret's name, which holds no dot. The secret itself is created
-// by the deploy's infrastructure step for an application secret, and by
-// bootstrap for a credential; the store adds versions.
-type secretStore struct{ ext Extension }
+func (l *gcsLock) Read(ctx context.Context) ([]byte, error) {
+	data, generation, err := l.cloud.ReadObjectGeneration(ctx, l.bucket, l.key)
+	l.generation = generation
+	return data, err
+}
 
-var _ registry.SecretStore = secretStore{}
+func (l *gcsLock) DeleteIfUnchanged(ctx context.Context) (bool, error) {
+	return l.cloud.DeleteObjectGeneration(ctx, l.bucket, l.key, l.generation)
+}
 
 // storedName is the Secret Manager name of the secret id names: for an
 // application secret, its graph node's, which a member of a parameterized
@@ -263,23 +254,75 @@ func storedName(env *ir.ResolvedEnvironment, id string) string {
 	return secretName(registry.StackEnvironment{Stack: env.Stack, Name: env.Environment, Values: env.Values}, id)
 }
 
-func (s secretStore) Exists(ctx context.Context, env *ir.ResolvedEnvironment, id string) (bool, error) {
+func secretProject(env *ir.ResolvedEnvironment) (string, error) {
 	v, err := envValues(env)
+	return v.project, err
+}
+
+// SecretStore keeps credentials and application secrets in Secret Manager.
+// A target may exempt externally supplied bindings from presence checks.
+// Explicit reads and writes still address the target's Secret Manager name.
+func (e Extension) SecretStore(project func(*ir.ResolvedEnvironment) (string, error), name func(*ir.ResolvedEnvironment, string) string, external func(*ir.ResolvedEnvironment, string) bool) registry.SecretStore {
+	return secretStore{ext: e, project: project, name: name, external: external}
+}
+
+type secretStore struct {
+	ext      Extension
+	project  func(*ir.ResolvedEnvironment) (string, error)
+	name     func(*ir.ResolvedEnvironment, string) string
+	external func(*ir.ResolvedEnvironment, string) bool
+}
+
+func (s secretStore) Exists(ctx context.Context, env *ir.ResolvedEnvironment, id string) (bool, error) {
+	if s.external != nil && s.external(env, id) {
+		return true, nil
+	}
+	project, err := s.project(env)
 	if err != nil {
 		return false, err
 	}
-	return s.ext.cloud().SecretHasValue(ctx, v.project, storedName(env, id))
+	return s.ext.cloud().SecretHasValue(ctx, project, s.name(env, id))
 }
 
+// Secret Manager exposes version presence per secret. Check only the
+// declared IDs, bounding outstanding requests and joining them on error.
+const secretChecks = 8
+
 func (s secretStore) List(ctx context.Context, env *ir.ResolvedEnvironment) ([]string, error) {
-	var ids []string
-	for _, secret := range env.Secrets {
-		ok, err := s.Exists(ctx, env, secret.ID)
-		if err != nil {
-			return nil, err
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	found := make([]bool, len(env.Secrets))
+	jobs := make(chan int)
+	var workers sync.WaitGroup
+	for range min(secretChecks, len(found)) {
+		workers.Go(func() {
+			for i := range jobs {
+				ok, err := s.Exists(ctx, env, env.Secrets[i].ID)
+				if err != nil {
+					cancel(err)
+					return
+				}
+				found[i] = ok
+			}
+		})
+	}
+send:
+	for i := range found {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			break send
 		}
+	}
+	close(jobs)
+	workers.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for i, ok := range found {
 		if ok {
-			ids = append(ids, secret.ID)
+			ids = append(ids, env.Secrets[i].ID)
 		}
 	}
 	slices.Sort(ids)
@@ -287,17 +330,17 @@ func (s secretStore) List(ctx context.Context, env *ir.ResolvedEnvironment) ([]s
 }
 
 func (s secretStore) Set(ctx context.Context, env *ir.ResolvedEnvironment, id string, value []byte) error {
-	v, err := envValues(env)
+	project, err := s.project(env)
 	if err != nil {
 		return err
 	}
-	return s.ext.cloud().AddSecretVersion(ctx, v.project, storedName(env, id), value)
+	return s.ext.cloud().AddSecretVersion(ctx, project, s.name(env, id), value)
 }
 
 func (s secretStore) Get(ctx context.Context, env *ir.ResolvedEnvironment, id string) ([]byte, error) {
-	v, err := envValues(env)
+	project, err := s.project(env)
 	if err != nil {
 		return nil, err
 	}
-	return s.ext.cloud().AccessSecret(ctx, v.project, storedName(env, id))
+	return s.ext.cloud().AccessSecret(ctx, project, s.name(env, id))
 }

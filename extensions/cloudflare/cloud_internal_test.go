@@ -286,12 +286,15 @@ func (f *fakeAPI) s3(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, "<Error><Code>NoSuchKey</Code><Message>no key</Message></Error>")
 			return
 		}
+		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
 		for k, v := range f.meta[bucket+"/"+key] {
 			w.Header()[k] = v
 		}
 		_, _ = w.Write(data)
 	case r.Method == http.MethodPut:
-		if _, ok := f.objects[bucket+"/"+key]; ok && r.Header.Get("If-None-Match") == "*" {
+		existing, exists := f.objects[bucket+"/"+key]
+		etag := r.Header.Get("If-Match")
+		if (exists && r.Header.Get("If-None-Match") == "*") || (etag != "" && (!exists || etag != fmt.Sprintf(`"%x"`, sha256.Sum256(existing)))) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			_, _ = io.WriteString(w, "<Error><Code>PreconditionFailed</Code><Message>At least one of the pre-conditions you specified did not hold</Message></Error>")
 			return
@@ -564,5 +567,52 @@ func TestCloudWorkflows(t *testing.T) {
 	}
 	if !slices.Contains(api.calls, "GET /client/v4/accounts/"+accountOf+"/workflows/jobs/instances/i-1") {
 		t.Errorf("the calls were %v", api.calls)
+	}
+}
+
+// Exercise signed requests against an S3 double. Both a stale release
+// and a second claimant of the same release marker must lose their CAS.
+func TestR2LockConditionalWrites(t *testing.T) {
+	c, api := newTestCloud(t)
+	ctx := t.Context()
+	api.buckets[StateBucket] = true
+	key := LockPrefix + "shop/Staging.json"
+	current := &r2Lock{cloud: c, account: accountOf, key: key}
+	stale := &r2Lock{cloud: c, account: accountOf, key: key}
+	first := []byte(`{"id":"first"}`)
+	next := []byte(`{"id":"second"}`)
+	if created, err := current.Create(ctx, first); err != nil || !created {
+		t.Fatalf("create: %v, %v", created, err)
+	}
+	for _, l := range []*r2Lock{stale, current} {
+		if got, err := l.Read(ctx); err != nil || string(got) != string(first) {
+			t.Fatalf("read: %s, %v", got, err)
+		}
+	}
+	if ok, err := current.DeleteIfUnchanged(ctx); err != nil || !ok {
+		t.Fatalf("release: %v, %v", ok, err)
+	}
+	other := &r2Lock{cloud: c, account: accountOf, key: key}
+	for _, l := range []*r2Lock{other, current} {
+		if _, err := l.Read(ctx); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("released: %v", err)
+		}
+	}
+	if ok, err := current.Create(ctx, next); err != nil || !ok {
+		t.Fatalf("reacquire: %v, %v", ok, err)
+	}
+	if ok, err := other.Create(ctx, first); err != nil || ok {
+		t.Fatalf("second claimant: %v, %v", ok, err)
+	}
+	if ok, err := stale.DeleteIfUnchanged(ctx); err != nil || ok {
+		t.Fatalf("stale release: %v, %v", ok, err)
+	}
+	for _, invalid := range []string{"", "*", `W/"weak"`, `"a", "b"`} {
+		if ok, err := c.PutObjectIfMatch(ctx, accountOf, StateBucket, key, first, invalid); err == nil || ok {
+			t.Errorf("accepted ETag %q", invalid)
+		}
+	}
+	if got, err := current.Read(ctx); err != nil || string(got) != string(next) {
+		t.Fatalf("winner: %s, %v", got, err)
 	}
 }

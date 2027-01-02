@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/parable-work/superschematic/extensions/gcp"
 	"github.com/parable-work/superschematic/extensions/gke"
@@ -102,16 +106,7 @@ func (f *fakeCloud) AccessSecret(_ context.Context, project, secret string) ([]b
 
 func TestGKEStateStoreAndSecrets(t *testing.T) {
 	fc := newFakeCloud()
-	reg, err := generator.Assemble(
-		registry.DefaultNaming(),
-		gcp.Extension{Cloud: fc},
-		kubernetes.Extension{},
-		gke.Extension{GCP: gcp.Extension{Cloud: fc}},
-		pulumiStub{},
-	)
-	if err != nil {
-		t.Fatalf("Assemble: %v", err)
-	}
+	reg := gkeStoreRegistry(t, fc)
 	target, ok := reg.Target(gke.Target)
 	if !ok {
 		t.Fatal("missing gke target")
@@ -309,16 +304,7 @@ func TestGKEProviderAndCreateNamespace(t *testing.T) {
 
 func TestGKEStatePrefixDoesNotDoubleSuperschematic(t *testing.T) {
 	fc := newFakeCloud()
-	reg, err := generator.Assemble(
-		registry.DefaultNaming(),
-		gcp.Extension{Cloud: fc},
-		kubernetes.Extension{},
-		gke.Extension{GCP: gcp.Extension{Cloud: fc}},
-		pulumiStub{},
-	)
-	if err != nil {
-		t.Fatalf("Assemble: %v", err)
-	}
+	reg := gkeStoreRegistry(t, fc)
 	target, _ := reg.Target(gke.Target)
 	env := &ir.ResolvedEnvironment{
 		Stack:       "settings-api-stack",
@@ -345,16 +331,7 @@ func TestGKEStatePrefixDoesNotDoubleSuperschematic(t *testing.T) {
 
 func TestGKESecretStoreSkipsCloudWhenProvidedByExistingK8sSecret(t *testing.T) {
 	fc := newFakeCloud()
-	reg, err := generator.Assemble(
-		registry.DefaultNaming(),
-		gcp.Extension{Cloud: fc},
-		kubernetes.Extension{},
-		gke.Extension{GCP: gcp.Extension{Cloud: fc}},
-		pulumiStub{},
-	)
-	if err != nil {
-		t.Fatalf("Assemble: %v", err)
-	}
+	reg := gkeStoreRegistry(t, fc)
 	target, _ := reg.Target(gke.Target)
 	env := &ir.ResolvedEnvironment{
 		Stack:       "settings-api-stack",
@@ -416,5 +393,112 @@ func TestGKESecretStoreSkipsCloudWhenProvidedByExistingK8sSecret(t *testing.T) {
 	ok, err = target.Secrets.Exists(context.Background(), env, "SettingsApiConfig.UNBOUND_CLOUD_SECRET")
 	if err != nil || !ok {
 		t.Fatalf("Exists(secretsMode=kubernetes) = %v, %v; want true, nil", ok, err)
+	}
+}
+
+func gkeStoreRegistry(t *testing.T, cloud gcp.Cloud) *registry.Registry {
+	t.Helper()
+	ext := gcp.Extension{Cloud: cloud}
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, kubernetes.Extension{}, gke.Extension{GCP: ext}, pulumiStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
+
+func TestGKEExternalSecretSync(t *testing.T) {
+	cloud := newFakeCloud()
+	reg := gkeStoreRegistry(t, cloud)
+	target, _ := reg.Target(gke.Target)
+	const id = "PaymentsSecrets.API_KEY"
+	const k8sName = "shop-paymentssecrets-api-key"
+	env := &ir.ResolvedEnvironment{Stack: "Shop", Environment: "Staging", Values: map[string]any{
+		"namespace": "shop", "project": "example-shop", "region": "us-east1", "cluster": "example",
+	}, Secrets: []*ir.StackSecret{{ID: id}}}
+	if err := target.Secrets.Set(t.Context(), env, id, []byte("test-value")); err != nil {
+		t.Fatal(err)
+	}
+	if string(cloud.secrets["example-shop/Shop-PaymentsSecrets-API_KEY"]) != "test-value" {
+		t.Fatal("unexpected Secret Manager name")
+	}
+	if ids, err := target.Secrets.List(t.Context(), env); err != nil || !slices.Equal(ids, []string{id}) {
+		t.Fatalf("List: %v, %v", ids, err)
+	}
+	d := ir.ResolvedDeployable{Name: "ShopAPIServer", Bindings: []*ir.Binding{{Field: "PAYMENT_KEY", Source: ir.BindingSecret, Secret: id}}}
+	nodes := lowerResources(t, reg, gke.Deployment, d)
+	for _, node := range nodes {
+		if node.Type == kubernetes.TypeSecret || node.Type == gcp.TypeSecret {
+			t.Errorf("unexpected secret resource %s", node.ID)
+		}
+	}
+	spec := nodes[d.Name+".deployment"].Properties["spec"].(map[string]any)
+	pod := spec["template"].(map[string]any)["spec"].(map[string]any)
+	container := pod["containers"].([]any)[0].(map[string]any)
+	for _, item := range container["env"].([]any) {
+		entry := item.(map[string]any)
+		if entry["name"] == "PAYMENT_KEY" {
+			ref := entry["valueFrom"].(map[string]any)["secretKeyRef"].(map[string]any)
+			if ref["name"] != k8sName || ref["key"] != "value" {
+				t.Fatalf("unexpected Secret reference %v", ref)
+			}
+			return
+		}
+	}
+	t.Fatal("missing PAYMENT_KEY binding")
+}
+
+type buildCloud struct {
+	*fakeCloud
+	spec   gcp.BuildSpec
+	built  int
+	digest string
+}
+
+func (c *buildCloud) ImageDigest(_ context.Context, image string) (string, error) {
+	if image != c.spec.Image {
+		return "", fs.ErrNotExist
+	}
+	return c.digest, nil
+}
+
+func (c *buildCloud) RunBuild(_ context.Context, project, region string, spec gcp.BuildSpec) (*gcp.BuildResult, error) {
+	if project != "example-shop" || region != "us-east1" {
+		return nil, errors.New("unexpected project or region")
+	}
+	c.spec = spec
+	c.built++
+	return &gcp.BuildResult{ID: "example", Digest: c.digest}, nil
+}
+
+func TestGKEImageBuild(t *testing.T) {
+	cloud := &buildCloud{fakeCloud: newFakeCloud(), digest: "sha256:" + strings.Repeat("a", 64)}
+	target, _ := gkeStoreRegistry(t, cloud).Target(gke.Target)
+	dep := &ir.ResolvedDeployable{Name: "ShopAPIServer", Kind: ir.DeployableServer, Settings: map[string]any{"image": "registry.example/custom"}}
+	env := &ir.ResolvedEnvironment{Stack: "Shop", Environment: "Staging", Values: map[string]any{
+		"project": "example-shop", "region": "us-east1", "cluster": "example", "namespace": "shop",
+		"stateUrl": "gs://storage-bucket/team/superschematic", "imageRepository": "registry.example/shop",
+	}, Deployables: []*ir.ResolvedDeployable{dep}}
+	hex := strings.Repeat("b", 64)
+	req := registry.BuildRequest{
+		Run: registry.Run{Environment: env}, Deployable: dep.Name,
+		Context: filepath.Join(t.TempDir(), "context.tar.gz"), ContextDigest: "sha256:" + hex,
+		Dockerfile: "dist/Dockerfile", Extend: "local/Dockerfile",
+	}
+	if err := os.WriteFile(req.Context, []byte("archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		image, err := target.Builder.Build(t.Context(), req)
+		if err != nil || image != "registry.example/custom@"+cloud.digest {
+			t.Fatalf("Build: %s, %v", image, err)
+		}
+		req.Context = "missing-on-cache-hit"
+	}
+	want := gcp.BuildSpec{
+		Bucket: "storage-bucket", Object: "team/superschematic/builds/shop/shopapiserver/" + hex + ".tar.gz",
+		Image: "registry.example/custom:context-" + hex, Timeout: time.Hour, Dockerfile: req.Dockerfile, Extend: req.Extend,
+	}
+	if cloud.built != 1 || cloud.spec != want || string(cloud.objects[want.Bucket+"/"+want.Object]) != "archive" {
+		t.Fatalf("%d builds: %+v, want one with %+v", cloud.built, cloud.spec, want)
 	}
 }

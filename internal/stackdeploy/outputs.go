@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // OutputsVersion is the version of the outputs file format.
@@ -89,29 +90,18 @@ func NewOutputs(env *ir.ResolvedEnvironment, parameters map[string]string, resou
 }
 
 func evalExportValue(v any, params map[string]string, resources map[string]map[string]any) string {
-	switch val := v.(type) {
-	case string:
-		return val
-	case ir.Parameter:
-		return params[string(val)]
-	case ir.Output:
-		if node, ok := resources[val.Resource]; ok {
-			if s, ok := node[val.Name].(string); ok {
-				return s
-			}
-		}
-	case ir.Concat:
-		var out string
-		for _, part := range val {
-			s := evalExportValue(part, params, resources)
-			if s == "" {
-				return ""
-			}
-			out += s
-		}
-		return out
+	// A partial address is unusable. Exports omit it until every
+	// parameter and string output of the run is available.
+	r := resname.Resolver{
+		Parameters:      params,
+		RequireComplete: true,
+		Output: func(ref ir.Output) (string, error) {
+			text, _ := resources[ref.Resource][ref.Name].(string)
+			return text, nil
+		},
 	}
-	return ""
+	text, _ := r.Resolve(v)
+	return text
 }
 
 // Marshal encodes an outputs file: indented, with sorted keys, so a change

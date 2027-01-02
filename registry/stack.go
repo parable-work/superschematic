@@ -881,6 +881,15 @@ type Provisioner interface {
 	Outputs(ctx context.Context, req ProvisionRequest) (map[string]map[string]any, error)
 }
 
+// DeployProvisioner optionally scopes a provisioner to one deploy. After
+// rendering, the driver calls ForDeploy once and uses the result serially
+// for Apply and output reads on the same immutable request. Each deploy
+// gets a fresh instance. Implementations should defer opening a stack until
+// it is needed, and preserve any SecretOutputReader support.
+type DeployProvisioner interface {
+	ForDeploy() Provisioner
+}
+
 // SecretOutputReader is a Provisioner that also reads the value of a secret
 // output of an applied node, which Outputs leaves out: a bootstrap hands
 // the person, or the CI's secret store, a credential its own graph made,
