@@ -477,6 +477,12 @@ type InvoiceChangeClaim struct {
 	Message     types.InvoiceChange
 }
 
+// Meta returns the delivery metadata used by the worker adapter without
+// requiring this database package to depend on the HTTP runtime.
+func (c InvoiceChangeClaim) Meta() (id, token string, attempt int, traceparent, tenantID string) {
+	return c.ID, c.Token, c.Attempt, c.Traceparent, ""
+}
+
 // Claim claims up to n due messages for lease; a message that does not read
 // into its type it fails alone, recording Unreadable and why. Each field
 // reads its column as a table's field does.
@@ -673,6 +679,12 @@ type InvoiceDeadlineClaim struct {
 	Attempt     int
 	Traceparent string
 	Message     types.InvoiceDeadline
+}
+
+// Meta returns the delivery metadata used by the worker adapter without
+// requiring this database package to depend on the HTTP runtime.
+func (c InvoiceDeadlineClaim) Meta() (id, token string, attempt int, traceparent, tenantID string) {
+	return c.ID, c.Token, c.Attempt, c.Traceparent, ""
 }
 
 // Claim claims up to n due messages for lease; a message that does not read
@@ -875,6 +887,12 @@ type TicketChangeClaim struct {
 	Message     types.TicketChange
 }
 
+// Meta returns the delivery metadata used by the worker adapter without
+// requiring this database package to depend on the HTTP runtime.
+func (c TicketChangeClaim) Meta() (id, token string, attempt int, traceparent, tenantID string) {
+	return c.ID, c.Token, c.Attempt, c.Traceparent, ""
+}
+
 // Claim claims up to n due messages for lease; a message that does not read
 // into its type it fails alone, recording Unreadable and why. Each field
 // reads its column as a table's field does.
@@ -1071,6 +1089,12 @@ type TicketDeadlineClaim struct {
 	Attempt     int
 	Traceparent string
 	Message     types.TicketDeadline
+}
+
+// Meta returns the delivery metadata used by the worker adapter without
+// requiring this database package to depend on the HTTP runtime.
+func (c TicketDeadlineClaim) Meta() (id, token string, attempt int, traceparent, tenantID string) {
+	return c.ID, c.Token, c.Attempt, c.Traceparent, ""
 }
 
 // Claim claims up to n due messages for lease; a message that does not read

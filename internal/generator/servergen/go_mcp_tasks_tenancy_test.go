@@ -48,21 +48,22 @@ func TestGoServerWatchesAnMCPTaskInItsTenant(t *testing.T) {
 		}
 		return strings.Join(strings.Fields(string(main)), " ")
 	}
-	restore := "tc, err := tenancy.RestoreForWorker(claim.TenantID) if err != nil { return err } ctx = tenancy.WithContext(ctx, tc) return fixtureWorkflowApiMCPTasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)"
+	restore := "worker.FromClaims(fixtureWorkflowApiMCPWork.Claim, worker.RequireTenant,"
+	handle := "return fixtureWorkflowApiMCPTasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)"
 	member := "TenantMember: runtimemcp.IdentityTenantMember(fixtureWorkflowDbIdentityStore),"
 	scoped := render(t, "tenant_id", "tenant_id")
-	for _, want := range []string{restore, member, `runtime/http/go/tenancy"`} {
+	for _, want := range []string{restore, member, handle} {
 		if !strings.Contains(scoped, want) {
 			t.Errorf("main.go lacks %s:\n%s", want, scoped)
 		}
 	}
 	global := render(t, "", "")
-	for _, not := range []string{"tenancy.RestoreForWorker(claim.TenantID)", "TenantMember:"} {
+	for _, not := range []string{restore, "TenantMember:"} {
 		if strings.Contains(global, not) {
 			t.Errorf("main.go of a server whose task tables are the deployment's holds %s", not)
 		}
 	}
-	if !strings.Contains(global, "return fixtureWorkflowApiMCPTasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)") {
+	if !strings.Contains(global, handle) || !strings.Contains(global, "worker.FromClaims(fixtureWorkflowApiMCPWork.Claim, worker.NoTenant,") {
 		t.Errorf("main.go lacks the work queue's handler:\n%s", global)
 	}
 }

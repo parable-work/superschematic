@@ -22,7 +22,7 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    error_response, openapi_router, operation_response, query_values, raw_body_bytes,
     request_ids,
 };
 use superschematic_http_runtime::{
@@ -35,8 +35,6 @@ use superschematic_http_runtime::{
     ServiceMode, REQUEST_ID_HEADER,
 };
 use superschematic_http_runtime::page::{PageSpec, SortSpec};
-#[cfg(feature = "server")]
-use superschematic_http_runtime::check_route_gate;
 use superschematic_http_runtime::{
     check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
 };
@@ -89,13 +87,13 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `Config`'s.
 #[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
-    // With no transport under the router (`Api::handle`, D116), each
-    // route's rate limit, body limit and timeout are its host's.
-    let transport = options.transport;
     let state = Arc::new(RouterState {
         implementations,
         route_gate: options.route_gate.clone(),
     });
+    // With no transport under the router (`Api::handle`, D116), each
+    // route's rate limit, body limit and timeout are its host's.
+    let transport = options.transport;
     let mut router: Router<Arc<RouterState>> = Router::new();
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &[])
@@ -232,6 +230,56 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .merge(openapi_router(crate::openapi::OPENAPI_JSON, "fixture-ordered-api", &options))
 }
 
+/// Captures and query pairs in decoder order. Axum has already decoded
+/// captures once. Direct dispatch receives the raw path from match_route.
+struct RouteInput<'a> {
+    headers: &'a HeaderMap,
+    path_params: HashMap<String, String>,
+    query: QueryValues,
+}
+
+#[cfg(feature = "server")]
+type ServerPath = Result<Path<HashMap<String, String>>, PathRejection>;
+
+impl<'a> RouteInput<'a> {
+    #[cfg(feature = "server")]
+    fn server(
+        headers: &'a HeaderMap,
+        path: Option<(&Uri, ServerPath)>,
+        query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    ) -> Result<Self, ApiError> {
+        let path_params = match path {
+            None => HashMap::new(),
+            Some((uri, Ok(Path(params)))) if path_is_percent_encoded(uri.path()) => params,
+            _ => return Err(ApiError::bad_request("The request path is not valid percent-encoding")),
+        };
+        Ok(Self { headers, path_params, query: query_values(query)? })
+    }
+
+    fn direct(
+        parts: &'a http::request::Parts,
+        raw_params: HashMap<String, String>,
+    ) -> Result<Self, ApiError> {
+        let path_params = if raw_params.is_empty() {
+            raw_params
+        } else {
+            decode_path_captures(parts.uri.path(), raw_params)?
+        };
+        Ok(Self {
+            headers: &parts.headers,
+            path_params,
+            query: query_values_from_uri(&parts.uri)?,
+        })
+    }
+}
+
+/// The values passed to the implementation after decoding and route admission.
+struct Prepared<A> {
+    ctx: RequestContext,
+    args: A,
+    request_id: Option<String>,
+}
+
 fn method_from_str(method: &str) -> Method {
     match method {
         "get" => Method::GET,
@@ -296,46 +344,32 @@ async fn run_row_rank_arrange(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_row_rank_arrange(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_row_rank_arrange(&body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_row_rank_arrange(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RowRankArrangeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_row_rank_arrange(&body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/rank/arrange".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
+    ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "row.rankArrange",
@@ -350,8 +384,30 @@ async fn handle_row_rank_arrange(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_row_rank_arrange(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_row_rank_arrange(
+        RouteInput::server(&headers, None, query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_row_rank_arrange(
         state.as_ref(),
         ctx,
@@ -382,48 +438,16 @@ async fn dispatch_row_rank_arrange(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_row_rank_arrange(&body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/rank/arrange".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_row_rank_arrange(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "row.rankArrange",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_row_rank_arrange(
             state.as_ref(),
             ctx,
@@ -477,60 +501,32 @@ async fn run_row_rank_move_after(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_row_rank_move_after(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_row_rank_move_after(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_row_rank_move_after(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RowRankMoveAfterArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_row_rank_move_after(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/{id}/rank/move-after".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "row.rankMoveAfter",
@@ -545,8 +541,32 @@ async fn handle_row_rank_move_after(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_row_rank_move_after(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_row_rank_move_after(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_row_rank_move_after(
         state.as_ref(),
         ctx,
@@ -577,52 +597,16 @@ async fn dispatch_row_rank_move_after(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_row_rank_move_after(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/{id}/rank/move-after".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_row_rank_move_after(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "row.rankMoveAfter",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_row_rank_move_after(
             state.as_ref(),
             ctx,
@@ -676,60 +660,32 @@ async fn run_row_rank_move_before(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_row_rank_move_before(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_row_rank_move_before(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_row_rank_move_before(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RowRankMoveBeforeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_row_rank_move_before(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/{id}/rank/move-before".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "row.rankMoveBefore",
@@ -744,8 +700,32 @@ async fn handle_row_rank_move_before(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_row_rank_move_before(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_row_rank_move_before(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_row_rank_move_before(
         state.as_ref(),
         ctx,
@@ -776,52 +756,16 @@ async fn dispatch_row_rank_move_before(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_row_rank_move_before(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/{id}/rank/move-before".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_row_rank_move_before(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "row.rankMoveBefore",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_row_rank_move_before(
             state.as_ref(),
             ctx,
@@ -873,44 +817,24 @@ async fn run_row_rank_move_to_end(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_row_rank_move_to_end(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_row_rank_move_to_end(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_row_rank_move_to_end(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RowRankMoveToEndArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_row_rank_move_to_end(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/{id}/rank/move-to-end".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "row.rankMoveToEnd",
@@ -925,8 +849,30 @@ async fn handle_row_rank_move_to_end(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_row_rank_move_to_end(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_row_rank_move_to_end(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_row_rank_move_to_end(
         state.as_ref(),
         ctx,
@@ -957,44 +903,16 @@ async fn dispatch_row_rank_move_to_end(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_row_rank_move_to_end(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/{id}/rank/move-to-end".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_row_rank_move_to_end(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "row.rankMoveToEnd",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_row_rank_move_to_end(
             state.as_ref(),
             ctx,
@@ -1046,44 +964,24 @@ async fn run_row_rank_move_to_start(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_row_rank_move_to_start(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_row_rank_move_to_start(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_row_rank_move_to_start(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RowRankMoveToStartArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_row_rank_move_to_start(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/{id}/rank/move-to-start".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "row.rankMoveToStart",
@@ -1098,8 +996,30 @@ async fn handle_row_rank_move_to_start(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_row_rank_move_to_start(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_row_rank_move_to_start(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_row_rank_move_to_start(
         state.as_ref(),
         ctx,
@@ -1130,44 +1050,16 @@ async fn dispatch_row_rank_move_to_start(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_row_rank_move_to_start(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/{id}/rank/move-to-start".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_row_rank_move_to_start(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "row.rankMoveToStart",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_row_rank_move_to_start(
             state.as_ref(),
             ctx,
@@ -1221,60 +1113,32 @@ async fn run_row_rank_place(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_row_rank_place(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_row_rank_place(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_row_rank_place(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RowRankPlaceArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_row_rank_place(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/{id}/rank/place".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "row.rankPlace",
@@ -1289,8 +1153,32 @@ async fn handle_row_rank_place(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_row_rank_place(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_row_rank_place(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_row_rank_place(
         state.as_ref(),
         ctx,
@@ -1321,52 +1209,16 @@ async fn dispatch_row_rank_place(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_row_rank_place(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/row/{id}/rank/place".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_row_rank_place(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "row.rankPlace",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_row_rank_place(
             state.as_ref(),
             ctx,
@@ -1420,30 +1272,24 @@ async fn run_sheets_list_board(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_sheets_list_board(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_sheets_list_board(&query) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_sheets_list_board(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<SheetsListBoardArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_sheets_list_board(&query).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/board".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
+    ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "sheets.listBoard",
@@ -1458,8 +1304,28 @@ async fn handle_sheets_list_board(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_sheets_list_board(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_sheets_list_board(
+        RouteInput::server(&headers, None, query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_sheets_list_board(
         state.as_ref(),
         ctx,
@@ -1490,40 +1356,16 @@ async fn dispatch_sheets_list_board(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_sheets_list_board(&query) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/board".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_sheets_list_board(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "sheets.listBoard",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_sheets_list_board(
             state.as_ref(),
             ctx,
@@ -1577,30 +1419,24 @@ async fn run_sheets_list_all_rows(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_sheets_list_all_rows(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_sheets_list_all_rows(&query) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_sheets_list_all_rows(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<SheetsListAllRowsArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_sheets_list_all_rows(&query).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/rows".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
+    ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "sheets.listAllRows",
@@ -1615,8 +1451,28 @@ async fn handle_sheets_list_all_rows(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_sheets_list_all_rows(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_sheets_list_all_rows(
+        RouteInput::server(&headers, None, query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_sheets_list_all_rows(
         state.as_ref(),
         ctx,
@@ -1647,40 +1503,16 @@ async fn dispatch_sheets_list_all_rows(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_sheets_list_all_rows(&query) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/rows".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_sheets_list_all_rows(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "sheets.listAllRows",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_sheets_list_all_rows(
             state.as_ref(),
             ctx,
@@ -1731,45 +1563,33 @@ async fn run_sheets_create_sheet(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_sheets_create_sheet(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_sheets_create_sheet(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<(SheetsCreateSheetArgs, Option<Value>)>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let body = json_body_bytes(&body.map_err(error_bytes_response)?).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
         body.clone()
     } else {
         None
     };
-    // The body as it was sent, which tells a member the request left out
-    // from one it sent as null, where the input type reads both as none.
+    // Preserve an explicit null, which the typed input treats as absent.
     let raw = body.clone();
-    let args = match decode_sheets_create_sheet(body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+    let args = decode_sheets_create_sheet(body).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/sheets".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
+    ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "sheets.createSheet",
@@ -1784,8 +1604,30 @@ async fn handle_sheets_create_sheet(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args: (args, raw), request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_sheets_create_sheet(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args: (args, raw), request_id } = match prepare_sheets_create_sheet(
+        RouteInput::server(&headers, None, query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_sheets_create_sheet(
         state.as_ref(),
         ctx,
@@ -1817,49 +1659,16 @@ async fn dispatch_sheets_create_sheet(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            body.clone()
-        } else {
-            None
-        };
-        let raw = body.clone();
-        let args = match decode_sheets_create_sheet(body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/sheets".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args: (args, raw), request_id } = match prepare_sheets_create_sheet(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "sheets.createSheet",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_sheets_create_sheet(
             state.as_ref(),
             ctx,
@@ -1916,44 +1725,24 @@ async fn run_sheets_list_rows(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_sheets_list_rows(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_sheets_list_rows(&path_params, &query) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_sheets_list_rows(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<SheetsListRowsArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_sheets_list_rows(&path_params, &query).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/sheets/{sheetId}/rows".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "sheets.listRows",
@@ -1968,8 +1757,30 @@ async fn handle_sheets_list_rows(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_sheets_list_rows(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_sheets_list_rows(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_sheets_list_rows(
         state.as_ref(),
         ctx,
@@ -2000,44 +1811,16 @@ async fn dispatch_sheets_list_rows(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_sheets_list_rows(&path_params, &query) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/sheets/{sheetId}/rows".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_sheets_list_rows(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "sheets.listRows",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_sheets_list_rows(
             state.as_ref(),
             ctx,
@@ -2090,59 +1873,33 @@ async fn run_sheets_create_row(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_sheets_create_row(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; an empty body is none.
-    let body = match json_body(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_sheets_create_row(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<(SheetsCreateRowArgs, Option<Value>)>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let body = json_body_bytes(&body.map_err(error_bytes_response)?).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
         body.clone()
     } else {
         None
     };
-    // The body as it was sent, which tells a member the request left out
-    // from one it sent as null, where the input type reads both as none.
+    // Preserve an explicit null, which the typed input treats as absent.
     let raw = body.clone();
-    let args = match decode_sheets_create_row(&path_params, body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+    let args = decode_sheets_create_row(&path_params, body).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/sheets/{sheetId}/rows".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "sheets.createRow",
@@ -2157,8 +1914,32 @@ async fn handle_sheets_create_row(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args: (args, raw), request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_sheets_create_row(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args: (args, raw), request_id } = match prepare_sheets_create_row(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_sheets_create_row(
         state.as_ref(),
         ctx,
@@ -2190,53 +1971,16 @@ async fn dispatch_sheets_create_row(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        let body = match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            body.clone()
-        } else {
-            None
-        };
-        let raw = body.clone();
-        let args = match decode_sheets_create_row(&path_params, body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/sheets/{sheetId}/rows".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args: (args, raw), request_id } = match prepare_sheets_create_row(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "sheets.createRow",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_sheets_create_row(
             state.as_ref(),
             ctx,
@@ -2298,30 +2042,24 @@ async fn run_sheets_list_tasks(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_sheets_list_tasks(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_sheets_list_tasks(&query) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_sheets_list_tasks(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<SheetsListTasksArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_sheets_list_tasks(&query).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/tasks".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
+    ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "sheets.listTasks",
@@ -2336,8 +2074,28 @@ async fn handle_sheets_list_tasks(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_sheets_list_tasks(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_sheets_list_tasks(
+        RouteInput::server(&headers, None, query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_sheets_list_tasks(
         state.as_ref(),
         ctx,
@@ -2368,40 +2126,16 @@ async fn dispatch_sheets_list_tasks(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_sheets_list_tasks(&query) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/tasks".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_sheets_list_tasks(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "sheets.listTasks",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_sheets_list_tasks(
             state.as_ref(),
             ctx,
@@ -2455,30 +2189,24 @@ async fn run_sheets_list_views(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_sheets_list_views(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_sheets_list_views(&query) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_sheets_list_views(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<SheetsListViewsArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_sheets_list_views(&query).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/views".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
+    ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "sheets.listViews",
@@ -2493,8 +2221,28 @@ async fn handle_sheets_list_views(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_sheets_list_views(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_sheets_list_views(
+        RouteInput::server(&headers, None, query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_sheets_list_views(
         state.as_ref(),
         ctx,
@@ -2525,40 +2273,16 @@ async fn dispatch_sheets_list_views(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_sheets_list_views(&query) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/views".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_sheets_list_views(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "sheets.listViews",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_sheets_list_views(
             state.as_ref(),
             ctx,
@@ -2610,46 +2334,32 @@ async fn run_task_rank_arrange(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_task_rank_arrange(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_task_rank_arrange(&body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_task_rank_arrange(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TaskRankArrangeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_task_rank_arrange(&body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/rank/arrange".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
+    ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "task.rankArrange",
@@ -2664,8 +2374,30 @@ async fn handle_task_rank_arrange(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_task_rank_arrange(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_task_rank_arrange(
+        RouteInput::server(&headers, None, query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_task_rank_arrange(
         state.as_ref(),
         ctx,
@@ -2696,48 +2428,16 @@ async fn dispatch_task_rank_arrange(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_task_rank_arrange(&body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/rank/arrange".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_task_rank_arrange(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "task.rankArrange",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_task_rank_arrange(
             state.as_ref(),
             ctx,
@@ -2791,60 +2491,32 @@ async fn run_task_rank_move_after(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_task_rank_move_after(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_task_rank_move_after(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_task_rank_move_after(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TaskRankMoveAfterArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_task_rank_move_after(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/rank/move-after".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "task.rankMoveAfter",
@@ -2859,8 +2531,32 @@ async fn handle_task_rank_move_after(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_task_rank_move_after(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_task_rank_move_after(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_task_rank_move_after(
         state.as_ref(),
         ctx,
@@ -2891,52 +2587,16 @@ async fn dispatch_task_rank_move_after(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_task_rank_move_after(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/rank/move-after".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_task_rank_move_after(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "task.rankMoveAfter",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_task_rank_move_after(
             state.as_ref(),
             ctx,
@@ -2990,60 +2650,32 @@ async fn run_task_rank_move_before(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_task_rank_move_before(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_task_rank_move_before(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_task_rank_move_before(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TaskRankMoveBeforeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_task_rank_move_before(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/rank/move-before".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "task.rankMoveBefore",
@@ -3058,8 +2690,32 @@ async fn handle_task_rank_move_before(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_task_rank_move_before(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_task_rank_move_before(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_task_rank_move_before(
         state.as_ref(),
         ctx,
@@ -3090,52 +2746,16 @@ async fn dispatch_task_rank_move_before(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_task_rank_move_before(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/rank/move-before".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_task_rank_move_before(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "task.rankMoveBefore",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_task_rank_move_before(
             state.as_ref(),
             ctx,
@@ -3187,44 +2807,24 @@ async fn run_task_rank_move_to_end(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_task_rank_move_to_end(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_task_rank_move_to_end(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_task_rank_move_to_end(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TaskRankMoveToEndArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_task_rank_move_to_end(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/rank/move-to-end".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "task.rankMoveToEnd",
@@ -3239,8 +2839,30 @@ async fn handle_task_rank_move_to_end(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_task_rank_move_to_end(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_task_rank_move_to_end(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_task_rank_move_to_end(
         state.as_ref(),
         ctx,
@@ -3271,44 +2893,16 @@ async fn dispatch_task_rank_move_to_end(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_task_rank_move_to_end(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/rank/move-to-end".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_task_rank_move_to_end(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "task.rankMoveToEnd",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_task_rank_move_to_end(
             state.as_ref(),
             ctx,
@@ -3360,44 +2954,24 @@ async fn run_task_rank_move_to_start(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_task_rank_move_to_start(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_task_rank_move_to_start(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_task_rank_move_to_start(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TaskRankMoveToStartArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_task_rank_move_to_start(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/rank/move-to-start".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "task.rankMoveToStart",
@@ -3412,8 +2986,30 @@ async fn handle_task_rank_move_to_start(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_task_rank_move_to_start(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_task_rank_move_to_start(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_task_rank_move_to_start(
         state.as_ref(),
         ctx,
@@ -3444,44 +3040,16 @@ async fn dispatch_task_rank_move_to_start(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_task_rank_move_to_start(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/rank/move-to-start".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_task_rank_move_to_start(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "task.rankMoveToStart",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_task_rank_move_to_start(
             state.as_ref(),
             ctx,
@@ -3535,60 +3103,32 @@ async fn run_task_rank_place(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_task_rank_place(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_task_rank_place(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_task_rank_place(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TaskRankPlaceArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_task_rank_place(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/rank/place".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "task.rankPlace",
@@ -3603,8 +3143,32 @@ async fn handle_task_rank_place(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_task_rank_place(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_task_rank_place(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_task_rank_place(
         state.as_ref(),
         ctx,
@@ -3635,52 +3199,16 @@ async fn dispatch_task_rank_place(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_task_rank_place(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/task/{id}/rank/place".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_task_rank_place(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "task.rankPlace",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_task_rank_place(
             state.as_ref(),
             ctx,
@@ -3732,46 +3260,32 @@ async fn run_view_rank_arrange(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_view_rank_arrange(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_view_rank_arrange(&body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_view_rank_arrange(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<ViewRankArrangeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_view_rank_arrange(&body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/rank/arrange".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
+    ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "view.rankArrange",
@@ -3786,8 +3300,30 @@ async fn handle_view_rank_arrange(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_view_rank_arrange(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_view_rank_arrange(
+        RouteInput::server(&headers, None, query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_view_rank_arrange(
         state.as_ref(),
         ctx,
@@ -3818,48 +3354,16 @@ async fn dispatch_view_rank_arrange(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_view_rank_arrange(&body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/rank/arrange".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_view_rank_arrange(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "view.rankArrange",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_view_rank_arrange(
             state.as_ref(),
             ctx,
@@ -3913,60 +3417,32 @@ async fn run_view_rank_move_after(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_view_rank_move_after(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_view_rank_move_after(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_view_rank_move_after(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<ViewRankMoveAfterArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_view_rank_move_after(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/{id}/rank/move-after".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "view.rankMoveAfter",
@@ -3981,8 +3457,32 @@ async fn handle_view_rank_move_after(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_view_rank_move_after(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_view_rank_move_after(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_view_rank_move_after(
         state.as_ref(),
         ctx,
@@ -4013,52 +3513,16 @@ async fn dispatch_view_rank_move_after(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_view_rank_move_after(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/{id}/rank/move-after".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_view_rank_move_after(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "view.rankMoveAfter",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_view_rank_move_after(
             state.as_ref(),
             ctx,
@@ -4112,60 +3576,32 @@ async fn run_view_rank_move_before(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_view_rank_move_before(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_view_rank_move_before(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_view_rank_move_before(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<ViewRankMoveBeforeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_view_rank_move_before(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/{id}/rank/move-before".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "view.rankMoveBefore",
@@ -4180,8 +3616,32 @@ async fn handle_view_rank_move_before(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_view_rank_move_before(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_view_rank_move_before(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_view_rank_move_before(
         state.as_ref(),
         ctx,
@@ -4212,52 +3672,16 @@ async fn dispatch_view_rank_move_before(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_view_rank_move_before(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/{id}/rank/move-before".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_view_rank_move_before(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "view.rankMoveBefore",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_view_rank_move_before(
             state.as_ref(),
             ctx,
@@ -4309,44 +3733,24 @@ async fn run_view_rank_move_to_end(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_view_rank_move_to_end(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_view_rank_move_to_end(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_view_rank_move_to_end(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<ViewRankMoveToEndArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_view_rank_move_to_end(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/{id}/rank/move-to-end".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "view.rankMoveToEnd",
@@ -4361,8 +3765,30 @@ async fn handle_view_rank_move_to_end(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_view_rank_move_to_end(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_view_rank_move_to_end(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_view_rank_move_to_end(
         state.as_ref(),
         ctx,
@@ -4393,44 +3819,16 @@ async fn dispatch_view_rank_move_to_end(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_view_rank_move_to_end(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/{id}/rank/move-to-end".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_view_rank_move_to_end(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "view.rankMoveToEnd",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_view_rank_move_to_end(
             state.as_ref(),
             ctx,
@@ -4482,44 +3880,24 @@ async fn run_view_rank_move_to_start(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_view_rank_move_to_start(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_view_rank_move_to_start(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_view_rank_move_to_start(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<ViewRankMoveToStartArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_view_rank_move_to_start(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/{id}/rank/move-to-start".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "view.rankMoveToStart",
@@ -4534,8 +3912,30 @@ async fn handle_view_rank_move_to_start(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_view_rank_move_to_start(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_view_rank_move_to_start(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_view_rank_move_to_start(
         state.as_ref(),
         ctx,
@@ -4566,44 +3966,16 @@ async fn dispatch_view_rank_move_to_start(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_view_rank_move_to_start(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/{id}/rank/move-to-start".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_view_rank_move_to_start(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "view.rankMoveToStart",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_view_rank_move_to_start(
             state.as_ref(),
             ctx,
@@ -4657,60 +4029,32 @@ async fn run_view_rank_place(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_view_rank_place(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_view_rank_place(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_view_rank_place(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<ViewRankPlaceArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_view_rank_place(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/{id}/rank/place".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "view.rankPlace",
@@ -4725,8 +4069,32 @@ async fn handle_view_rank_place(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_view_rank_place(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_view_rank_place(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_view_rank_place(
         state.as_ref(),
         ctx,
@@ -4757,52 +4125,16 @@ async fn dispatch_view_rank_place(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_view_rank_place(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/view/{id}/rank/place".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_view_rank_place(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "view.rankPlace",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_view_rank_place(
             state.as_ref(),
             ctx,
@@ -4871,22 +4203,11 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("POST", "/api/view/{id}/rank/place", DirectRoute::Op24),
 ];
 
-/// Dispatches an API route directly without axum, applying request IDs and
-/// minimum client version checks around the matched operation handler.
-pub(super) async fn handle_routes(
+async fn dispatch_route(
     state: &Arc<RouterState>,
-    options: &RouterOptions,
-    mut request: http::Request<Bytes>,
+    request: http::Request<Bytes>,
 ) -> http::Response<Bytes> {
-    let request_id = request_id_of(request.headers());
-    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
-        request.headers_mut().insert(REQUEST_ID_HEADER, value);
-    }
-    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
-        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
-    }
-    let is_head = *request.method() == Method::HEAD;
-    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+    match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
         RouteMatch::Matched { handler, params } => match handler {
             DirectRoute::Op0 => dispatch_row_rank_arrange(Arc::clone(state), request, params).await,
             DirectRoute::Op1 => dispatch_row_rank_move_after(Arc::clone(state), request, params).await,
@@ -4916,7 +4237,25 @@ pub(super) async fn handle_routes(
         },
         RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
         RouteMatch::NotFound => not_found_response(),
-    };
+    }
+}
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = dispatch_route(state, request).await;
     let mut response = stamp_request_id(response, &request_id);
     if is_head {
         *response.body_mut() = Bytes::new();

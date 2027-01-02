@@ -433,7 +433,10 @@ fn listen_port() -> Result<u16, Failure> {
 /// request no API takes goes to the first API's router too, which answers
 /// it 404 or 405.
 fn dispatch(apis: Vec<(&'static [OperationInfo], Router)>) -> Router {
-    let apis: Arc<[(&'static [OperationInfo], Router)]> = apis.into();
+    let apis: Arc<[(cors::Routes, Router)]> = apis
+        .into_iter()
+        .map(|(operations, router)| (cors::Routes::of(operations), router))
+        .collect();
     Router::new().fallback(move |request: Request| {
         let apis = Arc::clone(&apis);
         async move {
@@ -448,7 +451,7 @@ fn dispatch(apis: Vec<(&'static [OperationInfo], Router)>) -> Router {
             let path = request.uri().path();
             let router = apis
                 .iter()
-                .find(|(operations, _)| cors::match_operations(operations, method, path))
+                .find(|(routes, _)| routes.takes(method, path))
                 .map_or(&apis[0].1, |(_, router)| router)
                 .clone();
             match router.oneshot(request).await {
@@ -588,102 +591,3 @@ fn stopped_early(served: Result<std::io::Result<()>, tokio::task::JoinError>) ->
         Err(err) => err.to_string(),
     }
 }
-{{- if .AnyPostgresDBTenantLookup }}
-
-/// Direct Postgres lookup adapter over the database's `@tenant` table when an
-/// API has multi-tenancy without the identity runtime (#923).
-#[derive(Clone)]
-struct PostgresTenantLookup {
-    pool: Pool,
-    host_query: Option<&'static str>,
-    key_query: Option<&'static str>,
-}
-
-impl TenantHostLookup for PostgresTenantLookup {
-    fn resolve_host<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        host: &'life1 str,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<Option<String>, TenantError>>
-                + Send
-                + 'async_trait,
-        >,
-    >
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        let host = host.to_owned();
-        Box::pin(async move {
-            let Some(query) = self.host_query else {
-                return Ok(None);
-            };
-            let Ok(normalized) = tenancy::normalize_host(&host) else {
-                return Ok(None);
-            };
-            let mut client = self
-                .pool
-                .get()
-                .await
-                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
-            let tx = client
-                .transaction()
-                .await
-                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
-            tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
-                .await
-                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
-            let row = tx
-                .query_opt(query, &[&normalized])
-                .await
-                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
-            Ok(row.map(|r| r.get::<_, String>(0)))
-        })
-    }
-}
-
-impl TenantKeyLookup for PostgresTenantLookup {
-    fn resolve_key<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        key: &'life1 str,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<Option<String>, TenantError>>
-                + Send
-                + 'async_trait,
-        >,
-    >
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        let key = key.to_owned();
-        Box::pin(async move {
-            let Some(query) = self.key_query else {
-                return Ok(None);
-            };
-            let mut client = self
-                .pool
-                .get()
-                .await
-                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
-            let tx = client
-                .transaction()
-                .await
-                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
-            tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
-                .await
-                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
-            let row = tx
-                .query_opt(query, &[&key])
-                .await
-                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
-            Ok(row.map(|r| r.get::<_, String>(0)))
-        })
-    }
-}
-{{- end }}
-{{- template "rs-sqlite-tenant-lookup" . }}

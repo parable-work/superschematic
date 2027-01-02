@@ -25,8 +25,8 @@ mode holds while it runs, its first queue's for them all (runWorkers).
 
 import type { Pool } from 'pg';
 import type { Logger } from '@superschematic/http-runtime';
-import { postgresQueue, type CoreCaller } from '@superschematic/http-runtime/postgres';
-import type { WorkerQueue } from '@superschematic/http-runtime/worker';
+import { postgresQueue, workerQueueOf, type CoreCaller } from '@superschematic/http-runtime/postgres';
+import type { WorkerQueue, WorkerTelemetry } from '@superschematic/http-runtime/worker';
 import { ticketChangeQueue, ticketDeadlineQueue } from '@schemas/fixture-timers-db-types/queues';
 import type { FixtureTimersDbOrm } from '@schemas/fixture-timers-db-types/orm';
 
@@ -39,53 +39,25 @@ const ticketTimersCaller: CoreCaller = { subject: 'fixture-timers-api/TicketTime
  * behaviors' core in one transaction with its message's completion, as
  * ticketTimersCaller. The worker's main runs them with runWorkers.
  */
-export function ticketTimersQueues(pool: Pool, orm: FixtureTimersDbOrm, logger?: Logger): WorkerQueue[] {
+export function ticketTimersQueues(pool: Pool, orm: FixtureTimersDbOrm, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {
   const deadlines = postgresQueue(pool, ticketDeadlineQueue);
   const changes = postgresQueue(pool, ticketChangeQueue);
   return [
-    {
-      name: deadlines.name,
-      leaseSeconds: deadlines.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await deadlines.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.ticket.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: ticketTimersCaller }));
-            if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => deadlines.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => deadlines.fail(id, token, cause),
-      release: (id, token) => deadlines.release(id, token),
-      prune: limit => deadlines.prune(limit),
-      nextDue: () => deadlines.nextDue(),
-      slot: slots => deadlines.slot(slots),
-    },
-    {
-      name: changes.name,
-      leaseSeconds: changes.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await changes.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.ticket.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: ticketTimersCaller }));
-            if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => changes.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => changes.fail(id, token, cause),
-      release: (id, token) => changes.release(id, token),
-      prune: limit => changes.prune(limit),
-      nextDue: () => changes.nextDue(),
-      slot: slots => changes.slot(slots),
-    },
+    workerQueueOf(deadlines, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.ticket.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: ticketTimersCaller }));
+        if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
+    workerQueueOf(changes, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.ticket.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: ticketTimersCaller }));
+        if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
   ];
 }

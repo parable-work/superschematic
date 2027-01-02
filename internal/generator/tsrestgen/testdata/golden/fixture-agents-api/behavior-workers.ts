@@ -25,8 +25,8 @@ mode holds while it runs, its first queue's for them all (runWorkers).
 
 import type { Pool } from 'pg';
 import type { Logger } from '@superschematic/http-runtime';
-import { postgresQueue, type CoreCaller } from '@superschematic/http-runtime/postgres';
-import type { WorkerQueue } from '@superschematic/http-runtime/worker';
+import { postgresQueue, workerQueueOf, type CoreCaller } from '@superschematic/http-runtime/postgres';
+import type { WorkerQueue, WorkerTelemetry } from '@superschematic/http-runtime/worker';
 import { jobDeadlineQueue, sessionDeadlineQueue } from '@schemas/fixture-agents-db-types/queues';
 import type { FixtureAgentsDbOrm } from '@schemas/fixture-agents-db-types/orm';
 
@@ -39,31 +39,17 @@ const jobDeadlinesCaller: CoreCaller = { subject: 'fixture-agents-api/JobDeadlin
  * behaviors' core in one transaction with its message's completion, as
  * jobDeadlinesCaller. The worker's main runs them with runWorkers.
  */
-export function jobDeadlinesQueues(pool: Pool, orm: FixtureAgentsDbOrm, logger?: Logger): WorkerQueue[] {
+export function jobDeadlinesQueues(pool: Pool, orm: FixtureAgentsDbOrm, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {
   const deadlines = postgresQueue(pool, jobDeadlineQueue);
   return [
-    {
-      name: deadlines.name,
-      leaseSeconds: deadlines.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await deadlines.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.job.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: jobDeadlinesCaller }));
-            if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => deadlines.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => deadlines.fail(id, token, cause),
-      release: (id, token) => deadlines.release(id, token),
-      prune: limit => deadlines.prune(limit),
-      nextDue: () => deadlines.nextDue(),
-      slot: slots => deadlines.slot(slots),
-    },
+    workerQueueOf(deadlines, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.job.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: jobDeadlinesCaller }));
+        if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
   ];
 }
 
@@ -76,30 +62,16 @@ const sessionPresenceCaller: CoreCaller = { subject: 'fixture-agents-api/Session
  * behaviors' core in one transaction with its message's completion, as
  * sessionPresenceCaller. The worker's main runs them with runWorkers.
  */
-export function sessionPresenceQueues(pool: Pool, orm: FixtureAgentsDbOrm, logger?: Logger): WorkerQueue[] {
+export function sessionPresenceQueues(pool: Pool, orm: FixtureAgentsDbOrm, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {
   const deadlines = postgresQueue(pool, sessionDeadlineQueue);
   return [
-    {
-      name: deadlines.name,
-      leaseSeconds: deadlines.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await deadlines.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.session.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: sessionPresenceCaller }));
-            if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => deadlines.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => deadlines.fail(id, token, cause),
-      release: (id, token) => deadlines.release(id, token),
-      prune: limit => deadlines.prune(limit),
-      nextDue: () => deadlines.nextDue(),
-      slot: slots => deadlines.slot(slots),
-    },
+    workerQueueOf(deadlines, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.session.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: sessionPresenceCaller }));
+        if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
   ];
 }

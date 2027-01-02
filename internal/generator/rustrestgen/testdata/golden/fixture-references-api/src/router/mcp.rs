@@ -11,10 +11,8 @@
 
 use super::*;
 #[cfg(feature = "server")]
-use superschematic_http_runtime::mcp::{reached, Mount};
+use superschematic_http_runtime::mcp::Mount;
 use superschematic_http_runtime::mcp::{reached_bytes, BytesHandler, DirectEndpoint, DirectMount};
-#[cfg(feature = "server")]
-use superschematic_http_runtime::RouteControls;
 use superschematic_http_runtime::Authenticator;
 
 /// The API's tools, as JSON: the table the runtime's `Mount` reads, each

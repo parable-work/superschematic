@@ -122,8 +122,8 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 		"const mcpTasks = mcpTaskRunner({",
 		"tasks: tsTasksApi.mcpTaskStore(tsTasksDbDatabase),",
 		"tools: tsTasksApi.mcpBridge(tsTasksRouter),",
-		"handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => mcpTasks.handle(claim.message, handlerSignal)),",
-		"prune: async limit => (await queue.prune(limit)) + (await mcpTasks.prune(limit)),",
+		"handle: (claim, handlerSignal) => mcpTasks.handle(claim.message, handlerSignal),",
+		"prune: limit => mcpTasks.prune(limit),",
 	} {
 		if !strings.Contains(worker, want) {
 			t.Errorf("the worker's main.ts lacks %s:\n%s", want, worker)
@@ -148,8 +148,8 @@ func TestTypeScriptDurableMCPWiring(t *testing.T) {
 	deliver := read(filepath.Join(servergen.ServerDir(out, "ts-tasks-stack", tsDeliverEvents), servergen.TypeScriptMainFile))
 	for _, want := range []string{
 		"const mcpDeliveries = tsTasksApi.mcpEventDeliverer(tsTasksDbDatabase, { fieldKeys: tsTasksConfig.TS_TASKS_FIELD_KEYS });",
-		"() => mcpDeliveries.handle(claim, handlerSignal)),",
-		"bury: (id, token, cause) => queue.bury!(id, token, cause),",
+		"handle: (claim, handlerSignal) => mcpDeliveries.handle(claim, handlerSignal),",
+		"bury: true,",
 	} {
 		if !strings.Contains(deliver, want) {
 			t.Errorf("the deliveries worker's main.ts lacks %s:\n%s", want, deliver)

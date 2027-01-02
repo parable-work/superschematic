@@ -218,35 +218,9 @@ func run(logger *zap.Logger) error {
 		err := worker.Run(ctx, worker.Queue{
 			Name:  {{ quote .MCPTasks.WorkQueue }},
 			Lease: {{ .Database.Package }}.{{ .MCPTasks.WorkQueue }}Lease,
-			Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-				claims, err := {{ .Var }}MCPWork.Claim(ctx, n, lease)
-				if err != nil {
-					return nil, err
-				}
-				messages := make([]worker.Message, len(claims))
-				for i, claim := range claims {
-					messages[i] = worker.Message{
-						ID:          claim.ID,
-						Token:       claim.Token,
-						Attempt:     claim.Attempt,
-						Traceparent: claim.Traceparent,
-						Handle: func(ctx context.Context) error {
-{{- if .RestoresMCPWorkTenant }}
-							// A task is its tenant's: its work message is
-							// handled in the tenant it was enqueued in
-							// (#1269).
-							tc, err := tenancy.RestoreForWorker(claim.TenantID)
-							if err != nil {
-								return err
-							}
-							ctx = tenancy.WithContext(ctx, tc)
-{{- end }}
-							return {{ .Var }}MCPTasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)
-						},
-					}
-				}
-				return messages, nil
-			},
+			Claim: worker.FromClaims({{ .Var }}MCPWork.Claim, {{ if .RestoresMCPWorkTenant }}worker.RequireTenant{{ else }}worker.NoTenant{{ end }}, func(ctx context.Context, claim {{ .Database.Package }}.{{ .MCPTasks.WorkQueue }}Claim) error {
+				return {{ .Var }}MCPTasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)
+			}),
 			Extend:   {{ .Var }}MCPWork.Extend,
 			Complete: {{ .Var }}MCPWork.Complete,
 			Fail:     {{ .Var }}MCPWork.Fail,
@@ -325,35 +299,9 @@ func run(logger *zap.Logger) error {
 		err := worker.Run(ctx, {{ .Var }}MCPDeliveries.WorkerQueue(worker.Queue{
 			Name:  {{ quote .MCPEvents.DeliveryQueue }},
 			Lease: {{ .Database.Package }}.{{ .MCPEvents.DeliveryQueue }}Lease,
-			Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-				claims, err := {{ .Var }}MCPDeliveryQueue.Claim(ctx, n, lease)
-				if err != nil {
-					return nil, err
-				}
-				messages := make([]worker.Message, len(claims))
-				for i, claim := range claims {
-					messages[i] = worker.Message{
-						ID:          claim.ID,
-						Token:       claim.Token,
-						Attempt:     claim.Attempt,
-						Traceparent: claim.Traceparent,
-						Handle: func(ctx context.Context) error {
-{{- if .MCPEvents.DeliveryTenant }}
-							// A delivery is its tenant's: it is read and
-							// recorded in the tenant it was enqueued in
-							// (#1166).
-							tc, err := tenancy.RestoreForWorker(claim.TenantID)
-							if err != nil {
-								return err
-							}
-							ctx = tenancy.WithContext(ctx, tc)
-{{- end }}
-							return {{ .Var }}MCPDeliveries.Deliver(ctx, claim.ID)
-						},
-					}
-				}
-				return messages, nil
-			},
+			Claim: worker.FromClaims({{ .Var }}MCPDeliveryQueue.Claim, {{ if .RestoresMCPDeliveryTenant }}worker.RequireTenant{{ else }}worker.NoTenant{{ end }}, func(ctx context.Context, claim {{ .Database.Package }}.{{ .MCPEvents.DeliveryQueue }}Claim) error {
+				return {{ .Var }}MCPDeliveries.Deliver(ctx, claim.ID)
+			}),
 			Extend:   {{ .Var }}MCPDeliveryQueue.Extend,
 			Complete: {{ .Var }}MCPDeliveryQueue.Complete,
 			Fail:     {{ .Var }}MCPDeliveryQueue.Fail,

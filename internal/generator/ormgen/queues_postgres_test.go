@@ -255,6 +255,9 @@ func TestQueueOnPostgres(t *testing.T) {
 	if first.Attempt != 1 || first.ID == "" || first.Token == "" {
 		t.Fatalf("claim = %+v, want attempt 1 with an ID and a token", first)
 	}
+	if id, token, attempt, parent, tenant := first.Meta(); id != first.ID || token != first.Token || attempt != 1 || parent != first.Traceparent || tenant != "" {
+		t.Fatal("global claim returned inconsistent worker metadata")
+	}
 	got := first.Message
 	if got.OrderId != msg.OrderId || !time.Time(got.PlacedAt).Equal(time.Time(msg.PlacedAt)) || got.Priority != msg.Priority ||
 		got.Quantity != msg.Quantity || got.Note != note || got.ShipTo != msg.ShipTo || !reflect.DeepEqual(got.Tags, msg.Tags) {

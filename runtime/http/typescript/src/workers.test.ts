@@ -4,7 +4,7 @@ import { createLogger } from './logger';
 import { wakeRunId } from './queue-wake';
 import { serviceAuthenticator } from './serviceauth';
 import { loadBucket, loadCallers, loadDatabase, loadService } from './stackconfig';
-import { WORKER_INSTANCES_VARIABLE, WORKER_SELF_WAKE_VARIABLE, type Firing } from './worker';
+import { WORKER_INSTANCES_VARIABLE, WORKER_SELF_WAKE_VARIABLE, type Firing, type WorkerQueue } from './worker';
 import {
   WorkersBindingError,
   binding,
@@ -13,6 +13,7 @@ import {
   loadSecrets,
   perIsolate,
   requestIP,
+  runDrainFiring,
   scheduleSelfWake,
   serviceFetch,
   stackEnvOf,
@@ -233,6 +234,31 @@ describe('scheduleSelfWake', () => {
       },
     };
   }
+
+  test('runDrainFiring drains a slow cron, caps the next wake and leaves a short cron and a Workflow polling', async () => {
+    const self = relay();
+    const env = { [WORKER_SELF_WAKE_VARIABLE]: 'SELF', SELF: self };
+    const queue: WorkerQueue = {
+      name: 'work',
+      leaseSeconds: 30,
+      claim: async () => [],
+      extend: async () => {},
+      complete: async () => {},
+      fail: async () => false,
+      release: async () => {},
+      slot: async () => { throw new Error('a firing must not take a slot'); },
+      nextDue: async () => 15,
+    };
+    const options = { windowMs: 100, concurrency: 1, graceMs: 100, tickSeconds: 90, isWake: false };
+    const dueAt = Date.now() + 30_000;
+    const firing = await runDrainFiring(env, [queue], { ...options, dueAt });
+    expect(firing.nextDueMs).toBe(15_000);
+    expect(self.runs[0]?.dueAt).toBe(Math.ceil(dueAt / 1000) * 1000 + 1000);
+    // Neither of these reaches idle before its short claim window ends.
+    expect((await runDrainFiring(env, [queue], { ...options, tickSeconds: 60 })).nextDueMs).toBeUndefined();
+    expect((await runDrainFiring(env, [queue], { ...options, isWake: true })).nextDueMs).toBeUndefined();
+    expect(self.runs).toHaveLength(1);
+  });
 
   function makeLogger() {
     const lines: Record<string, unknown>[] = [];

@@ -21,7 +21,6 @@ import (
 	"fmt"
 	gohttp "net/http"
 	"slices"
-	"time"
 
 	orm "example.com/schemas/orm/fixture-schedules-db"
 	types "example.com/schemas/types/go/fixture-schedules-api"
@@ -127,31 +126,16 @@ func ProblemWakeUpsQueues(db *orm.Database, workers Workers, logger *zap.Logger)
 	queues = append(queues, worker.Queue{
 		Name:  "ProblemDeadline",
 		Lease: orm.ProblemDeadlineLease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := deadlines.Claim(ctx, n, lease)
+		Claim: worker.FromClaims(deadlines.Claim, worker.NoTenant, func(ctx context.Context, claim orm.ProblemDeadlineClaim) error {
+			run, err := db.GetProblemRepository().RunDeadline(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
 			if err != nil {
-				return nil, err
+				return err
 			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				messages[i] = worker.Message{
-					ID:      claim.ID,
-					Token:   claim.Token,
-					Attempt: claim.Attempt,
-					Handle: func(ctx context.Context) error {
-						run, err := db.GetProblemRepository().RunDeadline(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
-						if err != nil {
-							return err
-						}
-						if !run.Ran {
-							logger.Info("deadline ran nothing", zap.String("queue", "ProblemDeadline"), zap.String("message", claim.ID), zap.String("why", run.Why))
-						}
-						return nil
-					},
-				}
+			if !run.Ran {
+				logger.Info("deadline ran nothing", zap.String("queue", "ProblemDeadline"), zap.String("message", claim.ID), zap.String("why", run.Why))
 			}
-			return messages, nil
-		},
+			return nil
+		}),
 		Extend: deadlines.Extend,
 		// The handler completes its message in the transaction that runs it.
 		Complete: func(context.Context, string, string) error { return nil },
@@ -167,31 +151,16 @@ func ProblemWakeUpsQueues(db *orm.Database, workers Workers, logger *zap.Logger)
 	queues = append(queues, worker.Queue{
 		Name:  "ProblemChange",
 		Lease: orm.ProblemChangeLease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := changes.Claim(ctx, n, lease)
+		Claim: worker.FromClaims(changes.Claim, worker.NoTenant, func(ctx context.Context, claim orm.ProblemChangeClaim) error {
+			run, err := db.GetProblemRepository().RunChange(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
 			if err != nil {
-				return nil, err
+				return err
 			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				messages[i] = worker.Message{
-					ID:      claim.ID,
-					Token:   claim.Token,
-					Attempt: claim.Attempt,
-					Handle: func(ctx context.Context) error {
-						run, err := db.GetProblemRepository().RunChange(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
-						if err != nil {
-							return err
-						}
-						if !run.Ran {
-							logger.Info("change ran nothing", zap.String("queue", "ProblemChange"), zap.String("message", claim.ID), zap.String("why", run.Why))
-						}
-						return nil
-					},
-				}
+			if !run.Ran {
+				logger.Info("change ran nothing", zap.String("queue", "ProblemChange"), zap.String("message", claim.ID), zap.String("why", run.Why))
 			}
-			return messages, nil
-		},
+			return nil
+		}),
 		Extend: changes.Extend,
 		// The handler completes its message in the transaction that runs it.
 		Complete: func(context.Context, string, string) error { return nil },
@@ -205,33 +174,18 @@ func ProblemWakeUpsQueues(db *orm.Database, workers Workers, logger *zap.Logger)
 	queues = append(queues, worker.Queue{
 		Name:  "ProblemEvent",
 		Lease: orm.ProblemEventLease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := events.Claim(ctx, n, lease)
+		Claim: worker.FromClaims(events.Claim, worker.NoTenant, func(ctx context.Context, claim orm.ProblemEventClaim) error {
+			run, err := db.GetProblemRepository().RunEvent(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token}, func(ctx context.Context, tx orm.TxInterface) error {
+				return problemWakeUpsEvent(ctx, workers, tx, claim.Message)
+			})
 			if err != nil {
-				return nil, err
+				return err
 			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				messages[i] = worker.Message{
-					ID:      claim.ID,
-					Token:   claim.Token,
-					Attempt: claim.Attempt,
-					Handle: func(ctx context.Context) error {
-						run, err := db.GetProblemRepository().RunEvent(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token}, func(ctx context.Context, tx orm.TxInterface) error {
-							return problemWakeUpsEvent(ctx, workers, tx, claim.Message)
-						})
-						if err != nil {
-							return err
-						}
-						if !run.Ran {
-							logger.Info("event ran nothing", zap.String("queue", "ProblemEvent"), zap.String("message", claim.ID), zap.String("why", run.Why))
-						}
-						return nil
-					},
-				}
+			if !run.Ran {
+				logger.Info("event ran nothing", zap.String("queue", "ProblemEvent"), zap.String("message", claim.ID), zap.String("why", run.Why))
 			}
-			return messages, nil
-		},
+			return nil
+		}),
 		Extend: events.Extend,
 		// The handler completes its message in the transaction that runs it.
 		Complete: func(context.Context, string, string) error { return nil },

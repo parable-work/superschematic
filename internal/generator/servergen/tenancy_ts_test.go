@@ -452,17 +452,17 @@ func TestTypeScriptWorkerTenancyRestoration(t *testing.T) {
 					src := string(raw)
 					if tc.tenantScoped {
 						for _, want := range []string{
-							"restoreWorkerTenantContext, withTenant",
-							"...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),",
-							"const tenant = restoreWorkerTenantContext(claim.tenantId ?? '');",
-							"return withTenant(tenant, () => telemetry.message(queue.name, claim, () => workers.processDocs(claim.message, handlerSignal)));",
+							"const workerQueue = workerQueueOf(queue, {",
+							"telemetry,",
+							"tenant: 'required',",
+							"handle: (claim, handlerSignal) => workers.processDocs(claim.message, handlerSignal),",
 						} {
 							if !strings.Contains(src, want) {
 								t.Errorf("%s missing %q:\n%s", file, want, src)
 							}
 						}
 					} else {
-						for _, unwanted := range []string{"restoreWorkerTenantContext", "withTenant", "claim.tenantId"} {
+						for _, unwanted := range []string{"restoreWorkerTenantContext", "withTenant", "claim.tenantId", "tenant: 'required'"} {
 							if strings.Contains(src, unwanted) {
 								t.Errorf("global queue %s should not contain %q:\n%s", file, unwanted, src)
 							}
@@ -535,22 +535,15 @@ func TestTypeScriptWorkerTenancyRestoration(t *testing.T) {
 						t.Fatalf("read %s: %v", file, err)
 					}
 					src := string(raw)
-					if tc.tenantScoped {
-						for _, want := range []string{
-							"restoreWorkerTenantContext, withTenant",
-							"if (message.tenantId !== undefined && message.tenantId !== '') {",
-							"const tenant = restoreWorkerTenantContext(message.tenantId);",
-							"return withTenant(tenant, () => telemetry.message(queue.name, message, () => message.handle(handlerSignal)));",
-						} {
-							if !strings.Contains(src, want) {
-								t.Errorf("%s missing %q:\n%s", file, want, src)
-							}
-						}
-					} else {
-						for _, unwanted := range []string{"restoreWorkerTenantContext", "withTenant", "message.tenantId"} {
-							if strings.Contains(src, unwanted) {
-								t.Errorf("non-tenant behavior worker %s should not contain %q:\n%s", file, unwanted, src)
-							}
+					// The API builds behavior queues with optional tenant restoration,
+					// including system messages that have no tenant. The server passes
+					// telemetry directly and must not wrap the claim a second time.
+					if !strings.Contains(src, "ticketTimersQueues(") || !strings.Contains(src, "}), telemetry);") {
+						t.Errorf("%s should pass telemetry to the behavior queues:\n%s", file, src)
+					}
+					for _, unwanted := range []string{"restoreWorkerTenantContext", "queue.claim(", "tenant: 'required'"} {
+						if strings.Contains(src, unwanted) {
+							t.Errorf("%s should not contain %q:\n%s", file, unwanted, src)
 						}
 					}
 				}

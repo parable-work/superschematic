@@ -82,48 +82,14 @@ const logger = createLogger({ stack: {{ tsQuote .Stack }}, worker: {{ tsQuote .N
 async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Promise<void> {
 {{- template "ts-background-connections" . }}
 
-{{- if .Worker.Behavior.BuildsDeps }}
-
-  // {{ $api.Service }}'s {{ if and .Worker.Behavior.HasHostSinks (not .Worker.Behavior.NeedsWorkers) (not .Worker.Behavior.Notifies) }}Deps, from which the host's dispatcher of its event sinks is built (#1096).{{ else if .Worker.Behavior.Notifies }}{{ if .Worker.Behavior.NeedsWorkers }}Workers, built from its {{ end }}Deps, with the notifier wired (D104, #713).{{ else }}Workers, built from its Deps, whose methods take the
-  // events of {{ .Worker.Behavior.Table }}'s behaviors (D104).{{ end }}
-  {{ template "ts-deps" $api }}
-{{- if .Worker.Behavior.NeedsWorkers }}
-  const workers = await construct({{ tsQuote $api.Service }}, 'workers', () => {{ $api.Impl }}.createWorkers({{ $api.Deps }}));
-{{- end }}
-{{- if .Worker.Behavior.HasHostSinks }}
-  // The host's dispatcher of the host sinks {{ .Worker.Behavior.Table }}'s event sinks name (#1096).
-  const sinks = await construct({{ tsQuote $api.Service }}, 'event sinks', () => {{ $api.Impl }}.createEventSinks({{ $api.Deps }}));
-{{- end }}
-{{- end }}
-
-  // {{ $api.Service }}'s behavior worker {{ .Worker.Name }}: {{ .Worker.Behavior.Table }}'s queues, run
-  // through {{ $db.Service }}'s repositories.
-  const orm = {{ $db.ORM }}({{ $db.Var }}{{ template "ts-orm-options" $api }});
   const concurrency = workerConcurrency({{ .Worker.Concurrency }});
   // In drain mode, which the platform sets (WORKER_MODE), the worker takes
   // a slot and exits once its queues are empty (D145).
   const drain = workerDrain();
-  const queues = {{ $api.Module }}.{{ .Worker.QueuesFunc }}({{ $db.Var }}, orm, {{ if .Worker.Behavior.NeedsWorkers }}workers, {{ end }}{{ if .Worker.Behavior.Notifies }}{{ $api.Deps }}.notifier, {{ end }}{{ if .Worker.Behavior.HasHostSinks }}sinks, {{ end }}logger.child({ api: {{ tsQuote $api.Service }} }));
+{{- template "ts-behavior-queues" . }}
   logger.info('worker started', { api: {{ tsQuote $api.Service }}, class: {{ tsQuote .Worker.Name }}, queues: queues.map(queue => queue.name), concurrency });
   await runWorkers(
-    queues.map(queue => ({
-      ...queue,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(message => ({
-          ...message,
-{{- if .Worker.TenantScoped }}
-          handle: (handlerSignal: AbortSignal) => {
-            if (message.tenantId !== undefined && message.tenantId !== '') {
-              const tenant = restoreWorkerTenantContext(message.tenantId);
-              return withTenant(tenant, () => telemetry.message(queue.name, message, () => message.handle(handlerSignal)));
-            }
-            return telemetry.message(queue.name, message, () => message.handle(handlerSignal));
-          },
-{{- else }}
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, message, () => message.handle(handlerSignal)),
-{{- end }}
-        })),
-    })),
+    queues,
     { signal, concurrency, graceMs: GRACE_MS, logger, ...(drain ? { drain } : {}) }
   );
 }

@@ -1,4 +1,5 @@
 import type { Logger } from './logger.js';
+import type { TracedMessage } from './telemetry-core.js';
 import { isDeadLetter } from './queue-core.js';
 
 export { DeadLetter, isDeadLetter } from './queue-core.js';
@@ -203,6 +204,11 @@ export interface WorkerMessage {
   readonly tenantId?: string;
   /** Runs the worker's handler on the message; signal aborts when the worker stops and its grace is over. */
   handle(signal: AbortSignal): Promise<void>;
+}
+
+/** The message spans shared by Bun and Workers telemetry. */
+export interface WorkerTelemetry {
+  message(queue: string, message: TracedMessage, handle: () => Promise<void>): Promise<void>;
 }
 
 /** The queue a worker claims from, as postgresQueue claims. */

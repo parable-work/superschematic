@@ -277,12 +277,6 @@ func (o *APIOutput) HasMentionWorkers() bool {
 	return slices.ContainsFunc(o.Workers, func(w WorkerInfo) bool { return w.Runtime == RuntimeMentions })
 }
 
-// HasTenantMentionWorkers reports whether such a queue's messages are each a
-// tenant's, in whose name wiring.go hands them on.
-func (o *APIOutput) HasTenantMentionWorkers() bool {
-	return slices.ContainsFunc(o.Workers, func(w WorkerInfo) bool { return w.Runtime == RuntimeMentions && w.TenantScoped })
-}
-
 // HasSearchWorkers reports whether a @worker's queue is a @searchable
 // declaration's, whose queue wiring.go claims itself.
 func (o *APIOutput) HasSearchWorkers() bool {

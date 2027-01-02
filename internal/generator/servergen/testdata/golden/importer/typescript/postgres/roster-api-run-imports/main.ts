@@ -28,7 +28,7 @@
 // @schemas/roster-api-implementation, at typescript/roster-api
 
 import { createLogger, type Database } from '@superschematic/http-runtime';
-import { connectPostgres, postgresQueue, queueWakesSettled } from '@superschematic/http-runtime/postgres';
+import { connectPostgres, postgresQueue, workerQueueOf, queueWakesSettled } from '@superschematic/http-runtime/postgres';
 import { runWorker, workerConcurrency, workerDrain } from '@superschematic/http-runtime/worker';
 import { startTelemetry } from '@superschematic/http-runtime/telemetry';
 import { postgresIdentityStore } from '@superschematic/http-runtime/identity';
@@ -81,27 +81,14 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const imports = await rosterApiApi.importersFor(rosterApiImpl, rosterApiDeps, rosterDbIdentityStore);
   const concurrency = workerConcurrency(1);
   const queue = postgresQueue(rosterDbPool, rosterImportWorkQueue);
+  const workerQueue = workerQueueOf(queue, {
+    telemetry,
+    prune: limit => imports.prune(limit),
+    handle: (claim, handlerSignal) => imports.handle(claim.message, handlerSignal, claim.attempt > rosterImportWorkQueue.retries),
+  });
   logger.info('worker started', { api: 'roster-api', class: 'RunImports', queue: queue.name, concurrency });
   await runWorker(
-    {
-      name: queue.name,
-      leaseSeconds: queue.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => imports.handle(claim.message, handlerSignal, claim.attempt > rosterImportWorkQueue.retries)),
-        })),
-      extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
-      complete: (id, token) => queue.complete(id, token),
-      fail: (id, token, cause) => queue.fail(id, token, cause),
-      release: (id, token) => queue.release(id, token),
-      prune: async limit => (await queue.prune(limit)) + (await imports.prune(limit)),
-      slot: slots => queue.slot(slots),
-      nextDue: () => queue.nextDue(),
-    },
+    workerQueue,
     { signal, concurrency, graceMs: GRACE_MS, logger, drain: workerDrain() }
   );
 }

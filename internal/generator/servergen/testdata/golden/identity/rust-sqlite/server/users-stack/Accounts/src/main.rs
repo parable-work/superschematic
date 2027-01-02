@@ -223,7 +223,10 @@ fn open_file(service: &str, field: &str, database: &Database) -> Result<Arc<Sqli
 /// request no API takes goes to the first API's router too, which answers
 /// it 404 or 405.
 fn dispatch(apis: Vec<(&'static [OperationInfo], Router)>) -> Router {
-    let apis: Arc<[(&'static [OperationInfo], Router)]> = apis.into();
+    let apis: Arc<[(cors::Routes, Router)]> = apis
+        .into_iter()
+        .map(|(operations, router)| (cors::Routes::of(operations), router))
+        .collect();
     Router::new().fallback(move |request: Request| {
         let apis = Arc::clone(&apis);
         async move {
@@ -238,7 +241,7 @@ fn dispatch(apis: Vec<(&'static [OperationInfo], Router)>) -> Router {
             let path = request.uri().path();
             let router = apis
                 .iter()
-                .find(|(operations, _)| cors::match_operations(operations, method, path))
+                .find(|(routes, _)| routes.takes(method, path))
                 .map_or(&apis[0].1, |(_, router)| router)
                 .clone();
             match router.oneshot(request).await {

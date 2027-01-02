@@ -153,7 +153,7 @@ func TestGenerateEventSinks(t *testing.T) {
 			"} as const satisfies EventSinkDescriptors;",
 		},
 		BehaviorWorkersFile: {
-			"export function problemWakeUpsQueues(pool: Pool, orm: FixtureSchedulesDbOrm, sinks: EventSinks, logger?: Logger): WorkerQueue[] {",
+			"export function problemWakeUpsQueues(pool: Pool, orm: FixtureSchedulesDbOrm, sinks: EventSinks, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {",
 			"() => problemWakeUpsEvent(sinks, tx as FixtureSchedulesDbTx, claim.message, claim, signal)",
 			"return dispatchEventSinks(problemWakeUpsEventSinks, tx, { id: claim.id, attempt: claim.attempt, tenantId: claim.tenantId, message }, { dispatcher: sinks, signal });",
 		},
@@ -332,7 +332,7 @@ func TestGenerateSinksBesideWorkers(t *testing.T) {
 			"{ target: 'host', sink: 'missed-filing', payloadType: 'FilingRecurrenceMissedPayload', payload: { due: { from: 'payload', field: 'due' }, dueAt: { from: 'payload', field: 'dueAt' }, key: { from: 'payload', field: 'key' }, overdueAt: { from: 'payload', field: 'overdueAt' } } },",
 		},
 		BehaviorWorkersFile: {
-			"export function filingDeadlinesQueues(pool: Pool, orm: FixtureRecurrenceDbOrm, workers: Workers, sinks: EventSinks, logger?: Logger): WorkerQueue[] {",
+			"export function filingDeadlinesQueues(pool: Pool, orm: FixtureRecurrenceDbOrm, workers: Workers, sinks: EventSinks, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {",
 			"() => filingDeadlinesEvent(workers, sinks, tx as FixtureRecurrenceDbTx, claim.message, claim, signal)",
 			"  if (message.useId === 'Recurrence' && message.kind === 'missed') {\n    return dispatchEventSinks(filingDeadlinesEventSinks, tx, { id: claim.id, attempt: claim.attempt, tenantId: claim.tenantId, message }, { dispatcher: sinks, signal });\n  }",
 			"return workers.filingDeadlinesRecurrenceDue(",

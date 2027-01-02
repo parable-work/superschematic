@@ -26,7 +26,7 @@
 // @schemas/tickets-api-implementation, at typescript/tickets-api
 
 import { createLogger, type DatabaseConnection } from '@superschematic/http-runtime';
-import { claimsOver, openSqlite, sqliteFile, type SqliteDatabase } from '@superschematic/http-runtime/sqlite';
+import { claimsOver, workerQueueOf, openSqlite, sqliteFile, type SqliteDatabase } from '@superschematic/http-runtime/sqlite';
 import { runWorker, workerConcurrency, workerDrain } from '@superschematic/http-runtime/worker';
 import { startTelemetry } from '@superschematic/http-runtime/telemetry';
 import { noticeWorkQueue } from '@schemas/tickets-db-types/queues';
@@ -80,26 +80,14 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // The notifier's upkeep beside the queue's prune: every channel adapter's
   // health on its schedule, and the deliveries past their retention.
   const upkeep = ticketsApiApi.notifierUpkeepOf(ticketsApiDeps);
+  const workerQueue = workerQueueOf(queue, {
+    telemetry,
+    prune: limit => upkeep(limit),
+    handle: (claim) => ticketsApiApi.notifyMessage(ticketsApiDeps, claim.message),
+  });
   logger.info('worker started', { api: 'tickets-api', class: 'Notify', queue: queue.name, concurrency });
   await runWorker(
-    {
-      name: queue.name,
-      leaseSeconds: queue.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => ticketsApiApi.notifyMessage(ticketsApiDeps, claim.message)),
-        })),
-      extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
-      complete: (id, token) => queue.complete(id, token),
-      fail: (id, token, cause) => queue.fail(id, token, cause),
-      release: (id, token) => queue.release(id, token),
-      prune: async limit => (await queue.prune(limit)) + (await upkeep(limit)),
-      nextDue: () => queue.nextDue(),
-    },
+    workerQueue,
     { signal, concurrency, graceMs: GRACE_MS, logger, drain: workerDrain() }
   );
 }

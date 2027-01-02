@@ -371,7 +371,7 @@ func TestTenancyRustServerMainGeneration(t *testing.T) {
 				t.Errorf("host+identity main.rs missing %q:\n%s", want, mainRS)
 			}
 		}
-		for _, unwanted := range []string{"PostgresTenantLookup", "SqliteTenantLookup"} {
+		for _, unwanted := range []string{"tenancy::DatabaseLookup"} {
 			if strings.Contains(mainRS, unwanted) {
 				t.Errorf("host+identity main.rs should not emit %q:\n%s", unwanted, mainRS)
 			}
@@ -417,20 +417,22 @@ func TestTenancyRustServerMainGeneration(t *testing.T) {
 		mainRS := string(mainBytes)
 
 		for _, want := range []string{
-			"use superschematic_http_runtime::tenancy::{self, TenantError, TenantHostLookup, TenantKeyLookup};",
-			"struct PostgresTenantLookup",
-			"impl TenantHostLookup for PostgresTenantLookup",
-			"impl TenantKeyLookup for PostgresTenantLookup",
-			"SELECT set_config('app.tenant_bypass', 'on', true)",
-			`SELECT CAST(id AS TEXT) FROM workspace WHERE LOWER(host) = LOWER($1) LIMIT 1`,
+			"use superschematic_http_runtime::tenancy;",
+			"Arc::new(tenancy::DatabaseLookup::postgres(",
+			`"workspace"`,
+			`"id"`,
+			`Some("host")`,
 			"let saas_api_tenancy = saas_api_api::tenancy_config()",
-			".with_host_lookup(Arc::clone(&saas_api_tenant_lookup) as Arc<dyn TenantHostLookup>)",
-			".with_key_lookup(saas_api_tenant_lookup as Arc<dyn TenantKeyLookup>);",
+			".with_host_lookup(saas_api_tenant_lookup.clone())",
+			".with_key_lookup(saas_api_tenant_lookup);",
 			"saas_api_api::Implementations::new(saas_api_handlers, saas_api_tenancy)",
 		} {
 			if !strings.Contains(mainRS, want) {
 				t.Errorf("host+db Postgres main.rs missing %q:\n%s", want, mainRS)
 			}
+		}
+		if strings.Contains(mainRS, "set_config(") || strings.Contains(mainRS, "impl TenantHostLookup") {
+			t.Error("Postgres tenant SQL or adapter leaked back into the generated server")
 		}
 	})
 
@@ -473,18 +475,19 @@ func TestTenancyRustServerMainGeneration(t *testing.T) {
 		mainRS := string(mainBytes)
 
 		for _, want := range []string{
-			"use superschematic_http_runtime::orm;",
-			"struct SqliteTenantLookup",
-			"impl TenantHostLookup for SqliteTenantLookup",
-			"impl TenantKeyLookup for SqliteTenantLookup",
-			"host_query: None,",
-			`SELECT CAST(slug AS TEXT) FROM workspace WHERE CAST(slug AS TEXT) = ?1 LIMIT 1`,
-			".read_async(move |conn| -> Result<Option<String>, orm::Error>",
+			"use superschematic_http_runtime::tenancy;",
+			"Arc::new(tenancy::DatabaseLookup::sqlite(",
+			`"workspace"`,
+			`"slug"`,
+			"None",
 			"saas_api_api::Implementations::new(saas_api_handlers, saas_api_tenancy)",
 		} {
 			if !strings.Contains(mainRS, want) {
 				t.Errorf("path-prefix+db SQLite main.rs missing %q:\n%s", want, mainRS)
 			}
+		}
+		if strings.Contains(mainRS, ".read_async(") || strings.Contains(mainRS, "impl TenantHostLookup") {
+			t.Error("SQLite tenant SQL or adapter leaked back into the generated server")
 		}
 	})
 
@@ -534,7 +537,7 @@ func TestTenancyRustServerMainGeneration(t *testing.T) {
 				t.Errorf("issuer-claim main.rs missing %q:\n%s", want, mainRS)
 			}
 		}
-		for _, unwanted := range []string{"PostgresTenantLookup", "SqliteTenantLookup", "StoreTenantHostLookup"} {
+		for _, unwanted := range []string{"tenancy::DatabaseLookup", "StoreTenantHostLookup"} {
 			if strings.Contains(mainRS, unwanted) {
 				t.Errorf("issuer-claim main.rs should not emit %q:\n%s", unwanted, mainRS)
 			}
@@ -969,17 +972,19 @@ func TestTenancyRustServerAndWorkerCargoCheck(t *testing.T) {
 	checkCase(t, "sqlite_worker_tenant_scoped", ir.TenancyResolveHost, true, false, true, true)
 }
 
-// TestRustTenancyQueriesQuoteIdentifiers: the tenant lookups' SQL quotes
-// each identifier as the SQL generators do, a reserved word or a mixed-case
-// name in double quotes with its own quotes doubled, so no name reads as
-// more of the statement (#1223).
-func TestRustTenancyQueriesQuoteIdentifiers(t *testing.T) {
-	api := &servergen.RustAPI{TenantTableSQL: "user", TenantKeyColumn: `Key"x`, TenantHostColumn: "host"}
-	if got, want := api.TenancyHostQuery(), `SELECT CAST("Key""x" AS TEXT) FROM "user" WHERE LOWER(host) = LOWER($1) LIMIT 1`; got != want {
-		t.Errorf("TenancyHostQuery() = %s, want %s", got, want)
+// DatabaseLookup quotes SQL identifiers in the runtime. The generator
+// must pass the actual names as Rust literals, without SQL escaping.
+func TestRustTenancyLookupPassesIdentifiers(t *testing.T) {
+	api := &servergen.RustAPI{
+		DefaultTenantLookupFromDB: true, Database: &servergen.RustDatabase{Var: "db"},
+		TenantTableSQL: "user", TenantKeyColumn: `Key"x`, TenantHostColumn: "Host",
+		Alias: "example", TenancyLookupVar: "lookup", TenancyVar: "tenant",
 	}
-	if got, want := api.TenancyKeyQuery(), `SELECT CAST("Key""x" AS TEXT) FROM "user" WHERE CAST("Key""x" AS TEXT) = $1 LIMIT 1`; got != want {
-		t.Errorf("TenancyKeyQuery() = %s, want %s", got, want)
+	got := api.TenancyLet()
+	for _, want := range []string{`"user"`, `"Key\"x"`, `Some("Host")`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %s in %s", want, got)
+		}
 	}
 }
 
@@ -1027,10 +1032,10 @@ func TestTenancyRustLookupUsesTableName(t *testing.T) {
 		t.Fatal(err)
 	}
 	mainRS := string(mainBytes)
-	if want := `SELECT CAST(id AS TEXT) FROM tenant_workspaces WHERE LOWER(host) = LOWER($1) LIMIT 1`; !strings.Contains(mainRS, want) {
+	if want := `"tenant_workspaces"`; !strings.Contains(mainRS, want) {
 		t.Errorf("main.rs missing %q:\n%s", want, mainRS)
 	}
-	if strings.Contains(mainRS, "FROM workspace ") {
+	if strings.Contains(mainRS, `"workspace"`) {
 		t.Errorf("main.rs still reads the tenant from workspace:\n%s", mainRS)
 	}
 }

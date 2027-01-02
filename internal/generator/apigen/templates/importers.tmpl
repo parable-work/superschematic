@@ -21,9 +21,6 @@ import (
 	"errors"
 {{- end }}
 	gohttp "net/http"
-{{- if .ImportWorkers }}
-	"time"
-{{- end }}
 
 	"github.com/google/uuid"
 
@@ -39,9 +36,6 @@ import (
 	"{{ $.Naming.HTTPRuntimeGoModule }}/moderation"
 {{- end }}
 	runtimerouting "{{ $.Naming.HTTPRuntimeGoModule }}/routing"
-{{- if .ImportsInTenant }}
-	"{{ $.Naming.HTTPRuntimeGoModule }}/tenancy"
-{{- end }}
 {{- if .ImportWorkers }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/worker"
 {{- end }}
@@ -222,35 +216,11 @@ func {{ .QueueFunc }}(db {{ $db }}, imports importer.Imports) (worker.Queue, err
 	return worker.Queue{
 		Name:  {{ printf "%q" .Queue }},
 		Lease: orm.{{ .Queue }}Lease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := queue.Claim(ctx, n, lease)
-			if err != nil {
-				return nil, err
-			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				messages[i] = worker.Message{
-					ID:          claim.ID,
-					Token:       claim.Token,
-					Attempt:     claim.Attempt,
-					Traceparent: claim.Traceparent,
-					Handle: func(ctx context.Context) error {
-{{- if .TenantScoped }}
-						// An import is its tenant's, and so are its lines.
-						tc, err := tenancy.RestoreForWorker(claim.TenantID)
-						if err != nil {
-							return err
-						}
-						ctx = tenancy.WithContext(ctx, tc)
-{{- end }}
-						// The queue gives a message up after {{ $deps.Importers.Retries }} retries.
-						last := claim.Attempt > {{ $deps.Importers.Retries }}
-						return imports.Handle(ctx, uuid.UUID(claim.Message.ImportId), int(claim.Message.Part), last)
-					},
-				}
-			}
-			return messages, nil
-		},
+		Claim: worker.FromClaims(queue.Claim, {{ if .TenantScoped }}worker.RequireTenant{{ else }}worker.NoTenant{{ end }}, func(ctx context.Context, claim orm.{{ .Queue }}Claim) error {
+			// The queue gives a message up after {{ $deps.Importers.Retries }} retries.
+			last := claim.Attempt > {{ $deps.Importers.Retries }}
+			return imports.Handle(ctx, uuid.UUID(claim.Message.ImportId), int(claim.Message.Part), last)
+		}),
 		Extend:   queue.Extend,
 		Complete: queue.Complete,
 		Fail:     queue.Fail,

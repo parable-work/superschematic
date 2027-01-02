@@ -469,6 +469,12 @@ type JobDeadlineClaim struct {
 	Message     types.JobDeadline
 }
 
+// Meta returns the delivery metadata used by the worker adapter without
+// requiring this database package to depend on the HTTP runtime.
+func (c JobDeadlineClaim) Meta() (id, token string, attempt int, traceparent, tenantID string) {
+	return c.ID, c.Token, c.Attempt, c.Traceparent, ""
+}
+
 // Claim claims up to n due messages for lease; a message that does not read
 // into its type it fails alone, recording Unreadable and why. Each field
 // reads its column as a table's field does.
@@ -659,6 +665,12 @@ type SessionDeadlineClaim struct {
 	Attempt     int
 	Traceparent string
 	Message     types.SessionDeadline
+}
+
+// Meta returns the delivery metadata used by the worker adapter without
+// requiring this database package to depend on the HTTP runtime.
+func (c SessionDeadlineClaim) Meta() (id, token string, attempt int, traceparent, tenantID string) {
+	return c.ID, c.Token, c.Attempt, c.Traceparent, ""
 }
 
 // Claim claims up to n due messages for lease; a message that does not read

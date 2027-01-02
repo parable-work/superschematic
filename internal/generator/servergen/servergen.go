@@ -2209,7 +2209,7 @@ func templateFuncs() template.FuncMap {
 		},
 		"anyMainTenancy": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool {
-				return a.BuildsTenantMiddlewareInMain() || a.RestoresMCPDeliveryTenant() || a.RestoresMCPWorkTenant()
+				return a.BuildsTenantMiddlewareInMain()
 			})
 		},
 		"anyTenancyWired": func(apis []*API) bool {

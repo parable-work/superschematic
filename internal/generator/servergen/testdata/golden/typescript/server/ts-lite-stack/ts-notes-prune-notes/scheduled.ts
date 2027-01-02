@@ -85,8 +85,9 @@ async function build() {
   const values = stackEnvOf(env);
   const tsNotesConfig = configure('ts-notes', () => tsNotesApi.loadEnvConfig(values));
 
-  // The API's D1 database, through the d1 binding its connection names
-  // (D64). The binding is the grant: D1 has no roles.
+  // One D1 database per database, shared by every API on it, through the
+  // d1 binding its connection names (D64). The binding is the grant: D1
+  // has no roles, so the Worker reads and writes all of the database.
   const tsNotesDbDatabase = d1Database('TS_NOTES_DB_DATABASE', tsNotesConfig.TS_NOTES_DB_DATABASE);
 
   // ts-notes: its jobs, built from its Deps.

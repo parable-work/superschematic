@@ -325,13 +325,14 @@ func TestTypeScriptCronRefusals(t *testing.T) {
 	}
 	drain := string(data)
 	for _, want := range []string{
-		"import { claimsOver, type SqlDatabase } from '@superschematic/http-runtime/d1';",
+		"import { claimsOver, workerQueueOf, type SqlDatabase } from '@superschematic/http-runtime/d1';",
 		"const shopDbDatabase = d1Database('SHOP_DB_DATABASE', shopApiConfig.SHOP_DB_DATABASE);",
 		"const queue = claimsOver(shopDbDatabase, cartAbandonedQueue);",
 		"await drain({ cron: controller.cron });",
 		"function d1Database(field: string, db: DatabaseConnection): SqlDatabase {",
 		"installQueueWakes(env);",
-		"nextDue: () => queue.nextDue(),",
+		"const workerQueue = workerQueueOf(queue, {",
+		"await runDrainFiring(env, [workerQueue], {",
 	} {
 		if !strings.Contains(drain, want) {
 			t.Errorf("drain.ts over D1 does not hold %q:\n%s", want, drain)

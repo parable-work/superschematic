@@ -19,7 +19,7 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    error_response, openapi_router, operation_response, query_values, raw_body_bytes,
     request_ids,
 };
 use superschematic_http_runtime::{
@@ -117,6 +117,56 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .merge(openapi_router(crate::openapi::OPENAPI_JSON, "fixture-paged-api", &options))
 }
 
+/// Captures and query pairs in decoder order. Axum has already decoded
+/// captures once. Direct dispatch receives the raw path from match_route.
+struct RouteInput<'a> {
+    headers: &'a HeaderMap,
+    path_params: HashMap<String, String>,
+    query: QueryValues,
+}
+
+#[cfg(feature = "server")]
+type ServerPath = Result<Path<HashMap<String, String>>, PathRejection>;
+
+impl<'a> RouteInput<'a> {
+    #[cfg(feature = "server")]
+    fn server(
+        headers: &'a HeaderMap,
+        path: Option<(&Uri, ServerPath)>,
+        query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    ) -> Result<Self, ApiError> {
+        let path_params = match path {
+            None => HashMap::new(),
+            Some((uri, Ok(Path(params)))) if path_is_percent_encoded(uri.path()) => params,
+            _ => return Err(ApiError::bad_request("The request path is not valid percent-encoding")),
+        };
+        Ok(Self { headers, path_params, query: query_values(query)? })
+    }
+
+    fn direct(
+        parts: &'a http::request::Parts,
+        raw_params: HashMap<String, String>,
+    ) -> Result<Self, ApiError> {
+        let path_params = if raw_params.is_empty() {
+            raw_params
+        } else {
+            decode_path_captures(parts.uri.path(), raw_params)?
+        };
+        Ok(Self {
+            headers: &parts.headers,
+            path_params,
+            query: query_values_from_uri(&parts.uri)?,
+        })
+    }
+}
+
+/// The values passed to the implementation after decoding and route admission.
+struct Prepared<A> {
+    ctx: RequestContext,
+    args: A,
+    request_id: Option<String>,
+}
+
 fn method_from_str(method: &str) -> Method {
     match method {
         "get" => Method::GET,
@@ -174,6 +224,23 @@ async fn run_catalog_place_basket(
     operation_bytes_response(result, request_id)
 }
 
+/// A refusal returns its complete response.
+async fn prepare_catalog_place_basket(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+) -> Result<Prepared<CatalogPlaceBasketArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_catalog_place_basket(&body).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
+    let mut ctx = RequestContext::new(method_from_str("post"), "/api/baskets".to_string());
+    ctx.headers = headers_to_map(headers);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    Ok(Prepared { ctx, args, request_id })
+}
+
 #[cfg(feature = "server")]
 async fn handle_catalog_place_basket(
     State(state): State<Arc<RouterState>>,
@@ -181,25 +248,13 @@ async fn handle_catalog_place_basket(
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
+    let Prepared { ctx, args, request_id } = match prepare_catalog_place_basket(
+        RouteInput::server(&headers, None, query),
+        raw_body_bytes(body),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
     };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_catalog_place_basket(&body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
-    let mut ctx = RequestContext::new(method_from_str("post"), "/api/baskets".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.query_params = query.last_values();
     run_catalog_place_basket(
         state.as_ref(),
         ctx,
@@ -217,20 +272,13 @@ async fn dispatch_catalog_place_basket(
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
+        let Prepared { ctx, args, request_id } = match prepare_catalog_place_basket(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
         };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_catalog_place_basket(&body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/baskets".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.query_params = query.last_values();
         run_catalog_place_basket(
             state.as_ref(),
             ctx,
@@ -291,24 +339,32 @@ async fn run_catalog_list_items(
     operation_bytes_response(result, request_id)
 }
 
+/// A refusal returns its complete response.
+async fn prepare_catalog_list_items(
+    input: Result<RouteInput<'_>, ApiError>,
+) -> Result<Prepared<CatalogListItemsArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_catalog_list_items(&query).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/items".to_string());
+    ctx.headers = headers_to_map(headers);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    Ok(Prepared { ctx, args, request_id })
+}
+
 #[cfg(feature = "server")]
 async fn handle_catalog_list_items(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
+    let Prepared { ctx, args, request_id } = match prepare_catalog_list_items(
+        RouteInput::server(&headers, None, query),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
     };
-    let args = match decode_catalog_list_items(&query) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
-    let mut ctx = RequestContext::new(method_from_str("get"), "/api/items".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.query_params = query.last_values();
     run_catalog_list_items(
         state.as_ref(),
         ctx,
@@ -326,20 +382,13 @@ async fn dispatch_catalog_list_items(
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_catalog_list_items(&query) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
+        let Prepared { ctx, args, request_id } = match prepare_catalog_list_items(
+            RouteInput::direct(&parts, raw_params),
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
         };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/items".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.query_params = query.last_values();
         run_catalog_list_items(
             state.as_ref(),
             ctx,
@@ -384,6 +433,20 @@ async fn run_catalog_get_item(
     operation_bytes_response(result, request_id)
 }
 
+/// A refusal returns its complete response.
+async fn prepare_catalog_get_item(
+    input: Result<RouteInput<'_>, ApiError>,
+) -> Result<Prepared<CatalogGetItemArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_catalog_get_item(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/items/{itemId}".to_string());
+    ctx.headers = headers_to_map(headers);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    Ok(Prepared { ctx, args, request_id })
+}
+
 #[cfg(feature = "server")]
 async fn handle_catalog_get_item(
     State(state): State<Arc<RouterState>>,
@@ -392,30 +455,12 @@ async fn handle_catalog_get_item(
     path_params: Result<Path<HashMap<String, String>>, PathRejection>,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
+    let Prepared { ctx, args, request_id } = match prepare_catalog_get_item(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
     };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_catalog_get_item(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
-    let mut ctx = RequestContext::new(method_from_str("get"), "/api/items/{itemId}".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.path_params = path_params;
-    ctx.query_params = query.last_values();
     run_catalog_get_item(
         state.as_ref(),
         ctx,
@@ -433,24 +478,13 @@ async fn dispatch_catalog_get_item(
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_catalog_get_item(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
+        let Prepared { ctx, args, request_id } = match prepare_catalog_get_item(
+            RouteInput::direct(&parts, raw_params),
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
         };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/items/{itemId}".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
         run_catalog_get_item(
             state.as_ref(),
             ctx,
@@ -623,24 +657,32 @@ async fn run_catalog_list_parts(
     operation_bytes_response(result, request_id)
 }
 
+/// A refusal returns its complete response.
+async fn prepare_catalog_list_parts(
+    input: Result<RouteInput<'_>, ApiError>,
+) -> Result<Prepared<CatalogListPartsArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_catalog_list_parts(&query).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/parts".to_string());
+    ctx.headers = headers_to_map(headers);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    Ok(Prepared { ctx, args, request_id })
+}
+
 #[cfg(feature = "server")]
 async fn handle_catalog_list_parts(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
+    let Prepared { ctx, args, request_id } = match prepare_catalog_list_parts(
+        RouteInput::server(&headers, None, query),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
     };
-    let args = match decode_catalog_list_parts(&query) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
-    let mut ctx = RequestContext::new(method_from_str("get"), "/api/parts".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.query_params = query.last_values();
     run_catalog_list_parts(
         state.as_ref(),
         ctx,
@@ -658,20 +700,13 @@ async fn dispatch_catalog_list_parts(
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_catalog_list_parts(&query) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
+        let Prepared { ctx, args, request_id } = match prepare_catalog_list_parts(
+            RouteInput::direct(&parts, raw_params),
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
         };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/parts".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.query_params = query.last_values();
         run_catalog_list_parts(
             state.as_ref(),
             ctx,
@@ -721,24 +756,32 @@ async fn run_catalog_list_tags(
     operation_bytes_response(result, request_id)
 }
 
+/// A refusal returns its complete response.
+async fn prepare_catalog_list_tags(
+    input: Result<RouteInput<'_>, ApiError>,
+) -> Result<Prepared<CatalogListTagsArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_catalog_list_tags(&query).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/tags".to_string());
+    ctx.headers = headers_to_map(headers);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    Ok(Prepared { ctx, args, request_id })
+}
+
 #[cfg(feature = "server")]
 async fn handle_catalog_list_tags(
     State(state): State<Arc<RouterState>>,
     headers: HeaderMap,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
+    let Prepared { ctx, args, request_id } = match prepare_catalog_list_tags(
+        RouteInput::server(&headers, None, query),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
     };
-    let args = match decode_catalog_list_tags(&query) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
-    let mut ctx = RequestContext::new(method_from_str("get"), "/api/tags".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.query_params = query.last_values();
     run_catalog_list_tags(
         state.as_ref(),
         ctx,
@@ -756,20 +799,13 @@ async fn dispatch_catalog_list_tags(
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_catalog_list_tags(&query) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
+        let Prepared { ctx, args, request_id } = match prepare_catalog_list_tags(
+            RouteInput::direct(&parts, raw_params),
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
         };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/tags".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.query_params = query.last_values();
         run_catalog_list_tags(
             state.as_ref(),
             ctx,
@@ -798,6 +834,23 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("GET", "/api/tags", DirectRoute::Op4),
 ];
 
+async fn dispatch_route(
+    state: &Arc<RouterState>,
+    request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_catalog_place_basket(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_catalog_list_items(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_catalog_get_item(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_catalog_list_parts(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_catalog_list_tags(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    }
+}
+
 /// Dispatches an API route directly without axum, applying request IDs and
 /// minimum client version checks around the matched operation handler.
 pub(super) async fn handle_routes(
@@ -813,17 +866,7 @@ pub(super) async fn handle_routes(
         return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
     }
     let is_head = *request.method() == Method::HEAD;
-    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
-        RouteMatch::Matched { handler, params } => match handler {
-            DirectRoute::Op0 => dispatch_catalog_place_basket(Arc::clone(state), request, params).await,
-            DirectRoute::Op1 => dispatch_catalog_list_items(Arc::clone(state), request, params).await,
-            DirectRoute::Op2 => dispatch_catalog_get_item(Arc::clone(state), request, params).await,
-            DirectRoute::Op3 => dispatch_catalog_list_parts(Arc::clone(state), request, params).await,
-            DirectRoute::Op4 => dispatch_catalog_list_tags(Arc::clone(state), request, params).await,
-        },
-        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
-        RouteMatch::NotFound => not_found_response(),
-    };
+    let response = dispatch_route(state, request).await;
     let mut response = stamp_request_id(response, &request_id);
     if is_head {
         *response.body_mut() = Bytes::new();

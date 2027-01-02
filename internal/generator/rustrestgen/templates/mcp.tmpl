@@ -21,10 +21,8 @@
 
 use super::*;
 #[cfg(feature = "server")]
-use {{ .RuntimeCrateIdent }}::mcp::{reached, Mount};
+use {{ .RuntimeCrateIdent }}::mcp::Mount;
 use {{ .RuntimeCrateIdent }}::mcp::{reached_bytes, BytesHandler, DirectEndpoint, DirectMount};
-#[cfg(feature = "server")]
-use {{ .RuntimeCrateIdent }}::RouteControls;
 use {{ .RuntimeCrateIdent }}::Authenticator;
 
 /// The API's tools, as JSON: the table the runtime's `Mount` reads, each
@@ -127,6 +125,9 @@ pub(super) fn direct_endpoint(
 #[cfg(feature = "server")]
 pub(super) fn endpoint(
     routes: &Router,
+{{- if .MCP.Checks }}
+    checks: Router,
+{{- end }}
     state: &Arc<RouterState>,
     options: &RouterOptions,
     manual_routes: bool,
@@ -142,7 +143,7 @@ pub(super) fn endpoint(
         operations: crate::operations::ALL,
         routes: routes.clone(),
 {{- if .MCP.Checks }}
-        checks: Some(checks(state, options.transport, manual_routes)),
+        checks: Some(checks),
 {{- else }}
         checks: None,
 {{- end }}
@@ -200,338 +201,12 @@ async fn handle_direct_check(
         request.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
 {{- if or .Endpoints .IdentityEndpoints }}
-    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
-        RouteMatch::Matched { handler, params } => match handler {
-{{- range $i, $e := .Endpoints }}
-            DirectRoute::Op{{ $i }} => {
-                direct_check_{{ $e.SnakeName }}(Arc::clone(&state), request, params).await
-            }
-{{- end }}
-{{- range $j, $e := .IdentityEndpoints }}
-            DirectRoute::Identity{{ $j }} => {
-                direct_check_identity_{{ $e.SnakeName }}(Arc::clone(&state), request).await
-            }
-{{- end }}
-        },
-        RouteMatch::MethodNotAllowed { .. } | RouteMatch::NotFound => reached_bytes(),
-    };
+    let response = dispatch_route(&state, request, true).await;
 {{- else }}
     let response = reached_bytes();
 {{- end }}
     stamp_request_id(response, &request_id)
 }
-{{- range .Endpoints }}
-{{- if .WebhookProvider }}
-
-async fn direct_check_{{ .SnakeName }}(
-    state: Arc<RouterState>,
-    request: http::Request<Bytes>,
-    raw_params: HashMap<String, String>,
-) -> http::Response<Bytes> {
-    #[cfg(feature = "server")]
-    {
-        let verifier = Arc::clone(&state.implementations.webhook_verifiers[{{ rustString .WebhookProvider }}]);
-        let inner_state = Arc::clone(&state);
-        {{ $.RuntimeCrateIdent }}::handle::run_axum_middleware(
-            move |req, next| {
-                let verifier = Arc::clone(&verifier);
-                async move { verifier.verify(req, next).await }
-            },
-            move |req| {
-                let inner_state = Arc::clone(&inner_state);
-                let raw_params = raw_params.clone();
-                async move {
-                    direct_check_{{ .SnakeName }}_inner(inner_state, req, raw_params).await
-                }
-            },
-            request,
-        )
-        .await
-    }
-    #[cfg(not(feature = "server"))]
-    {
-        error_bytes_response(ApiError::not_implemented(
-            "Webhook verification requires the server feature",
-        ))
-    }
-}
-
-#[cfg(feature = "server")]
-async fn direct_check_{{ .SnakeName }}_inner(
-{{- else }}
-
-async fn direct_check_{{ .SnakeName }}(
-{{- end }}
-    state: Arc<RouterState>,
-    request: http::Request<Bytes>,
-    raw_params: HashMap<String, String>,
-) -> http::Response<Bytes> {
-    let (parts, body) = request.into_parts();
-{{- if or .ServiceStep .ReadsCaller }}
-    let (service_caller, principal) = match {{ .CallerCheck }}(
-        &parts,
-{{- if .ServiceStep }}
-        Some(state.implementations.service_authenticator.as_ref()),
-        {{ .ServiceExpr }},
-{{- else }}
-        None,
-        None,
-{{- end }}
-{{- if .ReadsCaller }}
-        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
-        {{ .RequiredPermsExpr }},
-        Some({{ rustString .Name }}),
-{{- else }}
-        None,
-        &[],
-        None,
-{{- end }}
-    )
-    .await
-    {
-        Ok(pair) => pair,
-        Err(err) => return error_bytes_response(err),
-    };
-{{- end }}
-{{- if .Idempotent }}
-    if let Some(response) = idempotency::check_bytes(
-        &state.implementations.idempotency_store,
-        {{ rustString .IdempotencyOperation }},
-        {{ .IdempotencyTTLExpr }},
-        {{ .Idempotent.Required }},
-        {{ .IdempotencyInFlightExpr }},
-        &parts,
-        &body,
-        {{ if or .ServiceStep .ReadsCaller }}principal.as_ref(){{ else }}None{{ end }},
-        {{ if .ServiceStep }}service_caller.as_ref(){{ else }}None{{ end }},
-    )
-    .await
-    {
-        return response;
-    }
-{{- end }}
-{{- if .PathArgs }}
-    let path_params = match decode_path_captures(parts.uri.path(), raw_params) {
-        Ok(path_params) => path_params,
-        Err(err) => return error_bytes_response(err),
-    };
-{{- end }}
-    let query = match query_values_from_uri(&parts.uri) {
-        Ok(query) => query,
-        Err(err) => return error_bytes_response(err),
-    };
-{{- if .Uploads }}
-    let decoded = match decode_uploads_bytes(&parts.headers, &body, {{ .ArgsName }}::UPLOADS) {
-        Ok(decoded) => decoded,
-        Err(err) => return error_bytes_response(err),
-    };
-{{- else if .UsesBytesBody }}
-    // decode_<op> streams directly from raw request bytes without a DOM.
-{{- else if .ReadsBody }}
-    let body = match json_body_bytes(&body) {
-        Ok(body) => body,
-        Err(err) => return error_bytes_response(err),
-    };
-{{- end }}
-{{- if .HasArgs }}
-    if let Err(err) = decode_{{ .SnakeName }}({{ .DecodeCall }}) {
-        return error_bytes_response(err);
-    }
-{{- end }}
-    reached_bytes()
-}
-{{- end }}
-{{- range .IdentityEndpoints }}
-
-async fn direct_check_identity_{{ .SnakeName }}(
-    state: Arc<RouterState>,
-    request: http::Request<Bytes>,
-) -> http::Response<Bytes> {
-    let (parts, _body) = request.into_parts();
-{{- if or .ServiceStep .RequiresAuth }}
-    if let Err(err) = check_service_and_auth(
-        &parts,
-{{- if .ServiceStep }}
-        Some(state.implementations.service_authenticator.as_ref()),
-        {{ .ServiceExpr }},
-{{- else }}
-        None,
-        None,
-{{- end }}
-{{- if .RequiresAuth }}
-        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
-        &[],
-        Some({{ rustString .Name }}),
-{{- else }}
-        None,
-        &[],
-        None,
-{{- end }}
-    )
-    .await
-    {
-        return error_bytes_response(err);
-    }
-{{- end }}
-    if !path_is_percent_encoded(parts.uri.path()) {
-        return error_bytes_response(ApiError::bad_request(
-            "The request path is not valid percent-encoding",
-        ));
-    }
-    reached_bytes()
-}
-{{- end }}
-
-/// The routes' checks (D98), on a router of their own that no client
-/// reaches: each route's controls but its rate limit, which counts the
-/// runs alone, then its decoding, and no implementation. The endpoint
-/// sends the request a call of a tool that asks would make through it
-/// before it asks the person, so a call its route would refuse answers the
-/// route's refusal at once. A request no route answers leaves nothing to
-/// check.
-#[cfg(feature = "server")]
-fn checks(state: &Arc<RouterState>, transport: bool, manual_routes: bool) -> Router {
-{{- $authenticator := "Arc::clone(&authenticator)" }}
-{{- $service := "Arc::clone(&state.implementations.service_authenticator)" }}
-{{- if .HasAuth }}
-    let authenticator: Arc<dyn Authenticator> = state.implementations.authenticator.clone();
-{{- end }}
-    let mut router: Router = Router::new();
-{{- range .Endpoints }}
-{{- $route := printf "%s(check_%s)" .Method .SnakeName }}
-{{- if .HasCheckControls }}
-    let route = RouteControls::under(transport)
-{{- range .CheckControlCalls $authenticator $service }}
-        {{ . }}
-{{- end }}
-        .apply({{ $route }});
-{{- $route = "route" }}
-{{- end }}
-{{- if .WebhookProvider }}
-    router = router.route(
-        {{ rustString .Path }},
-        webhook_verified(
-            {{ $route }},
-            Arc::clone(&state.implementations.webhook_verifiers[{{ rustString .WebhookProvider }}]),
-        ),
-    );
-{{- else }}
-    router = router.route({{ rustString .Path }}, {{ $route }});
-{{- end }}
-{{- end }}
-{{- range .IdentityEndpoints }}
-{{- $route := printf "%s(check_request)" .Method }}
-{{- if .HasCheckControls }}
-    let route = RouteControls::under(transport)
-{{- range .IdentityCheckControlCalls $authenticator $service }}
-        {{ . }}
-{{- end }}
-        .apply({{ $route }});
-{{- $route = "route" }}
-{{- end }}
-    router = router.route({{ rustString .Path }}, {{ $route }});
-{{- end }}
-{{- if .ManualEndpoints }}
-    if manual_routes {
-{{- range .ManualEndpoints }}
-{{- $route := printf "%s(check_request)" .Method }}
-{{- if .HasCheckControls }}
-        let route = RouteControls::under(transport)
-{{- range .CheckControlCalls $authenticator $service }}
-            {{ . }}
-{{- end }}
-            .apply({{ $route }});
-{{- $route = "route" }}
-{{- end }}
-{{- if .WebhookProvider }}
-        router = router.route(
-            {{ rustString .Path }},
-            webhook_verified(
-                {{ $route }},
-                Arc::clone(&state.implementations.webhook_verifiers[{{ rustString .WebhookProvider }}]),
-            ),
-        );
-{{- else }}
-        router = router.route({{ rustString .Path }}, {{ $route }});
-{{- end }}
-{{- end }}
-    }
-{{- end }}
-    router
-        .fallback(|| async { reached() })
-        .layer(axum::middleware::from_fn(request_ids))
-}
-{{- if or .IdentityEndpoints .ManualEndpoints }}
-
-/// The check of a route whose handler reads its request itself, a manual
-/// route's or the user model's: its controls ran, and its path decodes.
-#[cfg(feature = "server")]
-async fn check_request(uri: Uri) -> Response {
-    if !path_is_percent_encoded(uri.path()) {
-        return error_response(ApiError::bad_request(
-            "The request path is not valid percent-encoding",
-        ));
-    }
-    reached()
-}
-{{- end }}
-{{- range .Endpoints }}
-
-/// What the route of {{ .Namespace }}.{{ .Name }} refuses of a request before its
-/// implementation runs: what its handler reads, decoded as the handler
-/// decodes it.
-#[cfg(feature = "server")]
-async fn check_{{ .SnakeName }}(
-{{- if .Uploads }}
-    headers: HeaderMap,
-{{- end }}
-{{- if .PathArgs }}
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-{{- end }}
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-{{- if .ReadsBody }}
-    body: Result<Bytes, BytesRejection>,
-{{- end }}
-) -> Response {
-{{- if .PathArgs }}
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-{{- end }}
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-{{- if .Uploads }}
-    let decoded = match decode_uploads_server(&headers, body, {{ .ArgsName }}::UPLOADS).await {
-        Ok(decoded) => decoded,
-        Err(err) => return error_response(err),
-    };
-{{- else if .UsesBytesBody }}
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-{{- else if .ReadsBody }}
-    let body = match json_body(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-{{- end }}
-{{- if .HasArgs }}
-    if let Err(err) = decode_{{ .SnakeName }}({{ .DecodeCall }}) {
-        return error_response(err);
-    }
-{{- end }}
-    reached()
-}
-{{- end }}
 {{- end }}
 {{- define "mcp-open-to-links" }}
 {{- with .OperationsOpenToLinks }}

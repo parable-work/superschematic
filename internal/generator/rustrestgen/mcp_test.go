@@ -91,9 +91,12 @@ func TestMCPRouterGolden(t *testing.T) {
 	router := generated["src/router.rs"]
 	for _, want := range []string{
 		"\nmod mcp;\n",
-		"    let routes = router\n        .with_state(Arc::clone(&state))\n        .layer(axum::middleware::from_fn_with_state(\n",
+		"let router = operation_routes(&state, &options, false);",
+		"let checks = operation_routes(&state, &options, true)",
+		".fallback(|| async { superschematic_http_runtime::mcp::reached() })",
+		"    let routes = router\n        .layer(axum::middleware::from_fn_with_state(\n",
 		"        ))\n        .layer(axum::middleware::from_fn(request_ids));\n",
-		"    let endpoint = mcp::endpoint(&routes, &state, &options, false);\n    routes\n        .merge(endpoint)\n        .merge(openapi_router(",
+		"    let endpoint = mcp::endpoint(&routes, checks, &state, &options, false);\n    routes\n        .merge(endpoint)\n        .merge(openapi_router(",
 		"/// Always, for this API: update_order runs only once the\n/// person confirms the call (D93)",
 	} {
 		if !strings.Contains(router, want) {
@@ -103,20 +106,37 @@ func TestMCPRouterGolden(t *testing.T) {
 	module := generated["src/"+MCPFile]
 	for _, want := range []string{
 		"        requires_auth: false,\n",
-		"        checks: Some(checks(state, options.transport, manual_routes)),\n",
+		"        checks: Some(checks),\n",
 		"        authenticator: None,\n        service_authenticator: None,\n",
-		// Every route has its check, the unclassified and the hidden
-		// operations' too, so a request resolves as the router resolves it.
-		`    router = router.route("/api/orders/export", get(check_order_export_orders));`,
-		`    router = router.route("/api/orders/{id}", patch(check_order_update_order));`,
-		`    router = router.route("/api/orders/{id}", delete(check_order_delete_order));`,
-		"    if let Err(err) = decode_order_update_order(&path_params, &body) {\n        return error_response(err);\n    }\n    reached()\n",
-		"        .fallback(|| async { reached() })\n",
+		"dispatch_route(&state, request, true).await",
 	} {
 		if !strings.Contains(module, want) {
 			t.Errorf("mcp.rs is not the endpoint's module: missing %q", want)
 		}
 	}
+	// Run and preflight share both route tables, even for hidden or
+	// unclassified operations. They also share the endpoint decoder.
+	for _, once := range []string{
+		`router.route("/api/orders/export", get(handle_order_export_orders))`,
+		`router.route("/api/orders/{id}", patch(handle_order_update_order))`,
+		`router.route("/api/orders/{id}", delete(handle_order_delete_order))`,
+		"match match_route(DIRECT_ROUTES,",
+		"let args = decode_order_update_order(&path_params, &body)",
+		"async fn prepare_order_update_order(",
+	} {
+		if n := strings.Count(router+module, once); n != 1 {
+			t.Errorf("expected one shared %q, found %d", once, n)
+		}
+	}
+	if n := strings.Count(router, "match prepare_order_update_order("); n != 2 {
+		t.Errorf("expected both transports to prepare the same operation, found %d calls", n)
+	}
+	for _, duplicate := range []string{"fn direct_check_order_", "fn check_order_", "decode_order_", "match_route("} {
+		if strings.Contains(module, duplicate) {
+			t.Errorf("mcp.rs reimplements a check: %q", duplicate)
+		}
+	}
+
 }
 
 // TestMCPToolsAreTheTypeScriptRoutersTools: a Rust API's tool table is the
@@ -250,9 +270,22 @@ func TestMCPEndpointOfAGuardedAPI(t *testing.T) {
 	router, module := read("router.rs"), read(MCPFile)
 	for _, want := range []string{
 		"    let manual_mounted = manual_routes.is_some();\n",
-		"    let endpoint = mcp::endpoint(&routes, &state, &options, manual_mounted);\n",
-		// The route keeps its rate limit; its check has none.
+		"    let endpoint = mcp::endpoint(&routes, checks, &state, &options, manual_mounted);\n",
+		// Checks keep authentication and body/time controls on the same
+		// routes, but never reserve a key or spend a rate token.
+		"if checking { controls.for_check() } else { controls }",
 		".rate_limiter(limits.of(&crate::operations::ORDER_UPDATE_ORDER))",
+		".body_limit_megabytes(2)",
+		".identify_service(Arc::clone(&state.implementations.service_authenticator))",
+		`.authorize(Arc::clone(&state.implementations.authenticator), &["orders.write"])`,
+		`.operation("updateOrder")`,
+		".timeout_seconds(30)",
+		".apply(patch(handle_order_update_order))",
+		`.require_service(Arc::clone(&state.implementations.service_authenticator), &["storefront"])`,
+		".apply(post(handle_order_open_return))",
+		"if let Some(manual_routes) = manual_routes {",
+		"get(check_request)",
+		"async fn check_request(uri: Uri) -> Response {",
 	} {
 		if !strings.Contains(router, want) {
 			t.Errorf("router.rs: missing %q", want)
@@ -262,10 +295,6 @@ func TestMCPEndpointOfAGuardedAPI(t *testing.T) {
 		"        requires_auth: true,\n",
 		"        authenticator: Some(authenticator),\n",
 		"        service_authenticator: Some(Arc::clone(&state.implementations.service_authenticator)),\n",
-		"    let route = RouteControls::under(transport)\n        .body_limit_megabytes(2)\n        .identify_service(Arc::clone(&state.implementations.service_authenticator))\n        .authorize(Arc::clone(&authenticator), &[\"orders.write\"])\n        .operation(\"updateOrder\")\n        .timeout_seconds(30)\n        .apply(patch(check_order_update_order));\n",
-		"        .require_service(Arc::clone(&state.implementations.service_authenticator), &[\"storefront\"])\n        .apply(post(check_order_open_return));\n",
-		"    if manual_routes {\n        let route = RouteControls::under(transport)\n            .identify_service(Arc::clone(&state.implementations.service_authenticator))\n            .apply(get(check_request));\n        router = router.route(\"/api/orders\", route);\n    }\n",
-		"async fn check_request(uri: Uri) -> Response {",
 	} {
 		if !strings.Contains(module, want) {
 			t.Errorf("mcp.rs: missing %q", want)
@@ -388,23 +417,25 @@ func TestMCPEndpointCratesBuild(t *testing.T) {
 		wants              []string
 	}{
 		{"fixture-user-routes-api", "greet", nil, []string{
-			"    let authenticator: Arc<dyn Authenticator> = state.implementations.authenticator.clone();\n",
-			// The user model's routes are the identity runtime's: a route's
-			// check runs its controls, and a public route's none.
-			"    router = router.route(\"/api/auth/login\", post(check_request));\n",
-			"        .authorize(Arc::clone(&authenticator), &[])\n        .operation(\"me\")\n        .apply(get(check_request));\n    router = router.route(\"/api/auth/me\", route);\n",
+			"let authenticator: Arc<dyn Authenticator> = state.implementations.authenticator.clone();",
+			"post(check_request)",
+			`router.route("/api/auth/login", route)`,
+			`.authorize(Arc::clone(&authenticator), &[])`,
+			`.operation("me")`,
+			`router.route("/api/auth/me", route)`,
 		}},
 		{"fixture-webhooks-api", "getEvent", nil, []string{
-			"        webhook_verified(\n            post(check_webhook_receive_stripe_event),\n            Arc::clone(&state.implementations.webhook_verifiers[\"stripe\"]),\n        ),",
-			"    if manual_routes {\n",
+			"webhook_verified(",
+			"post(handle_webhook_receive_stripe_event)",
+			`Arc::clone(&state.implementations.webhook_verifiers["stripe"])`,
+			"if let Some(manual_routes) = manual_routes {",
 		}},
 		{"fixture-service-auth-api", "getReservation", nil, []string{
-			"        service_authenticator: Some(Arc::clone(&state.implementations.service_authenticator)),\n",
-			".require_service(Arc::clone(&state.implementations.service_authenticator), &[\"fixture-service-caller-api\"])",
+			`.require_service(Arc::clone(&state.implementations.service_authenticator), &["fixture-service-caller-api"])`,
 		}},
 		{"fixture-api", "getTenant", withoutEncryption, []string{
-			"    if manual_routes {\n",
-			".authorize(Arc::clone(&authenticator), &[\"tenants.read\"])",
+			"if let Some(manual_routes) = manual_routes {",
+			`.authorize(Arc::clone(&state.implementations.authenticator), &["tenants.read"])`,
 		}},
 	} {
 		t.Run(tc.service, func(t *testing.T) {
@@ -421,13 +452,16 @@ func TestMCPEndpointCratesBuild(t *testing.T) {
 				if output.MCP == nil || !slices.Equal(output.MCP.Confirming, []string{"ask_first"}) {
 					t.Errorf("%s's endpoint confirms %+v, want ask_first", tc.service, output.MCP)
 				}
-				module, err := os.ReadFile(filepath.Join(apiDir, "src", filepath.FromSlash(MCPFile)))
+				router, err := os.ReadFile(filepath.Join(apiDir, "src", "router.rs"))
 				if err != nil {
 					return err
 				}
+				if tc.service == "fixture-webhooks-api" && strings.Count(string(router), "verify(req, next).await") != 1 {
+					t.Error("webhook dispatch and preflight must share one verifier")
+				}
 				for _, want := range tc.wants {
-					if !strings.Contains(string(module), want) {
-						t.Errorf("%s's mcp.rs: missing %q", tc.service, want)
+					if !strings.Contains(string(router), want) {
+						t.Errorf("%s's router.rs: missing %q", tc.service, want)
 					}
 				}
 				return nil

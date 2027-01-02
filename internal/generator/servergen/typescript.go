@@ -522,8 +522,8 @@ type TypeScriptWorker struct {
 
 	// TenantScoped reports whether the worker's queue (or any of a behavior
 	// worker's queues) carries a tenant_id column (#923): worker entrypoints
-	// restore TenantContext via restoreWorkerTenantContext and withTenant
-	// before invoking the handler.
+	// require the tenant when adapting raw claims. Behavior queue builders
+	// also accept unscoped system messages.
 	TenantScoped bool
 }
 
@@ -1223,7 +1223,7 @@ var tsReserved = []string{
 	"timer", "deadline", "failure",
 	// A database on Hyperdrive's, and drain.ts's, a worker's on Workers (D92).
 	"hyperdrivePool", "workersPostgresPool", "withHyperdrive", "hyperdriveDatabase", "pingPool", "respond", "GRACE_MS",
-	"drainSeconds", "workerDrainSeconds", "tickSeconds", "workerTickSeconds", "scheduleSelfWake", "firing",
+	"drainSeconds", "workerDrainSeconds", "tickSeconds", "workerTickSeconds", "runDrainFiring", "workerQueueOf", "workerQueue",
 	"Authenticator", "Principal", "Logger", "cloudSqlSocket", "loadDatabase", "principal", "alive", "stopped",
 	// A deriver's of tables (D146).
 	"derivers", "deriver", "runDeriver", "inProcess", "DerivationAnswer", "DerivationItem", "answer", "item",
@@ -2328,9 +2328,6 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 	if s.LoadsDatabaseFromEnv() {
 		out = append(out, "loadDatabase")
 	}
-	if s.Worker != nil && s.Worker.TenantScoped {
-		out = append(out, "restoreWorkerTenantContext", "withTenant")
-	}
 	return out
 }
 
@@ -2520,7 +2517,7 @@ func (s *TypeScriptServer) WorkersImports() []string {
 	if s.Worker != nil {
 		// drain.ts starts its other instances' claim loops (#670) and its
 		// self-wakes through its own wake relay.
-		out = append(out, "fanOutFiring", "scheduleSelfWake")
+		out = append(out, "fanOutFiring", "runDrainFiring")
 	}
 	if s.BindsServices() {
 		out = append(out, "workerdServiceCredential")

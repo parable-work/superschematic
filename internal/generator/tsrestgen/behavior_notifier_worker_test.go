@@ -74,8 +74,8 @@ func TestTSBehaviorWorkerNotifierAutoWiring(t *testing.T) {
 		}
 		text := string(bw)
 		for _, want := range []string{
-			"import { postgresQueue, type CoreCaller, type Notifier } from '@superschematic/http-runtime/postgres';",
-			"export function ticketEventsQueues(pool: Pool, orm: FixtureCommentsDbOrm, notifier: Notifier, logger?: Logger): WorkerQueue[]",
+			"import { postgresQueue, workerQueueOf, type CoreCaller, type Notifier } from '@superschematic/http-runtime/postgres';",
+			"export function ticketEventsQueues(pool: Pool, orm: FixtureCommentsDbOrm, notifier: Notifier, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[]",
 			"await notifier.fromBehaviorEvent(tx, 'Ticket', 'comments', {",
 		} {
 			if !strings.Contains(text, want) {
@@ -104,7 +104,7 @@ func TestTSBehaviorWorkerNotifierAutoWiring(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(bw), "import { claimsOver, type CoreCaller, type Notifier, type SqlDatabase } from '@superschematic/http-runtime/d1';") {
+		if !strings.Contains(string(bw), "import { claimsOver, workerQueueOf, type CoreCaller, type Notifier, type SqlDatabase } from '@superschematic/http-runtime/d1';") {
 			t.Errorf("SQLite behavior-workers.ts missing d1 Notifier import:\n%s", bw)
 		}
 	})

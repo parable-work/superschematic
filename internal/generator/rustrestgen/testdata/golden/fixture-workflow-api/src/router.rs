@@ -22,7 +22,7 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    error_response, openapi_router, operation_response, query_values, raw_body_bytes,
     request_ids,
 };
 use superschematic_http_runtime::{
@@ -34,8 +34,6 @@ use superschematic_http_runtime::{
     RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
     ServiceMode, REQUEST_ID_HEADER,
 };
-#[cfg(feature = "server")]
-use superschematic_http_runtime::check_route_gate;
 use superschematic_http_runtime::{
     check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
 };
@@ -76,13 +74,13 @@ pub fn build_router(implementations: Implementations) -> Router {
 #[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     let implementations = matched_by_authenticator(implementations);
-    // With no transport under the router (`Api::handle`, D116), each
-    // route's rate limit, body limit and timeout are its host's.
-    let transport = options.transport;
     let state = Arc::new(RouterState {
         implementations,
         route_gate: options.route_gate.clone(),
     });
+    // With no transport under the router (`Api::handle`, D116), each
+    // route's rate limit, body limit and timeout are its host's.
+    let transport = options.transport;
     let mut router: Router<Arc<RouterState>> = Router::new();
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &["orders.write"])
@@ -112,6 +110,56 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         ))
         .layer(axum::middleware::from_fn(request_ids))
         .merge(openapi_router(crate::openapi::OPENAPI_JSON, "fixture-workflow-api", &options))
+}
+
+/// Captures and query pairs in decoder order. Axum has already decoded
+/// captures once. Direct dispatch receives the raw path from match_route.
+struct RouteInput<'a> {
+    headers: &'a HeaderMap,
+    path_params: HashMap<String, String>,
+    query: QueryValues,
+}
+
+#[cfg(feature = "server")]
+type ServerPath = Result<Path<HashMap<String, String>>, PathRejection>;
+
+impl<'a> RouteInput<'a> {
+    #[cfg(feature = "server")]
+    fn server(
+        headers: &'a HeaderMap,
+        path: Option<(&Uri, ServerPath)>,
+        query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    ) -> Result<Self, ApiError> {
+        let path_params = match path {
+            None => HashMap::new(),
+            Some((uri, Ok(Path(params)))) if path_is_percent_encoded(uri.path()) => params,
+            _ => return Err(ApiError::bad_request("The request path is not valid percent-encoding")),
+        };
+        Ok(Self { headers, path_params, query: query_values(query)? })
+    }
+
+    fn direct(
+        parts: &'a http::request::Parts,
+        raw_params: HashMap<String, String>,
+    ) -> Result<Self, ApiError> {
+        let path_params = if raw_params.is_empty() {
+            raw_params
+        } else {
+            decode_path_captures(parts.uri.path(), raw_params)?
+        };
+        Ok(Self {
+            headers: &parts.headers,
+            path_params,
+            query: query_values_from_uri(&parts.uri)?,
+        })
+    }
+}
+
+/// The values passed to the implementation after decoding and route admission.
+struct Prepared<A> {
+    ctx: RequestContext,
+    args: A,
+    request_id: Option<String>,
 }
 
 fn method_from_str(method: &str) -> Method {
@@ -180,60 +228,32 @@ async fn run_order_status_transition(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_order_status_transition(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_order_status_transition(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_order_status_transition(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<OrderStatusTransitionArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_order_status_transition(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/status/transition".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "order.statusTransition",
@@ -248,8 +268,32 @@ async fn handle_order_status_transition(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_order_status_transition(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_order_status_transition(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_order_status_transition(
         state.as_ref(),
         ctx,
@@ -280,52 +324,16 @@ async fn dispatch_order_status_transition(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_order_status_transition(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/order/{id}/status/transition".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_order_status_transition(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "order.statusTransition",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_order_status_transition(
             state.as_ref(),
             ctx,
@@ -370,44 +378,24 @@ async fn run_order_get_order(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_order_get_order(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_order_get_order(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_order_get_order(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<OrderGetOrderArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_order_get_order(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/orders/{id}".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "order.getOrder",
@@ -422,8 +410,30 @@ async fn handle_order_get_order(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_order_get_order(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_order_get_order(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_order_get_order(
         state.as_ref(),
         ctx,
@@ -454,44 +464,16 @@ async fn dispatch_order_get_order(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_order_get_order(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/orders/{id}".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_order_get_order(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "order.getOrder",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_order_get_order(
             state.as_ref(),
             ctx,
@@ -545,60 +527,32 @@ async fn run_shipment_payment_status_transition(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_shipment_payment_status_transition(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_shipment_payment_status_transition(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_shipment_payment_status_transition(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<ShipmentPaymentStatusTransitionArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_shipment_payment_status_transition(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/shipment/{id}/payment-status/transition".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "shipment.paymentStatusTransition",
@@ -613,8 +567,32 @@ async fn handle_shipment_payment_status_transition(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_shipment_payment_status_transition(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_shipment_payment_status_transition(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_shipment_payment_status_transition(
         state.as_ref(),
         ctx,
@@ -645,52 +623,16 @@ async fn dispatch_shipment_payment_status_transition(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_shipment_payment_status_transition(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/shipment/{id}/payment-status/transition".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_shipment_payment_status_transition(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "shipment.paymentStatusTransition",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_shipment_payment_status_transition(
             state.as_ref(),
             ctx,
@@ -744,60 +686,32 @@ async fn run_shipment_status_transition(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_shipment_status_transition(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_shipment_status_transition(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_shipment_status_transition(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<ShipmentStatusTransitionArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_shipment_status_transition(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/shipment/{id}/status/transition".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "shipment.statusTransition",
@@ -812,8 +726,32 @@ async fn handle_shipment_status_transition(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_shipment_status_transition(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_shipment_status_transition(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_shipment_status_transition(
         state.as_ref(),
         ctx,
@@ -844,52 +782,16 @@ async fn dispatch_shipment_status_transition(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_shipment_status_transition(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/shipment/{id}/status/transition".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_shipment_status_transition(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "shipment.statusTransition",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_shipment_status_transition(
             state.as_ref(),
             ctx,
@@ -916,6 +818,22 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("POST", "/api/shipment/{id}/status/transition", DirectRoute::Op3),
 ];
 
+async fn dispatch_route(
+    state: &Arc<RouterState>,
+    request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_order_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_order_get_order(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_shipment_payment_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_shipment_status_transition(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    }
+}
+
 /// Dispatches an API route directly without axum, applying request IDs and
 /// minimum client version checks around the matched operation handler.
 pub(super) async fn handle_routes(
@@ -931,16 +849,7 @@ pub(super) async fn handle_routes(
         return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
     }
     let is_head = *request.method() == Method::HEAD;
-    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
-        RouteMatch::Matched { handler, params } => match handler {
-            DirectRoute::Op0 => dispatch_order_status_transition(Arc::clone(state), request, params).await,
-            DirectRoute::Op1 => dispatch_order_get_order(Arc::clone(state), request, params).await,
-            DirectRoute::Op2 => dispatch_shipment_payment_status_transition(Arc::clone(state), request, params).await,
-            DirectRoute::Op3 => dispatch_shipment_status_transition(Arc::clone(state), request, params).await,
-        },
-        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
-        RouteMatch::NotFound => not_found_response(),
-    };
+    let response = dispatch_route(state, request).await;
     let mut response = stamp_request_id(response, &request_id);
     if is_head {
         *response.body_mut() = Bytes::new();

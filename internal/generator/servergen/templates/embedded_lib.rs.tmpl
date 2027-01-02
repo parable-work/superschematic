@@ -951,4 +951,3 @@ fn site_config(request: &Request<Bytes>, head: bool) -> Response<Bytes> {
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
-{{- template "rs-sqlite-tenant-lookup" . }}

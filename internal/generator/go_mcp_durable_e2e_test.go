@@ -788,8 +788,13 @@ func TestGoServerNamesTheTenantOfItsMCPEventTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	words := strings.Join(strings.Fields(string(main)), " ")
-	if want := "tc, err := tenancy.RestoreForWorker(claim.TenantID) if err != nil { return err } ctx = tenancy.WithContext(ctx, tc) return fixtureAgentRunsGoApiMCPDeliveries.Deliver(ctx, claim.ID)"; !strings.Contains(words, want) {
-		t.Errorf("main.go lacks %s:\n%s", want, main)
+	for _, want := range []string{
+		"worker.FromClaims(fixtureAgentRunsGoApiMCPDeliveryQueue.Claim, worker.RequireTenant,",
+		"return fixtureAgentRunsGoApiMCPDeliveries.Deliver(ctx, claim.ID)",
+	} {
+		if !strings.Contains(words, want) {
+			t.Errorf("main.go lacks %s:\n%s", want, main)
+		}
 	}
 	notifier, err := os.ReadFile(filepath.Join(ORMDir(outputRoot, wiringDB), "notifications.go"))
 	if err != nil {

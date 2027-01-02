@@ -983,9 +983,6 @@ func (c *EmbeddedCrate) LibUses() []string {
 		msUses = append(msUses, "MemoryStore")
 		uses = append(uses, rustutil.UseLine(runtime+"::memorystore", msUses))
 	}
-	if c.AnySQLiteDBTenantLookup() {
-		uses = append(uses, "use "+runtime+"::orm;")
-	}
 	if c.OpensFiles() {
 		uses = append(uses, "use "+runtime+"::orm::sqlite::{self, Database as SqliteFile};")
 	}
@@ -1016,8 +1013,8 @@ func (c *EmbeddedCrate) LibUses() []string {
 	if c.HasSQLiteSubscriptions() {
 		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", []string{"spawn_sqlite_subscription_bridge", "SqliteSubscriptionBridge", "SubscriptionHub"}))
 	}
-	if c.AnySQLiteDBTenantLookup() {
-		uses = append(uses, rustutil.UseLine(runtime+"::tenancy", []string{"self", "TenantError", "TenantHostLookup", "TenantKeyLookup"}))
+	if c.AnyDBTenantLookup() {
+		uses = append(uses, "use "+runtime+"::tenancy;")
 	}
 	var root []string
 	if slices.ContainsFunc(c.Workers, func(w *EmbeddedWorker) bool { return w.Func != "" }) {

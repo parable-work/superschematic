@@ -460,12 +460,12 @@ func TestTenancyBehaviorWorkersGeneration(t *testing.T) {
 		{
 			name:       "postgres",
 			dialect:    "postgres",
-			wantImport: "import { postgresQueue, restoreWorkerTenantContext, withTenant, type CoreCaller } from '@superschematic/http-runtime/postgres';",
+			wantImport: "import { postgresQueue, workerQueueOf, type CoreCaller } from '@superschematic/http-runtime/postgres';",
 		},
 		{
 			name:       "sqlite",
 			dialect:    "sqlite",
-			wantImport: "import { claimsOver, restoreWorkerTenantContext, withTenant, type CoreCaller, type SqlDatabase } from '@superschematic/http-runtime/d1';",
+			wantImport: "import { claimsOver, workerQueueOf, type CoreCaller, type SqlDatabase } from '@superschematic/http-runtime/d1';",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -513,13 +513,13 @@ func TestTenancyBehaviorWorkersGeneration(t *testing.T) {
 			bw := string(bwBytes)
 			for _, want := range []string{
 				tc.wantImport,
-				"...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),",
-				"const tenant = claim.tenantId !== undefined && claim.tenantId !== '' ? restoreWorkerTenantContext(claim.tenantId) : undefined;",
+				"tenant: 'optional',",
+				"completeInHandler: true,",
 				"const scopedOrm = tenant ? orm.inTenant(tenant) : orm;",
 				"const scopedOrm = (tenant ? orm.inTenant(tenant) : orm).withBehaviorCaller(ticketTimersCaller);",
-				"withTenant(tenant, () => scopedOrm.transaction(tx => tx.ticket.runDeadline(",
-				"withTenant(tenant, () => scopedOrm.transaction(tx => tx.ticket.runChange(",
-				"withTenant(tenant, () => scopedOrm.transaction(tx => tx.ticket.runEvent(",
+				"await scopedOrm.transaction(tx => tx.ticket.runDeadline(",
+				"await scopedOrm.transaction(tx => tx.ticket.runChange(",
+				"await scopedOrm.transaction(tx => tx.ticket.runEvent(",
 			} {
 				if !strings.Contains(bw, want) {
 					t.Errorf("behavior-workers.ts missing %q:\n%s", want, bw)

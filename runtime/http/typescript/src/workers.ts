@@ -22,7 +22,7 @@ import { isR2BucketBinding, type R2BucketBinding } from './r2.js';
 import { parseQueueWakes, QUEUE_WAKES_VARIABLE, queueWaker, setProcessQueueWaker, wakeRunId, type QueueWakeBinding } from './queue-wake.js';
 import { fetchJwks, unverifiedPayload, type ServiceAuthenticatorOptions } from './serviceauth.js';
 import { SERVICE_AUTHORIZATION_HEADER, type Service, type ServiceCredentialConfig, type StackEnv } from './stackconfig.js';
-import { WORKER_INSTANCES_VARIABLE, WORKER_SELF_WAKE_VARIABLE, type Firing } from './worker.js';
+import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, WORKER_INSTANCES_VARIABLE, WORKER_SELF_WAKE_VARIABLE, type Firing, type FiringOptions, type WorkerQueue } from './worker.js';
 
 /*
 What a generated Workers entry, fetch.ts and scheduled.ts, reads its config
@@ -330,6 +330,29 @@ export function installQueueWakes(env: WorkersEnv): void {
 }
 
 export { queueWakesSettled } from './queue-wake.js';
+
+export interface DrainFiringOptions extends Omit<FiringOptions, 'wake'> {
+  readonly tickSeconds: number;
+  readonly isWake: boolean;
+  readonly dueAt?: number | undefined;
+}
+
+/**
+ * Runs a generated worker's cron or Workflow firing. A wake exits after a
+ * quiet period. A slower-than-minute cron exits as soon as the queue drains
+ * and both kinds of firing can schedule work before the next slow tick.
+ */
+export async function runDrainFiring(env: WorkersEnv, queues: readonly WorkerQueue[], options: DrainFiringOptions): Promise<Firing> {
+  const { tickSeconds, isWake, dueAt, ...firingOptions } = options;
+  const firing = await runFiring(queues, {
+    ...firingOptions,
+    ...(isWake || tickSeconds > 60 ? { wake: { idleMs: isWake ? WAKE_IDLE_MS : 0, horizonMs: WAKE_HORIZON_MS } } : {}),
+  });
+  if (tickSeconds > 60) {
+    await scheduleSelfWake(env, firing, tickSeconds * 1000, options.logger, dueAt);
+  }
+  return firing;
+}
 
 /**
  * Schedules a one-shot continuation run of a drainer's own Workflow through

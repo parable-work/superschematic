@@ -57,24 +57,18 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const fixtureSeatsDbPool = await connect('fixture-seats-db', 'FIXTURE_SEATS_DB_DATABASE', fixtureSeatsApiConfig.FIXTURE_SEATS_DB_DATABASE);
   pools.push(fixtureSeatsDbPool);
 
-  // fixture-seats-api's behavior worker SandboxDeadlines: Sandbox's queues, run
-  // through fixture-seats-db's repositories.
-  const orm = createFixtureSeatsDbOrm(fixtureSeatsDbPool);
   const concurrency = workerConcurrency(1);
   // In drain mode, which the platform sets (WORKER_MODE), the worker takes
   // a slot and exits once its queues are empty (D145).
   const drain = workerDrain();
-  const queues = fixtureSeatsApiApi.sandboxDeadlinesQueues(fixtureSeatsDbPool, orm, logger.child({ api: 'fixture-seats-api' }));
+
+  // fixture-seats-api's behavior worker SandboxDeadlines: Sandbox's queues, run
+  // through fixture-seats-db's repositories.
+  const orm = createFixtureSeatsDbOrm(fixtureSeatsDbPool);
+  const queues = fixtureSeatsApiApi.sandboxDeadlinesQueues(fixtureSeatsDbPool, orm, logger.child({ api: 'fixture-seats-api' }), telemetry);
   logger.info('worker started', { api: 'fixture-seats-api', class: 'SandboxDeadlines', queues: queues.map(queue => queue.name), concurrency });
   await runWorkers(
-    queues.map(queue => ({
-      ...queue,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(message => ({
-          ...message,
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, message, () => message.handle(handlerSignal)),
-        })),
-    })),
+    queues,
     { signal, concurrency, graceMs: GRACE_MS, logger, ...(drain ? { drain } : {}) }
   );
 }

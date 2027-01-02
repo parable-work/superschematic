@@ -135,25 +135,9 @@ func run(logger *zap.Logger) error {
 	return worker.Run(ctx, worker.Queue{
 		Name:  "WorkItem",
 		Lease: fixtureworkflowdborm.WorkItemLease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := queue.Claim(ctx, n, lease)
-			if err != nil {
-				return nil, err
-			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				messages[i] = worker.Message{
-					ID:          claim.ID,
-					Token:       claim.Token,
-					Attempt:     claim.Attempt,
-					Traceparent: claim.Traceparent,
-					Handle: func(ctx context.Context) error {
-						return workers.Work(ctx, claim.Message)
-					},
-				}
-			}
-			return messages, nil
-		},
+		Claim: worker.FromClaims(queue.Claim, worker.NoTenant, func(ctx context.Context, claim fixtureworkflowdborm.WorkItemClaim) error {
+			return workers.Work(ctx, claim.Message)
+		}),
 		Extend:   queue.Extend,
 		Complete: queue.Complete,
 		Fail:     queue.Fail,
