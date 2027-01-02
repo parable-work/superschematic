@@ -17,7 +17,7 @@ mod tables;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Action, Caller, FieldSpec, Outcome, TypeSpec, UseSpec, LINKED_PAGE};
 use superschematic_rules_behaviors::{core, rollups};
-use support::{changed, define, refused, result, rule, shape, undescribed, veto_of};
+use support::{changed, define, refused, result, rule, shape, veto_of};
 use tables::Host;
 
 const T0: i64 = 1_772_323_200_000;
@@ -129,46 +129,15 @@ fn values(host: &mut Host, key: &str) -> Value {
 }
 
 /// The declaration declares values, computed at a read and taking no
-/// column, no operation and the veto not_held; the checks Rollups writes by
-/// hand are the file's configSchema.
+/// column, no operation and the veto not_held.
 #[test]
-fn the_declaration_and_the_config_checks_are_the_files() {
+fn the_declaration_computes_values_and_vetoes_when_not_held() {
     let declared = core();
     let declaration = declared.declaration("Rollups").expect("registered");
     assert_eq!(declaration.fields, ["values"]);
     assert_eq!(declaration.computed, ["values"]);
     assert!(declaration.operations.is_empty() && declaration.tables.is_empty());
     assert_eq!(declaration.vetoes, ["not_held"]);
-    let file: Value = serde_json::from_str(rollups::DECLARATION).expect("it parses");
-    let schema = undescribed(&file["configSchema"]);
-    let entry = &schema["properties"]["rollups"]["additionalProperties"];
-    assert_eq!(schema["required"], json!(["rollups"]));
-    assert_eq!(
-        schema["properties"]["rollups"]["propertyNames"],
-        json!({"pattern": "^[a-z][A-Za-z0-9]{0,63}$"})
-    );
-    assert_eq!(schema["properties"]["rollups"]["minProperties"], json!(1));
-    assert_eq!(entry["required"], json!(["schema", "link", "function"]));
-    assert_eq!(
-        entry["properties"]["function"]["enum"],
-        json!(["count", "countBy", "sum", "min", "max", "latest", "all", "any"])
-    );
-    assert_eq!(
-        entry["allOf"][0]["if"]["properties"]["function"]["enum"],
-        json!(["countBy", "sum", "min", "max", "latest"])
-    );
-    assert_eq!(
-        entry["properties"]["outcomes"]["items"],
-        json!({"enum": ["success", "failure", "neutral"]})
-    );
-    assert_eq!(
-        entry["properties"]["link"]["pattern"],
-        "^[a-z][A-Za-z0-9]{0,63}$"
-    );
-    assert_eq!(
-        entry["properties"]["schema"]["pattern"],
-        "^[A-Za-z][A-Za-z0-9_-]{0,127}$"
-    );
 }
 
 /// A config's shape is held to the configSchema, each issue at its path in

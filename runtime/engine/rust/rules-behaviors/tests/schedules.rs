@@ -31,7 +31,7 @@ use superschematic_rules::{
     TypeSpec, UseSpec, WriteKind,
 };
 use superschematic_rules_behaviors::{core, schedules, Schedules, SchedulesKind};
-use support::{caller, changed, define, refused, result, rule, shape, undescribed, veto_of, Host};
+use support::{caller, changed, define, refused, result, rule, shape, veto_of, Host};
 
 // 2026-03-01T00:00:00Z.
 const T0: i64 = 1_772_323_200_000;
@@ -306,93 +306,9 @@ fn the_declaration_is_the_files() {
     assert_eq!(SchedulesKind::Every.name(), "every");
 }
 
-/// The checks Schedules writes by hand are the declaration's configSchema
-/// and its operations' paramsSchemas, keyword for keyword, and its event's
-/// payloadSchema is what every fire's payload is held to.
+/// Config and operation refusals use the loader's and the registry's wording.
 #[test]
 fn the_config_and_parameter_checks_are_the_declarations_schemas() {
-    let file: Value = serde_json::from_str(schedules::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    let bound = json!({"minimum": 1000, "type": "integer"});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "endOn": {
-                    "additionalProperties": false,
-                    "properties": {"enters": {"items": text, "minItems": 1, "type": "array", "uniqueItems": true}},
-                    "required": ["enters"],
-                    "type": "object"
-                },
-                "kinds": {"items": {"enum": ["after", "every", "cron"]}, "minItems": 1, "type": "array", "uniqueItems": true},
-                "max": {"maximum": 100, "minimum": 1, "type": "integer"},
-                "maxMs": bound,
-                "minMs": bound,
-                "outcomes": {
-                    "items": {"maxLength": 64, "pattern": "^[a-z][a-z0-9_]*$", "type": "string"},
-                    "maxItems": 32, "minItems": 1, "type": "array", "uniqueItems": true
-                },
-                "permission": text,
-                "retry": {
-                    "additionalProperties": false,
-                    "properties": {"afterMs": bound, "outcome": text},
-                    "required": ["outcome", "afterMs"],
-                    "type": "object"
-                },
-                "status": text,
-                "timeZone": text
-            },
-            "required": ["max", "kinds", "outcomes"],
-            "type": "object"
-        })
-    );
-    let operation = |name: &str| {
-        file["operations"]
-            .as_array()
-            .expect("operations")
-            .iter()
-            .find(|operation| operation["name"] == name)
-            .map(|operation| undescribed(&operation["paramsSchema"]))
-            .expect("the operation")
-    };
-    let named = json!({"additionalProperties": false, "properties": {"name": text}, "required": ["name"], "type": "object"});
-    for name in ["pauseSchedule", "resumeSchedule", "cancelSchedule"] {
-        assert_eq!(operation(name), named, "{name}");
-    }
-    assert_eq!(
-        operation("setSchedule"),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "after": {"minimum": 1, "type": "integer"},
-                "cron": text,
-                "every": {"minimum": 1, "type": "integer"},
-                "name": {"maxLength": 64, "pattern": "^[A-Za-z][A-Za-z0-9_-]*$", "type": "string"},
-                "timeZone": text
-            },
-            "required": ["name"],
-            "type": "object"
-        })
-    );
-    assert_eq!(
-        operation("reportRun"),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "attempt": {"minimum": 1, "type": "integer"},
-                "name": text,
-                "outcome": text,
-                "run": {"minimum": 1, "type": "integer"}
-            },
-            "required": ["name", "run", "outcome"],
-            "type": "object"
-        })
-    );
-    assert_eq!(
-        operation("listSchedules"),
-        json!({"additionalProperties": false, "properties": {"name": text}, "type": "object"})
-    );
     // The config's shape, in the schema loader's words.
     let shaped = |config: Value| shape(&core(), &problem(config));
     assert_eq!(

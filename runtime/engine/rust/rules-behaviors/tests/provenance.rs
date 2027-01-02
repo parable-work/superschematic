@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use soft::Soft;
 use superschematic_rules::{Action, Caller, FieldSpec, Outcome, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core, provenance};
-use support::{changed, refused, result, rule, shape, undescribed, veto_of};
+use support::{changed, refused, result, rule, shape, veto_of};
 use tables::Host;
 
 const T0: i64 = 1_772_323_200_000;
@@ -153,33 +153,8 @@ fn the_declaration_owns_in_review_computes_fields_and_keeps_records() {
     );
 }
 
-/// The checks Provenance writes by hand are the declaration's configSchema
-/// and paramsSchemas, keyword for keyword.
 #[test]
-fn the_config_and_parameter_checks_are_the_declarations_schemas() {
-    let file: Value = serde_json::from_str(provenance::DECLARATION).expect("it parses");
-    let names = json!({"items": {"minLength": 1, "type": "string"}, "minItems": 1, "type": "array", "uniqueItems": true});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({"additionalProperties": false, "properties": {
-            "fields": names,
-            "gates": {"additionalProperties": {"additionalProperties": false, "properties": {
-                "reviewed": {"oneOf": [names, {"const": "all"}]}}, "required": ["reviewed"], "type": "object"},
-                "minProperties": 1, "propertyNames": {"maxLength": 64, "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"}, "type": "object"},
-            "review": {"additionalProperties": false, "properties": {
-                "below": {"maximum": 1, "minimum": 0, "type": "number"},
-                "permission": {"minLength": 1, "type": "string"},
-                "sources": names}, "required": ["sources", "permission"], "type": "object"}},
-            "type": "object"})
-    );
-    assert_eq!(
-        undescribed(&file["operations"][0]["paramsSchema"]),
-        json!({"additionalProperties": false, "properties": {"fields": names}, "required": ["fields"], "type": "object"})
-    );
-    assert_eq!(
-        undescribed(&file["operations"][1]["paramsSchema"]),
-        json!({"additionalProperties": false, "properties": {"fields": names, "patch": {"type": "object"}}, "required": ["fields"], "type": "object"})
-    );
+fn config_and_parameter_issues_follow_the_declaration() {
     let core = core();
     assert_eq!(
         shape(
@@ -219,6 +194,27 @@ fn the_config_and_parameter_checks_are_the_declarations_schemas() {
         json!([
             {"path": "", "message": "must NOT have additional properties: x"},
             {"path": "/fields", "message": "must NOT have fewer than 1 items"}
+        ])
+    );
+}
+
+#[test]
+fn accept_reports_both_errors_for_a_malformed_patch() {
+    let mut host = opened(triaged());
+    let refusal = refused(host.invoke(
+        "Ticket",
+        &rae(),
+        T0,
+        "t1",
+        USE,
+        "accept",
+        json!({"fields": ["category"], "patch": 1}),
+    ));
+    assert_eq!(
+        refusal["details"]["issues"],
+        json!([
+            {"path": "", "message": "must NOT have additional properties: patch"},
+            {"path": "/patch", "message": "must be object"}
         ])
     );
 }

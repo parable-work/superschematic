@@ -98,24 +98,20 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook,
-    KeyedRow, SchemaIssue, Stop, Veto, View,
+    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, GuardRequest, Hook, KeyedRow, Stop,
+    Veto, View,
 };
 
-use crate::declared;
 use crate::flow::Flow;
 use crate::moves::{self, StatusMove};
-use crate::schema::{self, Issues};
 use crate::subjects;
-use crate::values;
+use crate::values::{self, whole};
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Presence";
 
-/// Presence's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Presence.behavior.json");
+crate::declared::embed!("Presence");
 
 /// The deadline a row's miss falls due at (D103, step 3), which calls the
 /// use's own miss.
@@ -123,25 +119,6 @@ pub const MISS: &str = "miss";
 
 /// The operation the principal beats a row with.
 pub const BEAT: &str = "beat";
-
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 8] = [
-    "onBeat",
-    "onMissed",
-    "principalField",
-    "releaseLeases",
-    "status",
-    "sweepMs",
-    "ttlByState",
-    "ttlMs",
-];
-const MOVE_KEYS: [&str; 2] = ["from", "transition"];
-
-// The bounds the configSchema holds the times to.
-const MS_MINIMUM: i64 = 1000;
-
-// What the configSchema holds a releaseLeases name to.
-const TABLE_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]{0,127}$";
 
 // The behavior a releaseLeases table implements, whose expire a miss calls.
 const LEASE: &str = "Lease";
@@ -188,10 +165,7 @@ impl PresenceConfig {
     /// and the Workflow, a rule's reason in the engine's words, which the
     /// core prefixes with the type and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<PresenceConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        crate::ajv::check_config(file(), raw)?;
         if raw.get("sweepMs").is_some() {
             return Err(
                 "sweepMs is the engine's runner's, which missed the instances past their deadline every sweepMs: on a table the API's @behaviorWorker runs each row's miss as its deadline falls due, so a table's Presence takes no sweepMs (D104)"
@@ -266,7 +240,7 @@ impl PresenceConfig {
             principal_type: field.type_name.clone(),
             on_missed,
             on_beat,
-            release_leases: moves::strings(raw.get("releaseLeases")),
+            release_leases: crate::values::strings(raw.get("releaseLeases")),
             ttl_by_state,
             status: flow.map(|flow| flow.use_id),
         })
@@ -304,21 +278,9 @@ fn check_flow(
 pub struct Presence;
 
 impl Behavior for Presence {
-    type Config = PresenceConfig;
-
     // The declaration file types its four fields, which a table keeps as
     // owned columns, and says it arms deadlines (D103, D104).
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<PresenceConfig, ConfigError> {
-        PresenceConfig::parse(raw, target)
-    }
+    crate::declared::declare!(PresenceConfig);
 
     // Any config may change but principalField on a type with rows;
     // Presence joins a type with rows and cannot leave one.
@@ -346,27 +308,7 @@ impl Behavior for Presence {
     }
 
     // beat and miss take the empty closed object.
-    fn check_params(
-        &self,
-        _config: &PresenceConfig,
-        _operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        let mut issues = Issues::default();
-        match params.as_object() {
-            None => issues.push("", "type", "must be object"),
-            Some(given) => {
-                for key in given.keys() {
-                    issues.push(
-                        "",
-                        "additionalProperties",
-                        format!("must NOT have additional properties: {key}"),
-                    );
-                }
-            }
-        }
-        issues.into_issues()
-    }
+    crate::declared::check_params!();
 
     // A create is not missed, and without ttlByState is missed ttlMs after
     // it; with ttlByState the after-change hook arms it, once every
@@ -723,17 +665,6 @@ fn millis(value: Option<&Value>) -> Option<i64> {
     whole(value?)
 }
 
-// whole reads a whole number, as JSON may write one (2 or 2.0).
-fn whole(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    number.as_i64().or_else(|| {
-        number
-            .as_f64()
-            .filter(|n| n.is_finite() && n.fract() == 0.0)
-            .map(|n| n as i64)
-    })
-}
-
 fn text(raw: &Value, key: &str) -> String {
     raw.get(key)
         .and_then(Value::as_str)
@@ -742,157 +673,3 @@ fn text(raw: &Value, key: &str) -> String {
 }
 
 // ---- the configSchema, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    for key in ["ttlMs", "principalField"] {
-        if !config.contains_key(key) {
-            issues.push(
-                "",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    for key in ["ttlMs", "sweepMs"] {
-        if let Some(ms) = config.get(key) {
-            schema::integer_issues(
-                &schema::member("", key),
-                ms,
-                Some(MS_MINIMUM),
-                None,
-                &mut issues,
-            );
-        }
-    }
-    for key in ["principalField", "status"] {
-        if let Some(value) = config.get(key) {
-            schema::text_issues(&schema::member("", key), value, &mut issues);
-        }
-    }
-    for key in ["onMissed", "onBeat"] {
-        if let Some(rule) = config.get(key) {
-            move_issues(&schema::member("", key), rule, &mut issues);
-        }
-    }
-    if let Some(tables) = config.get("releaseLeases") {
-        tables_issues("/releaseLeases", tables, &mut issues);
-    }
-    if let Some(by_state) = config.get("ttlByState") {
-        ttl_by_state_issues("/ttlByState", by_state, &mut issues);
-    }
-    issues
-}
-
-// move_issues lists what a status move breaks of `{ transition, from }`,
-// both required, from a list of distinct states.
-fn move_issues(at: &str, rule: &Value, issues: &mut Issues) {
-    let Some(members) = rule.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &MOVE_KEYS, issues);
-    for key in ["transition", "from"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(transition) = members.get("transition") {
-        schema::text_issues(&schema::member(at, "transition"), transition, issues);
-    }
-    if let Some(from) = members.get("from") {
-        let at = schema::member(at, "from");
-        let Some(items) = from.as_array() else {
-            issues.push(&at, "type", "must be array");
-            return;
-        };
-        if items.is_empty() {
-            issues.push(&at, "minItems", "must NOT have fewer than 1 items");
-        }
-        for (i, item) in items.iter().enumerate() {
-            schema::text_issues(&format!("{at}/{i}"), item, issues);
-        }
-        unique_issues(&at, items, issues);
-    }
-}
-
-// tables_issues lists what releaseLeases breaks of a list of distinct table
-// names.
-fn tables_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(items) = value.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    for (i, item) in items.iter().enumerate() {
-        match item {
-            Value::String(name) if !is_table_name(name) => issues.push(
-                format!("{at}/{i}"),
-                "pattern",
-                format!("must match pattern \"{TABLE_PATTERN}\""),
-            ),
-            Value::String(_) => {}
-            _ => issues.push(format!("{at}/{i}"), "type", "must be string"),
-        }
-    }
-    unique_issues(at, items, issues);
-}
-
-// ttl_by_state_issues lists what ttlByState breaks of an object of at least
-// one member, each an integer of at least 1000.
-fn ttl_by_state_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(members) = value.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if members.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    for (state, ms) in members {
-        schema::integer_issues(
-            &schema::member(at, state),
-            ms,
-            Some(MS_MINIMUM),
-            None,
-            issues,
-        );
-    }
-}
-
-fn unique_issues(at: &str, items: &[Value], issues: &mut Issues) {
-    if let Some((j, i)) = schema::duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// is_table_name says whether a name matches TABLE_PATTERN: a letter, then
-// at most 127 letters, digits, underscores and hyphens, ASCII alone.
-fn is_table_name(name: &str) -> bool {
-    schema::is_name(name) && name.len() <= 128
-}
-
-// unknown_keys lists the members a closed object does not take, in the
-// schema loader's words.
-fn unknown_keys(at: &str, members: &Map<String, Value>, known: &[&str], issues: &mut Issues) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-}

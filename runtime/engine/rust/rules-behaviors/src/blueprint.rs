@@ -70,24 +70,17 @@
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, Hook,
-    Refusal, TypeSpec, Veto, View,
+    Behavior, Change, ConfigError, ConfigTarget, Cx, FieldSpec, Hook, Refusal, TypeSpec, Veto, View,
 };
 
-use crate::ajv;
-use crate::declared;
-use crate::derived::js_keys;
 use crate::schema;
-use crate::values;
+use crate::values::{self, js_keys, strings};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Blueprint";
 
-/// Blueprint's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Blueprint.behavior.json");
+crate::declared::embed!("Blueprint");
 
 /// The field a read shows what the row's children are in.
 pub const CHILDREN: &str = "children";
@@ -104,11 +97,6 @@ const STEP_KEY: &str = "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$";
 // The behaviors a stamp reads of the child table.
 const CONSTANTS: &str = "Constants";
 const DEPENDENCIES: &str = "Dependencies";
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 /// When a step is stamped: the row's own field equals a value, or is a list
 /// that includes one.
@@ -170,10 +158,7 @@ impl BlueprintConfig {
     /// rule's reason which the core prefixes with the type and the
     /// behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<BlueprintConfig, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         if raw.get("from").is_some() {
             return Err(
                 "from reads its steps from the revision a pinned link records, and a table's relation pins none: a table's Blueprint takes inline steps (D149)"
@@ -278,17 +263,6 @@ fn relation_of<'f>(fields: &'f [FieldSpec], name: &str) -> Option<&'f FieldSpec>
             .as_ref()
             .is_some_and(|relation| relation.name == name)
     })
-}
-
-// strings reads a config's list of strings.
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
 }
 
 /// A map of steps that breaks a rule; its message says which.
@@ -873,33 +847,14 @@ fn children(view: &View<'_, BlueprintConfig>) -> Hook<Vec<Value>> {
 pub struct Blueprint;
 
 impl Behavior for Blueprint {
-    type Config = BlueprintConfig;
-
     // The declaration file declares children, computed at a read, and the
     // stamp's veto codes; the from link's, stamped and the rest, a table's
     // Blueprint does not reach.
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<BlueprintConfig, ConfigError> {
-        BlueprintConfig::parse(raw, target)
-    }
+    crate::declared::declare!(BlueprintConfig);
 
     // It keeps no state, so any change is allowed, and it joins and leaves
     // a table with rows.
-    fn config_change(
-        &self,
-        _cx: &ConfigCx<'_>,
-        _before: Option<&BlueprintConfig>,
-        _after: Option<&BlueprintConfig>,
-    ) -> Hook<Option<String>> {
-        Ok(None)
-    }
+    crate::declared::config_change!(any);
 
     // A create stamps the row's children, once every initializer ran.
     fn after_change(&self, cx: &Cx<'_, BlueprintConfig>, change: &Change<'_>) -> Hook<()> {

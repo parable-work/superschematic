@@ -19,7 +19,7 @@ use superschematic_rules_behaviors::{
     constants, core, ConstantsConfig, ConstantsOneWay, OneWayDirection, OneWayKind,
     ONE_WAY_BOOLEANS, ONE_WAY_NUMBERS,
 };
-use support::{caller, changed, define, refused, rule, shape, undescribed, veto_of, Host, START};
+use support::{caller, changed, define, refused, rule, shape, veto_of, Host, START};
 
 // A run as a table holds it: a key, a kind, whether it is urgent, how often
 // it ran, its budget, when it opens and closes, its labels, and Constants.
@@ -77,33 +77,10 @@ fn the_declaration_is_the_files() {
     );
 }
 
-/// The checks Constants writes by hand are the declaration's configSchema,
-/// keyword for keyword: the schema, its descriptions left out, is exactly
-/// the one they implement, so a keyword the file gains fails this test
-/// until the checks take it. Each keyword's refusal comes out in the schema
-/// loader's words.
+/// The declaration's config keywords produce the schema loader's diagnostics.
 #[test]
 fn the_config_checks_are_the_config_schema() {
     let file: Value = serde_json::from_str(constants::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "minProperties": 1,
-            "properties": {
-                "fields": {"items": text, "maxItems": 64, "minItems": 1, "type": "array", "uniqueItems": true},
-                "oneWay": {
-                    "additionalProperties": {"enum": ["up", "down"]},
-                    "maxProperties": 64,
-                    "minProperties": 1,
-                    "type": "object"
-                },
-                "permission": text
-            },
-            "type": "object"
-        })
-    );
     assert_eq!(file.get("createParamsSchema"), None);
     assert_eq!(file.get("operations"), None);
     let shaped = |config: Value| shape(&core(), &run(config));

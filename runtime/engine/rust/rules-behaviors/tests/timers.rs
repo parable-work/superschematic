@@ -475,22 +475,6 @@ fn shape(timers: Value) -> Vec<String> {
         .collect()
 }
 
-// undescribed is a schema with every description left out, at any depth:
-// what the checks implement, and nothing else.
-fn undescribed(schema: &Value) -> Value {
-    match schema {
-        Value::Object(members) => Value::Object(
-            members
-                .iter()
-                .filter(|(key, _)| key.as_str() != "description")
-                .map(|(key, member)| (key.clone(), undescribed(member)))
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.iter().map(undescribed).collect()),
-        other => other.clone(),
-    }
-}
-
 // ---- the declaration and its schemas ----
 
 #[test]
@@ -520,84 +504,21 @@ fn the_declaration_is_the_files() {
             .veto("no_deadline")
             .veto("not_armed")
     );
-}
-
-/// The checks Timers writes by hand are the declaration's configSchema and
-/// paramsSchemas, keyword for keyword: each schema, its descriptions left
-/// out, is exactly the one they implement, so a keyword the file gains
-/// fails this test until the checks take it. The shape refusals the
-/// recorded config scenario holds (`core-timers.json`, its steps 19 to 22)
-/// come out in its words, but for a start the write start's branch (#813)
-/// refuses too.
-#[test]
-fn the_config_checks_are_the_config_schema() {
     let file: Value = serde_json::from_str(superschematic_rules_behaviors::timers::DECLARATION)
         .expect("the declaration file parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    let closed = |key: &str, member: Value| json!({"additionalProperties": false, "properties": {key: member}, "required": [key], "type": "object"});
-    let states = json!({"items": text, "minItems": 1, "type": "array", "uniqueItems": true});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "deadlines": {
-                    "additionalProperties": {
-                        "additionalProperties": false,
-                        "properties": {
-                            "afterMs": {"maximum": 3_153_600_000_000_i64, "minimum": -3_153_600_000_000_i64, "type": "integer"},
-                            "start": {"oneOf": [
-                                closed("create", json!({"const": true})),
-                                closed("enters", text.clone()),
-                                closed("field", text.clone()),
-                                closed("write", json!({"const": true}))
-                            ]},
-                            "then": {
-                                "additionalProperties": false,
-                                "properties": {"from": states, "transition": text},
-                                "required": ["transition"],
-                                "type": "object"
-                            },
-                            "until": {"oneOf": [
-                                closed("leaves", text.clone()),
-                                closed("enters", states.clone())
-                            ]}
-                        },
-                        "required": ["start"],
-                        "type": "object"
-                    },
-                    "minProperties": 1,
-                    "propertyNames": {"maxLength": 64, "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
-                    "type": "object"
-                },
-                "permission": text,
-                "status": text,
-                "sweepMs": {"minimum": 1000, "type": "integer"}
-            },
-            "required": ["deadlines"],
-            "type": "object"
-        })
-    );
     let operations = file["operations"].as_array().expect("operations");
     let names: Vec<&str> = operations
         .iter()
         .map(|operation| operation["name"].as_str().expect("a name"))
         .collect();
     assert_eq!(names, ["fireTimer", "resetTimer", "snoozeTimer"]);
-    for operation in operations {
-        let mut properties = json!({"deadline": text});
-        let mut required = json!(["deadline"]);
-        if operation["name"] == "snoozeTimer" {
-            properties["dueAt"] = json!({"minimum": 0, "type": "integer"});
-            required = json!(["deadline", "dueAt"]);
-        }
-        assert_eq!(
-            undescribed(&operation["paramsSchema"]),
-            json!({"additionalProperties": false, "properties": properties, "required": required, "type": "object"})
-        );
-    }
     assert_eq!(file.get("createParamsSchema"), None);
+}
 
+/// The recorded config scenario (`core-timers.json`, steps 19 to 22)
+/// also includes the write start's refusal for a malformed start (#813).
+#[test]
+fn the_config_checks_are_the_config_schema() {
     // The recorded config scenario's shape refusals, each at its path
     // into the use's entry.
     let config = |deadline: Value| json!({"deadlines": {"sla": deadline}});

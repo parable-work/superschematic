@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use soft::Soft;
 use superschematic_rules::{Action, Caller, Command, FieldSpec, Outcome, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core, dependencies};
-use support::{changed, define, refused, result, rule, shape, undescribed, veto_of};
+use support::{changed, define, refused, result, rule, shape, veto_of};
 use tables::{Host, Tables};
 
 const T0: i64 = 1_772_323_200_000;
@@ -132,10 +132,9 @@ fn message(outcome: Outcome) -> String {
 }
 
 /// The declaration keeps the edges in a sub-table keyed by number,
-/// computes blocked at a read, and leaves listDependents to the engine; the
-/// checks written by hand are the file's schemas.
+/// computes blocked at a read, and leaves listDependents to the engine.
 #[test]
-fn the_declaration_and_the_checks_are_the_files() {
+fn the_declaration_keeps_the_blockers_and_leaves_list_dependents_to_the_engine() {
     let core = core();
     let declaration = core.declaration("Dependencies").expect("registered");
     assert_eq!(declaration.computed, ["blocked"]);
@@ -155,39 +154,6 @@ fn the_declaration_and_the_checks_are_the_files() {
     assert_eq!(
         declaration.vetoes,
         ["blocked", "already_blocking", "cycle", "gated"]
-    );
-    let file: Value = serde_json::from_str(dependencies::DECLARATION).expect("it parses");
-    let list =
-        |items: Value| json!({"type": "array", "minItems": 1, "uniqueItems": true, "items": items});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "schemas": list(json!({"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$"})),
-                "gatedStates": list(json!({"type": "string", "minLength": 1})),
-                "satisfiedBy": list(json!({"enum": ["success", "failure", "neutral"]}))
-            }
-        })
-    );
-    let blocker = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id"],
-        "properties": {
-            "schema": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$"},
-            "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$"}
-        }
-    });
-    assert_eq!(
-        undescribed(&file["createParamsSchema"]),
-        json!({"type": "object", "additionalProperties": false, "properties": {"blockers": {"type": "array", "maxItems": 500, "items": blocker}}})
-    );
-    assert_eq!(undescribed(&file["operations"][0]["paramsSchema"]), blocker);
-    assert_eq!(
-        undescribed(&file["operations"][2]["paramsSchema"]),
-        json!({"type": "object", "additionalProperties": false, "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 500}, "cursor": {"type": "string"}}})
     );
 }
 
@@ -553,6 +519,19 @@ fn a_creates_blockers_are_held_to_add_blockers_checks() {
     assert_eq!(
         refused(create(&mut host, "t4", json!("t1")))["details"]["issues"],
         json!([{"path": "/Dependencies/blockers", "message": "must be array"}])
+    );
+    assert_eq!(
+        refused(create(
+            &mut host,
+            "t4",
+            json!([{"id": "bad id", "z": true}, {"schema": "1x"}])
+        ))["details"]["issues"],
+        json!([
+            {"path": "/Dependencies/blockers/0", "message": "must NOT have additional properties: z"},
+            {"path": "/Dependencies/blockers/0/id", "message": r#"must match pattern "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$""#},
+            {"path": "/Dependencies/blockers/1", "message": "must have required property 'id'"},
+            {"path": "/Dependencies/blockers/1/schema", "message": r#"must match pattern "^[A-Za-z][A-Za-z0-9_-]{0,127}$""#}
+        ])
     );
     changed(create(
         &mut host,

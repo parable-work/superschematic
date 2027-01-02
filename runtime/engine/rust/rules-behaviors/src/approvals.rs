@@ -169,21 +169,19 @@
 //! delete them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     has_any_permission, key_of, Behavior, Caller, Change, ConfigCx, ConfigError, ConfigTarget, Cx,
-    DecisionReceiptRecord, Declaration, GuardRequest, Hook, KeyedRow, Refusal, Row, SchemaIssue,
-    Stop, SubRow, ValidationIssue, ValidationRequest, Veto, View,
+    DecisionReceiptRecord, GuardRequest, Hook, KeyedRow, Refusal, Row, SchemaIssue, Stop, SubRow,
+    ValidationIssue, ValidationRequest, Veto, View,
 };
 
 use crate::ajv;
-use crate::declared;
 use crate::flow::{self, flow_of, Flow};
 use crate::paging::{page, page_request, Page};
 use crate::subjects::{canonical_subject, names_subject};
-use crate::values::equal;
+use crate::values::{equal, key_of as key_of_number, number_of, row, strings, whole};
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
@@ -201,9 +199,7 @@ pub const WITHDRAW_SIGN_OFF: &str = "withdrawSignOff";
 /// The operation that lists a row's sign-offs, a page at a time.
 pub const LIST_SIGN_OFFS: &str = "listSignOffs";
 
-/// Approvals' declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers, what a host describes the behavior with.
-pub const DECLARATION: &str = include_str!("../declarations/Approvals.behavior.json");
+crate::declared::embed!("Approvals");
 
 /// The most requirement rows a gate reads (D200): twenty linked pages, as
 /// Rollups reads. Past it the gate does not hold.
@@ -236,14 +232,7 @@ const ROW_MEMBERS: [&str; 11] = [
     "when",
 ];
 
-// The width of a sign-off's number in its key.
-const NUMBER_WIDTH: usize = 10;
-
 // The declaration file, read once.
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 /// Who a caller is to a requirement that lists the callers it counts
 /// (D200).
@@ -456,10 +445,7 @@ impl ApprovalsConfig {
     /// the type's own fields, a rule's reason in the engine's words, which
     /// the core prefixes with the type and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<ApprovalsConfig, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let flow = flow_of(target, raw.get("status").and_then(Value::as_str))?;
         let empty = Map::new();
         let gates = raw
@@ -1162,21 +1148,9 @@ fn conditions_of(value: Option<&Value>, own: &OwnFields) -> Result<Vec<Condition
 pub struct Approvals;
 
 impl Behavior for Approvals {
-    type Config = ApprovalsConfig;
-
     // The declaration file names its signOffs sub-table and its computed
     // gates field (D103).
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<ApprovalsConfig, ConfigError> {
-        ApprovalsConfig::parse(raw, target)
-    }
+    crate::declared::declare!(ApprovalsConfig);
 
     // Gates may change; Approvals joins a type with rows and does not leave
     // one, whose sign-offs would stay behind.
@@ -2711,17 +2685,6 @@ fn live_of<'r>(rows: &'r [SubRow], state: &str, subject: &str) -> Option<&'r Sub
     })
 }
 
-// number_of is a sign-off's number, from its key.
-fn number_of(row: &SubRow) -> Option<i64> {
-    row.key.parse().ok()
-}
-
-// key_of_number is a sign-off's key: its number in ten digits,
-// zero-padded.
-fn key_of_number(number: i64) -> String {
-    format!("{number:0NUMBER_WIDTH$}")
-}
-
 // status_of is the status of the Workflow the gates are of, as the run has
 // it; `None` when the row has none.
 fn status_of(view: &View<'_, ApprovalsConfig>) -> Option<String> {
@@ -2729,30 +2692,11 @@ fn status_of(view: &View<'_, ApprovalsConfig>) -> Option<String> {
         .and_then(|status| status.as_str().map(str::to_owned))
 }
 
-// row names the row a refusal is about: its type and its key.
-fn row<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
 fn state_param(params: &Value) -> &str {
     params
         .get("state")
         .and_then(Value::as_str)
         .unwrap_or_default()
-}
-
-// whole reads a whole number a schema let through: 2 or 2.0.
-fn whole(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    number.as_i64().or_else(|| {
-        number
-            .as_f64()
-            .filter(|n| n.is_finite() && n.fract() == 0.0)
-            .map(|n| n as i64)
-    })
 }
 
 // number_of_text reads a number written as text: "400".
@@ -2782,17 +2726,6 @@ fn json_of(value: Option<&Value>) -> Option<Value> {
         Value::String(text) => serde_json::from_str(text).ok(),
         other => Some(other.clone()),
     }
-}
-
-// strings reads a list of strings the configSchema let through.
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
 }
 
 #[cfg(test)]

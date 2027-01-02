@@ -32,7 +32,6 @@
 //! its place, through a write of the row.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::OnceLock;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -59,9 +58,7 @@ use crate::subjects::repointed;
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Collaborative";
 
-/// Collaborative's declaration, read in place: the copy `make behaviors` writes
-/// of the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Collaborative.behavior.json");
+crate::declared::embed!("Collaborative");
 
 // Owned fields on the table.
 pub const DRAFT_SEQ: &str = "draftSeq";
@@ -153,11 +150,6 @@ fn as_i64(value: &Value) -> Option<i64> {
         })
 }
 
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
-
 /// Optional truncated commit history config.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollaborativeHistoryConfig {
@@ -193,10 +185,7 @@ pub struct CollaborativeConfig {
 
 impl CollaborativeConfig {
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<Self, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let fields: Vec<String> = raw
             .get("fields")
             .and_then(Value::as_array)
@@ -319,7 +308,7 @@ impl Behavior for Collaborative {
     type Config = CollaborativeConfig;
 
     fn declaration(&self) -> Declaration {
-        let mut declaration = declared::declaration(DECLARATION);
+        let mut declaration = declared::declaration_of(file());
         for operation in &mut declaration.operations {
             operation.defers_commit = MERGING.contains(&operation.name.as_str());
         }

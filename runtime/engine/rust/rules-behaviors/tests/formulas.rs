@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use soft::Soft;
 use superschematic_rules::{Action, Caller, FieldSpec, Outcome, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core, formulas};
-use support::{changed, define, refused, result, rule, shape, undescribed, veto_of};
+use support::{changed, define, refused, result, rule, shape, veto_of};
 use tables::Host;
 
 const T0: i64 = 1_772_323_200_000;
@@ -177,94 +177,15 @@ fn the_declaration_owns_its_state_computes_stale_and_errors_and_names_its_operat
             .expect("it")
             .writes
     );
-}
-
-/// The checks Formulas writes by hand are the declaration's configSchema
-/// and paramsSchemas, keyword for keyword.
-#[test]
-fn the_config_and_parameter_checks_are_the_declarations_schemas() {
     let file: Value = serde_json::from_str(formulas::DECLARATION).expect("it parses");
-    // What a where's eq, ne and in compare a field with, and what its gt,
-    // gte, lt and lte order it against (#1315).
-    let held = json!({"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}]});
-    let ordered = json!({"oneOf": [{"type": "string"}, {"type": "number"}]});
-    let conditions = json!({"additionalProperties": {"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"},
-        {"additionalProperties": false, "minProperties": 1, "properties": {
-            "eq": held, "gt": ordered, "gte": ordered,
-            "in": {"items": held, "maxItems": 64, "type": "array"},
-            "isNull": {"type": "boolean"},
-            "lt": ordered, "lte": ordered, "ne": held},
-            "type": "object"}]},
-        "maxProperties": 8, "minProperties": 1, "type": "object"});
-    let named = json!({"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({"additionalProperties": false, "properties": {
-            "before": {"additionalProperties": {"minLength": 1, "type": "string"},
-                "maxProperties": 4, "propertyNames": named, "type": "object"},
-            "lookups": {"additionalProperties": {"additionalProperties": false, "properties": {
-                "key": {"additionalProperties": {"minLength": 1, "type": "string"}, "maxProperties": 8, "minProperties": 1, "type": "object"},
-                "schema": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"}},
-                "required": ["schema", "key"], "type": "object"},
-                "maxProperties": 16, "propertyNames": named, "type": "object"},
-            "fields": {"additionalProperties": {"additionalProperties": false, "properties": {
-                "from": {"items": {"minLength": 1, "type": "string"}, "maxItems": 16, "minItems": 1, "type": "array", "uniqueItems": true},
-                "function": {"maxLength": 200, "minLength": 1, "type": "string"},
-                "overridable": {"type": "boolean"},
-                "revision": {"maxLength": 64, "minLength": 1, "type": "string"},
-                "source": {"maxLength": 8192, "minLength": 1, "type": "string"}},
-                "required": ["from"], "type": "object"},
-                "maxProperties": 64, "minProperties": 1, "propertyNames": {"maxLength": 64, "minLength": 1}, "type": "object"},
-            "permission": {"minLength": 1, "type": "string"},
-            "sets": {"additionalProperties": {"additionalProperties": false, "properties": {
-                "field": {"minLength": 1, "type": "string"},
-                "fields": {"items": {"minLength": 1, "type": "string"}, "maxItems": 16, "minItems": 1, "type": "array", "uniqueItems": true},
-                "fold": {"enum": ["count", "sum", "min", "max"]},
-                "link": {"minLength": 1, "type": "string"},
-                "schema": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"},
-                "or": {"items": conditions, "maxItems": 8, "minItems": 1, "type": "array"},
-                "where": conditions},
-                "required": ["schema", "link"], "type": "object"},
-                "maxProperties": 16, "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"}, "type": "object"}},
-            "required": ["fields", "permission"], "type": "object"})
-    );
     assert_eq!(
         file["references"],
         json!([{"path": "sets.*", "kind": "listen"}])
     );
-    let params = |name: &str| -> Value {
-        file["operations"]
-            .as_array()
-            .expect("operations")
-            .iter()
-            .find(|operation| operation["name"] == name)
-            .map(|operation| undescribed(&operation["paramsSchema"]))
-            .expect("the operation")
-    };
-    assert_eq!(
-        params("pending"),
-        json!({"additionalProperties": false, "type": "object"})
-    );
-    assert_eq!(
-        params("settle"),
-        json!({"additionalProperties": false, "properties": {
-            "basis": {"minLength": 1, "type": "string"},
-            "errors": {"additionalProperties": {"additionalProperties": false, "properties": {
-                "class": {"maxLength": 64, "type": "string"},
-                "message": {"maxLength": 2000, "minLength": 1, "type": "string"}},
-                "required": ["message"], "type": "object"}, "maxProperties": 64, "type": "object"},
-            "values": {"additionalProperties": {}, "maxProperties": 64, "type": "object"}},
-            "required": ["basis"], "type": "object"})
-    );
-    assert_eq!(
-        params("staleFormulas"),
-        json!({"additionalProperties": false, "properties": {
-            "all": {"type": "boolean"},
-            "cursor": {"type": "string"},
-            "limit": {"maximum": 100, "minimum": 1, "type": "integer"}},
-            "type": "object"})
-    );
+}
 
+#[test]
+fn config_and_parameter_issues_follow_the_declaration() {
     let core = core();
     assert_eq!(
         shape(&core, &formulas_on(json!({"fields": {}, "keep": 1}))),

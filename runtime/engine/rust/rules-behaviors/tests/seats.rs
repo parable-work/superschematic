@@ -127,39 +127,9 @@ fn the_declaration_is_the_files() {
     assert_eq!(file.get("createParamsSchema"), None);
 }
 
-/// The checks Seats writes by hand are the declaration's configSchema,
-/// keyword for keyword, so a keyword the file gains fails this test until
-/// the checks take it; each comes out in the schema loader's words.
+/// Seats reports config errors in the schema loader's words and order.
 #[test]
 fn the_config_checks_are_the_config_schema() {
-    let file: Value = serde_json::from_str(seats::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "seats": {
-                    "additionalProperties": {
-                        "additionalProperties": false,
-                        "properties": {
-                            "assign": text,
-                            "fromField": text,
-                            "max": {"minimum": 1, "type": "integer"},
-                            "onFull": {"enum": ["refuse", "displace"]},
-                            "take": text
-                        },
-                        "type": "object"
-                    },
-                    "minProperties": 1,
-                    "propertyNames": {"maxLength": 64, "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
-                    "type": "object"
-                }
-            },
-            "required": ["seats"],
-            "type": "object"
-        })
-    );
     let shaped = |config: Value| shape(&core(), &problem(config));
     assert_eq!(shaped(json!([])), ["/config: must be object"]);
     assert_eq!(
@@ -220,33 +190,13 @@ fn the_config_checks_are_the_config_schema() {
 #[test]
 fn the_operations_parameters_are_held_to_their_params_schemas() {
     let file: Value = serde_json::from_str(seats::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    let schemas: Vec<(String, Value)> = file["operations"]
-        .as_array()
-        .expect("operations")
+    let operations = file["operations"].as_array().expect("operations");
+    let names: Vec<_> = operations
         .iter()
-        .map(|operation| {
-            (
-                operation["name"].as_str().expect("a name").to_owned(),
-                undescribed(&operation["paramsSchema"]),
-            )
-        })
+        .map(|operation| operation["name"].as_str().expect("a name"))
         .collect();
-    let seat_and_subject = json!({"additionalProperties": false, "properties": {"seat": text, "subject": text}, "required": ["seat"], "type": "object"});
-    assert_eq!(
-        schemas,
-        vec![
-            ("takeSeat".to_owned(), seat_and_subject.clone()),
-            ("leaveSeat".to_owned(), seat_and_subject),
-            (
-                "listSeats".to_owned(),
-                json!({"additionalProperties": false, "properties": {"seat": text}, "type": "object"})
-            ),
-        ]
-    );
-    let results: Vec<Value> = file["operations"]
-        .as_array()
-        .expect("operations")
+    assert_eq!(names, ["takeSeat", "leaveSeat", "listSeats"]);
+    let results: Vec<Value> = operations
         .iter()
         .map(|operation| undescribed(&operation["resultSchema"]))
         .collect();

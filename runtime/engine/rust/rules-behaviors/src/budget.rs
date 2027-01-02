@@ -143,24 +143,20 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     key_of, Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, ContractQuery, Cx,
-    Declaration, GuardRequest, Hook, Refusal, Row, SchemaIssue, Stop, SubRow, Veto, View,
+    GuardRequest, Hook, Refusal, Row, SchemaIssue, Stop, SubRow, Veto, View,
 };
 
 use crate::asked::Asked;
 use crate::capacity::{self, Room};
-use crate::declared;
 use crate::moves::{self, StatusMove};
 use crate::periods;
-use crate::schema::{self, Issues};
-use crate::values;
+use crate::values::{self, bigint, row as target};
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Budget";
 
-/// Budget's declaration, read in place: the copy `make behaviors` writes of the
-/// one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Budget.behavior.json");
+crate::declared::embed!("Budget");
 
 /// The sub-table of a row's meters, keyed by the meter's name, and the
 /// field a read computes from it.
@@ -197,29 +193,6 @@ pub const BUCKETS_COUNTED: i64 = BUCKETS_PER_PERIOD + 1;
 /// engine's integer trait), held to the build's by its test.
 pub const INTEGER_SEGMENTS: [&str; 4] = ["int", "int32", "int64", "integer"];
 
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 6] = [
-    "escalate",
-    "limitPermission",
-    "meters",
-    "observePermission",
-    "onExceeded",
-    "status",
-];
-const METER_KEYS: [&str; 7] = [
-    "limit",
-    "limitField",
-    "reserve",
-    "reserveField",
-    "reset",
-    "scope",
-    "window",
-];
-const MOVE_KEYS: [&str; 2] = ["from", "transition"];
-const RESETS: [&str; 4] = ["hourly", "daily", "weekly", "monthly"];
-const METER_PATTERN: &str = "^[a-z][A-Za-z0-9]{0,63}$";
-const DIRECT_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_.:-]{0,63}$";
-
 // The largest integer a JavaScript number holds exactly.
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
@@ -255,7 +228,7 @@ impl BudgetReset {
             },
             Value::Object(members) => members
                 .get("everyMs")
-                .and_then(integer)
+                .and_then(bigint)
                 .filter(|ms| *ms > 0)
                 .map(BudgetReset::Every),
             _ => None,
@@ -332,9 +305,9 @@ impl BudgetMeter {
     pub fn from_raw(raw: &Value) -> BudgetMeter {
         let text = |key: &str| raw.get(key).and_then(Value::as_str).map(str::to_owned);
         BudgetMeter {
-            limit: raw.get("limit").and_then(integer),
+            limit: raw.get("limit").and_then(bigint),
             limit_field: text("limitField"),
-            reserve: raw.get("reserve").and_then(integer),
+            reserve: raw.get("reserve").and_then(bigint),
             reserve_field: text("reserveField"),
             scope: text("scope").map(|relation| BudgetScope {
                 relation,
@@ -399,10 +372,7 @@ impl BudgetConfig {
     /// the engine's words, which the core prefixes with the type and the
     /// behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<BudgetConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        crate::ajv::check_config(file(), raw)?;
         // In name order, as the engine's canonical document held a config's
         // members, so a config reads alike however its host ordered them.
         let mut given: Vec<(&String, &Value)> = raw
@@ -537,21 +507,9 @@ fn scope_relation(
 pub struct Budget;
 
 impl Behavior for Budget {
-    type Config = BudgetConfig;
-
     // The declaration file names its three sub-tables, and its meters field
     // a read computes (D103, D104).
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<BudgetConfig, ConfigError> {
-        BudgetConfig::parse(raw, target)
-    }
+    crate::declared::declare!(BudgetConfig);
 
     // A meter stays while the type has rows; Budget joins a type with rows
     // and cannot leave one.
@@ -585,14 +543,7 @@ impl Behavior for Budget {
         )))
     }
 
-    fn check_params(
-        &self,
-        _config: &BudgetConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        params_issues(operation, params).into_issues()
-    }
+    crate::declared::check_params!();
 
     // guard keeps a scope relation put while a reservation is held through
     // it, and a limitField to limitPermission and above what is committed.
@@ -863,7 +814,7 @@ struct Meter {
 
 impl Meter {
     fn of(row: &SubRow) -> Meter {
-        let number = |name: &str| row.value(name).and_then(integer);
+        let number = |name: &str| row.value(name).and_then(bigint);
         let text = |name: &str| row.value(name).and_then(Value::as_str).map(str::to_owned);
         Meter {
             used: number("used").unwrap_or(0),
@@ -965,8 +916,8 @@ fn buckets_of<'r>(buckets: &'r [SubRow], meter: &'r str) -> impl Iterator<Item =
         .filter(move |row| row.value("meter").and_then(Value::as_str) == Some(meter))
         .filter_map(|row| {
             Some((
-                row.value("startsAt").and_then(integer)?,
-                row.value("used").and_then(integer).unwrap_or(0),
+                row.value("startsAt").and_then(bigint)?,
+                row.value("used").and_then(bigint).unwrap_or(0),
             ))
         })
 }
@@ -1110,7 +1061,7 @@ fn bucket(cx: &Cx<'_, BudgetConfig>, meter: &str, length: i64, amount: i64) -> H
     let buckets = cx.sub_rows(BUCKETS)?;
     match buckets.iter().find(|row| row.key == key) {
         Some(row) => {
-            let used = row.value("used").and_then(integer).unwrap_or(0);
+            let used = row.value("used").and_then(bigint).unwrap_or(0);
             let mut values = Map::new();
             values.insert("used".into(), Value::from(used + amount));
             cx.update_row(BUCKETS, &key, values)?;
@@ -1127,7 +1078,7 @@ fn bucket(cx: &Cx<'_, BudgetConfig>, meter: &str, length: i64, amount: i64) -> H
         let departed = row.value("meter").and_then(Value::as_str) == Some(meter)
             && row
                 .value("startsAt")
-                .and_then(integer)
+                .and_then(bigint)
                 .is_some_and(|start| start + BUCKETS_COUNTED * length <= now);
         if departed {
             cx.delete_row(BUCKETS, &row.key)?;
@@ -1154,7 +1105,7 @@ fn plan_of(
     operation: &str,
     params: &Value,
 ) -> Hook<Vec<(String, i64)>> {
-    let amount = params.get("amount").and_then(integer);
+    let amount = params.get("amount").and_then(bigint);
     let Some(meter) = params.get("meter").and_then(Value::as_str) else {
         if amount.is_some() {
             return Err(params_error(
@@ -1237,9 +1188,9 @@ fn lease_state(get: impl Fn(&str) -> Option<Value>, now: i64) -> LeaseState {
         get(LEASE_HOLDER),
         Some(Value::String(holder)) if !holder.is_empty()
     );
-    let expires_at = get(LEASE_EXPIRES_AT).as_ref().and_then(integer);
+    let expires_at = get(LEASE_EXPIRES_AT).as_ref().and_then(bigint);
     LeaseState {
-        token: get(LEASE_TOKEN).as_ref().and_then(integer).unwrap_or(0),
+        token: get(LEASE_TOKEN).as_ref().and_then(bigint).unwrap_or(0),
         active: holder && expires_at.is_some_and(|at| now < at),
     }
 }
@@ -1383,7 +1334,7 @@ fn reserve_again(cx: &Cx<'_, BudgetConfig>, meter: &str) -> Hook<()> {
             type_name: text("innerType").unwrap_or_default().to_owned(),
             key: text("innerKey").unwrap_or_default().to_owned(),
         };
-        let amount = hold_row.value("amount").and_then(integer).unwrap_or(0);
+        let amount = hold_row.value("amount").and_then(bigint).unwrap_or(0);
         let still = if draws_here(cx, meter, &inner)? {
             inner_reserved(cx, meter, &inner)?.min(amount)
         } else {
@@ -1450,7 +1401,7 @@ fn held_at(cx: &Cx<'_, BudgetConfig>, meter: &str, scope: &Target) -> Hook<i64> 
         .sub_rows_of(&scope.type_name, &scope.key, &use_id, HOLDS)?
         .iter()
         .find(|row| row.key == key)
-        .and_then(|row| row.value("amount").and_then(integer))
+        .and_then(|row| row.value("amount").and_then(bigint))
         .unwrap_or(0))
 }
 
@@ -1543,8 +1494,8 @@ impl Overrun {
         Some(Overrun {
             schema: value.get("schema")?.as_str()?.to_owned(),
             id: value.get("id")?.as_str()?.to_owned(),
-            used: value.get("used").and_then(integer)?,
-            limit: value.get("limit").and_then(integer)?,
+            used: value.get("used").and_then(bigint)?,
+            limit: value.get("limit").and_then(bigint)?,
             escalated: value.get("escalated") == Some(&Value::Bool(true)),
         })
     }
@@ -1808,8 +1759,8 @@ fn observe(cx: &Cx<'_, BudgetConfig>, params: &Value) -> Hook<Value> {
     let meter = meter_param(params);
     let spec = known_meter(cx, OBSERVE, meter)?;
     let used = amount_of(params, "used");
-    let limit = params.get("limit").and_then(integer);
-    let resets_at = params.get("resetsAt").and_then(integer);
+    let limit = params.get("limit").and_then(bigint);
+    let resets_at = params.get("resetsAt").and_then(bigint);
     load(cx, meter)?;
     save(
         cx,
@@ -1989,7 +1940,7 @@ fn held_for(view: &View<'_, BudgetConfig>, meter: &str, inner: &Target) -> Hook<
         .sub_rows(HOLDS)?
         .iter()
         .find(|row| row.key == key)
-        .and_then(|row| row.value("amount").and_then(integer))
+        .and_then(|row| row.value("amount").and_then(bigint))
         .unwrap_or(0))
 }
 
@@ -2290,14 +2241,6 @@ fn check_reserve(cx: &Cx<'_, BudgetConfig>, plan: &[(String, i64)]) -> Hook<Valu
 
 // ---- small readers ----
 
-// target names the row a message is about: its type and its key.
-fn target<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
 fn below_committed(meter: &str, committed: i64, limit: i64) -> Veto {
     Veto::new(format!(
         "meter {meter} has {committed} used and reserved, more than the limit {limit}"
@@ -2331,347 +2274,12 @@ fn meter_param(params: &Value) -> &str {
 }
 
 fn amount_of(params: &Value, name: &str) -> i64 {
-    params.get(name).and_then(integer).unwrap_or(0)
-}
-
-// integer reads a whole number, as JSON may write one (2 or 2.0), or a
-// decimal string, as an adapter may read a BIGINT.
-fn integer(value: &Value) -> Option<i64> {
-    match value {
-        Value::Number(number) => number.as_i64().or_else(|| {
-            number
-                .as_f64()
-                .filter(|n| n.is_finite() && n.fract() == 0.0)
-                .map(|n| n as i64)
-        }),
-        Value::String(text) => text.parse().ok(),
-        _ => None,
-    }
+    params.get(name).and_then(bigint).unwrap_or(0)
 }
 
 // count_of reads a count: a safe integer of at least 0 (isCount).
 fn count_of(value: Option<&Value>) -> Option<i64> {
-    integer(value?).filter(|count| (0..=MAX_SAFE_INTEGER).contains(count))
-}
-
-// ---- the configSchema and the paramsSchemas, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    if !config.contains_key("meters") {
-        issues.push("", "required", "must have required property 'meters'");
-    }
-    for key in ["limitPermission", "observePermission", "status"] {
-        if let Some(value) = config.get(key) {
-            schema::text_issues(&schema::member("", key), value, &mut issues);
-        }
-    }
-    if let Some(meters) = config.get("meters") {
-        meters_issues("/meters", meters, &mut issues);
-    }
-    if let Some(on_exceeded) = config.get("onExceeded") {
-        on_exceeded_issues("/onExceeded", on_exceeded, &mut issues);
-    }
-    if let Some(rule) = config.get("escalate") {
-        move_issues("/escalate", rule, &mut issues);
-    }
-    issues
-}
-
-fn meters_issues(at: &str, meters: &Value, issues: &mut Issues) {
-    let Some(named) = meters.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if named.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    for (name, meter) in named {
-        // A name that is no meter's fails the object's propertyNames, which
-        // ajv reports at the object, after the name's own failure.
-        if !is_meter_name(name) {
-            issues.push(
-                at,
-                "pattern",
-                format!("must match pattern \"{METER_PATTERN}\""),
-            );
-            issues.push(at, "propertyNames", "property name must be valid");
-        }
-        meter_issues(&schema::member(at, name), meter, issues);
-    }
-}
-
-fn meter_issues(at: &str, meter: &Value, issues: &mut Issues) {
-    let Some(members) = meter.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &METER_KEYS, issues);
-    for key in ["limit", "reserve"] {
-        if let Some(value) = members.get(key) {
-            schema::integer_issues(&schema::member(at, key), value, Some(1), None, issues);
-        }
-    }
-    for key in ["limitField", "reserveField"] {
-        if let Some(value) = members.get(key) {
-            schema::text_issues(&schema::member(at, key), value, issues);
-        }
-    }
-    if let Some(scope) = members.get("scope") {
-        let at = schema::member(at, "scope");
-        match scope {
-            Value::String(name) if !is_meter_name(name) => issues.push(
-                &at,
-                "pattern",
-                format!("must match pattern \"{METER_PATTERN}\""),
-            ),
-            Value::String(_) => {}
-            _ => issues.push(&at, "type", "must be string"),
-        }
-    }
-    if let Some(reset) = members.get("reset") {
-        reset_issues(&schema::member(at, "reset"), reset, issues);
-    }
-    if let Some(window) = members.get("window") {
-        if window.as_str() != Some("rolling") {
-            issues.push(
-                schema::member(at, "window"),
-                "enum",
-                "must be one of \"rolling\"",
-            );
-        }
-    }
-}
-
-// reset_issues lists what a reset breaks of its oneOf, as ajv reports it:
-// nothing when exactly one branch holds; else every branch's issues and the
-// oneOf's own.
-fn reset_issues(at: &str, reset: &Value, issues: &mut Issues) {
-    let mut named = Issues::default();
-    if !reset.as_str().is_some_and(|name| RESETS.contains(&name)) {
-        named.push(
-            at,
-            "enum",
-            format!(
-                "must be one of {}",
-                RESETS
-                    .iter()
-                    .map(|name| schema::quoted(name))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        );
-    }
-    let mut every = Issues::default();
-    match reset.as_object() {
-        None => every.push(at, "type", "must be object"),
-        Some(members) => {
-            unknown_keys(at, members, &["everyMs"], &mut every);
-            match members.get("everyMs") {
-                None => every.push(at, "required", "must have required property 'everyMs'"),
-                Some(ms) => {
-                    let at = schema::member(at, "everyMs");
-                    schema::integer_issues(&at, ms, Some(periods::MINUTE_MS), None, &mut every);
-                    let whole = ms.as_number().and_then(|number| number.as_f64());
-                    if whole.is_some_and(|n| n % periods::MINUTE_MS as f64 != 0.0) {
-                        every.push(
-                            &at,
-                            "multipleOf",
-                            format!("must be multiple of {}", periods::MINUTE_MS),
-                        );
-                    }
-                }
-            }
-        }
-    }
-    let held = usize::from(named.is_empty()) + usize::from(every.is_empty());
-    if held == 1 {
-        return;
-    }
-    issues.extend(named);
-    issues.extend(every);
-    issues.push(at, "oneOf", "must match exactly one schema in oneOf");
-}
-
-fn on_exceeded_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(members) = value.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &["direct"], issues);
-    match members.get("direct") {
-        None => issues.push(at, "required", "must have required property 'direct'"),
-        Some(Value::String(name)) if !is_directive_name(name) => issues.push(
-            schema::member(at, "direct"),
-            "pattern",
-            format!("must match pattern \"{DIRECT_PATTERN}\""),
-        ),
-        Some(Value::String(_)) => {}
-        Some(_) => issues.push(schema::member(at, "direct"), "type", "must be string"),
-    }
-}
-
-// move_issues lists what a status move breaks of `{ transition, from }`,
-// both required, from a list of distinct states.
-fn move_issues(at: &str, rule: &Value, issues: &mut Issues) {
-    let Some(members) = rule.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &MOVE_KEYS, issues);
-    for key in ["transition", "from"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(transition) = members.get("transition") {
-        schema::text_issues(&schema::member(at, "transition"), transition, issues);
-    }
-    if let Some(from) = members.get("from") {
-        let at = schema::member(at, "from");
-        let Some(items) = from.as_array() else {
-            issues.push(&at, "type", "must be array");
-            return;
-        };
-        if items.is_empty() {
-            issues.push(&at, "minItems", "must NOT have fewer than 1 items");
-        }
-        for (i, item) in items.iter().enumerate() {
-            schema::text_issues(&format!("{at}/{i}"), item, issues);
-        }
-        if let Some((j, i)) = schema::duplicate(items) {
-            issues.push(
-                &at,
-                "uniqueItems",
-                format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-            );
-        }
-    }
-}
-
-// is_meter_name says whether a name matches METER_PATTERN: a lowercase
-// letter, then at most 63 letters and digits, ASCII alone.
-fn is_meter_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|first| first.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_alphanumeric())
-        && name.len() <= 64
-}
-
-// is_directive_name says whether a name matches DIRECT_PATTERN: a letter,
-// then at most 63 letters, digits, `_`, `.`, `:` and `-`, ASCII alone.
-fn is_directive_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
-        && name.len() <= 64
-}
-
-// unknown_keys lists the members a closed object does not take, in the
-// schema loader's words.
-fn unknown_keys(at: &str, members: &Map<String, Value>, known: &[&str], issues: &mut Issues) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-}
-
-// A member of an operation's closed paramsSchema: its name, whether it is
-// required, and how its value is checked.
-enum Member {
-    Text,
-    Count(i64),
-}
-
-// params_issues lists what an operation's parameters break of its closed
-// paramsSchema, in the behavior registry's words.
-fn params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let members: &[(&str, bool, Member)] = match operation {
-        "reserve" | "checkReserve" => &[
-            ("amount", false, Member::Count(1)),
-            ("meter", false, Member::Text),
-        ],
-        "recordUsage" => &[
-            ("amount", true, Member::Count(1)),
-            ("meter", true, Member::Text),
-        ],
-        "settle" => &[("meter", false, Member::Text)],
-        "setLimit" => &[
-            ("limit", true, Member::Count(0)),
-            ("meter", true, Member::Text),
-        ],
-        "reserveFor" | "settleFor" => &[
-            ("amount", true, Member::Count(1)),
-            ("id", true, Member::Text),
-            ("meter", true, Member::Text),
-            ("schema", true, Member::Text),
-        ],
-        "recordUsageFor" => &[
-            ("amount", true, Member::Count(1)),
-            ("id", true, Member::Text),
-            ("meter", true, Member::Text),
-            ("released", true, Member::Count(0)),
-            ("schema", true, Member::Text),
-        ],
-        OBSERVE => &[
-            ("limit", false, Member::Count(0)),
-            ("meter", true, Member::Text),
-            ("resetsAt", false, Member::Count(0)),
-            ("used", true, Member::Count(0)),
-        ],
-        _ => &[],
-    };
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in given
-        .keys()
-        .filter(|key| !members.iter().any(|(name, ..)| name == key))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    for (name, required, member) in members {
-        match given.get(*name) {
-            None if *required => issues.push(
-                "",
-                "required",
-                format!("must have required property '{name}'"),
-            ),
-            None => {}
-            Some(value) => {
-                let at = schema::member("", name);
-                match member {
-                    Member::Text => schema::text_issues(&at, value, &mut issues),
-                    Member::Count(minimum) => {
-                        schema::integer_issues(&at, value, Some(*minimum), None, &mut issues);
-                    }
-                }
-            }
-        }
-    }
-    issues
+    bigint(value?).filter(|count| (0..=MAX_SAFE_INTEGER).contains(count))
 }
 
 #[cfg(test)]

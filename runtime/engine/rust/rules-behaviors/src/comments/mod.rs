@@ -112,10 +112,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Hook, Row, SchemaIssue,
-    SubRow, View,
+    Behavior, Change, ConfigError, ConfigTarget, Cx, Declaration, Hook, Row, SchemaIssue, SubRow,
+    View,
 };
 
+use crate::ajv;
 use crate::declared;
 
 use messages::Message;
@@ -123,9 +124,7 @@ use messages::Message;
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Comments";
 
-/// Comments' declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../../declarations/Comments.behavior.json");
+crate::declared::embed!("Comments");
 
 /// The sub-table of the row's messages.
 pub const MESSAGES: &str = "messages";
@@ -277,10 +276,7 @@ impl CommentsConfig {
     /// Reads a config held to the declaration's configSchema, in its words,
     /// then refuses a member a table's Comments waits for.
     pub fn parse(raw: &Value) -> Result<CommentsConfig, ConfigError> {
-        let issues = params::config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         for (member, why) in WAITING_MEMBERS {
             if raw.get(member).is_some() {
                 return Err(format!("{member}: {why}").into());
@@ -348,7 +344,7 @@ impl Behavior for Comments {
     // shared table, the signals and the deadlines it arms; the operations
     // and fields a table's Comments leaves out are left out of it.
     fn declaration(&self) -> Declaration {
-        let mut declared = declared::declaration(DECLARATION);
+        let mut declared = declared::declaration_of(file());
         let operations: Vec<&str> = LEFT_OUT_OPERATIONS.iter().map(|(name, _)| *name).collect();
         declared
             .operations
@@ -376,20 +372,10 @@ impl Behavior for Comments {
 
     // See the module's header: removed from a table with rows, its
     // messages would stay behind.
-    fn config_change(
-        &self,
-        cx: &ConfigCx<'_>,
-        before: Option<&CommentsConfig>,
-        after: Option<&CommentsConfig>,
-    ) -> Hook<Option<String>> {
-        if before.is_none() || after.is_some() || !cx.has_rows()? {
-            return Ok(None);
-        }
-        Ok(Some(
-            "the messages its instances have would stay behind with nothing to delete them"
-                .to_owned(),
-        ))
-    }
+    crate::declared::config_change!(
+        keep_with_rows,
+        "the messages its instances have would stay behind with nothing to delete them"
+    );
 
     fn check_params(
         &self,
@@ -397,13 +383,13 @@ impl Behavior for Comments {
         operation: &str,
         params: &Value,
     ) -> Vec<SchemaIssue> {
-        params::params_issues(operation, params).into_issues()
+        params::params_issues(operation, params)
     }
 
     // typing and viewing, which a caller sends, held to their
     // paramsSchemas.
     fn check_signal(&self, _config: &CommentsConfig, name: &str, data: &Value) -> Vec<SchemaIssue> {
-        params::signal_issues(name, data).into_issues()
+        params::signal_issues(name, data)
     }
 
     fn operation(&self, cx: &Cx<'_, CommentsConfig>, name: &str, params: &Value) -> Hook<Value> {

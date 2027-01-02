@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use superschematic_rules::{Code, ConfigError, ConfigTarget, Cx, Hook};
 
 use crate::flow::{flow_of, leads, Flow};
+use crate::values::strings;
 use crate::workflow;
 
 /// A move of the status a config makes (D16): to `transition`, from one of
@@ -138,17 +139,6 @@ pub(crate) fn apply<C>(
 /// transition leaves.
 pub(crate) fn is_terminal(flow: &Flow, state: &str) -> bool {
     flow.has_state(state) && !flow.transitions.iter().any(|(source, _)| source == state)
-}
-
-// strings reads a list of strings the configSchema let through.
-pub(crate) fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
 }
 
 #[cfg(test)]

@@ -73,6 +73,29 @@ fn the_declaration_keeps_its_number_owned_its_count_computed_and_two_sub_tables(
 }
 
 #[test]
+fn listing_proposals_reports_a_states_type_or_its_value() {
+    let mut host = reviewed();
+    let alice = caller("alice", &[]);
+    changed(host.create(&alice, "d1", json!({"title": "Plan"})));
+    let mut issues = |params: Value| {
+        refused(host.invoke(&alice, "d1", USE, "listProposals", params))["details"]["issues"]
+            .clone()
+    };
+    assert_eq!(
+        issues(json!({"state": 1, "extra": true, "limit": 0})),
+        json!([
+            {"path": "", "message": "must NOT have additional properties: extra"},
+            {"path": "/limit", "message": "must be >= 1"},
+            {"path": "/state", "message": "must be string"}
+        ])
+    );
+    assert_eq!(
+        issues(json!({"state": "other"})),
+        json!([{"path": "/state", "message": r#"must be equal to one of the allowed values: "pending", "approved", "rejected""#}])
+    );
+}
+
+#[test]
 fn a_create_keeps_revision_one_and_each_change_the_next_and_a_change_of_nothing_none() {
     let mut host = reviewed();
     let alice = caller("alice", &[]);
@@ -535,6 +558,7 @@ fn a_name_is_trimmed_kept_with_who_gave_it_and_taken_away() {
         json!({"revision": 1, "name": format!(" {longest} ")}),
     );
     for (name, message) in [
+        (json!(""), "must NOT have fewer than 1 characters"),
         (json!("  "), "must NOT have fewer than 1 characters"),
         (
             json!(format!("{longest}é")),

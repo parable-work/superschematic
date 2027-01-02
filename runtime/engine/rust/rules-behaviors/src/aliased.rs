@@ -79,19 +79,17 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Hook, Refusal,
-    SchemaIssue, SharedRow, ValidationIssue, ValidationRequest, Veto, View,
+    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Hook, Refusal, SchemaIssue,
+    SharedRow, ValidationIssue, ValidationRequest, Veto, View,
 };
 
-use crate::declared;
-use crate::schema::{self, Issues};
+use crate::ajv;
+use crate::schema;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Aliased";
 
-/// Aliased's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Aliased.behavior.json");
+crate::declared::embed!("Aliased");
 
 /// The value field: the row's name.
 pub const NAME_FIELD: &str = "name";
@@ -181,30 +179,11 @@ impl AliasedConfig {
     /// configSchema holds it, each issue at its path in the schema loader's
     /// words.
     pub fn parse(raw: &Value) -> Result<AliasedConfig, ConfigError> {
-        let mut issues = Issues::default();
-        let Some(config) = raw.as_object() else {
-            issues.push("", "type", "must be object");
-            return Err(ConfigError::Schema(issues.into_issues()));
+        ajv::check_config(file(), raw)?;
+        let normalize = match raw.get("normalize").and_then(Value::as_str) {
+            Some("slug") => Normalize::Slug,
+            _ => Normalize::Lower,
         };
-        for key in config.keys().filter(|key| key.as_str() != "normalize") {
-            issues.push(
-                "",
-                "additionalProperties",
-                format!("unknown key {}", schema::quoted(key)),
-            );
-        }
-        let normalize = match config.get("normalize") {
-            None => Normalize::Lower,
-            Some(Value::String(word)) if word == "lower" => Normalize::Lower,
-            Some(Value::String(word)) if word == "slug" => Normalize::Slug,
-            Some(_) => {
-                issues.push("/normalize", "enum", "must be one of \"lower\", \"slug\"");
-                Normalize::Lower
-            }
-        };
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
         Ok(AliasedConfig { normalize })
     }
 }
@@ -219,9 +198,7 @@ impl Behavior for Aliased {
 
     // The declaration file names the value field, name, which a create
     // gives (fromCreate), the sub-table aliases and the shared table names.
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
+    crate::declared::declare!();
 
     fn parse_config(
         &self,
@@ -255,14 +232,7 @@ impl Behavior for Aliased {
         }
     }
 
-    fn check_params(
-        &self,
-        _config: &AliasedConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        params_issues(operation, params).into_issues()
-    }
+    crate::declared::check_params!();
 
     // A create gives the name, a string whose normalized form is not empty.
     fn validate(
@@ -634,52 +604,6 @@ fn text_param(params: &Value, name: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
-}
-
-// params_issues lists what an operation's parameters break of its closed
-// paramsSchema, in the behavior registry's words: rename and resolve name
-// a name, addAlias and removeAlias an alias, each a string of 1 to 256
-// characters.
-fn params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let key = match operation {
-        RENAME | RESOLVE => "name",
-        ADD_ALIAS | REMOVE_ALIAS => "alias",
-        _ => return issues,
-    };
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for other in given.keys().filter(|other| other.as_str() != key) {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {other}"),
-        );
-    }
-    match given.get(key) {
-        None => issues.push(
-            "",
-            "required",
-            format!("must have required property '{key}'"),
-        ),
-        Some(value) => {
-            let at = schema::member("", key);
-            schema::text_issues(&at, value, &mut issues);
-            if value
-                .as_str()
-                .is_some_and(|text| schema::length(text) > MAX_NAME_LENGTH)
-            {
-                issues.push(
-                    at,
-                    "maxLength",
-                    format!("must NOT have more than {MAX_NAME_LENGTH} characters"),
-                );
-            }
-        }
-    }
-    issues
 }
 
 #[cfg(test)]

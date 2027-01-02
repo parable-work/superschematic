@@ -68,20 +68,18 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    key_of, Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Hook, Refusal,
-    SchemaIssue, ValidationIssue, ValidationRequest, View,
+    key_of, Behavior, ConfigCx, ConfigError, ConfigTarget, Cx, Hook, Refusal, ValidationIssue,
+    ValidationRequest, View,
 };
 
-use crate::declared;
-use crate::schema::{self, Issues};
+use crate::ajv;
 use crate::timers::parse_date_time;
+use crate::values::bigint;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Numbering";
 
-/// Numbering's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Numbering.behavior.json");
+crate::declared::embed!("Numbering");
 
 /// The row's number in its count, from 1.
 pub const SEQ: &str = "seq";
@@ -106,16 +104,7 @@ pub const CREATED_AT: &str = "createdAt";
 /// The widest `{seq:N}` a format may pad to.
 const MAX_SEQ_WIDTH: usize = 10;
 
-/// The longest format the configSchema takes.
-const MAX_FORMAT_LENGTH: usize = 128;
-
-/// What the configSchema holds a scope's link to.
-const LINK_PATTERN: &str = "^[a-z][A-Za-z0-9]{0,63}$";
-
 const TOKENS: &str = "{seq}, {seq:N} (N from 1 to 10), {yyyy} and {yy}";
-
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 3] = ["format", "reset", "scope"];
 
 /// The number and the year an example of a format prints with.
 pub const EXAMPLE_SEQ: i64 = 42;
@@ -156,10 +145,7 @@ impl NumberingConfig {
     /// reason in the engine's words, which the core prefixes with the type,
     /// the field and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<NumberingConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         let format = raw
             .get("format")
             .and_then(Value::as_str)
@@ -230,21 +216,9 @@ impl NumberingConfig {
 pub struct Numbering;
 
 impl Behavior for Numbering {
-    type Config = NumberingConfig;
-
     // The declaration file names the value field, label, and the shared
     // table counts (D103's step 4).
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<NumberingConfig, ConfigError> {
-        NumberingConfig::parse(raw, target)
-    }
+    crate::declared::declare!(NumberingConfig);
 
     // See the module's header: added to a table with rows, it numbers none
     // of them; removed from one, or counting another way on one, it would
@@ -298,17 +272,7 @@ impl Behavior for Numbering {
         )))
     }
 
-    fn check_params(
-        &self,
-        _config: &NumberingConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        if operation != ASSIGN_NUMBER {
-            return Vec::new();
-        }
-        params_issues(params).into_issues()
-    }
+    crate::declared::check_params!();
 
     // A create gives the scope relation's target, which its number is
     // counted by.
@@ -353,12 +317,6 @@ impl Behavior for Numbering {
         let created_at = created_at(cx).unwrap_or_else(|| cx.now());
         Ok(number_json(&assign(cx, ASSIGN_NUMBER, created_at)?))
     }
-
-    // Nothing changes a number once set: the core refuses an own write of
-    // a field anchor's field, and no hook here writes the number again.
-    fn after_change(&self, _cx: &Cx<'_, NumberingConfig>, _change: &Change<'_>) -> Hook<()> {
-        Ok(())
-    }
 }
 
 // assign numbers the row: the next number of its count, read from its
@@ -393,7 +351,7 @@ fn assign(cx: &Cx<'_, NumberingConfig>, action: &str, created_at: i64) -> Hook<(
         .as_ref()
         .filter(|row| row.value("counting").and_then(Value::as_str) == Some(counting.as_str()))
         .and_then(|row| row.value("last"))
-        .and_then(whole)
+        .and_then(bigint)
         .unwrap_or(0);
     let seq = last + 1;
     let label = config.label(seq, year);
@@ -411,7 +369,7 @@ fn assign(cx: &Cx<'_, NumberingConfig>, action: &str, created_at: i64) -> Hook<(
 
 // held is the row's number and label, or None before it has one.
 fn held(view: &View<'_, NumberingConfig>) -> Option<(i64, String)> {
-    let seq = view.get(SEQ).as_ref().and_then(whole)?;
+    let seq = view.get(SEQ).as_ref().and_then(bigint)?;
     let label = view
         .get(LABEL)
         .and_then(|label| label.as_str().map(str::to_owned))
@@ -428,7 +386,7 @@ fn number_json((seq, label): &(i64, String)) -> Value {
 fn created_at(view: &View<'_, NumberingConfig>) -> Option<i64> {
     match view.own_field(CREATED_AT)? {
         Value::String(text) => parse_date_time(&text),
-        value => whole(&value),
+        value => bigint(&value),
     }
 }
 
@@ -545,126 +503,6 @@ pub fn utc_year(ms: i64) -> i64 {
     superschematic_rules::civil::from_days(ms.div_euclid(86_400_000)).0
 }
 
-// whole reads a whole number: 2, 2.0, or a column's decimal text.
-fn whole(value: &Value) -> Option<i64> {
-    match value {
-        Value::Number(number) => number.as_i64().or_else(|| {
-            number
-                .as_f64()
-                .filter(|n| n.is_finite() && n.fract() == 0.0)
-                .map(|n| n as i64)
-        }),
-        Value::String(text) => text.parse().ok(),
-        _ => None,
-    }
-}
-
-// ---- the configSchema and the paramsSchema, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in config
-        .keys()
-        .filter(|key| !CONFIG_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-    match config.get("format") {
-        None => issues.push("", "required", "must have required property 'format'"),
-        Some(Value::String(format)) => {
-            if schema::length(format) < 1 {
-                issues.push(
-                    "/format",
-                    "minLength",
-                    "must NOT have fewer than 1 characters",
-                );
-            }
-            if schema::length(format) > MAX_FORMAT_LENGTH {
-                issues.push(
-                    "/format",
-                    "maxLength",
-                    format!("must NOT have more than {MAX_FORMAT_LENGTH} characters"),
-                );
-            }
-        }
-        Some(_) => issues.push("/format", "type", "must be string"),
-    }
-    if let Some(scope) = config.get("scope") {
-        scope_issues(scope, &mut issues);
-    }
-    if let Some(reset) = config.get("reset") {
-        if reset != "yearly" {
-            issues.push("/reset", "enum", "must be one of \"yearly\"");
-        }
-    }
-    issues
-}
-
-fn scope_issues(scope: &Value, issues: &mut Issues) {
-    let at = "/scope";
-    let Some(members) = scope.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    for key in members.keys().filter(|key| key.as_str() != "link") {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-    match members.get("link") {
-        None => issues.push(at, "required", "must have required property 'link'"),
-        Some(Value::String(link)) => {
-            if !is_link(link) {
-                issues.push(
-                    "/scope/link",
-                    "pattern",
-                    format!("must match pattern \"{LINK_PATTERN}\""),
-                );
-            }
-        }
-        Some(_) => issues.push("/scope/link", "type", "must be string"),
-    }
-}
-
-// is_link holds a link's name to LINK_PATTERN: a lowercase letter, then at
-// most 63 letters and digits, ASCII alone.
-fn is_link(link: &str) -> bool {
-    let mut chars = link.chars();
-    chars.next().is_some_and(|first| first.is_ascii_lowercase())
-        && link.len() <= 64
-        && chars.all(|c| c.is_ascii_alphanumeric())
-}
-
-// params_issues lists what assignNumber's parameters break of its closed,
-// empty paramsSchema, in the behavior registry's words.
-fn params_issues(params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in given.keys() {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    issues
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -697,6 +535,9 @@ mod tests {
 
     #[test]
     fn a_link_is_held_to_its_pattern() {
+        let is_link = |link: &str| {
+            ajv::config_issues(file(), &json!({"format":"{seq}", "scope":{"link":link}})).is_empty()
+        };
         assert!(is_link("customer"));
         assert!(is_link("c2"));
         assert!(!is_link("Customer"));

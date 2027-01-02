@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use soft::Soft;
 use superschematic_rules::{Action, Caller, FieldSpec, Outcome, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core, derived};
-use support::{changed, define, refused, result, rule, shape, undescribed, veto_of};
+use support::{changed, define, refused, result, rule, shape, veto_of};
 use tables::Host;
 
 const T0: i64 = 1_772_323_200_000;
@@ -157,50 +157,8 @@ fn the_declaration_computes_its_fields_and_keeps_a_sub_table_of_derivations() {
     );
 }
 
-/// The checks Derived writes by hand are the declaration's configSchema
-/// and paramsSchemas, keyword for keyword.
 #[test]
-fn the_config_and_parameter_checks_are_the_declarations_schemas() {
-    let file: Value = serde_json::from_str(derived::DECLARATION).expect("it parses");
-    let names = json!({"items": {"minLength": 1, "type": "string"}, "minItems": 1, "type": "array", "uniqueItems": true});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({"additionalProperties": false, "properties": {
-            "fields": {"additionalProperties": {"additionalProperties": false, "properties": {
-                "from": {"items": {"minLength": 1, "type": "string"}, "maxItems": 16, "minItems": 1, "type": "array", "uniqueItems": true},
-                "instruction": {"maxLength": 4000, "minLength": 1, "type": "string"},
-                "model": {"maxLength": 200, "minLength": 1, "type": "string"},
-                "states": names},
-                "required": ["from", "instruction", "model"], "type": "object"},
-                "maxProperties": 16, "minProperties": 1, "propertyNames": {"maxLength": 64, "minLength": 1}, "type": "object"},
-            "maxAttempts": {"maximum": 10, "minimum": 1, "type": "integer"},
-            "permission": {"minLength": 1, "type": "string"}},
-            "required": ["fields", "permission"], "type": "object"})
-    );
-    let params: Vec<Value> = file["operations"]
-        .as_array()
-        .expect("operations")
-        .iter()
-        .map(|operation| undescribed(&operation["paramsSchema"]))
-        .collect();
-    let page = json!({"cursor": {"type": "string"}, "limit": {"maximum": 100, "minimum": 1, "type": "integer"}});
-    assert_eq!(params[0]["properties"]["limit"], page["limit"]);
-    assert_eq!(
-        params[0]["properties"]["field"],
-        json!({"minLength": 1, "type": "string"})
-    );
-    assert_eq!(params[2]["properties"], page);
-    assert_eq!(
-        params[1]["properties"]["items"]["items"]["required"],
-        json!(["id", "field", "sourceHash"])
-    );
-    assert_eq!(params[1]["properties"]["items"]["maxItems"], json!(100));
-    assert_eq!(
-        params[3]["properties"]["fields"]["additionalProperties"]["required"],
-        json!(["sourceHash", "value"])
-    );
-    assert_eq!(params[4]["properties"]["fields"], names);
-
+fn config_and_parameter_issues_follow_the_declaration() {
     let core = core();
     assert_eq!(
         shape(
@@ -553,6 +511,47 @@ fn a_callers_attempt_entry_is_refused() {
     assert_eq!(
         refusal["details"]["issues"],
         json!([{"path": "/fields/category", "message": "must NOT have additional properties: attempt"}])
+    );
+}
+
+#[test]
+fn attempts_and_values_are_checked_together_before_the_guard() {
+    let mut host = opened(derived_on(config()));
+    let invalid = refused(host.invoke(
+        "Ticket",
+        &deriver(),
+        T0 + 10,
+        "t1",
+        USE,
+        "applyDerived",
+        json!({"fields": {
+            "a/b": {"attempt": 1, "value": 2},
+            "summary": {"sourceHash": "", "confidence": 3}
+        }, "keep": true}),
+    ));
+    assert_eq!(
+        invalid["details"]["issues"],
+        json!([
+            {"path": "", "message": "must NOT have additional properties: keep"},
+            {"path": "/fields/a~1b", "message": "must NOT have additional properties: value"},
+            {"path": "/fields/a~1b/attempt", "message": "must be object"},
+            {"path": "/fields/summary", "message": "must have required property 'value'"},
+            {"path": "/fields/summary/confidence", "message": "must be <= 1"},
+            {"path": "/fields/summary/sourceHash", "message": "must NOT have fewer than 1 characters"}
+        ])
+    );
+    let invalid = refused(table_op(
+        &mut host,
+        &deriver(),
+        "failedDerivations",
+        json!({"field": ""}),
+    ));
+    assert_eq!(
+        invalid["details"]["issues"],
+        json!([
+            {"path": "", "message": "must NOT have additional properties: field"},
+            {"path": "/field", "message": "must NOT have fewer than 1 characters"}
+        ])
     );
 }
 

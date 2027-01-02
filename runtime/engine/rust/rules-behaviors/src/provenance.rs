@@ -48,23 +48,20 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook,
-    Row, SchemaIssue, SubRow, Veto, View,
+    Behavior, Change, ConfigError, ConfigTarget, Cx, GuardRequest, Hook, Row, SchemaIssue, SubRow,
+    Veto, View,
 };
 
-use crate::declared;
-use crate::derived::{list_issues, params_closed, strings, unknown_keys};
+use crate::ajv;
 use crate::flow;
-use crate::schema::{self, Issues};
-use crate::values;
+use crate::schema::Issues;
+use crate::values::{self, row as row_of, strings};
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Provenance";
 
-/// Provenance's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Provenance.behavior.json");
+crate::declared::embed!("Provenance");
 
 /// The sub-table of a row's records, keyed by the field's name.
 pub const RECORDS: &str = "records";
@@ -83,9 +80,6 @@ const PROPOSED: &str = "proposed";
 const ACCEPTED: &str = "accepted";
 const REJECTED: &str = "rejected";
 const EDITED: &str = "edited";
-
-const CONFIG_KEYS: [&str; 3] = ["fields", "gates", "review"];
-const REVIEW_KEYS: [&str; 3] = ["below", "permission", "sources"];
 
 /// The review of a Provenance config.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,10 +114,7 @@ impl ProvenanceConfig {
     /// the review's sources other behaviors it composes, and the gates the
     /// states of its Workflow and recorded fields.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<ProvenanceConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         let type_name = target.type_name();
         let own = target.fields();
         let fields = match raw.get("fields") {
@@ -173,7 +164,7 @@ impl ProvenanceConfig {
             let flow = flow::required_by(target, || {
                 "gates: the type has no Workflow whose moves they gate".into()
             })?;
-            for state in crate::derived::js_keys(given) {
+            for state in crate::values::js_keys(given) {
                 if flow.lacks(state) {
                     return Err(format!(
                         "gate \"{state}\" is not a state of the type's Workflow ({})",
@@ -233,38 +224,16 @@ impl ProvenanceConfig {
 pub struct Provenance;
 
 impl Behavior for Provenance {
-    type Config = ProvenanceConfig;
-
     // The declaration file names the owned field inReview, the computed
     // fields and the sub-table records.
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<ProvenanceConfig, ConfigError> {
-        ProvenanceConfig::parse(raw, target)
-    }
+    crate::declared::declare!(ProvenanceConfig);
 
     // See the module's header: any config may change, and the behavior may
     // be added to a table with rows, not removed from one.
-    fn config_change(
-        &self,
-        cx: &ConfigCx<'_>,
-        before: Option<&ProvenanceConfig>,
-        after: Option<&ProvenanceConfig>,
-    ) -> Hook<Option<String>> {
-        if before.is_none() || after.is_some() || !cx.has_rows()? {
-            return Ok(None);
-        }
-        Ok(Some(
-            "the records its instances have would stay behind with nothing to delete them"
-                .to_owned(),
-        ))
-    }
+    crate::declared::config_change!(
+        keep_with_rows,
+        "the records its instances have would stay behind with nothing to delete them"
+    );
 
     fn check_params(
         &self,
@@ -272,7 +241,24 @@ impl Behavior for Provenance {
         operation: &str,
         params: &Value,
     ) -> Vec<SchemaIssue> {
-        params_issues(operation, params).into_issues()
+        let mut issues = Issues::default();
+        ajv::params_issues_into(file(), operation, params, &mut issues);
+        // A malformed patch on accept has always reported both its type
+        // and its presence as an extra property.
+        if operation == ACCEPT {
+            if let (Some(patch), Some(reject)) =
+                (params.get("patch"), ajv::params_schema(file(), REJECT))
+            {
+                ajv::params_member_issues_into(
+                    file(),
+                    &reject["properties"]["patch"],
+                    patch,
+                    "/patch",
+                    &mut issues,
+                );
+            }
+        }
+        issues.into_issues()
     }
 
     fn initialize(&self, cx: &Cx<'_, ProvenanceConfig>, _params: &Value) -> Hook<()> {
@@ -600,7 +586,7 @@ fn reject(cx: &Cx<'_, ProvenanceConfig>, params: &Value) -> Hook<Value> {
         .get("patch")
         .and_then(Value::as_object)
         .unwrap_or(&empty);
-    for name in crate::derived::js_keys(given) {
+    for name in crate::values::js_keys(given) {
         if !fields.iter().any(|field| field == name) {
             return Err(cx.veto(
                 Veto::new(format!(
@@ -640,144 +626,6 @@ fn reject(cx: &Cx<'_, ProvenanceConfig>, params: &Value) -> Hook<Value> {
     }
     let reviewing = mark(cx)?;
     Ok(json!({ "rejected": fields, "inReview": reviewing }))
-}
-
-// row_of names the row a message is about: its type and its key.
-fn row_of<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
-// The configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    if let Some(fields) = config.get("fields") {
-        list_issues("/fields", fields, None, &mut issues);
-    }
-    if let Some(review) = config.get("review") {
-        review_issues(review, &mut issues);
-    }
-    if let Some(gates) = config.get("gates") {
-        gates_issues(gates, &mut issues);
-    }
-    issues
-}
-
-fn review_issues(review: &Value, issues: &mut Issues) {
-    let at = "/review";
-    let Some(members) = review.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &REVIEW_KEYS, issues);
-    for key in ["sources", "permission"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(sources) = members.get("sources") {
-        list_issues("/review/sources", sources, None, issues);
-    }
-    if let Some(permission) = members.get("permission") {
-        schema::text_issues("/review/permission", permission, issues);
-    }
-    if let Some(below) = members.get("below") {
-        match below.as_f64().filter(|_| below.is_number()) {
-            None => issues.push("/review/below", "type", "must be number"),
-            Some(below) => {
-                if below < 0.0 {
-                    issues.push("/review/below", "minimum", "must be >= 0");
-                }
-                if below > 1.0 {
-                    issues.push("/review/below", "maximum", "must be <= 1");
-                }
-            }
-        }
-    }
-}
-
-fn gates_issues(gates: &Value, issues: &mut Issues) {
-    let at = "/gates";
-    let Some(named) = gates.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if named.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    for (state, gate) in named {
-        // A key that is no state's name fails the object's propertyNames,
-        // which ajv reports at the object, after the name's own failures.
-        let broken = schema::name_issues(state);
-        if !broken.is_empty() {
-            for (keyword, message) in broken {
-                issues.push(at, keyword, message);
-            }
-            issues.push(at, "propertyNames", "property name must be valid");
-        }
-        let at = schema::member(at, state);
-        let Some(members) = gate.as_object() else {
-            issues.push(at, "type", "must be object");
-            continue;
-        };
-        unknown_keys(&at, members, &["reviewed"], issues);
-        match members.get("reviewed") {
-            None => issues.push(&at, "required", "must have required property 'reviewed'"),
-            Some(reviewed) => reviewed_issues(&schema::member(&at, "reviewed"), reviewed, issues),
-        }
-    }
-}
-
-// reviewed_issues lists what reviewed breaks of its oneOf, as ajv reports
-// it: nothing when exactly one branch holds (a list of fields, or "all");
-// else every branch's issues and the oneOf's own.
-fn reviewed_issues(at: &str, reviewed: &Value, issues: &mut Issues) {
-    let mut listed = Issues::default();
-    list_issues(at, reviewed, None, &mut listed);
-    let mut all = Issues::default();
-    if reviewed != &Value::from("all") {
-        all.push(at, "const", "must be equal to constant");
-    }
-    if listed.is_empty() != all.is_empty() {
-        return;
-    }
-    issues.extend(listed);
-    issues.extend(all);
-    issues.push(at, "oneOf", "must match exactly one schema in oneOf");
-}
-
-// The operations' paramsSchemas, in the behavior registry's words.
-fn params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    let keys: &[&str] = match operation {
-        ACCEPT => &["fields"],
-        REJECT => &["fields", "patch"],
-        _ => return issues,
-    };
-    params_closed("", given, keys, &mut issues);
-    match given.get("fields") {
-        None => issues.push("", "required", "must have required property 'fields'"),
-        Some(fields) => list_issues("/fields", fields, None, &mut issues),
-    }
-    if given.get("patch").is_some_and(|patch| !patch.is_object()) {
-        issues.push("/patch", "type", "must be object");
-    }
-    issues
 }
 
 #[cfg(test)]

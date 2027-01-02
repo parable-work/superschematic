@@ -146,9 +146,8 @@
 //! in a circle (a set of a field sets off each changes rule on it whose
 //! `to` is absent or the value set, or any when the value is a `{ field
 //! }`, a `{ next }` or a `{ key }`; a move sets off the enters rule of its
-//! state and each such changes rule on the status). The core runs no JSON Schema, so the schema's
-//! checks are written here, held to the declaration file by this crate's
-//! tests. What reads another type (the linking type's relation, Workflow
+//! state and each such changes rule on the status).
+//! What reads another type (the linking type's relation, Workflow
 //! and fields, a then's target's Workflow and fields) is the build's to
 //! check and the run's, since a type's define check sees its own spec
 //! alone (each's type and link, a `{ next }`'s by and within on another
@@ -163,55 +162,18 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    key_of, Anchor, Behavior, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration,
-    FieldSpec, Heard, Hook, Listen, RowChange, RowImage, Stop, TypeSpec, UseSpec, WriteKind,
+    key_of, Anchor, Behavior, Code, ConfigError, ConfigTarget, Cx, FieldSpec, Heard, Hook, Listen,
+    RowChange, RowImage, Stop, TypeSpec, UseSpec, WriteKind,
 };
 
-use crate::declared;
+use crate::ajv;
 use crate::flow::{ReactionFlow, Status};
-use crate::schema::{self, Issues};
 use crate::workflow::{self, state_outcome, WorkflowOutcome};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Reactions";
 
-/// Reactions' declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers, what a host describes the behavior with.
-pub const DECLARATION: &str = include_str!("../declarations/Reactions.behavior.json");
-
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 2] = ["rules", "status"];
-const RULE_KEYS: [&str; 2] = ["then", "when"];
-const THEN_KEYS: [&str; 4] = ["each", "link", "set", "transition"];
-const EACH_KEYS: [&str; 3] = ["link", "schema", "unfinished"];
-const FIELD_VALUE_KEYS: [&str; 1] = ["field"];
-const NEXT_VALUE_KEYS: [&str; 1] = ["next"];
-const LITERAL_VALUE_KEYS: [&str; 1] = ["literal"];
-const KEY_VALUE_KEYS: [&str; 1] = ["key"];
-const NEXT_KEYS: [&str; 2] = ["by", "within"];
-const WHEN_KEYS: [&str; 6] = [
-    "allTerminal",
-    "anyTerminal",
-    "changes",
-    "enters",
-    "holds",
-    "revised",
-];
-const TERMINAL_KEYS: [&str; 3] = ["link", "outcomes", "schema"];
-const CHANGES_KEYS: [&str; 3] = ["field", "from", "to"];
-const REVISED_KEYS: [&str; 1] = ["link"];
-
-// The patterns and bounds the configSchema holds names to.
-const LINK_PATTERN: &str = "^[a-z][A-Za-z0-9]{0,63}$";
-const SCHEMA_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]{0,127}$";
-const FIELD_PATTERN: &str = r"^[^.]+(\.[^.]+)*$";
-const FIELD_MAX_LENGTH: usize = 512;
-const RULES_MAX_ITEMS: usize = 64;
-const SET_MAX_PROPERTIES: usize = 64;
-
-// The types of a set's bare literal, as the configSchema lists them; `{
-// literal }` takes any value.
-const SET_LITERAL_TYPES: &str = "string,number,boolean,null";
+crate::declared::embed!("Reactions");
 
 /// The rows of `each` one command writes at most (#818): a rule that
 /// reaches more arms its deadline, due at once, and its command goes on
@@ -221,9 +183,6 @@ pub const EACH_LIMIT: usize = 200;
 // The deadline a rule with each arms on the row to go on with its rows, by
 // the rule's number: one of each rule's own.
 const EACH_DEADLINE: &str = "each-";
-
-// The outcomes, in the order the configSchema's enum lists them.
-const OUTCOMES: [&str; 3] = ["success", "failure", "neutral"];
 
 /// The rows an allTerminal or anyTerminal rule hears: those of `schema`
 /// whose to-one relation `link` points at this row.
@@ -386,10 +345,7 @@ impl ReactionsConfig {
     /// and its Workflow, a rule's reason in the engine's words where they
     /// apply, which the core prefixes with the type and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<ReactionsConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         let spec = Spec::of(target);
         let status = Status::named(spec.uses, raw.get("status").and_then(Value::as_str))?;
         let read: Vec<Read> = raw
@@ -451,31 +407,12 @@ impl ReactionsConfig {
 pub struct Reactions;
 
 impl Behavior for Reactions {
-    type Config = ReactionsConfig;
-
     // The declaration file says it hears its row's writes (D103).
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<ReactionsConfig, ConfigError> {
-        ReactionsConfig::parse(raw, target)
-    }
+    crate::declared::declare!(ReactionsConfig);
 
     // Rules hold no state: any change is allowed, and Reactions joins and
     // leaves a type with rows.
-    fn config_change(
-        &self,
-        _cx: &ConfigCx<'_>,
-        _before: Option<&ReactionsConfig>,
-        _after: Option<&ReactionsConfig>,
-    ) -> Hook<Option<String>> {
-        Ok(None)
-    }
+    crate::declared::config_change!(any);
 
     // An allTerminal or anyTerminal rule hears the writes of the rows of
     // its schema through its link, each once, in rule order.
@@ -2143,475 +2080,22 @@ fn cycle(moves: &[(String, String)]) -> Option<Vec<String>> {
     None
 }
 
-// ---- the configSchema, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    match config.get("rules") {
-        None => issues.push("", "required", "must have required property 'rules'"),
-        Some(rules) => rules_issues(rules, &mut issues),
-    }
-    if let Some(status) = config.get("status") {
-        schema::text_issues("/status", status, &mut issues);
-    }
-    issues
-}
-
-fn rules_issues(rules: &Value, issues: &mut Issues) {
-    let at = "/rules";
-    let Some(items) = rules.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    if items.len() > RULES_MAX_ITEMS {
-        issues.push(
-            at,
-            "maxItems",
-            format!("must NOT have more than {RULES_MAX_ITEMS} items"),
-        );
-    }
-    for (i, rule) in items.iter().enumerate() {
-        rule_issues(&format!("{at}/{i}"), rule, issues);
-    }
-}
-
-fn rule_issues(at: &str, rule: &Value, issues: &mut Issues) {
-    let Some(members) = rule.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &RULE_KEYS, issues);
-    for key in ["then", "when"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(then) = members.get("then") {
-        then_issues(&schema::member(at, "then"), then, issues);
-    }
-    if let Some(when) = members.get("when") {
-        when_issues(&schema::member(at, "when"), when, issues);
-    }
-}
-
-fn then_issues(at: &str, then: &Value, issues: &mut Issues) {
-    const ONE_OF: &str = "must match exactly one schema in oneOf";
-    let Some(members) = then.as_object() else {
-        issues.push(at, "type", "must be object");
-        // What is no object meets both branches of the oneOf, each a
-        // required member of an object.
-        issues.push(at, "oneOf", ONE_OF);
-        return;
-    };
-    unknown_keys(at, members, &THEN_KEYS, issues);
-    // A then holds a transition or a set, one of the two.
-    match (members.get("transition"), members.get("set")) {
-        (Some(_), None) | (None, Some(_)) => {}
-        (Some(_), Some(_)) => issues.push(at, "oneOf", ONE_OF),
-        (None, None) => {
-            for key in ["set", "transition"] {
-                issues.push(
-                    at,
-                    "required",
-                    format!("must have required property '{key}'"),
-                );
-            }
-            issues.push(at, "oneOf", ONE_OF);
-        }
-    }
-    if let Some(transition) = members.get("transition") {
-        schema::text_issues(&schema::member(at, "transition"), transition, issues);
-    }
-    if let Some(set) = members.get("set") {
-        set_issues(&schema::member(at, "set"), set, issues);
-    }
-    if let Some(each) = members.get("each") {
-        each_issues(&schema::member(at, "each"), each, issues);
-    }
-    if let Some(link) = members.get("link") {
-        pattern_issues(
-            &schema::member(at, "link"),
-            link,
-            LINK_PATTERN,
-            None,
-            issues,
-        );
-    }
-}
-
-// set_issues lists what a then's set breaks of `{ type: object,
-// minProperties: 1, maxProperties: 64, additionalProperties: <a value> }`.
-fn set_issues(at: &str, set: &Value, issues: &mut Issues) {
-    let Some(members) = set.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if members.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    if members.len() > SET_MAX_PROPERTIES {
-        issues.push(
-            at,
-            "maxProperties",
-            format!("must NOT have more than {SET_MAX_PROPERTIES} properties"),
-        );
-    }
-    for (field, value) in members {
-        set_value_issues(&schema::member(at, field), value, issues);
-    }
-}
-
-// each_issues lists what a then's each breaks of `{ type: object,
-// additionalProperties: false, required: [schema, link], properties: {
-// schema, link, unfinished: boolean } }`.
-fn each_issues(at: &str, each: &Value, issues: &mut Issues) {
-    let Some(members) = each.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &EACH_KEYS, issues);
-    for key in ["schema", "link"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(link) = members.get("link") {
-        pattern_issues(
-            &schema::member(at, "link"),
-            link,
-            LINK_PATTERN,
-            None,
-            issues,
-        );
-    }
-    if let Some(name) = members.get("schema") {
-        pattern_issues(
-            &schema::member(at, "schema"),
-            name,
-            SCHEMA_PATTERN,
-            None,
-            issues,
-        );
-    }
-    if let Some(unfinished) = members.get("unfinished") {
-        if !unfinished.is_boolean() {
-            issues.push(schema::member(at, "unfinished"), "type", "must be boolean");
-        }
-    }
-}
-
-// set_value_issues lists what a set's value breaks of its oneOf, as ajv
-// reports it: nothing for a string, a number, a boolean, null, `{ field }`,
-// `{ next: { by, within } }`, `{ literal }` or `{ key: true }`; else each
-// branch's issues and the oneOf's own.
-fn set_value_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let mut found = Issues::default();
-    match value {
-        Value::Object(members) => {
-            let mut field = Issues::default();
-            unknown_keys(at, members, &FIELD_VALUE_KEYS, &mut field);
-            match members.get("field") {
-                None => field.push(at, "required", "must have required property 'field'"),
-                Some(name) => schema::text_issues(&schema::member(at, "field"), name, &mut field),
-            }
-            let mut next = Issues::default();
-            unknown_keys(at, members, &NEXT_VALUE_KEYS, &mut next);
-            match members.get("next") {
-                None => next.push(at, "required", "must have required property 'next'"),
-                Some(value) => next_issues(&schema::member(at, "next"), value, &mut next),
-            }
-            let mut literal = Issues::default();
-            unknown_keys(at, members, &LITERAL_VALUE_KEYS, &mut literal);
-            if !members.contains_key("literal") {
-                literal.push(at, "required", "must have required property 'literal'");
-            }
-            let mut key = Issues::default();
-            unknown_keys(at, members, &KEY_VALUE_KEYS, &mut key);
-            match members.get("key") {
-                None => key.push(at, "required", "must have required property 'key'"),
-                Some(Value::Bool(true)) => {}
-                Some(_) => key.push(
-                    schema::member(at, "key"),
-                    "const",
-                    "must be equal to constant",
-                ),
-            }
-            if field.is_empty() || next.is_empty() || literal.is_empty() || key.is_empty() {
-                return;
-            }
-            found.extend(field);
-            found.extend(next);
-            found.extend(literal);
-            found.extend(key);
-        }
-        Value::Array(_) => {
-            for _ in 0..4 {
-                found.push(at, "type", "must be object");
-            }
-        }
-        _ => return,
-    }
-    found.push(at, "type", format!("must be {SET_LITERAL_TYPES}"));
-    found.push(at, "oneOf", "must match exactly one schema in oneOf");
-    issues.extend(found);
-}
-
-// next_issues lists what a value's next breaks of `{ type: object,
-// additionalProperties: false, required: [by, within], properties: { by,
-// within } }`, each a non-empty string.
-fn next_issues(at: &str, next: &Value, issues: &mut Issues) {
-    let Some(members) = next.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &NEXT_KEYS, issues);
-    for key in NEXT_KEYS {
-        match members.get(key) {
-            None => issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            ),
-            Some(value) => schema::text_issues(&schema::member(at, key), value, issues),
-        }
-    }
-}
-
-fn when_issues(at: &str, when: &Value, issues: &mut Issues) {
-    let Some(members) = when.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &WHEN_KEYS, issues);
-    if members.len() > 1 {
-        issues.push(at, "maxProperties", "must NOT have more than 1 properties");
-    }
-    if members.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    for (key, value) in members {
-        let here = schema::member(at, key);
-        match key.as_str() {
-            "allTerminal" => terminal_issues(&here, value, false, issues),
-            "anyTerminal" => terminal_issues(&here, value, true, issues),
-            "changes" => changes_issues(&here, value, issues),
-            "enters" => schema::text_issues(&here, value, issues),
-            "holds" => pattern_issues(&here, value, LINK_PATTERN, None, issues),
-            "revised" => revised_issues(&here, value, issues),
-            _ => {}
-        }
-    }
-}
-
-fn terminal_issues(at: &str, terminal: &Value, outcomes_required: bool, issues: &mut Issues) {
-    let Some(members) = terminal.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &TERMINAL_KEYS, issues);
-    let required: &[&str] = if outcomes_required {
-        &["schema", "link", "outcomes"]
-    } else {
-        &["schema", "link"]
-    };
-    for key in required {
-        if !members.contains_key(*key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(link) = members.get("link") {
-        pattern_issues(
-            &schema::member(at, "link"),
-            link,
-            LINK_PATTERN,
-            None,
-            issues,
-        );
-    }
-    if let Some(name) = members.get("schema") {
-        pattern_issues(
-            &schema::member(at, "schema"),
-            name,
-            SCHEMA_PATTERN,
-            None,
-            issues,
-        );
-    }
-    if let Some(outcomes) = members.get("outcomes") {
-        outcome_list_issues(&schema::member(at, "outcomes"), outcomes, issues);
-    }
-}
-
-// outcome_list_issues lists what a list of outcomes breaks of `{ type:
-// array, minItems: 1, uniqueItems: true, items: { enum: [...] } }`.
-fn outcome_list_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(items) = value.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    for (i, item) in items.iter().enumerate() {
-        if !item.as_str().is_some_and(|text| OUTCOMES.contains(&text)) {
-            issues.push(
-                format!("{at}/{i}"),
-                "enum",
-                format!("must be one of {}", OUTCOMES.map(schema::quoted).join(", ")),
-            );
-        }
-    }
-    if let Some((j, i)) = duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// duplicate names two equal items of a list as ajv's uniqueItems does: the
-// later and the earlier, from the first pair it meets reading from the end.
-fn duplicate(items: &[Value]) -> Option<(usize, usize)> {
-    for (i, item) in items.iter().enumerate().rev() {
-        if let Some(j) = items[i + 1..].iter().position(|later| later == item) {
-            return Some((i + 1 + j, i));
-        }
-    }
-    None
-}
-
-fn changes_issues(at: &str, changes: &Value, issues: &mut Issues) {
-    let Some(members) = changes.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &CHANGES_KEYS, issues);
-    match members.get("field") {
-        None => issues.push(at, "required", "must have required property 'field'"),
-        Some(field) => pattern_issues(
-            &schema::member(at, "field"),
-            field,
-            FIELD_PATTERN,
-            Some(FIELD_MAX_LENGTH),
-            issues,
-        ),
-    }
-}
-
-fn revised_issues(at: &str, revised: &Value, issues: &mut Issues) {
-    let Some(members) = revised.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &REVISED_KEYS, issues);
-    match members.get("link") {
-        None => issues.push(at, "required", "must have required property 'link'"),
-        Some(link) => pattern_issues(
-            &schema::member(at, "link"),
-            link,
-            LINK_PATTERN,
-            None,
-            issues,
-        ),
-    }
-}
-
-// pattern_issues lists what a value breaks of `{ type: string, pattern }`
-// with a maximum length when one is given.
-fn pattern_issues(
-    at: &str,
-    value: &Value,
-    pattern: &str,
-    max_length: Option<usize>,
-    issues: &mut Issues,
-) {
-    let Some(text) = value.as_str() else {
-        issues.push(at, "type", "must be string");
-        return;
-    };
-    if let Some(max) = max_length.filter(|max| schema::length(text) > *max) {
-        issues.push(
-            at,
-            "maxLength",
-            format!("must NOT have more than {max} characters"),
-        );
-    }
-    let matches = match pattern {
-        LINK_PATTERN => is_link(text),
-        SCHEMA_PATTERN => is_schema(text),
-        _ => is_field(text),
-    };
-    if !matches {
-        issues.push(at, "pattern", format!("must match pattern \"{pattern}\""));
-    }
-}
-
-// is_link matches LINK_PATTERN: a lowercase letter, then at most 63
-// letters and digits, ASCII alone.
-fn is_link(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars.next().is_some_and(|first| first.is_ascii_lowercase())
-        && text.chars().count() <= 64
-        && chars.all(|c| c.is_ascii_alphanumeric())
-}
-
-// is_schema matches SCHEMA_PATTERN: a letter, then at most 127 letters,
-// digits, underscores and hyphens, ASCII alone.
-fn is_schema(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && text.chars().count() <= 128
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
-// is_field matches FIELD_PATTERN: dotted names, none of them empty.
-fn is_field(text: &str) -> bool {
-    !text.is_empty() && text.split('.').all(|part| !part.is_empty())
-}
-
-// unknown_keys lists the members a closed object does not take, in the
-// schema loader's words.
-fn unknown_keys(at: &str, members: &Map<String, Value>, known: &[&str], issues: &mut Issues) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_patterns_match_as_the_schemas_do() {
+        let rule = &file()["configSchema"]["properties"]["rules"]["items"]["properties"];
+        let each = &rule["then"]["properties"]["each"]["properties"];
+        let is_link = |text: &str| ajv::valid(&each["link"], &json!(text));
+        let is_schema = |text: &str| ajv::valid(&each["schema"], &json!(text));
+        let is_field = |text: &str| {
+            ajv::valid(
+                &rule["when"]["properties"]["changes"]["properties"]["field"],
+                &json!(text),
+            )
+        };
         for (text, link, name, field) in [
             ("project", true, true, true),
             ("Project", false, true, true),
@@ -2630,11 +2114,10 @@ mod tests {
         assert!(is_link(&format!("a{}", "b".repeat(63))));
     }
 
-    /// The checks of a then written by hand say what the crate's schema
-    /// walker says of the declaration's then, issue for issue (#818).
+    /// A nested then reports every issue at its full path, in order (#818).
     #[test]
     fn a_thens_checks_are_the_schema_walkers() {
-        let file: Value = serde_json::from_str(DECLARATION).expect("the declaration parses");
+        let file = file();
         let schema = &file["configSchema"]["properties"]["rules"]["items"]["properties"]["then"];
         assert!(schema.is_object());
         let many: Map<String, Value> = (0..65).map(|i| (format!("f{i}"), json!(1))).collect();
@@ -2664,13 +2147,12 @@ mod tests {
             json!({"link": "project", "set": {"a": {"field": "b"}, "b": true, "c": 1.5, "d": "x", "e": null}}),
             json!({"set": many}),
         ] {
-            let mut found = Issues::default();
-            then_issues("", &then, &mut found);
-            assert_eq!(
-                found.into_issues(),
-                crate::ajv::issues(schema, &then, crate::ajv::Words::Config),
-                "{then}"
-            );
+            let config = json!({"rules": [{"when": {"enters": "open"}, "then": then}]});
+            let mut expected = ajv::issues(schema, &then, ajv::Words::Config);
+            for issue in &mut expected {
+                issue.path = format!("/rules/0/then{}", issue.path);
+            }
+            assert_eq!(ajv::config_issues(file, &config), expected, "{then}");
         }
     }
 
@@ -2701,7 +2183,7 @@ mod tests {
         assert!(equal(None, None));
         assert!(!equal(None, Some(&Value::Null)));
         assert_eq!(
-            duplicate(&[json!("a"), json!("b"), json!("a")]),
+            crate::schema::duplicate_value(&[json!("a"), json!("b"), json!("a")]),
             Some((2, 0))
         );
     }

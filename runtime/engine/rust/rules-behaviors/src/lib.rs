@@ -7,10 +7,9 @@
 //! Each behavior reads its declaration in place, from the copy `make
 //! behaviors` writes into this crate (`declarations`) of the file the
 //! compiler registers, so the compiler and the core read one declaration
-//! (D103, #587). The core
-//! runs no JSON Schema, so a behavior holds its config and its operations'
-//! parameters to the declaration's schemas in its own code, in the words
-//! the engine gave, which its tests hold to the file.
+//! (D103, #587). The shared schema walker checks each config and operation
+//! against that declaration. Each behavior adds the rules that need its
+//! configuration, its target type or the current row.
 //!
 //! Ported so far: [`Workflow`], in step 1 of D103's order of the work, and
 //! [`Timers`] and [`Reactions`], in step 3: Timers' deadlines a table keeps

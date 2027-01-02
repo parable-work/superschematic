@@ -464,21 +464,6 @@ fn shape(reactions: Value) -> Vec<String> {
         .collect()
 }
 
-// undescribed is a schema with every description left out, at any depth.
-fn undescribed(schema: &Value) -> Value {
-    match schema {
-        Value::Object(members) => Value::Object(
-            members
-                .iter()
-                .filter(|(key, _)| key.as_str() != "description")
-                .map(|(key, member)| (key.clone(), undescribed(member)))
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.iter().map(undescribed).collect()),
-        other => other.clone(),
-    }
-}
-
 // ---- the declaration and its schema ----
 
 /// Reactions declares no field, sub-table or operation, hears its row's
@@ -494,133 +479,11 @@ fn the_declaration_is_the_files() {
     );
 }
 
-/// The checks Reactions writes by hand are the declaration's configSchema,
-/// keyword for keyword: the schema, its descriptions left out, is exactly
-/// the one they implement, so a keyword the file gains fails this test
-/// until the checks take it. The shape refusals the recorded config
-/// scenario holds (`core-reactions.json`, its steps 13 to 15) come out in
-/// its words.
+/// Preserve the shape refusals recorded in core-reactions.json, steps 13 to 15.
 #[test]
 fn the_config_checks_are_the_config_schema() {
     let file: Value = serde_json::from_str(superschematic_rules_behaviors::reactions::DECLARATION)
         .expect("the declaration file parses");
-    let link = json!({"pattern": "^[a-z][A-Za-z0-9]{0,63}$", "type": "string"});
-    let schema = json!({"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"});
-    let outcomes = json!({"items": {"enum": ["success", "failure", "neutral"]}, "minItems": 1, "type": "array", "uniqueItems": true});
-    let terminal = |required: Value| {
-        json!({
-            "additionalProperties": false,
-            "properties": {"link": link, "outcomes": outcomes, "schema": schema},
-            "required": required,
-            "type": "object"
-        })
-    };
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "rules": {
-                    "items": {
-                        "additionalProperties": false,
-                        "properties": {
-                            "then": {
-                                "additionalProperties": false,
-                                "oneOf": [{"required": ["transition"]}, {"required": ["set"]}],
-                                "properties": {
-                                    "each": {
-                                        "additionalProperties": false,
-                                        "properties": {"link": link, "schema": schema, "unfinished": {"type": "boolean"}},
-                                        "required": ["schema", "link"],
-                                        "type": "object"
-                                    },
-                                    "link": link,
-                                    "set": {
-                                        "additionalProperties": {"oneOf": [
-                                            {"type": ["string", "number", "boolean", "null"]},
-                                            {
-                                                "additionalProperties": false,
-                                                "properties": {"field": {"minLength": 1, "type": "string"}},
-                                                "required": ["field"],
-                                                "type": "object"
-                                            },
-                                            {
-                                                "additionalProperties": false,
-                                                "properties": {"next": {
-                                                    "additionalProperties": false,
-                                                    "properties": {
-                                                        "by": {"minLength": 1, "type": "string"},
-                                                        "within": {"minLength": 1, "type": "string"}
-                                                    },
-                                                    "required": ["by", "within"],
-                                                    "type": "object"
-                                                }},
-                                                "required": ["next"],
-                                                "type": "object"
-                                            },
-                                            {
-                                                "additionalProperties": false,
-                                                "properties": {"literal": {}},
-                                                "required": ["literal"],
-                                                "type": "object"
-                                            },
-                                            {
-                                                "additionalProperties": false,
-                                                "properties": {"key": {"const": true}},
-                                                "required": ["key"],
-                                                "type": "object"
-                                            }
-                                        ]},
-                                        "maxProperties": 64,
-                                        "minProperties": 1,
-                                        "type": "object"
-                                    },
-                                    "transition": {"minLength": 1, "type": "string"}
-                                },
-                                "type": "object"
-                            },
-                            "when": {
-                                "additionalProperties": false,
-                                "maxProperties": 1,
-                                "minProperties": 1,
-                                "properties": {
-                                    "allTerminal": terminal(json!(["schema", "link"])),
-                                    "anyTerminal": terminal(json!(["schema", "link", "outcomes"])),
-                                    "changes": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                            "field": {"maxLength": 512, "pattern": "^[^.]+(\\.[^.]+)*$", "type": "string"},
-                                            "from": {},
-                                            "to": {}
-                                        },
-                                        "required": ["field"],
-                                        "type": "object"
-                                    },
-                                    "enters": {"minLength": 1, "type": "string"},
-                                    "holds": link,
-                                    "revised": {
-                                        "additionalProperties": false,
-                                        "properties": {"link": link},
-                                        "required": ["link"],
-                                        "type": "object"
-                                    }
-                                },
-                                "type": "object"
-                            }
-                        },
-                        "required": ["when", "then"],
-                        "type": "object"
-                    },
-                    "maxItems": 64,
-                    "minItems": 1,
-                    "type": "array"
-                },
-                "status": {"minLength": 1, "type": "string"}
-            },
-            "required": ["rules"],
-            "type": "object"
-        })
-    );
     assert_eq!(file.get("operations"), None);
     assert_eq!(file.get("fields"), None);
 
@@ -643,6 +506,17 @@ fn the_config_checks_are_the_config_schema() {
             json!({"allTerminal": {"schema": "Project", "link": "project", "outcomes": ["lost"]}})
         )),
         ["/config/rules/0/when/allTerminal/outcomes/0: must be one of \"success\", \"failure\", \"neutral\""]
+    );
+    // An invalid integer and decimal are distinct JSON inputs to
+    // Reactions. Each gets its enum diagnostic, with no duplicate.
+    assert_eq!(
+        shape(one(
+            json!({"allTerminal": {"schema": "Task", "link": "project", "outcomes": [1, 1.0]}})
+        )),
+        [
+            "/config/rules/0/when/allTerminal/outcomes/0: must be one of \"success\", \"failure\", \"neutral\"",
+            "/config/rules/0/when/allTerminal/outcomes/1: must be one of \"success\", \"failure\", \"neutral\"",
+        ]
     );
     // And the rest of the schema's keywords, in ajv's words.
     assert_eq!(

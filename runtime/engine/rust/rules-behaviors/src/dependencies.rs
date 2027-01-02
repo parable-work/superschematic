@@ -80,19 +80,18 @@ use superschematic_rules::{
     ReadRequest, Refusal, SchemaIssue, Stop, SubRow, TypeSpec, Veto, View,
 };
 
+use crate::ajv;
 use crate::declared;
 use crate::flow::{self, one_workflow, Status};
 use crate::paging::{page, page_request};
-use crate::schema::{self, Issues};
 use crate::subjects::canonical_subject;
+use crate::values::key_of;
 use crate::workflow::{self, is_terminal_state, state_outcome, WorkflowOutcome};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Dependencies";
 
-/// Dependencies' declaration, read in place: the copy `make behaviors` writes
-/// of the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Dependencies.behavior.json");
+crate::declared::embed!("Dependencies");
 
 /// The sub-table that holds a row's edges, keyed by each one's number.
 pub const BLOCKERS: &str = "blockers";
@@ -114,26 +113,6 @@ const BLOCKER_TYPE: &str = "blockerType";
 const BLOCKER_KEY: &str = "blockerKey";
 const ADDED_BY: &str = "addedBy";
 const ADDED_AT: &str = "addedAt";
-
-// The width of an edge's number in its key.
-const NUMBER_WIDTH: usize = 10;
-
-// The members the configSchema's, the parameters' and the create
-// parameters' closed objects take.
-const CONFIG_KEYS: [&str; 3] = ["gatedStates", "satisfiedBy", "schemas"];
-const BLOCKER_KEYS: [&str; 2] = ["id", "schema"];
-const PAGE_KEYS: [&str; 2] = ["cursor", "limit"];
-const CREATE_KEYS: [&str; 1] = ["blockers"];
-
-// The patterns the schemas hold names to.
-const SCHEMA_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]{0,127}$";
-const ID_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$";
-
-// The most blockers a create gives.
-const MAX_CREATE_BLOCKERS: usize = 500;
-
-// The outcomes, in the order the configSchema's enum lists them.
-const OUTCOMES: [&str; 3] = ["success", "failure", "neutral"];
 
 /// Dependencies' config, parsed: the defaults filled in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,10 +144,7 @@ impl DependenciesConfig {
         raw: &Value,
         target: &ConfigTarget<'_>,
     ) -> Result<DependenciesConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         let schemas =
             strings(raw.get("schemas")).unwrap_or_else(|| vec![target.type_name().to_owned()]);
         let satisfied_by = match strings(raw.get("satisfiedBy")) {
@@ -284,11 +260,6 @@ fn edges(rows: &[SubRow]) -> Vec<Edge> {
     let mut edges: Vec<Edge> = rows.iter().filter_map(Edge::of).collect();
     edges.sort_by_key(|edge| edge.number);
     edges
-}
-
-// key_of is an edge's key: its number in ten digits, zero-padded.
-fn key_of(number: i64) -> String {
-    format!("{number:0NUMBER_WIDTH$}")
 }
 
 // blockers reads each edge's blocker as the host has it: its table's spec
@@ -676,7 +647,7 @@ impl Behavior for Dependencies {
     // The declaration file declares the blockers sub-table and blocked,
     // computed at a read; listDependents, the engine's alone, is left out.
     fn declaration(&self) -> Declaration {
-        let mut declared = declared::declaration(DECLARATION);
+        let mut declared = declared::declaration_of(file());
         declared
             .operations
             .retain(|operation| operation.name != LIST_DEPENDENTS);
@@ -708,7 +679,7 @@ impl Behavior for Dependencies {
         _config: &DependenciesConfig,
         params: &Value,
     ) -> Vec<SchemaIssue> {
-        create_issues(params).into_issues()
+        ajv::issues(&file()["createParamsSchema"], params, ajv::Words::Params)
     }
 
     fn check_params(
@@ -717,13 +688,11 @@ impl Behavior for Dependencies {
         operation: &str,
         params: &Value,
     ) -> Vec<SchemaIssue> {
-        let mut issues = Issues::default();
-        match operation {
-            ADD_BLOCKER | REMOVE_BLOCKER => blocker_issues("", params, &mut issues),
-            LIST_BLOCKERS => page_issues(params, &mut issues),
-            _ => {}
+        // listDependents belongs to the engine and is not in our declaration().
+        if operation == LIST_DEPENDENTS {
+            return Vec::new();
         }
-        issues.into_issues()
+        ajv::params_issues(file(), operation, params)
     }
 
     // A create's blockers, each added with addBlocker's checks.
@@ -817,234 +786,6 @@ impl Behavior for Dependencies {
     }
 }
 
-// ---- the schemas' checks ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in config
-        .keys()
-        .filter(|key| !CONFIG_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-    if let Some(schemas) = config.get("schemas") {
-        list_issues("/schemas", schemas, &mut issues, |at, item, issues| {
-            pattern_issues(at, item, SCHEMA_PATTERN, issues)
-        });
-    }
-    if let Some(states) = config.get("gatedStates") {
-        list_issues("/gatedStates", states, &mut issues, schema::text_issues);
-    }
-    if let Some(outcomes) = config.get("satisfiedBy") {
-        // Its items name no type, so ajv compares them pair by pair.
-        untyped_list_issues("/satisfiedBy", outcomes, &mut issues, |at, item, issues| {
-            if !item.as_str().is_some_and(|text| OUTCOMES.contains(&text)) {
-                issues.push(
-                    at,
-                    "enum",
-                    format!("must be one of {}", OUTCOMES.map(schema::quoted).join(", ")),
-                );
-            }
-        });
-    }
-    issues
-}
-
-// list_issues lists what a value breaks of `{ type: array, minItems: 1,
-// uniqueItems: true, items }`, each item held to its own check.
-fn list_issues(
-    at: &str,
-    value: &Value,
-    issues: &mut Issues,
-    item_issues: impl Fn(&str, &Value, &mut Issues),
-) {
-    let Some(items) = value.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    for (i, item) in items.iter().enumerate() {
-        item_issues(&format!("{at}/{i}"), item, issues);
-    }
-    if let Some((j, i)) = schema::duplicate_value(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// untyped_list_issues is list_issues for a list whose items name no type,
-// whose duplicate ajv finds pair by pair (`rollups::untyped_duplicate`).
-fn untyped_list_issues(
-    at: &str,
-    value: &Value,
-    issues: &mut Issues,
-    item_issues: impl Fn(&str, &Value, &mut Issues),
-) {
-    let Some(items) = value.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    for (i, item) in items.iter().enumerate() {
-        item_issues(&format!("{at}/{i}"), item, issues);
-    }
-    if let Some((j, i)) = crate::rollups::untyped_duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// blocker_issues lists what a blocker breaks of its closed object, `{ schema?,
-// id }`, in the behavior registry's words: addBlocker's and removeBlocker's
-// parameters, and each blocker of a create.
-fn blocker_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(given) = value.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    for key in given
-        .keys()
-        .filter(|key| !BLOCKER_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    if !given.contains_key("id") {
-        issues.push(at, "required", "must have required property 'id'");
-    }
-    if let Some(name) = given.get("schema") {
-        pattern_issues(&schema::member(at, "schema"), name, SCHEMA_PATTERN, issues);
-    }
-    if let Some(id) = given.get("id") {
-        pattern_issues(&schema::member(at, "id"), id, ID_PATTERN, issues);
-    }
-}
-
-// page_issues lists what listBlockers' parameters break of `{ limit?: 1 to
-// 500, cursor?: string }`.
-fn page_issues(params: &Value, issues: &mut Issues) {
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return;
-    };
-    for key in given
-        .keys()
-        .filter(|key| !PAGE_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    if let Some(limit) = given.get("limit") {
-        schema::integer_issues("/limit", limit, Some(1), Some(500), issues);
-    }
-    if let Some(cursor) = given.get("cursor") {
-        if !cursor.is_string() {
-            issues.push("/cursor", "type", "must be string");
-        }
-    }
-}
-
-// create_issues lists what a create's parameters break of the
-// createParamsSchema, `{ blockers?: [blocker] }` of at most 500.
-fn create_issues(params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in given
-        .keys()
-        .filter(|key| !CREATE_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    if let Some(blockers) = given.get("blockers") {
-        let Some(items) = blockers.as_array() else {
-            issues.push("/blockers", "type", "must be array");
-            return issues;
-        };
-        if items.len() > MAX_CREATE_BLOCKERS {
-            issues.push(
-                "/blockers",
-                "maxItems",
-                format!("must NOT have more than {MAX_CREATE_BLOCKERS} items"),
-            );
-        }
-        for (i, item) in items.iter().enumerate() {
-            blocker_issues(&format!("/blockers/{i}"), item, &mut issues);
-        }
-    }
-    issues
-}
-
-// pattern_issues lists what a value breaks of `{ type: string, pattern }`.
-fn pattern_issues(at: &str, value: &Value, pattern: &str, issues: &mut Issues) {
-    let Some(text) = value.as_str() else {
-        issues.push(at, "type", "must be string");
-        return;
-    };
-    let matches = if pattern == SCHEMA_PATTERN {
-        is_schema(text)
-    } else {
-        is_id(text)
-    };
-    if !matches {
-        issues.push(at, "pattern", format!("must match pattern \"{pattern}\""));
-    }
-}
-
-// is_schema matches SCHEMA_PATTERN: a letter, then at most 127 letters,
-// digits, underscores and hyphens, ASCII alone.
-fn is_schema(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && text.chars().count() <= 128
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
-// is_id matches ID_PATTERN: a letter or digit, then at most 255 letters,
-// digits, dots, underscores, colons and hyphens, ASCII alone.
-fn is_id(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphanumeric())
-        && text.chars().count() <= 256
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1069,6 +810,11 @@ mod tests {
 
     #[test]
     fn the_patterns_match_as_the_schemas_do() {
+        let valid = |schema: &str, id: &str| {
+            ajv::params_issues(file(), ADD_BLOCKER, &json!({"schema":schema, "id":id})).is_empty()
+        };
+        let is_id = |id: &str| valid("Task", id);
+        let is_schema = |schema: &str| valid(schema, "t1");
         assert!(is_id("t1") && is_id("a.b:c-d_e") && !is_id("bad id") && !is_id("-x"));
         assert!(is_schema("Task") && !is_schema("_Task"));
     }

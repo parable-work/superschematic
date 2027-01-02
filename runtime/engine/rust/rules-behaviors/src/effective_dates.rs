@@ -2,30 +2,21 @@
 //! so comparison is independent of a host's clock, zone and worker schedule.
 //! A correction retires its source and appends new immutable intervals.
 
-use std::sync::OnceLock;
-
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Condition, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Hook, SchemaIssue,
-    SubRow, Veto,
+    Behavior, Condition, ConfigCx, ConfigError, ConfigTarget, Cx, Hook, SubRow, Veto,
 };
 
 use crate::{
-    ajv, declared,
     subjects::{uuid_value, uuid_wire},
     supply::{integer, MAX_SAFE_INTEGER},
 };
 
 pub const NAME: &str = "EffectiveDates";
-pub const DECLARATION: &str = include_str!("../declarations/EffectiveDates.behavior.json");
+crate::declared::embed!("EffectiveDates");
 const INTERVALS: &str = "intervals";
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -53,15 +44,10 @@ pub struct EffectiveDates;
 impl Behavior for EffectiveDates {
     type Config = Config;
 
-    fn declaration(&self) -> Declaration {
-        declared::declaration_of(file())
-    }
+    crate::declared::declare!();
 
     fn parse_config(&self, raw: &Value, target: &ConfigTarget<'_>) -> Result<Config, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         if target.field().is_some() {
             return Err("EffectiveDates is anchored on the type".into());
         }
@@ -90,9 +76,7 @@ impl Behavior for EffectiveDates {
         Ok(None)
     }
 
-    fn check_params(&self, _: &Config, operation: &str, params: &Value) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), operation, params)
-    }
+    crate::declared::check_params!();
 
     fn operation(&self, cx: &Cx<'_, Config>, operation: &str, params: &Value) -> Hook<Value> {
         let config = cx.config();

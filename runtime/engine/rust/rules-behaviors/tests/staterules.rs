@@ -23,9 +23,7 @@ use serde_json::{json, Value};
 use soft::Soft;
 use superschematic_rules::{Declaration, FieldSpec, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core, staterules};
-use support::{
-    caller, changed, define, refused, result, rule, shape, undescribed, veto_of, Host, START,
-};
+use support::{caller, changed, define, refused, result, rule, shape, veto_of, Host, START};
 
 // dana, the creator, by her UUID in base62 and hyphenated.
 const DANA: &str = "TMXp8QPR6yGvKuV2GZQ10";
@@ -140,44 +138,10 @@ fn the_declaration_is_the_files() {
     );
 }
 
-/// The checks StateRules writes by hand are the declaration's
-/// configSchema, keyword for keyword, so a keyword the file gains fails
-/// this test until the checks take it; the shape refusals the recorded
-/// config scenario holds (`core-staterules.json`) come out in its words,
-/// and so do the rest of the schema's keywords.
+/// Preserve the config refusals recorded in core-staterules.json.
 #[test]
 fn the_config_checks_are_the_config_schema() {
     let file: Value = serde_json::from_str(staterules::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    let fields =
-        json!({"items": text, "maxItems": 64, "minItems": 1, "type": "array", "uniqueItems": true});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "permission": text,
-                "states": {
-                    "additionalProperties": {
-                        "additionalProperties": false,
-                        "minProperties": 1,
-                        "properties": {
-                            "by": {"items": text, "minItems": 1, "type": "array", "uniqueItems": true},
-                            "frozen": {"oneOf": [fields, {"const": "all"}]},
-                            "required": fields
-                        },
-                        "type": "object"
-                    },
-                    "minProperties": 1,
-                    "propertyNames": {"maxLength": 64, "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
-                    "type": "object"
-                },
-                "status": text
-            },
-            "required": ["states"],
-            "type": "object"
-        })
-    );
     assert_eq!(file.get("createParamsSchema"), None);
     let shaped = |config: Value| shape(&core(), &plan(config));
     // The recorded scenario's.

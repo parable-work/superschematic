@@ -85,24 +85,21 @@
 //! configChange: nothing is stored, so any change is allowed, and Rollups
 //! joins and leaves a table with rows.
 
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
 use superschematic_rules::{
-    Behavior, ConfigCx, ConfigError, ConfigTarget, Declaration, GuardRequest, Hook, KeyedRow,
-    UseSpec, Veto, View,
+    Behavior, ConfigError, ConfigTarget, GuardRequest, Hook, KeyedRow, UseSpec, Veto, View,
 };
 
-use crate::declared;
+use crate::ajv;
 use crate::flow::{one_workflow, state_text, Status};
-use crate::schema::{self, Issues};
 use crate::timers;
+use crate::values::{number_json, number_value, strings};
 use crate::workflow::{self, state_outcome, WorkflowOutcome};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Rollups";
 
-/// Rollups' declaration, read in place: the copy `make behaviors` writes of the
-/// one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Rollups.behavior.json");
+crate::declared::embed!("Rollups");
 
 /// The field a read shows every rollup's value in.
 pub const VALUES: &str = "values";
@@ -115,34 +112,6 @@ pub const MAX_ROLLUP_READ: usize = 20 * superschematic_rules::LINKED_PAGE;
 
 /// Workflow's status by qualified name, as a rollup's field names it.
 const WORKFLOW_STATUS: &str = "Workflow.status";
-
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 1] = ["rollups"];
-const ROLLUP_KEYS: [&str; 7] = [
-    "exemptions",
-    "field",
-    "function",
-    "gatedStates",
-    "link",
-    "outcomes",
-    "schema",
-];
-const EXEMPTION_KEYS: [&str; 2] = ["deadlines", "permission"];
-
-// The patterns the configSchema holds names to.
-const NAME_PATTERN: &str = "^[a-z][A-Za-z0-9]{0,63}$";
-const SCHEMA_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]{0,127}$";
-
-// The functions, in the order the configSchema's enum lists them, and the
-// ones that take a field.
-const FUNCTIONS: [&str; 8] = [
-    "count", "countBy", "sum", "min", "max", "latest", "all", "any",
-];
-const FIELD_FUNCTIONS: [&str; 5] = ["countBy", "sum", "min", "max", "latest"];
-const TERMINAL_FUNCTIONS: [&str; 2] = ["all", "any"];
-
-// The outcomes, in the order the configSchema's enum lists them.
-const OUTCOMES: [&str; 3] = ["success", "failure", "neutral"];
 
 /// The functions a rollup computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,10 +215,7 @@ impl RollupsConfig {
     /// the table itself against its relations, a rule's reason which the
     /// core prefixes with the type and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<RollupsConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         let empty = Map::new();
         let rollups = raw
             .get("rollups")
@@ -491,7 +457,7 @@ fn exempt(
         // A SQLite column holds a boolean as 0 or 1.
         let fired = match row.values.get("fired") {
             Some(Value::Bool(fired)) => *fired,
-            Some(other) => number_of(other).is_some_and(|n| n != 0.0),
+            Some(other) => number_value(other).is_some_and(|n| n != 0.0),
             None => false,
         };
         moving.contains(&row.key.as_str())
@@ -499,7 +465,7 @@ fn exempt(
             && row
                 .values
                 .get("dueAt")
-                .and_then(number_of)
+                .and_then(number_value)
                 .is_some_and(|due| due <= now as f64)
     }))
 }
@@ -508,35 +474,6 @@ fn exempt(
 /// one when there is no list.
 fn outcome_counts(outcomes: Option<&[WorkflowOutcome]>, outcome: Option<WorkflowOutcome>) -> bool {
     outcome.is_some_and(|outcome| outcomes.is_none_or(|listed| listed.contains(&outcome)))
-}
-
-/// A number as JavaScript holds it, as JSON: a whole one under 10^21 as
-/// its digits, any other its shortest text, null for one JSON cannot
-/// write.
-pub(crate) fn number_json(value: f64) -> Value {
-    if !value.is_finite() {
-        return Value::Null;
-    }
-    // JavaScript writes -0 as 0.
-    let value = if value == 0.0 { 0.0 } else { value };
-    let text = if value.fract() == 0.0 && value.abs() < 1e21 {
-        format!("{value:.0}")
-    } else {
-        format!("{value}")
-    };
-    serde_json::from_str::<Number>(&text)
-        .map(Value::Number)
-        .unwrap_or(Value::Null)
-}
-
-// A number a row holds, as JavaScript reads it.
-pub(crate) fn number_of(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(number) => number
-            .as_f64()
-            .or_else(|| number.to_string().parse::<f64>().ok()),
-        _ => None,
-    }
 }
 
 // The rows that point at the row through one link, as read: their Workflow
@@ -664,7 +601,7 @@ fn compute(spec: &RollupSpec, set: &Linked) -> Computed {
         RollupFunction::Sum | RollupFunction::Min | RollupFunction::Max => {
             let numbers: Vec<f64> = rows
                 .iter()
-                .filter_map(|row| field_of(row, field, flow.as_ref()).and_then(number_of))
+                .filter_map(|row| field_of(row, field, flow.as_ref()).and_then(number_value))
                 .collect();
             if spec.function == RollupFunction::Sum {
                 return done(Some(number_json(
@@ -805,47 +742,17 @@ fn refusal(view: &View<'_, RollupsConfig>, to: &str, name: &str, result: &Comput
     .with_details(details)
 }
 
-// strings reads a list of strings the configSchema let through.
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
-}
-
 /// Rollups: values derived from the rows that point at this one.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Rollups;
 
 impl Behavior for Rollups {
-    type Config = RollupsConfig;
-
     // The declaration file declares values, computed at a read.
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<RollupsConfig, ConfigError> {
-        RollupsConfig::parse(raw, target)
-    }
+    crate::declared::declare!(RollupsConfig);
 
     // Nothing is stored: any change is allowed, and Rollups joins and
     // leaves a table with rows.
-    fn config_change(
-        &self,
-        _cx: &ConfigCx<'_>,
-        _before: Option<&RollupsConfig>,
-        _after: Option<&RollupsConfig>,
-    ) -> Hook<Option<String>> {
-        Ok(None)
-    }
+    crate::declared::config_change!(any);
 
     // The gate: a transition of the table's Workflow into a gated state
     // waits for every rollup that gates it to hold.
@@ -923,279 +830,6 @@ impl Behavior for Rollups {
     }
 }
 
-// ---- the configSchema's checks ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words: a closed object of rollups by
-// name, each a closed object that names its table, link and function,
-// takes a field exactly for the functions that read one, and gates and
-// counts outcomes only for all and any.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    let Some(rollups) = config.get("rollups") else {
-        issues.push("", "required", "must have required property 'rollups'");
-        return issues;
-    };
-    let Some(rollups) = rollups.as_object() else {
-        issues.push("/rollups", "type", "must be object");
-        return issues;
-    };
-    if rollups.is_empty() {
-        issues.push(
-            "/rollups",
-            "minProperties",
-            "must NOT have fewer than 1 properties",
-        );
-    }
-    for (name, rollup) in rollups {
-        if !is_name(name) {
-            issues.push(
-                "/rollups",
-                "pattern",
-                format!("must match pattern \"{NAME_PATTERN}\""),
-            );
-            issues.push("/rollups", "propertyNames", "property name must be valid");
-        }
-        rollup_issues(&schema::member("/rollups", name), rollup, &mut issues);
-    }
-    issues
-}
-
-// rollup_issues lists what one rollup breaks of its closed object.
-fn rollup_issues(at: &str, rollup: &Value, issues: &mut Issues) {
-    let Some(members) = rollup.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &ROLLUP_KEYS, issues);
-    for key in ["schema", "link", "function"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    let function = members.get("function");
-    let named = |listed: &[&str]| {
-        function.is_none_or(|function| {
-            function
-                .as_str()
-                .is_some_and(|function| listed.contains(&function))
-        })
-    };
-    // allOf[0]: a function that reads a field takes one; any other none. A
-    // function the rollup does not give holds the if, as ajv reads it.
-    if named(&FIELD_FUNCTIONS) {
-        if !members.contains_key("field") {
-            issues.push(at, "if", "must match \"then\" schema");
-            issues.push(at, "required", "must have required property 'field'");
-        }
-    } else if members.contains_key("field") {
-        issues.push(at, "if", "must match \"else\" schema");
-        issues.push(at, "not", "must NOT be valid");
-    }
-    // allOf[1] and allOf[2]: gatedStates and outcomes are all's and any's.
-    for key in ["gatedStates", "outcomes"] {
-        if !members.contains_key(key) {
-            continue;
-        }
-        if let Some(given) = function.filter(|_| !named(&TERMINAL_FUNCTIONS)) {
-            issues.push(at, "if", "must match \"then\" schema");
-            let _ = given;
-            issues.push(
-                schema::member(at, "function"),
-                "enum",
-                format!(
-                    "must be one of {}",
-                    TERMINAL_FUNCTIONS.map(schema::quoted).join(", ")
-                ),
-            );
-        }
-    }
-    if let Some(field) = members.get("field") {
-        schema::text_issues(&schema::member(at, "field"), field, issues);
-    }
-    if let Some(function) = function {
-        if !function
-            .as_str()
-            .is_some_and(|function| FUNCTIONS.contains(&function))
-        {
-            issues.push(
-                schema::member(at, "function"),
-                "enum",
-                format!(
-                    "must be one of {}",
-                    FUNCTIONS.map(schema::quoted).join(", ")
-                ),
-            );
-        }
-    }
-    if let Some(states) = members.get("gatedStates") {
-        gated_issues(&schema::member(at, "gatedStates"), states, issues);
-    }
-    if let Some(link) = members.get("link") {
-        pattern_issues(&schema::member(at, "link"), link, NAME_PATTERN, issues);
-    }
-    if let Some(outcomes) = members.get("outcomes") {
-        outcome_list_issues(&schema::member(at, "outcomes"), outcomes, issues);
-    }
-    if let Some(name) = members.get("schema") {
-        pattern_issues(&schema::member(at, "schema"), name, SCHEMA_PATTERN, issues);
-    }
-    // allOf[3]: exemptions are a gating rollup's.
-    if let Some(exemptions) = members.get("exemptions") {
-        if !members.contains_key("gatedStates") {
-            issues.push(at, "if", "must match \"then\" schema");
-            issues.push(at, "required", "must have required property 'gatedStates'");
-        }
-        exemptions_issues(&schema::member(at, "exemptions"), exemptions, issues);
-    }
-}
-
-// exemptions_issues lists what a gating rollup's exemptions break of `{
-// type: object, additionalProperties: false, minProperties: 1, properties:
-// { permission: { type: string, minLength: 1 }, deadlines: { type: array,
-// minItems: 1, uniqueItems: true, items: { type: string, minLength: 1 } } }
-// }`.
-fn exemptions_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(members) = value.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &EXEMPTION_KEYS, issues);
-    if members.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    if let Some(deadlines) = members.get("deadlines") {
-        gated_issues(&schema::member(at, "deadlines"), deadlines, issues);
-    }
-    if let Some(permission) = members.get("permission") {
-        schema::text_issues(&schema::member(at, "permission"), permission, issues);
-    }
-}
-
-// gated_issues lists what gatedStates breaks of `{ type: array, minItems:
-// 1, uniqueItems: true, items: { type: string, minLength: 1 } }`.
-fn gated_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(items) = value.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    for (i, item) in items.iter().enumerate() {
-        schema::text_issues(&format!("{at}/{i}"), item, issues);
-    }
-    if let Some((j, i)) = schema::duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// outcome_list_issues lists what a list of outcomes breaks of `{ type:
-// array, minItems: 1, uniqueItems: true, items: { enum: [...] } }`.
-fn outcome_list_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(items) = value.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    for (i, item) in items.iter().enumerate() {
-        if !item.as_str().is_some_and(|text| OUTCOMES.contains(&text)) {
-            issues.push(
-                format!("{at}/{i}"),
-                "enum",
-                format!("must be one of {}", OUTCOMES.map(schema::quoted).join(", ")),
-            );
-        }
-    }
-    // Its items name no type, so ajv compares them pair by pair.
-    if let Some((j, i)) = untyped_duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-/// Two equal items of a list whose items name no type, as ajv's
-/// `uniqueItems` names them when it compares pair by pair: `(j, i)`, the
-/// earlier and the later, from the first later item, reading from the end,
-/// that equals an earlier one.
-pub(crate) fn untyped_duplicate(items: &[Value]) -> Option<(usize, usize)> {
-    for i in (0..items.len()).rev() {
-        if let Some(j) = (0..i)
-            .rev()
-            .find(|j| crate::values::equal(Some(&items[i]), Some(&items[*j])))
-        {
-            return Some((j, i));
-        }
-    }
-    None
-}
-
-// pattern_issues lists what a value breaks of `{ type: string, pattern }`.
-fn pattern_issues(at: &str, value: &Value, pattern: &str, issues: &mut Issues) {
-    let Some(text) = value.as_str() else {
-        issues.push(at, "type", "must be string");
-        return;
-    };
-    let matches = if pattern == SCHEMA_PATTERN {
-        is_schema(text)
-    } else {
-        is_name(text)
-    };
-    if !matches {
-        issues.push(at, "pattern", format!("must match pattern \"{pattern}\""));
-    }
-}
-
-// is_name matches NAME_PATTERN: a lowercase letter, then at most 63
-// letters and digits, ASCII alone.
-fn is_name(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars.next().is_some_and(|first| first.is_ascii_lowercase())
-        && text.chars().count() <= 64
-        && chars.all(|c| c.is_ascii_alphanumeric())
-}
-
-// is_schema matches SCHEMA_PATTERN: a letter, then at most 127 letters,
-// digits, underscores and hyphens, ASCII alone.
-fn is_schema(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && text.chars().count() <= 128
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
-// unknown_keys lists the members a closed object does not take, in the
-// schema loader's words.
-fn unknown_keys(at: &str, members: &Map<String, Value>, known: &[&str], issues: &mut Issues) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1213,16 +847,34 @@ mod tests {
 
     #[test]
     fn an_untyped_duplicate_is_named_as_ajv_names_it() {
-        assert_eq!(untyped_duplicate(&[json!("a"), json!("a")]), Some((0, 1)));
+        let check = |outcomes: Value| {
+            let config = json!({"rollups":{"done":{"schema":"Task","link":"project","function":"all","outcomes":outcomes}}});
+            ajv::config_issues(file(), &config)
+        };
+        let duplicate = |a, b| {
+            superschematic_rules::SchemaIssue::new(
+                "/rollups/done/outcomes",
+                format!("must NOT have duplicate items (items ## {a} and {b} are identical)"),
+            )
+        };
+        assert_eq!(check(json!(["success", "success"])), [duplicate(0, 1)]);
         assert_eq!(
-            untyped_duplicate(&[json!("a"), json!("b"), json!("a"), json!("b")]),
-            Some((1, 3))
+            check(json!(["success", "failure", "success", "failure"])),
+            [duplicate(1, 3)]
         );
-        assert_eq!(untyped_duplicate(&[json!("a"), json!("b")]), None);
+        assert!(check(json!(["success", "failure"])).is_empty());
     }
 
     #[test]
     fn the_patterns_match_as_the_schemas_do() {
+        let rollups = &file()["configSchema"]["properties"]["rollups"];
+        let is_name = |name: &str| ajv::valid(&rollups["propertyNames"], &json!(name));
+        let is_schema = |schema: &str| {
+            ajv::valid(
+                &rollups["additionalProperties"]["properties"]["schema"],
+                &json!(schema),
+            )
+        };
         assert!(is_name("byStatus") && !is_name("ByStatus") && !is_name("by-status"));
         assert!(is_schema("Task") && is_schema("work_items-2") && !is_schema("2tasks"));
     }

@@ -4,6 +4,7 @@
 //! codes and the contract's details; and the checks the operations share,
 //! in the order their tables list them.
 
+pub(super) use crate::values::{row, whole};
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Hook, Refusal, SchemaIssue, Stop, Veto, View};
 
@@ -138,15 +139,6 @@ pub(super) fn check_time_in_thread(
         ));
     }
     Ok(())
-}
-
-/// The row a message is about, as the engine named its instance: its type
-/// and its key.
-pub(super) fn row<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
 }
 
 /// The present message `id` names, or `no_message`.
@@ -524,18 +516,6 @@ pub(super) fn blocks_of(blocks: Option<&Value>) -> &[Value] {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default()
-}
-
-/// A whole number a schema let through: 2 or 2.0.
-pub(super) fn whole(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    if let Some(whole) = number.as_i64() {
-        return Some(whole);
-    }
-    number
-        .as_f64()
-        .filter(|n| n.is_finite() && n.fract() == 0.0)
-        .map(|n| n as i64)
 }
 
 /// An object of the given members, in order, for a result.

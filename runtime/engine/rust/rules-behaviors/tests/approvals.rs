@@ -24,9 +24,7 @@ use superschematic_rules::{
     Hook, TableDecl, TypeSpec, UseSpec, Veto, View,
 };
 use superschematic_rules_behaviors::{approvals, core, Approvals};
-use support::{
-    caller, changed, define, refused, result, rule, shape, undescribed, veto_of, Host, START,
-};
+use support::{caller, changed, define, refused, result, rule, shape, veto_of, Host, START};
 
 // A document is drafted, reviewed, approved and published.
 fn flow() -> Value {
@@ -154,99 +152,10 @@ fn the_declaration_is_the_files() {
     );
 }
 
-/// The checks Approvals writes by hand are the declaration's configSchema,
-/// keyword for keyword, so a keyword the file gains fails this test until
-/// the checks take it; the shape refusals the recorded config scenario
-/// holds (`core-approvals.json`) come out in its words, and so do the rest
-/// of the schema's keywords.
+/// Keep the recorded scenario's diagnostics and the other shape refusals.
 #[test]
 fn the_config_checks_are_the_config_schema() {
     let file: Value = serde_json::from_str(approvals::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "gates": {
-                    "additionalProperties": {
-                        "additionalProperties": false,
-                        "if": {"anyOf": [{"required": ["requirementsFrom"]}, {"required": ["floorFrom"]}]},
-                        "else": {"required": ["count", "permission"]},
-                        "properties": {
-                            "callers": {"items": {"enum": ["person", "acting-for-person", "agent"], "type": "string"}, "minItems": 1, "type": "array", "uniqueItems": true},
-                            "count": {"maximum": 100, "minimum": 1, "type": "integer"},
-                            "excludeCreator": {"type": "boolean"},
-                            "excludeCreatorPerson": {"type": "boolean"},
-                            "excludeSubjectsIn": {"items": text, "maxItems": 64, "type": "array", "uniqueItems": true},
-                            "floorFrom": {
-                                "additionalProperties": false,
-                                "properties": {
-                                    "in": text,
-                                    "link": text,
-                                    "schema": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"}
-                                },
-                                "required": ["schema", "link"],
-                                "type": "object"
-                            },
-                            "from": {"items": text, "minItems": 1, "type": "array", "uniqueItems": true},
-                            "permission": text,
-                            "pinOn": {"items": text, "maxItems": 16, "minItems": 1, "type": "array", "uniqueItems": true},
-                            "pinned": {"type": "boolean"},
-                            "proof": {"enum": ["none", "recent-sign-in", "user-verification"], "type": "string"},
-                            "proofWithinMs": {"minimum": 1, "type": "integer"},
-                            "receipts": {
-                                "additionalProperties": false,
-                                "properties": {
-                                    "recordRefusals": {"type": "boolean"},
-                                    "signingKeyEnv": text,
-                                    "table": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"}
-                                },
-                                "required": ["table"],
-                                "type": "object"
-                            },
-                            "recheckPermission": {"type": "boolean"},
-                            "agentRole": {"type": "boolean"},
-                            "requirementsFrom": {
-                                "additionalProperties": false,
-                                "properties": {
-                                    "in": text,
-                                    "link": text,
-                                    "schema": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"}
-                                },
-                                "required": ["schema", "link"],
-                                "type": "object"
-                            },
-                            "resetOn": {"items": text, "maxItems": 64, "type": "array", "uniqueItems": true},
-                            "when": {
-                                "items": {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                        "field": text,
-                                        "negate": {"type": "boolean"},
-                                        "test": {"enum": ["every-matches", "any-matches", "contains", "at-most"], "type": "string"},
-                                        "values": {"items": {"type": "string"}, "maxItems": 256, "minItems": 1, "type": "array"}
-                                    },
-                                    "required": ["field", "test", "values"],
-                                    "type": "object"
-                                },
-                                "maxItems": 32,
-                                "type": "array"
-                            }
-                        },
-                        "type": "object"
-                    },
-                    "minProperties": 1,
-                    "propertyNames": {"maxLength": 64, "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
-                    "type": "object"
-                },
-                "resetOnChange": {"type": "boolean"},
-                "status": text
-            },
-            "required": ["gates"],
-            "type": "object"
-        })
-    );
     assert_eq!(file.get("createParamsSchema"), None);
     let shaped = |config: Value| shape(&core(), &doc(config));
     // The recorded scenario's.
@@ -303,44 +212,6 @@ fn the_config_checks_are_the_config_schema() {
 /// signOff needs version.
 #[test]
 fn the_operations_parameters_are_held_to_their_params_schemas() {
-    let file: Value = serde_json::from_str(approvals::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    let operations = file["operations"].as_array().expect("operations");
-    let schemas: Vec<(String, Value)> = operations
-        .iter()
-        .map(|operation| {
-            (
-                operation["name"].as_str().expect("a name").to_owned(),
-                undescribed(&operation["paramsSchema"]),
-            )
-        })
-        .collect();
-    assert_eq!(
-        schemas,
-        vec![
-            (
-                "signOff".to_owned(),
-                json!({"additionalProperties": false, "properties": {
-                    "note": {"maxLength": 10000, "type": "string"},
-                    "read": {"maxProperties": 16, "type": "object"},
-                    "state": text,
-                    "version": {"minimum": 1, "type": "integer"}
-                }, "required": ["state"], "type": "object"})
-            ),
-            (
-                "withdrawSignOff".to_owned(),
-                json!({"additionalProperties": false, "properties": {"state": text}, "required": ["state"], "type": "object"})
-            ),
-            (
-                "listSignOffs".to_owned(),
-                json!({"additionalProperties": false, "properties": {
-                    "cursor": {"type": "string"},
-                    "limit": {"maximum": 500, "minimum": 1, "type": "integer"},
-                    "state": text
-                }, "type": "object"})
-            ),
-        ]
-    );
     let mut host = hosting(
         json!({"gates": {"approved": gate(1), "published": {"count": 1, "permission": "docs.approve", "pinned": true}}}),
     );

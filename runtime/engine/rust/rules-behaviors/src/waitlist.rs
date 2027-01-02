@@ -6,32 +6,24 @@
 
 mod queue;
 
-use std::sync::OnceLock;
-
 use serde_json::{json, Value};
 use superschematic_rules::{
-    Behavior, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook, Refusal, SchemaIssue,
-    Veto, View,
+    Behavior, ConfigError, ConfigTarget, Cx, GuardRequest, Hook, Refusal, Veto, View,
 };
 
 use crate::{
-    ajv, declared, flow,
+    flow,
     holds::{self, Amount, HoldAsk, HoldSource, HoldsConfig},
     stock, subjects, supply, workflow,
 };
 use queue::Queue;
 
 pub const NAME: &str = "Waitlist";
-pub const DECLARATION: &str = include_str!("../declarations/Waitlist.behavior.json");
+crate::declared::embed!("Waitlist");
 const STATE: &str = "state";
 const POSITION: &str = "position";
 const EXPIRES_AT: &str = "expiresAt";
 const EXPIRE: &str = "expireOffer";
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 /// All lifecycle states except the initial one are named explicitly.
 /// The resource and Workflow come from the same Holds configuration
@@ -62,10 +54,7 @@ fn field_type(target: &ConfigTarget<'_>, name: &str) -> Result<String, ConfigErr
 
 impl WaitlistConfig {
     fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<Self, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         if target.field().is_some() {
             return Err("Waitlist is anchored on the claim type".into());
         }
@@ -205,23 +194,9 @@ fn summary(view: &View<'_, WaitlistConfig>) -> Value {
 pub struct Waitlist;
 
 impl Behavior for Waitlist {
-    type Config = WaitlistConfig;
+    crate::declared::declare!(WaitlistConfig);
 
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<Self::Config, ConfigError> {
-        WaitlistConfig::parse(raw, target)
-    }
-
-    fn check_params(&self, _: &Self::Config, name: &str, params: &Value) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), name, params)
-    }
+    crate::declared::check_params!();
 
     fn initialize(&self, cx: &Cx<'_, Self::Config>, _: &Value) -> Hook<()> {
         cx.set(STATE, "new")

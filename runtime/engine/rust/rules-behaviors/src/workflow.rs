@@ -31,7 +31,7 @@
 //! id `Workflow`; a use anchored on a field (`status: Workflow<{ ... }>`)
 //! holds them under the field's name, and guards and moves only its own
 //! status, so a type may carry several. Where they live is the host's
-//! layout, by the rule [`Declaration`] states: on a build-time project's
+//! layout, by the rule [`superschematic_rules::Declaration`] states: on a build-time project's
 //! table, a field anchor's are the field's column and one it prefixes
 //! (`status`, `status_entered_at`), and a type anchor's are prefixed with
 //! the behavior's storage key (`workflow_status`, `workflow_entered_at`), so
@@ -93,9 +93,8 @@
 //! The config is checked at define as the engine checked it: first as the
 //! declaration's configSchema holds it, each issue at its path in the
 //! schema loader's words ([`ConfigError::Schema`]), then as a state
-//! machine, in Workflow's own ([`ConfigError::Rule`]). The core runs no JSON
-//! Schema, so the schema's checks are written here, held to the
-//! declaration file by this module's tests. A use that gives no config is
+//! machine, in Workflow's own ([`ConfigError::Rule`]).
+//! A use that gives no config is
 //! checked as `{}`, whose shape the schema refuses, so the core refuses it
 //! for the config it lacks. Workflow takes no create parameters: its
 //! declaration has no createParamsSchema, and the core refuses an entry a
@@ -144,14 +143,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, GuardRequest, Hook,
-    Refusal, Row, SchemaIssue, Stop, ValidationIssue, ValidationRequest, Veto, View,
+    Behavior, ConfigCx, ConfigError, ConfigTarget, Cx, FieldSpec, GuardRequest, Hook, Refusal, Row,
+    SchemaIssue, Stop, ValidationIssue, ValidationRequest, Veto, View,
 };
 
-use crate::declared;
-use crate::schema::{self, Issues};
+use crate::ajv;
+use crate::schema::Issues;
 use crate::seats::{self, SeatRef};
 use crate::subjects::{canonical_subject, holds_subject, names_subject};
+use crate::values::{row, target};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Workflow";
@@ -166,40 +166,10 @@ pub const ENTERED_AT: &str = "enteredAt";
 /// The operation that moves the status.
 pub const TRANSITION: &str = "transition";
 
-/// Workflow's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers, what a host describes the behavior with.
-pub const DECLARATION: &str = include_str!("../declarations/Workflow.behavior.json");
-
-// What the configSchema holds a state's name to, in its states and in the
-// keys of its outcomes and its finished: the rule every declared name
-// follows.
-#[cfg(test)]
-const STATE_PATTERN: &str = schema::NAME_PATTERN;
-#[cfg(test)]
-const STATE_MAX_LENGTH: usize = schema::NAME_MAX_LENGTH;
-
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 8] = [
-    "finished",
-    "initial",
-    "named",
-    "outcomes",
-    "overridePermission",
-    "repeat",
-    "states",
-    "transitions",
-];
-const TRANSITION_KEYS: [&str; 4] = ["by", "from", "permission", "to"];
-const NAMED_KEYS: [&str; 4] = ["category", "field", "order", "within"];
-
-// The members transition's closed paramsSchema takes.
-const PARAMS_KEYS: [&str; 3] = ["from", "state", "to"];
+crate::declared::embed!("Workflow");
 
 // The value of repeat the configSchema's enum takes.
 const REPEAT_UNCHANGED: &str = "unchanged";
-
-// The outcomes, in the order the configSchema's enum lists them.
-const OUTCOMES: [&str; 3] = ["success", "failure", "neutral"];
 
 /// One transition of a Workflow config.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,10 +323,7 @@ impl WorkflowConfig {
     /// (D113), and then each transition's `by` against the type's fields
     /// (D104).
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<WorkflowConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         let raw: RawConfig =
             serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?;
         let states = raw.states;
@@ -721,20 +688,8 @@ pub fn entered_at_of(row: &Row, use_id: &str) -> Option<i64> {
 pub struct Workflow;
 
 impl Behavior for Workflow {
-    type Config = WorkflowConfig;
-
     // The declaration file names the value field, the status (D103).
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<WorkflowConfig, ConfigError> {
-        WorkflowConfig::parse(raw, target)
-    }
+    crate::declared::declare!(WorkflowConfig);
 
     fn config_change(
         &self,
@@ -775,7 +730,7 @@ impl Behavior for Workflow {
         if operation != TRANSITION {
             return Vec::new();
         }
-        let mut issues = transition_issues(params).into_issues();
+        let mut issues = transition_issues(params);
         if issues.is_empty() && config.named.is_none() && params.get("state").is_some() {
             issues.push(SchemaIssue::new(
                 "/state",
@@ -1452,23 +1407,6 @@ fn status<C>(view: &View<'_, C>) -> Option<String> {
         .and_then(|status| status.as_str().map(str::to_owned))
 }
 
-// row names the row a refusal is about: its type and its key.
-fn row<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
-// target names what a refusal is about: the row, and on a field anchor the
-// field (`Order o1's fulfilment`).
-fn target<C>(view: &View<'_, C>) -> String {
-    match view.field() {
-        Some(field) => format!("{}'s {field}", row(view)),
-        None => row(view),
-    }
-}
-
 // subject names whose states a refusal lists: the type, and on a field
 // anchor the field (`Order.fulfilment`).
 fn subject<C>(view: &View<'_, C>) -> String {
@@ -1478,287 +1416,23 @@ fn subject<C>(view: &View<'_, C>) -> String {
     }
 }
 
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
+// A named state can stand in for the destination (#817). Sort this
+// conditional requirement alongside the declaration's schema issues.
+fn transition_issues(params: &Value) -> Vec<SchemaIssue> {
     let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in config
-        .keys()
-        .filter(|key| !CONFIG_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
+    ajv::params_issues_into(file(), TRANSITION, params, &mut issues);
+    if params.is_object() && params.get("to").is_none() && params.get("state").is_none() {
+        issues.push("", "required", "must have required property 'to'");
     }
-    for key in ["states", "transitions"] {
-        if !config.contains_key(key) {
-            issues.push(
-                "",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if config
-        .get("initial")
-        .is_some_and(|initial| !initial.is_string())
-    {
-        issues.push("/initial", "type", "must be string");
-    }
-    if let Some(states) = config.get("states") {
-        state_issues(states, &mut issues);
-    }
-    if let Some(transitions) = config.get("transitions") {
-        transition_list_issues(transitions, &mut issues);
-    }
-    if let Some(outcomes) = config.get("outcomes") {
-        outcome_issues("/outcomes", outcomes, &mut issues);
-    }
-    if let Some(finished) = config.get("finished") {
-        outcome_issues("/finished", finished, &mut issues);
-    }
-    if let Some(permission) = config.get("overridePermission") {
-        schema::text_issues("/overridePermission", permission, &mut issues);
-    }
-    if let Some(named) = config.get("named") {
-        named_issues(named, &mut issues);
-    }
-    if config
-        .get("repeat")
-        .is_some_and(|repeat| repeat.as_str() != Some(REPEAT_UNCHANGED))
-    {
-        issues.push(
-            "/repeat",
-            "enum",
-            format!("must be one of {}", schema::quoted(REPEAT_UNCHANGED)),
-        );
-    }
-    issues
-}
-
-// named_issues lists what named breaks of its schema: a closed object of
-// non-empty strings, field and category required.
-fn named_issues(named: &Value, issues: &mut Issues) {
-    let Some(members) = named.as_object() else {
-        issues.push("/named", "type", "must be object");
-        return;
-    };
-    for key in members
-        .keys()
-        .filter(|key| !NAMED_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "/named",
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-    for key in ["field", "category"] {
-        if !members.contains_key(key) {
-            issues.push(
-                "/named",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    for key in NAMED_KEYS {
-        if let Some(value) = members.get(key) {
-            schema::text_issues(&format!("/named/{key}"), value, issues);
-        }
-    }
-}
-
-fn state_issues(states: &Value, issues: &mut Issues) {
-    let Some(items) = states.as_array() else {
-        issues.push("/states", "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push("/states", "minItems", "must NOT have fewer than 1 items");
-    }
-    for (i, item) in items.iter().enumerate() {
-        let at = format!("/states/{i}");
-        match item.as_str() {
-            None => issues.push(at, "type", "must be string"),
-            Some(name) => {
-                for (keyword, message) in name_issues(name) {
-                    issues.push(at.clone(), keyword, message);
-                }
-            }
-        }
-    }
-    if let Some((j, i)) = schema::duplicate(items) {
-        issues.push(
-            "/states",
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-fn transition_list_issues(transitions: &Value, issues: &mut Issues) {
-    let Some(items) = transitions.as_array() else {
-        issues.push("/transitions", "type", "must be array");
-        return;
-    };
-    for (i, item) in items.iter().enumerate() {
-        let at = format!("/transitions/{i}");
-        let Some(transition) = item.as_object() else {
-            issues.push(at, "type", "must be object");
-            continue;
-        };
-        for key in transition
-            .keys()
-            .filter(|key| !TRANSITION_KEYS.contains(&key.as_str()))
-        {
-            issues.push(
-                at.clone(),
-                "additionalProperties",
-                format!("unknown key {}", schema::quoted(key)),
-            );
-        }
-        for key in ["from", "to"] {
-            match transition.get(key) {
-                None => issues.push(
-                    at.clone(),
-                    "required",
-                    format!("must have required property '{key}'"),
-                ),
-                Some(value) if !value.is_string() => {
-                    issues.push(schema::member(&at, key), "type", "must be string");
-                }
-                Some(_) => {}
-            }
-        }
-        match transition.get("permission") {
-            Some(Value::String(permission)) if schema::length(permission) < 1 => issues.push(
-                schema::member(&at, "permission"),
-                "minLength",
-                "must NOT have fewer than 1 characters",
-            ),
-            Some(Value::String(_)) | None => {}
-            Some(_) => issues.push(schema::member(&at, "permission"), "type", "must be string"),
-        }
-        if let Some(by) = transition.get("by") {
-            by_issues(&schema::member(&at, "by"), by, issues);
-        }
-    }
-}
-
-// by_issues lists what a transition's by breaks of its schema: a non-empty
-// list of non-empty strings, each once.
-fn by_issues(at: &str, by: &Value, issues: &mut Issues) {
-    let Some(items) = by.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    for (j, item) in items.iter().enumerate() {
-        schema::text_issues(&format!("{at}/{j}"), item, issues);
-    }
-    if let Some((j, i)) = schema::duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// outcome_issues lists what outcomes, or finished, breaks of its schema, at
-// its path: a non-empty object of an outcome by a state's name.
-fn outcome_issues(at: &str, outcomes: &Value, issues: &mut Issues) {
-    let Some(named) = outcomes.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if named.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    for (state, outcome) in named {
-        // A key that is no state's name fails the object's propertyNames,
-        // which ajv reports at the object, after the name's own failures.
-        let broken = name_issues(state);
-        if !broken.is_empty() {
-            for (keyword, message) in broken {
-                issues.push(at, keyword, message);
-            }
-            issues.push(at, "propertyNames", "property name must be valid");
-        }
-        if !outcome
-            .as_str()
-            .is_some_and(|text| OUTCOMES.contains(&text))
-        {
-            issues.push(
-                schema::member(at, state),
-                "enum",
-                format!("must be one of {}", OUTCOMES.map(schema::quoted).join(", ")),
-            );
-        }
-    }
-}
-
-// name_issues lists what a state's name breaks of the configSchema: its
-// length and its pattern, each a keyword of its own.
-fn name_issues(name: &str) -> Vec<(&'static str, String)> {
-    schema::name_issues(name)
-}
-
-// is_state_name matches STATE_PATTERN: a letter, then letters, digits,
-// underscores and hyphens, ASCII alone.
-#[cfg(test)]
-fn is_state_name(name: &str) -> bool {
-    schema::is_name(name)
-}
-
-// transition_issues lists what transition's parameters break of its
-// closed paramsSchema, in the behavior registry's words.
-fn transition_issues(params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in given
-        .keys()
-        .filter(|key| !PARAMS_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    match given.get("to") {
-        // to is needed unless state names a named state (#817).
-        None if !given.contains_key("state") => {
-            issues.push("", "required", "must have required property 'to'")
-        }
-        None => {}
-        Some(to) => schema::text_issues("/to", to, &mut issues),
-    }
-    if let Some(from) = given.get("from") {
-        schema::text_issues("/from", from, &mut issues);
-    }
-    if let Some(state) = given.get("state") {
-        schema::text_issues("/state", state, &mut issues);
-    }
-    issues
+    issues.into_issues()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use superschematic_rules::{FieldSpec, TypeSpec, UseSpec};
+
+    const OUTCOMES: [&str; 3] = ["success", "failure", "neutral"];
 
     fn order_flow() -> Value {
         json!({
@@ -1787,10 +1461,6 @@ mod tests {
             "outcomes": {"dropped": "neutral"},
             "finished": {"done": "success"}
         })
-    }
-
-    fn file() -> Value {
-        serde_json::from_str(DECLARATION).expect("the declaration file parses")
     }
 
     // parse parses a config on an Order whose own fields are title, a
@@ -2003,9 +1673,9 @@ mod tests {
         let reason = |member: &str, value: Value| {
             let mut flow = task_flow();
             flow[member] = value;
-            ConfigError::Schema(config_issues(&flow).into_issues()).to_string()
+            ConfigError::Schema(ajv::config_issues(file(), &flow)).to_string()
         };
-        let pattern = format!("must match pattern \"{STATE_PATTERN}\"");
+        let pattern = r#"must match pattern "^[A-Za-z][A-Za-z0-9_-]*$""#;
         for member in ["finished", "outcomes"] {
             assert_eq!(
                 reason(member, json!({})),
@@ -2029,7 +1699,7 @@ mod tests {
             );
         }
         assert_eq!(
-            ConfigError::Schema(config_issues(&task_flow()).into_issues()).to_string(),
+            ConfigError::Schema(ajv::config_issues(file(), &task_flow())).to_string(),
             ""
         );
     }
@@ -2067,6 +1737,12 @@ mod tests {
 
     #[test]
     fn a_state_name_matches_the_pattern() {
+        let is_state_name = |name: &str| {
+            ajv::valid(
+                &file()["configSchema"]["properties"]["states"]["items"],
+                &json!(name),
+            )
+        };
         for name in ["draft", "in-review", "step_2", "A"] {
             assert!(is_state_name(name), "{name}");
         }
@@ -2075,85 +1751,28 @@ mod tests {
         }
     }
 
-    /// The checks this module writes by hand are the declaration's
-    /// configSchema and paramsSchema, keyword for keyword, and what its
-    /// handler and its settle answer is its resultSchema: each schema, its
-    /// descriptions left out, is exactly the one they implement, so a
-    /// keyword the file gains fails this test until the checks take it.
     #[test]
-    fn the_checks_are_the_declaration_files_schemas() {
+    fn the_transition_and_result_are_declared() {
         let file = file();
-        let name = json!({"maxLength": STATE_MAX_LENGTH, "pattern": STATE_PATTERN});
-        let mut state = name.clone();
-        state["type"] = json!("string");
-        assert_eq!(
-            undescribed(&file["configSchema"]),
-            json!({
-                "additionalProperties": false,
-                "properties": {
-                    "finished": {
-                        "additionalProperties": {"enum": OUTCOMES},
-                        "minProperties": 1,
-                        "propertyNames": name,
-                        "type": "object"
-                    },
-                    "initial": {"type": "string"},
-                    "named": {
-                        "additionalProperties": false,
-                        "properties": {
-                            "category": {"minLength": 1, "type": "string"},
-                            "field": {"minLength": 1, "type": "string"},
-                            "order": {"minLength": 1, "type": "string"},
-                            "within": {"minLength": 1, "type": "string"}
-                        },
-                        "required": ["field", "category"],
-                        "type": "object"
-                    },
-                    "outcomes": {
-                        "additionalProperties": {"enum": OUTCOMES},
-                        "minProperties": 1,
-                        "propertyNames": name,
-                        "type": "object"
-                    },
-                    "states": {
-                        "items": state,
-                        "minItems": 1,
-                        "type": "array",
-                        "uniqueItems": true
-                    },
-                    "overridePermission": {"minLength": 1, "type": "string"},
-                    "repeat": {"enum": [REPEAT_UNCHANGED]},
-                    "transitions": {
-                        "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                                "by": {
-                                    "items": {"minLength": 1, "type": "string"},
-                                    "minItems": 1,
-                                    "type": "array",
-                                    "uniqueItems": true
-                                },
-                                "from": {"type": "string"},
-                                "permission": {"minLength": 1, "type": "string"},
-                                "to": {"type": "string"}
-                            },
-                            "required": ["from", "to"],
-                            "type": "object"
-                        },
-                        "type": "array"
-                    }
-                },
-                "required": ["states", "transitions"],
-                "type": "object"
-            })
-        );
         let mut properties: Vec<&String> = file["configSchema"]["properties"]
             .as_object()
             .expect("properties")
             .keys()
             .collect();
         properties.sort();
-        assert_eq!(properties, CONFIG_KEYS);
+        assert_eq!(
+            properties,
+            [
+                "finished",
+                "initial",
+                "named",
+                "outcomes",
+                "overridePermission",
+                "repeat",
+                "states",
+                "transitions"
+            ]
+        );
         let transition = &file["configSchema"]["properties"]["transitions"]["items"];
         let mut members: Vec<&String> = transition["properties"]
             .as_object()
@@ -2161,36 +1780,24 @@ mod tests {
             .keys()
             .collect();
         members.sort();
-        assert_eq!(members, TRANSITION_KEYS);
+        assert_eq!(members, ["by", "from", "permission", "to"]);
         let mut named: Vec<&String> = file["configSchema"]["properties"]["named"]["properties"]
             .as_object()
             .expect("properties")
             .keys()
             .collect();
         named.sort();
-        assert_eq!(named, NAMED_KEYS);
+        assert_eq!(named, ["category", "field", "order", "within"]);
         let operations = file["operations"].as_array().expect("operations");
         assert_eq!(operations.len(), 1);
         assert_eq!(operations[0]["name"], json!(TRANSITION));
-        assert_eq!(
-            undescribed(&operations[0]["paramsSchema"]),
-            json!({
-                "additionalProperties": false,
-                "properties": {
-                    "from": {"minLength": 1, "type": "string"},
-                    "state": {"minLength": 1, "type": "string"},
-                    "to": {"minLength": 1, "type": "string"}
-                },
-                "type": "object"
-            })
-        );
         let mut params: Vec<&String> = operations[0]["paramsSchema"]["properties"]
             .as_object()
             .expect("properties")
             .keys()
             .collect();
         params.sort();
-        assert_eq!(params, PARAMS_KEYS);
+        assert_eq!(params, ["from", "state", "to"]);
         // The result the handler and the settle answer: from and to,
         // unchanged only when a repeat wrote nothing, and the named state
         // with a config's named (#817).
@@ -2215,7 +1822,7 @@ mod tests {
     fn the_declaration_is_the_files() {
         assert_eq!(
             Workflow.declaration(),
-            Declaration::new(NAME)
+            superschematic_rules::Declaration::new(NAME)
                 .value(STATUS)
                 .field(ENTERED_AT)
                 .operation(TRANSITION, true)
@@ -2234,9 +1841,7 @@ mod tests {
     #[test]
     fn transitions_parameters_are_held_to_its_paramsschema() {
         // The issues as the core lists them: `<pointer>: <message>`, joined.
-        let reason = |params: Value| {
-            ConfigError::Schema(transition_issues(&params).into_issues()).to_string()
-        };
+        let reason = |params: Value| ConfigError::Schema(transition_issues(&params)).to_string();
         assert_eq!(
             reason(json!({"status": "open"})),
             "must NOT have additional properties: status; must have required property 'to'"
