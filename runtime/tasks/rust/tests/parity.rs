@@ -7,11 +7,12 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use superschematic_tasks::{
     canonical_json, check_path, check_pattern, complete_key, covers, decode_file, decode_plan,
-    digest_image, digest_paths, digest_value, has_wildcard, literal_prefix, match_exact,
-    may_write_under, platform_slug, split_platform, Await, AwaitedValue, File, Input, Output, Plan,
-    PlanInput, PlanTask, PlatformProfile, Service, Task, TaskKeyState, TestReport, Use,
-    AWAIT_BY_CONTENT, AWAIT_BY_KEY, FILE_VERSION, INPUT_PATH, OUTPUT_IMAGE, OUTPUT_KEY_BY_CONTENT,
-    OUTPUT_KEY_BY_KEY, OUTPUT_PATHS, OUTPUT_VALUE, PLAN_VERSION, TEST_REPORT_JUNIT,
+    digest_image, digest_paths, digest_paths_with_matches, digest_value, has_wildcard,
+    literal_prefix, match_exact, matched_paths, may_write_under, platform_slug, split_platform,
+    Await, AwaitedValue, File, Input, Output, Plan, PlanInput, PlanTask, PlatformProfile, Service,
+    Task, TaskKeyState, TestReport, Use, AWAIT_BY_CONTENT, AWAIT_BY_KEY, FILE_VERSION, INPUT_PATH,
+    OUTPUT_IMAGE, OUTPUT_KEY_BY_CONTENT, OUTPUT_KEY_BY_KEY, OUTPUT_PATHS, OUTPUT_VALUE,
+    PLAN_VERSION, TEST_REPORT_JUNIT,
 };
 
 fn sha256_hex(s: &str) -> String {
@@ -628,7 +629,18 @@ fn digest_value_image_and_paths_parity_with_go() {
         std::os::unix::fs::symlink("a.txt", tmp.path().join("dist/link")).unwrap();
     }
 
-    let got = digest_paths(tmp.path(), &["dist", "dist/a.txt"]).unwrap();
+    let patterns = ["dist", "dist/a.txt", "dist/**"];
+    let (got, manifest) = digest_paths_with_matches(tmp.path(), &patterns).unwrap();
+    let expected_paths = [
+        "dist/a.txt",
+        "dist/bin/tool",
+        #[cfg(unix)]
+        "dist/link",
+        "dist/sub/b.txt",
+    ];
+    assert_eq!(manifest, expected_paths);
+    assert_eq!(matched_paths(tmp.path(), &patterns).unwrap(), manifest);
+    assert_eq!(digest_paths(tmp.path(), &patterns).unwrap(), got);
     let mut expected_lines = vec![
         format!("100644 dist/a.txt {}", sha256_hex("alpha")),
         format!("100644 dist/sub/b.txt {}", sha256_hex("beta")),
@@ -652,9 +664,41 @@ fn digest_value_image_and_paths_parity_with_go() {
     let expected = sha256_hex(&(expected_lines.join("\n") + "\n"));
     assert_eq!(got, expected);
 
-    // Empty match refused.
-    assert!(digest_paths(tmp.path(), &["missing/**"]).is_err());
-    assert!(digest_paths(tmp.path(), &["dist/empty"]).is_err());
+    for pattern in ["missing/**", "dist/empty"] {
+        assert!(matched_paths(tmp.path(), &[pattern]).unwrap().is_empty());
+        assert!(digest_paths(tmp.path(), &[pattern]).is_err());
+    }
+    for patterns in [vec![], vec!["../outside"], vec!["/absolute"]] {
+        assert!(matched_paths(tmp.path(), &patterns).is_err());
+        assert!(digest_paths(tmp.path(), &patterns).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn path_matches_never_follow_link_prefixes_or_accept_special_files() {
+    let tmp = TempDir::new("paths");
+    write_file(tmp.path(), "outside/file", "private", false);
+    let root = tmp.path().join("root");
+    fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink("../outside", root.join("link")).unwrap();
+
+    let (digest, manifest) = digest_paths_with_matches(&root, &["**"]).unwrap();
+    assert_eq!(manifest, ["link"]);
+    assert_eq!(
+        digest,
+        sha256_hex(&format!("120000 link {}\n", sha256_hex("../outside")))
+    );
+    // ** can match zero segments, but must never enumerate the target.
+    assert_eq!(matched_paths(&root, &["link/**"]).unwrap(), ["link"]);
+    for pattern in ["link/file", "link/*", "link/sub/**"] {
+        assert!(matched_paths(&root, &[pattern]).unwrap().is_empty());
+        assert!(digest_paths(&root, &[pattern]).is_err());
+    }
+
+    let _socket = std::os::unix::net::UnixListener::bind(root.join("sock")).unwrap();
+    assert!(matched_paths(&root, &["sock"]).is_err());
+    assert!(digest_paths(&root, &["**"]).is_err());
 }
 
 #[test]

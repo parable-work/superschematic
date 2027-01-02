@@ -2,28 +2,24 @@
 //! the `sqlite` feature. shop-db lists `sqlite` in `outputs.sql.dialects`, so
 //! its build writes the tables' SQLite DDL, `sql/shop-db/sqlite/create.sql`,
 //! and `superschematic migrate plan --dialect sqlite` plans the file that
-//! `superschematic-migrate apply` migrates. The shop keeps the rows as
-//! shop-db declares them, as the Go server keeps them in Postgres: an id is a
-//! UUID as hyphenated text, a time RFC 3339 UTC text and a shipping address
-//! its JSON. The tables' defaults give a new row its id and its times. A list
-//! reads up to one row past its page's limit after the cursor's row, by the
-//! column of its page's sort, its id last, with a row-value comparison (D60,
-//! amended): the column comes from the list's own whitelist, and a cursor is
-//! the row's id, whose value of the column is read from the table, so it
-//! binds as the column's type and a price compares as a number. The reviews'
-//! and the products' searches are a `LIKE` per word over the row's
-//! `search_text`, which SQLite computes as it reads each row (D62). A
-//! shopper's lists, reads and cancels of orders hold a condition on the
-//! order's `customer_id`, and staff's none.
+//! `superschematic-migrate apply` migrates. The generated repositories
+//! apply the filters, search, sorting and page boundaries. SQLite-specific
+//! statements handle setup and seeding, the price snapshot and aggregate
+//! in place_order, and reading lines in their insertion order.
 //!
 //! One connection serves every request, behind a mutex, and a statement
 //! blocks the executor while it runs, as the version graph's rusqlite
 //! binding does (D32): one process writes the file, and every statement
 //! here is short.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
+use acme_shop_db_types::orm::{
+    sqlite::Repositories, OrderCreate, OrderFilter, OrderRow, OrderUpdate, ProductFilter,
+    ProductRow, ReviewCreate, ReviewFilter, ReviewRow,
+};
 use acme_shop_orders_api::{
     types, OrderCancelOrderArgs, OrderGetOrderArgs, OrderImplementation, OrderListOrdersArgs,
     OrderPlaceOrderArgs, ProductCatalogGetProductArgs, ProductCatalogImplementation,
@@ -31,12 +27,14 @@ use acme_shop_orders_api::{
     ProductReviewsWriteReviewArgs,
 };
 use async_trait::async_trait;
-use rusqlite::types::Value;
-use rusqlite::{ffi, params, params_from_iter, Connection, OpenFlags, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use superschematic_http_runtime::orm::{
+    self, ConstraintKind, Equals, FindOptions, Ordered, PageOptions, RowPage, WriteOptions,
+};
 use superschematic_http_runtime::page::{refused_cursor, Cursor, Page, PageRequest, Sort};
-use superschematic_http_runtime::{search, ApiError, RequestContext};
+use superschematic_http_runtime::{ApiError, RequestContext};
 
-use crate::{caller, now, sees_every_order, sort_field, unsorted};
+use crate::{caller, order_order, product_order, review_order, sees_every_order, sort_field};
 
 /// The shop's catalog, orders and reviews in a SQLite file.
 pub struct SqliteShop {
@@ -219,17 +217,16 @@ fn uuid_text(id: &types::IdentityUUID) -> String {
     id.as_uuid().to_string()
 }
 
-/// The caller's user id, as shop-db's SQLite tables hold it.
-fn shopper(ctx: &RequestContext) -> Result<String, ApiError> {
+/// The caller's user id.
+fn shopper(ctx: &RequestContext) -> Result<types::IdentityUUID, ApiError> {
     caller(ctx)
         .parse::<types::IdentityUUID>()
-        .map(|id| uuid_text(&id))
         .map_err(|_| ApiError::forbidden("the caller is not a user of the shop"))
 }
 
 /// The customer whose orders the caller reads and cancels: the caller, by
 /// their id as the tables hold it, or, for staff, every customer (`None`).
-fn customer_of(ctx: &RequestContext) -> Result<Option<String>, ApiError> {
+fn customer_of(ctx: &RequestContext) -> Result<Option<types::IdentityUUID>, ApiError> {
     if sees_every_order(ctx) {
         Ok(None)
     } else {
@@ -241,236 +238,134 @@ fn internal(err: impl fmt::Display) -> ApiError {
     ApiError::internal(err.to_string())
 }
 
-/// The extended result code of a statement SQLite refused.
-fn refusal(err: &rusqlite::Error) -> Option<i32> {
-    err.sqlite_error().map(|err| err.extended_code)
+fn write_error(err: orm::Error) -> ApiError {
+    match err {
+        orm::Error::Constraint(c) if c.kind == ConstraintKind::ForeignKey => {
+            ApiError::forbidden("the caller is not a user of the shop")
+        }
+        err => internal(err),
+    }
 }
 
-/// Column `i` of `row`, read as text and parsed.
-fn parsed<T, E: fmt::Display>(
-    row: &Row,
-    i: usize,
-    parse: impl FnOnce(&str) -> Result<T, E>,
-) -> rusqlite::Result<T> {
-    let text: String = row.get(i)?;
-    parse(&text).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(
-            i,
-            rusqlite::types::Type::Text,
-            err.to_string().into(),
-        )
+/// Keep the SQLite server's cursor format: a lowercase hyphenated UUID.
+/// The repositories accept this spelling and return UUIDs in base62.
+fn page_options(page: &PageRequest, default: &str) -> Result<PageOptions, ApiError> {
+    let after = if let Some(cursor) = &page.cursor {
+        let key = cursor.decode::<String>()?;
+        let id = key.parse().map_err(|_| refused_cursor())?;
+        if key != uuid_text(&id) {
+            return Err(refused_cursor());
+        }
+        Some(key.into())
+    } else {
+        None
+    };
+    Ok(PageOptions {
+        sort: Some(sort_field(page.sort.as_ref(), default).into()),
+        desc: page.sort.as_ref().is_some_and(Sort::desc),
+        after,
+        limit: Some(u32::try_from(page.limit.max(1)).unwrap_or(u32::MAX)),
+        ..Default::default()
     })
 }
 
-fn order_status(text: &str) -> Result<types::OrderStatus, String> {
-    types::OrderStatus::ALL
-        .iter()
-        .find(|status| status.as_str() == text)
-        .cloned()
-        .ok_or_else(|| format!("no order status is {text}"))
+fn page<T>(
+    rows: Result<RowPage<T>, orm::Error>,
+    id: impl Fn(&T) -> types::IdentityUUID,
+) -> Result<Page<T>, ApiError> {
+    let rows = rows.map_err(|err| match err {
+        orm::Error::PageKey(_) => refused_cursor(),
+        err => internal(err),
+    })?;
+    let next = rows
+        .next
+        .and_then(|_| rows.rows.last())
+        .map(|row| Cursor::encode(&uuid_text(&id(row))))
+        .transpose()?;
+    Ok(Page {
+        items: rows.rows,
+        next,
+    })
 }
 
-const ORDER_COLUMNS: &str = "id, status, placed_at, shipping_address, cancel_reason, total_cents";
-
-/// An order's row, its lines not read yet.
-fn order_row(row: &Row) -> rusqlite::Result<types::OrderView> {
-    Ok(types::OrderView {
-        id: parsed(row, 0, str::parse)?,
-        status: parsed(row, 1, order_status)?,
-        placed_at: parsed(row, 2, types::TemporalDateTime::parse)?,
-        shipping_address: parsed(row, 3, |text: &str| serde_json::from_str(text))?,
-        cancel_reason: row.get(4)?,
-        total_cents: row.get(5)?,
+fn order_view(row: OrderRow) -> types::OrderView {
+    types::OrderView {
+        id: row.id,
+        status: row.status,
+        placed_at: row.placed_at,
+        shipping_address: row.shipping_address,
+        cancel_reason: row.cancel_reason,
+        total_cents: row.total_cents,
         lines: Vec::new(),
-    })
+    }
 }
 
-/// Reads an order's lines into it, in the order they were placed.
-fn with_lines(
-    conn: &Connection,
-    mut order: types::OrderView,
-) -> rusqlite::Result<types::OrderView> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, quantity, unit_price_cents, product_id FROM order_line WHERE order_id = ?1 ORDER BY rowid",
-    )?;
-    order.lines = stmt
-        .query_map([uuid_text(&order.id)], |row| {
-            Ok(types::OrderLineView {
-                id: parsed(row, 0, str::parse)?,
-                quantity: row.get(1)?,
-                unit_price_cents: row.get(2)?,
-                product_id: parsed(row, 3, str::parse)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(order)
-}
-
-/// The order with this id, as hyphenated text, when it is `customer`'s,
-/// or any customer's for `None`. Another customer's order is the 404 of
-/// one no one placed.
-fn read_order(
-    conn: &Connection,
-    id: &str,
-    customer: Option<&str>,
-) -> Result<types::OrderView, ApiError> {
-    let order = conn
-        .query_row(
-            &format!(
-                r#"SELECT {ORDER_COLUMNS} FROM "order" WHERE id = ?1 AND (?2 IS NULL OR customer_id = ?2)"#
-            ),
-            params![id, customer],
-            order_row,
+/// `rowid` records the order in which the lines were placed. It is not a
+/// field in the generated repository. Read a page's lines in one query.
+fn load_lines(conn: &Connection, orders: &mut [types::OrderView]) -> Result<(), ApiError> {
+    if orders.is_empty() {
+        return Ok(());
+    }
+    let mut by_id: BTreeMap<_, _> = orders
+        .iter_mut()
+        .map(|order| (uuid_text(&order.id), order))
+        .collect();
+    let ids = serde_json::to_string(&by_id.keys().collect::<Vec<_>>()).map_err(internal)?;
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT order_id, id, quantity, unit_price_cents, product_id FROM order_line
+             WHERE order_id IN (SELECT value FROM json_each(?1)) ORDER BY rowid",
         )
-        .optional()
-        .map_err(internal)?
-        .ok_or_else(|| ApiError::not_found("order not found"))?;
-    with_lines(conn, order).map_err(internal)
-}
-
-/// A page's key, as its cursor holds it: the id of the page's last row, as
-/// hyphenated text. The list reads that row's value of the sort column from
-/// the table, so a key is the same in every order and as short as an id,
-/// whatever the row holds (D60, amended).
-type RowKey = String;
-
-/// The column a list's page is sorted by (D60, amended), from the list's
-/// own columns, never the request's text, and the direction.
-struct SortColumn {
-    column: &'static str,
-    desc: bool,
-}
-
-impl SortColumn {
-    /// The column of the field the page's sort names among `columns`, a
-    /// list's sort fields by their JSON names, each with its column;
-    /// `default` when the request has no sort.
-    fn of(
-        sort: Option<&Sort>,
-        default: &str,
-        list: &str,
-        columns: &[(&str, &'static str)],
-    ) -> Result<Self, ApiError> {
-        let field = sort_field(sort, default);
-        let (_, column) = columns
-            .iter()
-            .find(|(name, _)| *name == field)
-            .ok_or_else(|| unsorted(list, field))?;
-        Ok(Self {
-            column,
-            desc: sort.is_some_and(Sort::desc),
-        })
-    }
-
-    fn direction(&self) -> &'static str {
-        if self.desc {
-            "DESC"
-        } else {
-            "ASC"
-        }
-    }
-}
-
-/// The query of a page of a list: the conditions its rows meet, each with
-/// a `?` for each of its values, in turn.
-#[derive(Default)]
-struct ListQuery {
-    conditions: Vec<String>,
-    values: Vec<Value>,
-}
-
-impl ListQuery {
-    fn condition(&mut self, condition: &str, values: impl IntoIterator<Item = Value>) {
-        self.conditions.push(condition.to_owned());
-        self.values.extend(values);
-    }
-
-    /// The rows after the row a page's cursor names, in the sort's order:
-    /// `(column, id) > (?, ?)`, or `<` descending, with the row's value of
-    /// the column as the table holds it, so a price compares as a number.
-    /// The row is read by its id alone, not by the list's conditions, so a
-    /// row they no longer keep, a deleted review among them, still places
-    /// the page. A cursor that holds no text, or whose row is gone, is the
-    /// 400 of one this list never returned.
-    fn after(
-        &mut self,
-        conn: &Connection,
-        table: &str,
-        cursor: Option<&Cursor>,
-        sort: &SortColumn,
-    ) -> Result<(), ApiError> {
-        if let Some(cursor) = cursor {
-            let id: RowKey = cursor.decode()?;
-            let column = sort.column;
-            let value: Value = conn
-                .query_row(
-                    &format!("SELECT {column} FROM {table} WHERE id = ?1"),
-                    [&id],
-                    |row| row.get(0),
-                )
-                .optional()
+        .map_err(internal)?;
+    let mut lines = stmt.query([ids]).map_err(internal)?;
+    while let Some(line) = lines.next().map_err(internal)? {
+        let key: String = line.get(0).map_err(internal)?;
+        let order = by_id
+            .get_mut(&key)
+            .ok_or_else(|| internal("unexpected order id"))?;
+        order.lines.push(types::OrderLineView {
+            id: line
+                .get::<_, String>(1)
                 .map_err(internal)?
-                .ok_or_else(refused_cursor)?;
-            let comparison = if sort.desc { "<" } else { ">" };
-            self.condition(
-                &format!("({column}, id) {comparison} (?, ?)"),
-                [value, Value::Text(id)],
-            );
-        }
-        Ok(())
+                .parse()
+                .map_err(internal)?,
+            quantity: line.get(2).map_err(internal)?,
+            unit_price_cents: line.get(3).map_err(internal)?,
+            product_id: line
+                .get::<_, String>(4)
+                .map_err(internal)?
+                .parse()
+                .map_err(internal)?,
+        });
     }
-
-    /// Reads up to one row past the page's limit, `columns`, which `read`
-    /// reads, then the id, ordered by the sort's column and the id in the
-    /// sort's direction, and keeps the page with `Page::from_rows`, whose
-    /// next page's cursor is its last row's id.
-    fn page<T>(
-        mut self,
-        conn: &Connection,
-        columns: &str,
-        table: &str,
-        sort: &SortColumn,
-        page: &PageRequest,
-        read: impl Fn(&Row) -> rusqlite::Result<T>,
-    ) -> Result<Page<T>, ApiError> {
-        let column = sort.column;
-        let mut sql = format!("SELECT {columns}, id FROM {table}");
-        if !self.conditions.is_empty() {
-            sql = format!("{sql} WHERE {}", self.conditions.join(" AND "));
-        }
-        let direction = sort.direction();
-        sql = format!("{sql} ORDER BY {column} {direction}, id {direction} LIMIT ?");
-        self.values
-            .push(Value::Integer(page.limit.max(1).saturating_add(1)));
-        let mut stmt = conn.prepare(&sql).map_err(internal)?;
-        let rows = stmt
-            .query_map(params_from_iter(&self.values), |row| {
-                let key: RowKey = row.get(row.as_ref().column_count() - 1)?;
-                Ok((key, read(row)?))
-            })
-            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-            .map_err(internal)?;
-        Ok(Page::from_rows(rows, page.limit, |(key, _)| key.clone())?.map(|(_, row)| row))
-    }
+    Ok(())
 }
 
-/// The orders' sort columns: `placedAt`, by default, and `totalCents`.
-const ORDER_SORTS: [(&str, &str); 2] = [("placedAt", "placed_at"), ("totalCents", "total_cents")];
+/// Another customer's order is the 404 of one no one placed.
+fn read_order(
+    repositories: &Repositories<'_>,
+    id: types::IdentityUUID,
+    customer: Option<types::IdentityUUID>,
+) -> Result<OrderRow, ApiError> {
+    repositories
+        .order()
+        .map_err(internal)?
+        .find_one(
+            Some(&OrderFilter {
+                id: Some(Equals::eq(id)),
+                customer_id: customer.map(Equals::eq),
+                ..Default::default()
+            }),
+            &FindOptions::default(),
+        )
+        .map_err(internal)?
+        .ok_or_else(|| ApiError::not_found("order not found"))
+}
 
-/// The products' sort columns: `name`, by default, and `priceCents`.
-const PRODUCT_SORTS: [(&str, &str); 2] = [("name", "name"), ("priceCents", "price_cents")];
-
-/// The reviews' sort columns: `createdAt`, by default, and `rating`.
-const REVIEW_SORTS: [(&str, &str); 2] = [("createdAt", "created_at"), ("rating", "rating")];
-
-fn review_row(row: &Row) -> rusqlite::Result<types::ReviewView> {
-    Ok(types::ReviewView {
-        id: parsed(row, 0, str::parse)?,
-        rating: row.get(1)?,
-        title: row.get(2)?,
-        body: row.get(3)?,
-        created_at: parsed(row, 4, types::TemporalDateTime::parse)?,
-    })
+fn with_lines(conn: &Connection, row: OrderRow) -> Result<types::OrderView, ApiError> {
+    let mut order = order_view(row);
+    load_lines(conn, std::slice::from_mut(&mut order))?;
+    Ok(order)
 }
 
 #[async_trait]
@@ -486,55 +381,22 @@ impl OrderImplementation for SqliteShop {
         ctx: RequestContext,
         args: OrderListOrdersArgs,
     ) -> Result<Page<types::OrderView>, ApiError> {
-        let sort = SortColumn::of(args.page.sort.as_ref(), "placedAt", "orders", &ORDER_SORTS)?;
-        let mut query = ListQuery::default();
-        if let Some(customer) = customer_of(&ctx)? {
-            query.condition("customer_id = ?", [Value::Text(customer)]);
-        }
-        if let Some(by) = &args.filter.status {
-            // Each operator the request sent is one condition:
-            // filter[status]=placed its eq, filter[status][ne] its ne,
-            // filter[status][in] its in_ and filter[status][notIn] its
-            // not_in.
-            if let Some(status) = by.eq {
-                query.condition("status = ?", [Value::Text(status.as_str().to_owned())]);
-            }
-            if let Some(status) = by.ne {
-                query.condition("status IS NOT ?", [Value::Text(status.as_str().to_owned())]);
-            }
-            // A list's statuses go in as one JSON array, which json_each reads.
-            for (statuses, condition) in [
-                (&by.in_, "status IN (SELECT value FROM json_each(?))"),
-                (&by.not_in, "status NOT IN (SELECT value FROM json_each(?))"),
-            ] {
-                if statuses.is_empty() {
-                    continue;
-                }
-                let statuses: Vec<&str> = statuses.iter().map(|status| status.as_str()).collect();
-                let statuses = serde_json::to_string(&statuses).map_err(internal)?;
-                query.condition(condition, [Value::Text(statuses)]);
-            }
-        }
+        order_order(args.page.sort.as_ref())?;
+        let filter = OrderFilter {
+            customer_id: customer_of(&ctx)?.map(Equals::eq),
+            status: args.filter.status.map(Into::into),
+            ..Default::default()
+        };
+        let options = page_options(&args.page, "placedAt")?;
         let conn = self.conn();
-        query.after(&conn, r#""order""#, args.page.cursor.as_ref(), &sort)?;
-        let orders = query.page(
-            &conn,
-            ORDER_COLUMNS,
-            r#""order""#,
-            &sort,
-            &args.page,
-            order_row,
-        )?;
-        let next = orders.next.clone();
-        let orders = orders
-            .items
-            .into_iter()
-            .map(|order| with_lines(&conn, order).map_err(internal))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Page {
-            items: orders,
-            next,
-        })
+        let repositories = Repositories::new(&conn).map_err(internal)?;
+        let rows = repositories
+            .order()
+            .map_err(internal)?
+            .find_page(Some(&filter), &options);
+        let mut orders = page(rows, |row| row.id)?.map(order_view);
+        load_lines(&conn, &mut orders.items)?;
+        Ok(orders)
     }
 
     async fn place_order(
@@ -543,22 +405,26 @@ impl OrderImplementation for SqliteShop {
         args: OrderPlaceOrderArgs,
     ) -> Result<types::OrderView, ApiError> {
         let customer = shopper(&ctx)?;
-        let address = serde_json::to_string(&args.input.shipping_address).map_err(internal)?;
         let mut conn = self.conn();
-        // Dropping the transaction before its commit rolls it back.
         let tx = conn.transaction().map_err(internal)?;
-        // The order's total is written once its lines are: they do not
-        // change after.
-        let id: String = tx
-            .query_row(
-                r#"INSERT INTO "order" (customer_id, status, shipping_address, total_cents) VALUES (?1, ?2, ?3, 0) RETURNING id"#,
-                params![customer, types::OrderStatus::Placed.as_str(), address],
-                |row| row.get(0),
-            )
-            .map_err(|err| match refusal(&err) {
-                Some(ffi::SQLITE_CONSTRAINT_FOREIGNKEY) => ApiError::forbidden("the caller is not a user of the shop"),
-                _ => internal(err),
-            })?;
+        let repositories = Repositories::new(&tx).map_err(internal)?;
+        let order = repositories
+            .order()
+            .map_err(internal)?
+            .create_one(&OrderCreate {
+                id: None,
+                customer_id: customer,
+                status: Some(types::OrderStatus::Placed),
+                shipping_address: args.input.shipping_address,
+                placed_at: None,
+                cancel_reason: None,
+                checkout_id: None,
+                total_cents: 0,
+            })
+            .map_err(write_error)?;
+        // INSERT ... SELECT snapshots the current price without a second
+        // query. The aggregate reads the prices actually written.
+        let id = uuid_text(&order.id);
         for line in &args.input.lines {
             // Each line takes the product's price as it is now.
             let added = tx
@@ -582,7 +448,7 @@ impl OrderImplementation for SqliteShop {
             [&id],
         )
         .map_err(internal)?;
-        let order = read_order(&tx, &id, Some(customer.as_str()))?;
+        let order = with_lines(&tx, read_order(&repositories, order.id, Some(customer))?)?;
         tx.commit().map_err(internal)?;
         Ok(order)
     }
@@ -594,7 +460,9 @@ impl OrderImplementation for SqliteShop {
         args: OrderGetOrderArgs,
     ) -> Result<types::OrderView, ApiError> {
         let customer = customer_of(&ctx)?;
-        read_order(&self.conn(), &uuid_text(&args.id), customer.as_deref())
+        let conn = self.conn();
+        let repositories = Repositories::new(&conn).map_err(internal)?;
+        with_lines(&conn, read_order(&repositories, args.id, customer)?)
     }
 
     /// Cancels the caller's order, or any for staff, while it is placed.
@@ -604,50 +472,58 @@ impl OrderImplementation for SqliteShop {
         args: OrderCancelOrderArgs,
     ) -> Result<types::OrderView, ApiError> {
         let customer = customer_of(&ctx)?;
-        let id = uuid_text(&args.id);
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(internal)?;
-        let status: Option<String> = tx
-            .query_row(
-                r#"SELECT status FROM "order" WHERE id = ?1 AND (?2 IS NULL OR customer_id = ?2)"#,
-                params![&id, &customer],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(internal)?;
-        match status {
-            None => return Err(ApiError::not_found("order not found")),
-            Some(status) if status != types::OrderStatus::Placed.as_str() => {
-                return Err(ApiError::conflict(format!("order {} is {status}", args.id)));
-            }
-            Some(_) => {}
+        let repositories = Repositories::new(&tx).map_err(internal)?;
+        let order = read_order(&repositories, args.id, customer)?;
+        if order.status != types::OrderStatus::Placed {
+            return Err(ApiError::conflict(format!(
+                "order {} is {}",
+                args.id,
+                order.status.as_str()
+            )));
         }
-        tx.execute(
-            r#"UPDATE "order" SET status = ?2, cancel_reason = ?3, updated_at = ?4 WHERE id = ?1"#,
-            params![
-                id,
-                types::OrderStatus::Cancelled.as_str(),
-                args.reason,
-                now().to_string()
-            ],
-        )
-        .map_err(internal)?;
-        let order = read_order(&tx, &id, customer.as_deref())?;
+        let updated = repositories
+            .order()
+            .map_err(internal)?
+            .update_one(
+                &args.id,
+                &OrderUpdate {
+                    status: Some(types::OrderStatus::Cancelled),
+                    cancel_reason: Some(args.reason),
+                    ..Default::default()
+                },
+                &WriteOptions::default(),
+            )
+            .map_err(internal)?;
+        let order = with_lines(&tx, updated)?;
         tx.commit().map_err(internal)?;
         Ok(order)
     }
 }
 
-const PRODUCT_COLUMNS: &str = "id, sku, name, price_cents, in_stock";
+fn product_view(row: ProductRow) -> types::ProductView {
+    types::ProductView {
+        id: row.id,
+        sku: row.sku,
+        name: row.name,
+        price_cents: row.price_cents,
+        in_stock: row.in_stock,
+    }
+}
 
-fn product_row(row: &Row) -> rusqlite::Result<types::ProductView> {
-    Ok(types::ProductView {
-        id: parsed(row, 0, str::parse)?,
-        sku: row.get(1)?,
-        name: row.get(2)?,
-        price_cents: row.get(3)?,
-        in_stock: row.get(4)?,
-    })
+fn product(
+    repositories: &Repositories<'_>,
+    id: &types::IdentityUUID,
+) -> Result<ProductRow, ApiError> {
+    repositories
+        .product()
+        .map_err(internal)?
+        .get_one(id)
+        .map_err(|err| match err {
+            orm::Error::NotFound(_) => ApiError::not_found("product not found"),
+            err => internal(err),
+        })
 }
 
 #[async_trait]
@@ -663,29 +539,23 @@ impl ProductCatalogImplementation for SqliteShop {
         _ctx: RequestContext,
         args: ProductCatalogListProductsArgs,
     ) -> Result<Page<types::ProductView>, ApiError> {
-        let sort = SortColumn::of(args.page.sort.as_ref(), "name", "products", &PRODUCT_SORTS)?;
-        let mut query = ListQuery::default();
-        if let Some(ids) = args.ids.filter(|ids| !ids.is_empty()) {
-            let ids: Vec<String> = ids.iter().map(uuid_text).collect();
-            let ids = serde_json::to_string(&ids).map_err(internal)?;
-            query.condition("id IN (SELECT value FROM json_each(?))", [Value::Text(ids)]);
-        }
-        for term in args.q.as_deref().map(search::terms).unwrap_or_default() {
-            query.condition(
-                r"search_text LIKE ? ESCAPE '\'",
-                [Value::Text(search::like_pattern(&term))],
-            );
-        }
+        product_order(args.page.sort.as_ref())?;
+        let options = page_options(&args.page, "name")?;
+        let filter = ProductFilter {
+            id: args.ids.filter(|ids| !ids.is_empty()).map(|ids| Equals {
+                in_: ids,
+                ..Default::default()
+            }),
+            search_text: args.q,
+            ..Default::default()
+        };
         let conn = self.conn();
-        query.after(&conn, "product", args.page.cursor.as_ref(), &sort)?;
-        query.page(
-            &conn,
-            PRODUCT_COLUMNS,
-            "product",
-            &sort,
-            &args.page,
-            product_row,
-        )
+        let repositories = Repositories::new(&conn).map_err(internal)?;
+        let rows = repositories
+            .product()
+            .map_err(internal)?
+            .find_page(Some(&filter), &options);
+        Ok(page(rows, |row| row.id)?.map(product_view))
     }
 
     async fn get_product(
@@ -693,15 +563,19 @@ impl ProductCatalogImplementation for SqliteShop {
         _ctx: RequestContext,
         args: ProductCatalogGetProductArgs,
     ) -> Result<types::ProductView, ApiError> {
-        self.conn()
-            .query_row(
-                &format!("SELECT {PRODUCT_COLUMNS} FROM product WHERE id = ?1"),
-                [uuid_text(&args.product_id)],
-                product_row,
-            )
-            .optional()
-            .map_err(internal)?
-            .ok_or_else(|| ApiError::not_found("product not found"))
+        let conn = self.conn();
+        let repositories = Repositories::new(&conn).map_err(internal)?;
+        product(&repositories, &args.product_id).map(product_view)
+    }
+}
+
+fn review_view(row: ReviewRow) -> types::ReviewView {
+    types::ReviewView {
+        id: row.id,
+        rating: row.rating,
+        title: row.title,
+        body: row.body,
+        created_at: row.created_at,
     }
 }
 
@@ -718,34 +592,24 @@ impl ProductReviewsImplementation for SqliteShop {
         _ctx: RequestContext,
         args: ProductReviewsListReviewsArgs,
     ) -> Result<Page<types::ReviewView>, ApiError> {
-        let sort = SortColumn::of(
-            args.page.sort.as_ref(),
-            "createdAt",
-            "reviews",
-            &REVIEW_SORTS,
-        )?;
-        let mut query = ListQuery::default();
-        query.condition("product_id = ?", [Value::Text(uuid_text(&args.product_id))]);
-        query.condition("deleted_at IS NULL", []);
-        if let Some(min) = args.min_rating {
-            query.condition("rating >= ?", [Value::Real(min)]);
-        }
-        for term in args.q.as_deref().map(search::terms).unwrap_or_default() {
-            query.condition(
-                r"search_text LIKE ? ESCAPE '\'",
-                [Value::Text(search::like_pattern(&term))],
-            );
-        }
+        review_order(args.page.sort.as_ref())?;
+        let options = page_options(&args.page, "createdAt")?;
+        let filter = ReviewFilter {
+            product_id: Some(Equals::eq(args.product_id)),
+            rating: args.min_rating.map(|min| Ordered {
+                gte: Some(min),
+                ..Default::default()
+            }),
+            search_text: args.q,
+            ..Default::default()
+        };
         let conn = self.conn();
-        query.after(&conn, "review", args.page.cursor.as_ref(), &sort)?;
-        query.page(
-            &conn,
-            "id, rating, title, body, created_at",
-            "review",
-            &sort,
-            &args.page,
-            review_row,
-        )
+        let repositories = Repositories::new(&conn).map_err(internal)?;
+        let rows = repositories
+            .review()
+            .map_err(internal)?
+            .find_page(Some(&filter), &options);
+        Ok(page(rows, |row| row.id)?.map(review_view))
     }
 
     async fn write_review(
@@ -754,31 +618,26 @@ impl ProductReviewsImplementation for SqliteShop {
         args: ProductReviewsWriteReviewArgs,
     ) -> Result<types::ReviewView, ApiError> {
         let author = shopper(&ctx)?;
-        let product = uuid_text(&args.product_id);
         let conn = self.conn();
-        let listed = conn
-            .query_row(
-                "SELECT 1 FROM product WHERE id = ?1",
-                [&product],
-                |_| Ok(()),
-            )
-            .optional()
-            .map_err(internal)?;
-        if listed.is_none() {
-            return Err(ApiError::not_found("product not found"));
-        }
-        // shop-db's one_per_author index refuses a shopper's second review
-        // of a product, among the reviews not deleted.
-        conn.query_row(
-            "INSERT INTO review (product_id, author_id, rating, title, body) VALUES (?1, ?2, ?3, ?4, ?5)
-            RETURNING id, rating, title, body, created_at",
-            params![product, author, args.input.rating, args.input.title, args.input.body],
-            review_row,
-        )
-        .map_err(|err| match refusal(&err) {
-            Some(ffi::SQLITE_CONSTRAINT_UNIQUE) => ApiError::conflict("you have already reviewed this product"),
-            Some(ffi::SQLITE_CONSTRAINT_FOREIGNKEY) => ApiError::forbidden("the caller is not a user of the shop"),
-            _ => internal(err),
-        })
+        let repositories = Repositories::new(&conn).map_err(internal)?;
+        product(&repositories, &args.product_id)?;
+        repositories
+            .review()
+            .map_err(internal)?
+            .create_one(&ReviewCreate {
+                id: None,
+                product_id: args.product_id,
+                author_id: author,
+                rating: args.input.rating,
+                title: args.input.title,
+                body: args.input.body,
+            })
+            .map(review_view)
+            .map_err(|err| match err {
+                orm::Error::Constraint(c) if c.kind == ConstraintKind::Unique => {
+                    ApiError::conflict("you have already reviewed this product")
+                }
+                err => write_error(err),
+            })
     }
 }

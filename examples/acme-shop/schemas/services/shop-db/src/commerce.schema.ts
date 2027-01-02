@@ -16,6 +16,7 @@ import {
   notifyChanges
 } from "@superschematic/db";
 
+import { ShippingAddress } from "./orders.schema";
 import { User } from "./shop.schema";
 
 // The shop's commerce (D70, D103): tables that implement the commerce
@@ -97,14 +98,7 @@ export abstract class CheckoutLine {
 
 // Where a checkout's order ships, or who collects it.
 @jsonField
-export abstract class CheckoutAddress {
-  recipient: Identity.Name;
-  line1: Validate<string, { minLength: 1; maxLength: 100 }>;
-  line2: Nullable<Validate<string, { maxLength: 100 }>>;
-  city: Validate<string, { minLength: 1; maxLength: 60 }>;
-  postcode: Validate<string, { maxLength: 12 }>;
-  country: Validate<string, { pattern: "^[A-Z]{2}$" }>;
-}
+export abstract class CheckoutAddress extends ShippingAddress {}
 
 // A shopper's checkout. shop-cart keeps it in cart while the shopper fills
 // it; shop-orders' startCheckout moves it to held, which holds each line's

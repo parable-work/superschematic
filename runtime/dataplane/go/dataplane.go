@@ -33,6 +33,9 @@ import (
 	"unsafe"
 )
 
+// A C pointer does not keep its Go owner reachable. Keep each owner alive
+// through the last native access so its finalizer cannot race that access.
+
 // Engine wraps a content-addressed Cranelift DataplaneEngine.
 type Engine struct {
 	ptr *C.SsDpEngine
@@ -93,6 +96,7 @@ func (e *Engine) CompileIRJSON(schemaJSON []byte, typeName string) (*CompiledTyp
 		C.size_t(len(typeBytes)),
 		&errOut,
 	)
+	runtime.KeepAlive(e)
 	runtime.KeepAlive(schemaJSON)
 	runtime.KeepAlive(typeBytes)
 	if ptr == nil {
@@ -122,6 +126,7 @@ func (e *Engine) CompileArrowJSON(arrowJSON []byte, metadataPrefix string) (*Com
 		C.size_t(len(prefixBytes)),
 		&errOut,
 	)
+	runtime.KeepAlive(e)
 	runtime.KeepAlive(arrowJSON)
 	runtime.KeepAlive(prefixBytes)
 	if ptr == nil {
@@ -146,7 +151,9 @@ func (ct *CompiledType) FieldCount() int {
 	if ct == nil || ct.ptr == nil {
 		return 0
 	}
-	return int(C.ss_dp_type_field_count(ct.ptr))
+	count := int(C.ss_dp_type_field_count(ct.ptr))
+	runtime.KeepAlive(ct)
+	return count
 }
 
 // NestedDispatchCount returns the number of compiled nested struct SWAR dispatchers.
@@ -154,7 +161,9 @@ func (ct *CompiledType) NestedDispatchCount() int {
 	if ct == nil || ct.ptr == nil {
 		return 0
 	}
-	return int(C.ss_dp_type_nested_dispatch_count(ct.ptr))
+	count := int(C.ss_dp_type_nested_dispatch_count(ct.ptr))
+	runtime.KeepAlive(ct)
+	return count
 }
 
 // DispatchField invokes the Cranelift SWAR field-key dispatcher directly.
@@ -163,6 +172,7 @@ func (ct *CompiledType) DispatchField(key []byte) (int, bool) {
 		return -1, false
 	}
 	idx := int(C.ss_dp_type_dispatch_field(ct.ptr, bytePtr(key), C.size_t(len(key))))
+	runtime.KeepAlive(ct)
 	runtime.KeepAlive(key)
 	if idx < 0 {
 		return -1, false
@@ -191,6 +201,7 @@ func (ct *CompiledType) ValidateJSON(payload []byte, refuseUnknown bool) (Valida
 		&errsOut,
 		&errOut,
 	)
+	runtime.KeepAlive(ct)
 	runtime.KeepAlive(payload)
 	switch rc {
 	case 0:
@@ -227,6 +238,7 @@ func (ct *CompiledType) ValidateJSONLBatch(jsonl []byte, refuseUnknown bool) (*B
 		&summaryOut,
 		&errOut,
 	)
+	runtime.KeepAlive(ct)
 	runtime.KeepAlive(jsonl)
 	if rc != 0 {
 		return nil, fmt.Errorf("dataplane: validate JSONL batch: %s", takeCString(errOut))
@@ -292,7 +304,9 @@ func (b *ArrowBatch) NumRows() int64 {
 	if b == nil || b.array == nil {
 		return 0
 	}
-	return int64(b.array.length)
+	count := int64(b.array.length)
+	runtime.KeepAlive(b)
+	return count
 }
 
 // NumColumns returns the number of top-level columns in the Arrow RecordBatch.
@@ -300,7 +314,9 @@ func (b *ArrowBatch) NumColumns() int64 {
 	if b == nil || b.schema == nil {
 		return 0
 	}
-	return int64(b.schema.n_children)
+	count := int64(b.schema.n_children)
+	runtime.KeepAlive(b)
+	return count
 }
 
 // ColumnNames returns the column names exposed in ArrowSchema.
@@ -316,6 +332,7 @@ func (b *ArrowBatch) ColumnNames() []string {
 			names[i] = C.GoString(child.name)
 		}
 	}
+	runtime.KeepAlive(b)
 	return names
 }
 
@@ -332,15 +349,21 @@ func (b *ArrowBatch) ColumnFormats() []string {
 			formats[i] = C.GoString(child.format)
 		}
 	}
+	runtime.KeepAlive(b)
 	return formats
 }
 
-// Pointers returns the raw C-heap addresses of (ArrowArray*, ArrowSchema*).
+// Pointers borrows the raw C-heap addresses of (ArrowArray*, ArrowSchema*).
+// The addresses do not keep b alive. Call runtime.KeepAlive(b) after the last
+// use of either address, or use DetachPointers to transfer ownership.
 func (b *ArrowBatch) Pointers() (uintptr, uintptr) {
 	if b == nil {
 		return 0, 0
 	}
-	return uintptr(unsafe.Pointer(b.array)), uintptr(unsafe.Pointer(b.schema))
+	array := uintptr(unsafe.Pointer(b.array))
+	schema := uintptr(unsafe.Pointer(b.schema))
+	runtime.KeepAlive(b)
+	return array, schema
 }
 
 // DetachPointers transfers ownership of the C-heap ArrowArray and ArrowSchema
@@ -372,6 +395,8 @@ func (e *Engine) CompileFilterJSON(ct *CompiledType, filterJSON []byte) (*Compil
 		C.size_t(len(filterJSON)),
 		&errOut,
 	)
+	runtime.KeepAlive(e)
+	runtime.KeepAlive(ct)
 	runtime.KeepAlive(filterJSON)
 	if ptr == nil {
 		return nil, fmt.Errorf("dataplane: compile filter: %s", takeCString(errOut))
@@ -408,6 +433,8 @@ func (f *CompiledFilter) EvalJSONL(ct *CompiledType, jsonl []byte) ([]bool, erro
 		&maskOut,
 		&errOut,
 	)
+	runtime.KeepAlive(f)
+	runtime.KeepAlive(ct)
 	runtime.KeepAlive(jsonl)
 	if rc != 0 {
 		return nil, fmt.Errorf("dataplane: filter eval JSONL: %s", takeCString(errOut))
@@ -447,6 +474,8 @@ func (ct *CompiledType) DecodeJSONLToArrow(jsonl []byte, refuseUnknown, validate
 		&errsOut,
 		&errOut,
 	)
+	runtime.KeepAlive(ct)
+	runtime.KeepAlive(batch)
 	runtime.KeepAlive(jsonl)
 	if rc != 0 {
 		batch.Close()
@@ -487,6 +516,9 @@ func (ct *CompiledType) DecodeAndFilterJSONLToArrow(filter *CompiledFilter, json
 		&total,
 		&errOut,
 	)
+	runtime.KeepAlive(ct)
+	runtime.KeepAlive(filter)
+	runtime.KeepAlive(batch)
 	runtime.KeepAlive(jsonl)
 	if rc != 0 {
 		batch.Close()
@@ -517,6 +549,7 @@ func (e *Engine) CompileExplodedPipelineIR(schemaJSON []byte, typeName string, s
 		C.size_t(len(specsJSON)),
 		&errOut,
 	)
+	runtime.KeepAlive(e)
 	runtime.KeepAlive(schemaJSON)
 	runtime.KeepAlive(typeBytes)
 	runtime.KeepAlive(specsJSON)
@@ -558,6 +591,7 @@ func (p *ExplodedPipeline) DecodeJSONL(jsonl []byte, refuseUnknown, validate boo
 		valFlag,
 		&errOut,
 	)
+	runtime.KeepAlive(p)
 	runtime.KeepAlive(jsonl)
 	if ptr == nil {
 		return nil, fmt.Errorf("dataplane: exploded decode JSONL: %s", takeCString(errOut))
@@ -584,6 +618,7 @@ func (s *ExplodedBatchSet) Info() (*ExplodedBatchInfo, error) {
 	var infoOut *C.char
 	var errOut *C.char
 	rc := C.ss_dp_batch_set_info_json(s.ptr, &infoOut, &errOut)
+	runtime.KeepAlive(s)
 	if rc != 0 {
 		return nil, fmt.Errorf("dataplane: batch set info: %s", takeCString(errOut))
 	}
@@ -608,6 +643,8 @@ func (s *ExplodedBatchSet) ExportParentArrow() (*ArrowBatch, error) {
 		unsafe.Pointer(batch.schema),
 		&errOut,
 	)
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(batch)
 	if rc != 0 {
 		batch.Close()
 		return nil, fmt.Errorf("dataplane: export parent Arrow: %s", takeCString(errOut))
@@ -631,6 +668,8 @@ func (s *ExplodedBatchSet) ExportChildArrow(tableName string) (*ArrowBatch, erro
 		unsafe.Pointer(batch.schema),
 		&errOut,
 	)
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(batch)
 	runtime.KeepAlive(nameBytes)
 	if rc != 0 {
 		batch.Close()

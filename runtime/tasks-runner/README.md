@@ -139,22 +139,27 @@ A failed renewal leaves active checks running. Each check's lease is renewed eve
 provisioning, readiness, staging, the command and output capture.
 
 **The plan check.** A claimed check named `plan` stages the commit, runs the
-plan command, and stores the raw plan JSON in the output store under the
-commit's SHA. It translates the plan into the forge's `SubmittedPlan`, in
-`order`, with each task's work hash, key state (`inputKey`, or `preKey` for
+plan command and validates its output. It translates the plan into the
+forge's `SubmittedPlan`, in `order`, with each task's work hash,
+`baseWorkHash` when present, key state (`inputKey`, or `preKey` for
 a pending task, or neither for a non-hermetic one), input digests, image or
 toolchain, platform, `uses` with each output's `keyBy`, and the runner
-section's fields (below). It then reports the plan.
+section's fields (below). Before reporting the plan it saves the raw JSON
+under the commit's SHA in the output store. A failed write stops submission
+because expanded tasks will need the saved plan.
 
 **A task check.** Any other check stages the commit, decodes the task file,
 and takes the task's `run`, `env` and `outputs` from the plan stored for the
 commit when it has the task (expanded family and multi-platform members),
-and from the task file otherwise. It restores the claim's `uses`, runs the
+and from the task file when the plan or its entry is absent. A storage or
+decoding error fails the check. The executable must be nonempty. Later
+arguments can be empty strings. The runner restores the claim's `uses`, runs the
 command with `SOURCE_DATE_EPOCH=0` and the task's `env`, streams its log to
 the forge, and on a pass captures every declared output. The result is
 `passed` for exit status 0, `failed` for another exit status, and `errored`
 when the command did not exit (a timeout, a cancellation, a lost pod). The
-timeout is the claim's `timeoutSeconds`, 1800 seconds when absent.
+timeout is the claim's `timeoutSeconds`, at least one second on both
+executors and 1800 seconds when absent.
 
 **Errors.** A transient error during a terminal plan or check report can
 mean that the response was lost after the forge accepted the result. The
@@ -238,7 +243,13 @@ Each check runs in a pod of the `tasks-sandbox-api` backend at `--pods-url`.
   delete the returned pod without starting a command. A rejected lease,
   unconfirmed cleanup or another readiness failure ends the attempt.
 - **Commands.** Checkout, restore, the task and output packing are separate
-  shell executions in the workspace directory. `get_pod`, `get_execution`,
+  shell executions in the workspace directory. Execution polls start at
+  150 ms and back off to at most two seconds, bounded by the live log flush
+  interval when streaming. A status change or cursor advance resets the wait.
+  The runner allows five seconds beyond the command timeout to receive a
+  terminal status. Retries share that deadline. The final log read has a
+  separate five-second budget and cannot change a known command result.
+  `get_pod`, `get_execution`,
   log reads and `delete_pod` use the same five waits on `408`, `5xx` and
   transport errors. When an event stream breaks, the runner retries
   the log read from the last complete cursor. If the backend marks an
@@ -456,6 +467,13 @@ log with `POST /api/checks/{id}/log`: every second, and under
 or `501` gets no further appends, and an append that fails otherwise logs a
 warning and does not fail the check. The plan command's output is not
 streamed.
+
+Both executors keep the last 256 KiB for a summary. The sandbox runner
+buffers each poll until the response completes so a broken stream can be
+retried from the last cursor. Larger pages use an anonymous temporary file
+and are sent in chunks. An individual event line over 4 MiB is replaced
+with an omission notice. If the forge stops accepting data and the pending
+buffer fills, live forwarding stops to avoid a gap in offsets.
 
 The report's summary is `state=<state> exit_code=<code>` followed by
 `attestation=present|none` under `--executor sandbox` (whether the

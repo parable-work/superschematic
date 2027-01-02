@@ -1107,6 +1107,15 @@ adapter can read neither.
 held to, so a file one adapter writes reads the same in another's; its
 README gives each file's shape. `layout.json` is the layout's statements
 under the default names, which `sqliteLayout()` returns exactly.
+
+The Rust engine's fixed layout defines the SQLite statements for all four
+adapters. From `rust-engine`, run
+`UPDATE_SQLITE_BINDINGS=1 cargo test --locked --test sqlite_bindings`
+after changing it. Commit the Go, Python and TypeScript output with the
+change. The same test without the variable checks that the output is
+current. Each adapter quotes names at runtime and ships its own copy of
+the code. Review the independent `layout.json` vector separately.
+
 `typescript.sql` is a database the TypeScript adapter wrote, as plain SQL:
 the layout's statements, then one `INSERT` per row, one statement per line.
 It loads with foreign keys off, since a ref and its head commit name each

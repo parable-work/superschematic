@@ -307,3 +307,75 @@ fn parity_against_superschematic_validation_corpus() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn mixed_primitives_only_emit_initialized_values_and_propagate_sink_errors() {
+    use superschematic_dataplane_jit::{DataplaneError, RowSink, ValidationErrors};
+
+    #[derive(Default)]
+    struct Probe {
+        calls: Vec<String>,
+        seen: Vec<u64>,
+    }
+
+    impl RowSink for Probe {
+        fn emit_i64(&mut self, index: usize, value: i64) -> Result<(), String> {
+            self.calls.push(format!("{index}:i64:{value}"));
+            Ok(())
+        }
+        fn emit_f64(&mut self, index: usize, value: f64) -> Result<(), String> {
+            self.calls.push(format!("{index}:f64:{value}"));
+            Ok(())
+        }
+        fn emit_bool(&mut self, index: usize, value: bool) -> Result<(), String> {
+            self.calls.push(format!("{index}:bool:{value}"));
+            Ok(())
+        }
+        fn emit_null(&mut self, index: usize) -> Result<(), String> {
+            Err(format!("null in column {index}"))
+        }
+        fn finish_row(&mut self, seen: &[u64]) -> Result<(), String> {
+            self.seen.extend_from_slice(seen);
+            Ok(())
+        }
+    }
+
+    let schema = json!({
+        "name": "mixed", "kind": "General",
+        "types": { "Mixed": { "name": "Mixed", "fields": [
+            {"name":"i", "typeRef":{"name":"Generic.Int64"}, "validateMin": -2, "required": true},
+            {"name":"f", "typeRef":{"name":"number"}, "validateMax": 0.5, "required": true},
+            {"name":"b", "typeRef":{"name":"boolean"}, "required": true}
+        ]}}
+    });
+    let compiled = DataplaneEngine::new()
+        .compile_ir_json(&schema.to_string(), "Mixed")
+        .unwrap();
+    let decode = |row: &[u8], sink: &mut Probe| {
+        let mut errors = ValidationErrors::new();
+        compiled.decode_row_into(row, sink, UnknownFields::Refuse, &mut errors, true)?;
+        Ok::<_, DataplaneError>(errors.flatten())
+    };
+    let mut sink = Probe::default();
+    let errors = decode(br#"{"b":false,"i":-3,"f":0.75}"#, &mut sink).unwrap();
+    assert_eq!(sink.calls, ["2:bool:false", "0:i64:-3", "1:f64:0.75"]);
+    assert_eq!(errors["i"][0].validator, "min");
+    assert_eq!(errors["f"][0].validator, "max");
+
+    // A mismatch counts as seen without emitting the last slot contents.
+    let errors = decode(br#"{"i":7,"f":"bad","b":1}"#, &mut sink).unwrap();
+    assert_eq!(sink.seen, [7, 7]);
+    assert_eq!(sink.calls.len(), 4);
+    assert_eq!(sink.calls[3], "0:i64:7");
+    for field in ["f", "b"] {
+        assert_eq!(errors[field].len(), 1);
+        assert_eq!(errors[field][0].validator, "type");
+    }
+
+    for (index, field) in ["i", "f", "b"].iter().enumerate() {
+        let row = json!({*field: null}).to_string();
+        let error = decode(row.as_bytes(), &mut sink).unwrap_err();
+        assert!(matches!(error, DataplaneError::Sink(s) if s == format!("null in column {index}")));
+    }
+    assert_eq!(sink.seen, [7, 7], "sink errors abort the row");
+}

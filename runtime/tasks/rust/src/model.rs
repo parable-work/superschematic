@@ -854,6 +854,11 @@ fn validate_file(f: &File, raw: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+// Only argv[0] is the executable. Empty strings are valid argument values.
+fn has_executable(run: &[String]) -> bool {
+    run.first().is_some_and(|name| !name.is_empty())
+}
+
 fn validate_file_task(
     name: &str,
     t: &Task,
@@ -864,7 +869,7 @@ fn validate_file_task(
             "task file: invalid task name {name:?}"
         )));
     }
-    if t.run.is_empty() || t.run.iter().any(String::is_empty) {
+    if !has_executable(&t.run) {
         return Err(Error::invalid(format!(
             "task file: task {name:?} has empty run command"
         )));
@@ -967,7 +972,7 @@ fn validate_file_family(
             fam.over.name
         )));
     }
-    if fam.run.is_empty() || fam.run.iter().any(String::is_empty) {
+    if !has_executable(&fam.run) {
         return Err(Error::invalid(format!(
             "task file: family {name:?} has empty run command"
         )));
@@ -1056,7 +1061,12 @@ fn validate_file_family(
                 "task file: family {name:?} invalid unitOverrides key {unit:?}"
             )));
         }
-        if ov.run.iter().any(String::is_empty) {
+        // An omitted override inherits the family's command. An explicit
+        // empty array must not be mistaken for that serde default.
+        let has_run = raw_fam
+            .and_then(|family| family.get("unitOverrides")?.get(unit)?.get("run"))
+            .is_some();
+        if has_run && !has_executable(&ov.run) {
             return Err(Error::invalid(format!(
                 "task file: family {name:?} unitOverrides[{unit:?}] has empty run arg"
             )));
@@ -1187,6 +1197,11 @@ fn validate_plan(p: &Plan, raw: &Value) -> Result<(), Error> {
             .get(name)
             .and_then(Value::as_object)
             .ok_or_else(|| Error::invalid(format!("plan: task {name:?} must be an object")))?;
+        if raw_task.contains_key("baseWorkHash") && task.base_work_hash.is_none() {
+            return Err(Error::invalid(format!(
+                "plan: task {name:?} has invalid baseWorkHash null"
+            )));
+        }
         let has_key_prop = raw_task.contains_key("key");
         let has_pre_key_prop = raw_task.contains_key("preKey");
         let has_awaits_prop = raw_task.contains_key("awaits");
@@ -1278,10 +1293,8 @@ fn validate_plan(p: &Plan, raw: &Value) -> Result<(), Error> {
                 "plan: task {name:?} has empty unitFile"
             )));
         }
-        if let Some(ref run) = task.run {
-            if run.is_empty() || run.iter().any(String::is_empty) {
-                return Err(Error::invalid(format!("plan: task {name:?} has empty run")));
-            }
+        if raw_task.contains_key("run") && !task.run.as_deref().is_some_and(has_executable) {
+            return Err(Error::invalid(format!("plan: task {name:?} has empty run")));
         }
         if let Some(ref env) = task.env {
             validate_env(env, &format!("plan: task {name:?}"))?;

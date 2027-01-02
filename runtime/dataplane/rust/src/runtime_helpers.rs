@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 use std::slice;
 
-use cranelift_jit::JITBuilder;
 use superschematic_schema_runtime::{
     index_path, key_path, UnknownFields, ValidationError, ValidationErrors,
 };
@@ -24,6 +23,9 @@ use crate::scalars::{
 use crate::scanner::{
     decode_string_span, parse_f64_bytes, parse_integer_bytes, JsonCursor, JsonKind, ScanError,
 };
+
+pub(crate) mod abi;
+pub use abi::register_runtime_symbols;
 
 /// Native Cranelift field-key dispatcher signature (`(key_ptr, key_len) -> field_idx | -1`).
 pub type DispatchFn = unsafe extern "C" fn(*const u8, usize) -> i32;
@@ -114,6 +116,16 @@ impl<'a> DecodeContext<'a> {
         }
     }
 
+    fn emit_status(&mut self, result: Result<(), String>) -> i32 {
+        match result {
+            Ok(()) => 0,
+            Err(err) => {
+                self.sink_error = Some(err);
+                -2
+            }
+        }
+    }
+
     pub fn with_nested_dispatchers(mut self, map: &'a NestedDispatcherMap) -> Self {
         self.nested_dispatchers = Some(map);
         self
@@ -127,47 +139,6 @@ pub struct FilterContext<'a> {
     pub numeric_literals: *const u64,
     pub plan: &'a BoundFilterPlan,
     pub row: &'a dyn FilterRowView,
-}
-
-/// Registers every `extern "C"` helper symbol on a Cranelift [`JITBuilder`].
-pub fn register_runtime_symbols(builder: &mut JITBuilder) {
-    builder.symbol("ss_rt_open_object", ss_rt_open_object as *const u8);
-    builder.symbol("ss_rt_next_key", ss_rt_next_key as *const u8);
-    builder.symbol(
-        "ss_rt_scan_i64_or_null",
-        ss_rt_scan_i64_or_null as *const u8,
-    );
-    builder.symbol(
-        "ss_rt_scan_f64_or_null",
-        ss_rt_scan_f64_or_null as *const u8,
-    );
-    builder.symbol(
-        "ss_rt_scan_bool_or_null",
-        ss_rt_scan_bool_or_null as *const u8,
-    );
-    builder.symbol("ss_rt_emit_i64", ss_rt_emit_i64 as *const u8);
-    builder.symbol("ss_rt_emit_f64", ss_rt_emit_f64 as *const u8);
-    builder.symbol("ss_rt_emit_bool", ss_rt_emit_bool as *const u8);
-    builder.symbol("ss_rt_record_i64_min", ss_rt_record_i64_min as *const u8);
-    builder.symbol("ss_rt_record_i64_max", ss_rt_record_i64_max as *const u8);
-    builder.symbol("ss_rt_record_f64_min", ss_rt_record_f64_min as *const u8);
-    builder.symbol("ss_rt_record_f64_max", ss_rt_record_f64_max as *const u8);
-    builder.symbol("ss_rt_handle_field", ss_rt_handle_field as *const u8);
-    builder.symbol("ss_rt_handle_unknown", ss_rt_handle_unknown as *const u8);
-    builder.symbol(
-        "ss_rt_record_missing_word",
-        ss_rt_record_missing_word as *const u8,
-    );
-    builder.symbol("ss_rt_finish_row", ss_rt_finish_row as *const u8);
-    // Filter runtime helpers.
-    builder.symbol("ss_rt_row_is_null", ss_rt_row_is_null as *const u8);
-    builder.symbol("ss_rt_row_get_i64", ss_rt_row_get_i64 as *const u8);
-    builder.symbol("ss_rt_row_get_f64", ss_rt_row_get_f64 as *const u8);
-    builder.symbol("ss_rt_row_get_bool", ss_rt_row_get_bool as *const u8);
-    builder.symbol("ss_rt_row_get_u128", ss_rt_row_get_u128 as *const u8);
-    builder.symbol("ss_rt_row_cmp_str", ss_rt_row_cmp_str as *const u8);
-    builder.symbol("ss_rt_row_in_str", ss_rt_row_in_str as *const u8);
-    builder.symbol("ss_rt_row_cmp_col_str", ss_rt_row_cmp_col_str as *const u8);
 }
 
 #[inline]
@@ -299,6 +270,52 @@ pub unsafe extern "C" fn ss_rt_next_key(
     }
 }
 
+// The generated kernel branches on these tags before reading the scratch
+// slot. Write it only on success. Skipped values and failed numeric
+// conversions count as present while null goes directly to the sink.
+fn scan_primitive<T>(
+    input: &[u8],
+    pos: &mut usize,
+    ctx: &mut DecodeContext<'_>,
+    field_idx: i32,
+    (expected, message): (JsonKind, &str),
+    parse: impl FnOnce(&mut JsonCursor<'_>) -> Result<Option<T>, ScanError>,
+    write: impl FnOnce(T),
+) -> i32 {
+    let field = &ctx.plan.fields[field_idx as usize];
+    let mut cur = JsonCursor::from_pos(input, *pos);
+    let kind = cur.peek_kind();
+    let scanned = match kind {
+        JsonKind::Null => cur.read_null().map(|()| None),
+        k if k == expected => parse(&mut cur),
+        _ => cur.skip_value().map(|_| None),
+    };
+    let value = match scanned {
+        Ok(value) => value,
+        Err(err) => {
+            ctx.scan_error = Some(err);
+            return -1;
+        }
+    };
+    *pos = cur.pos();
+    match value {
+        Some(value) => {
+            write(value);
+            1
+        }
+        None if kind == JsonKind::Null => {
+            let result = ctx.sink.emit_null(field.index);
+            ctx.emit_status(result)
+        }
+        None => {
+            if ctx.validate {
+                ctx.errors.add(&field.name, "type", message);
+            }
+            2
+        }
+    }
+}
+
 /// Scans an integer field value or `null`.
 ///
 /// Returns:
@@ -319,55 +336,15 @@ pub unsafe extern "C" fn ss_rt_scan_i64_or_null(
     ctx_ptr: *mut DecodeContext<'_>,
     field_idx: i32,
 ) -> i32 {
-    let ctx = &mut *ctx_ptr;
-    let bytes = input_slice(input_ptr, input_len);
-    let mut cur = JsonCursor::from_pos(bytes, *pos_inout);
-    let field = &ctx.plan.fields[field_idx as usize];
-    match cur.peek_kind() {
-        JsonKind::Null => {
-            if let Err(err) = cur.read_null() {
-                ctx.scan_error = Some(err);
-                return -1;
-            }
-            *pos_inout = cur.pos();
-            if let Err(err) = ctx.sink.emit_null(field.index) {
-                ctx.sink_error = Some(err);
-                return -2;
-            }
-            0
-        }
-        JsonKind::Number => match cur.read_number_raw() {
-            Ok(raw) => {
-                *pos_inout = cur.pos();
-                if let Some(v) = parse_integer_bytes(raw) {
-                    *val_out = v;
-                    1
-                } else {
-                    if ctx.validate {
-                        ctx.errors.add(&field.name, "type", "expected an integer");
-                    }
-                    2
-                }
-            }
-            Err(err) => {
-                ctx.scan_error = Some(err);
-                -1
-            }
-        },
-        _ => match cur.skip_value() {
-            Ok(_) => {
-                *pos_inout = cur.pos();
-                if ctx.validate {
-                    ctx.errors.add(&field.name, "type", "expected an integer");
-                }
-                2
-            }
-            Err(err) => {
-                ctx.scan_error = Some(err);
-                -1
-            }
-        },
-    }
+    scan_primitive(
+        input_slice(input_ptr, input_len),
+        &mut *pos_inout,
+        &mut *ctx_ptr,
+        field_idx,
+        (JsonKind::Number, "expected an integer"),
+        |cur| cur.read_number_raw().map(parse_integer_bytes),
+        |value| val_out.write(value),
+    )
 }
 
 /// Scans a finite `f64` field value or `null`.
@@ -384,55 +361,15 @@ pub unsafe extern "C" fn ss_rt_scan_f64_or_null(
     ctx_ptr: *mut DecodeContext<'_>,
     field_idx: i32,
 ) -> i32 {
-    let ctx = &mut *ctx_ptr;
-    let bytes = input_slice(input_ptr, input_len);
-    let mut cur = JsonCursor::from_pos(bytes, *pos_inout);
-    let field = &ctx.plan.fields[field_idx as usize];
-    match cur.peek_kind() {
-        JsonKind::Null => {
-            if let Err(err) = cur.read_null() {
-                ctx.scan_error = Some(err);
-                return -1;
-            }
-            *pos_inout = cur.pos();
-            if let Err(err) = ctx.sink.emit_null(field.index) {
-                ctx.sink_error = Some(err);
-                return -2;
-            }
-            0
-        }
-        JsonKind::Number => match cur.read_number_raw() {
-            Ok(raw) => {
-                *pos_inout = cur.pos();
-                if let Some(v) = parse_f64_bytes(raw) {
-                    *val_out = v;
-                    1
-                } else {
-                    if ctx.validate {
-                        ctx.errors.add(&field.name, "type", "expected a number");
-                    }
-                    2
-                }
-            }
-            Err(err) => {
-                ctx.scan_error = Some(err);
-                -1
-            }
-        },
-        _ => match cur.skip_value() {
-            Ok(_) => {
-                *pos_inout = cur.pos();
-                if ctx.validate {
-                    ctx.errors.add(&field.name, "type", "expected a number");
-                }
-                2
-            }
-            Err(err) => {
-                ctx.scan_error = Some(err);
-                -1
-            }
-        },
-    }
+    scan_primitive(
+        input_slice(input_ptr, input_len),
+        &mut *pos_inout,
+        &mut *ctx_ptr,
+        field_idx,
+        (JsonKind::Number, "expected a number"),
+        |cur| cur.read_number_raw().map(parse_f64_bytes),
+        |value| val_out.write(value),
+    )
 }
 
 /// Scans a boolean field value or `null`.
@@ -449,48 +386,15 @@ pub unsafe extern "C" fn ss_rt_scan_bool_or_null(
     ctx_ptr: *mut DecodeContext<'_>,
     field_idx: i32,
 ) -> i32 {
-    let ctx = &mut *ctx_ptr;
-    let bytes = input_slice(input_ptr, input_len);
-    let mut cur = JsonCursor::from_pos(bytes, *pos_inout);
-    let field = &ctx.plan.fields[field_idx as usize];
-    match cur.peek_kind() {
-        JsonKind::Null => {
-            if let Err(err) = cur.read_null() {
-                ctx.scan_error = Some(err);
-                return -1;
-            }
-            *pos_inout = cur.pos();
-            if let Err(err) = ctx.sink.emit_null(field.index) {
-                ctx.sink_error = Some(err);
-                return -2;
-            }
-            0
-        }
-        JsonKind::Bool => match cur.read_bool() {
-            Ok(b) => {
-                *pos_inout = cur.pos();
-                *val_out = i8::from(b);
-                1
-            }
-            Err(err) => {
-                ctx.scan_error = Some(err);
-                -1
-            }
-        },
-        _ => match cur.skip_value() {
-            Ok(_) => {
-                *pos_inout = cur.pos();
-                if ctx.validate {
-                    ctx.errors.add(&field.name, "type", "expected a boolean");
-                }
-                2
-            }
-            Err(err) => {
-                ctx.scan_error = Some(err);
-                -1
-            }
-        },
-    }
+    scan_primitive(
+        input_slice(input_ptr, input_len),
+        &mut *pos_inout,
+        &mut *ctx_ptr,
+        field_idx,
+        (JsonKind::Bool, "expected a boolean"),
+        |cur| cur.read_bool().map(|v| Some(i8::from(v))),
+        |value| val_out.write(value),
+    )
 }
 
 /// Emits an `i64` field value into the active row sink.
@@ -504,13 +408,8 @@ pub unsafe extern "C" fn ss_rt_emit_i64(
     val: i64,
 ) -> i32 {
     let ctx = &mut *ctx_ptr;
-    match ctx.sink.emit_i64(field_idx as usize, val) {
-        Ok(()) => 0,
-        Err(err) => {
-            ctx.sink_error = Some(err);
-            -2
-        }
-    }
+    let result = ctx.sink.emit_i64(field_idx as usize, val);
+    ctx.emit_status(result)
 }
 
 /// Emits an `f64` field value into the active row sink.
@@ -524,13 +423,8 @@ pub unsafe extern "C" fn ss_rt_emit_f64(
     val: f64,
 ) -> i32 {
     let ctx = &mut *ctx_ptr;
-    match ctx.sink.emit_f64(field_idx as usize, val) {
-        Ok(()) => 0,
-        Err(err) => {
-            ctx.sink_error = Some(err);
-            -2
-        }
-    }
+    let result = ctx.sink.emit_f64(field_idx as usize, val);
+    ctx.emit_status(result)
 }
 
 /// Emits a boolean field value into the active row sink.
@@ -544,13 +438,8 @@ pub unsafe extern "C" fn ss_rt_emit_bool(
     val: i8,
 ) -> i32 {
     let ctx = &mut *ctx_ptr;
-    match ctx.sink.emit_bool(field_idx as usize, val != 0) {
-        Ok(()) => 0,
-        Err(err) => {
-            ctx.sink_error = Some(err);
-            -2
-        }
-    }
+    let result = ctx.sink.emit_bool(field_idx as usize, val != 0);
+    ctx.emit_status(result)
 }
 
 /// Records an integer minimum bound violation on the active `DecodeContext`.

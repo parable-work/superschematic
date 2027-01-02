@@ -276,6 +276,25 @@ test('the stub model calls a tool it is offered, reports usage, and does not obe
   assert.deepEqual(untrusted.usage, { inputTokens: 3, outputTokens: 4 });
 });
 
+test('the file processor bounds PGM dimensions and requires complete pixel data', () => {
+  const read = (text: string) => readPgm(new TextEncoder().encode(text));
+  for (const [input, error] of [
+    ['P2\n5001 5000\n255\n', /pixel limit/u],
+    ['P5\n5000 5000\n255\n', /truncated/u],
+    ['P5\n9223372036854775807 3\n255\n', /pixel limit/u],
+    ['P2\n1.5 1\n255\n0 0', /header/u],
+    ['P2\n2 1\n255\n1', /truncated/u],
+    ['P2\n2 1\n255\n1 # missing second sample', /sample/u],
+    ['P2\n1 1\n255\n256', /sample/u],
+    ['P5\n2 1\n255\n\x00', /truncated/u],
+    ['P5\n1 1\n1\n\x02', /sample/u],
+  ] as const) {
+    assert.throws(() => read(input), error);
+  }
+  assert.deepEqual([...read('P2\n# comment\n3 1\n15\n0 8 15').pixels], [0, 136, 255]);
+  assert.deepEqual([...read('P5\n3 1\n255\n\n#\x00').pixels], [10, 35, 0]);
+});
+
 test('the file processor extracts text and makes previews from the fixtures, and passes on what it does not read', async () => {
   const providers = notesProviders({ PREVIEWS: 'text-preview', PREVIEWS_MAX_CHARS: '40' }, { log: capturedLog().log });
   const files = await providers.files('PREVIEWS');

@@ -1,6 +1,12 @@
+mod support;
+use support::{
+    hex_sha256, read_http_request, start_server, write_http_response, FakeForge, FakePods,
+    HttpRequest, HttpResponse, TempDir,
+};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -8,7 +14,6 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use superschematic_tasks_runner::{
     open_output_store_with_auth, parse_args, sha256_file, ExecutorMode, ForgeClient, GitMode,
     HealthServer, HttpObjectStore, OutputStore, ParsedArgs, PodsClient, Runner, RunnerConfig,
@@ -17,192 +22,6 @@ use superschematic_tasks_runner::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "superschematic-tasks-runner-w4a-{prefix}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-#[derive(Debug, Clone)]
-struct HttpRequest {
-    method: String,
-    path: String,
-    headers: BTreeMap<String, String>,
-    body: Vec<u8>,
-}
-
-struct HttpResponse {
-    status: u16,
-    content_type: String,
-    body: Vec<u8>,
-}
-
-impl HttpResponse {
-    fn json(status: u16, mut value: Value) -> Self {
-        if let Some(obj) = value.as_object_mut() {
-            if obj.contains_key("data") && !obj.contains_key("meta") {
-                obj.insert("meta".into(), json!({ "requestId": "req-test" }));
-            }
-        }
-        Self {
-            status,
-            content_type: "application/json".to_string(),
-            body: serde_json::to_vec(&value).expect("serialize json"),
-        }
-    }
-
-    fn bytes(status: u16, content_type: &str, body: Vec<u8>) -> Self {
-        Self {
-            status,
-            content_type: content_type.to_string(),
-            body,
-        }
-    }
-}
-
-async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpRequest> {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let mut lines = head.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let path = parts.next()?.to_string();
-    let mut headers = BTreeMap::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-        }
-    }
-    let content_len: usize = headers
-        .get("content-length")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    let mut body = buf[header_end + 4..].to_vec();
-    while body.len() < content_len {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_len);
-    Some(HttpRequest {
-        method,
-        path,
-        headers,
-        body,
-    })
-}
-
-async fn write_http_response(stream: &mut tokio::net::TcpStream, resp: HttpResponse) {
-    let reason = match resp.status {
-        200 => "OK",
-        201 => "Created",
-        202 => "Accepted",
-        403 => "Forbidden",
-        404 => "Not Found",
-        502 => "Bad Gateway",
-        503 => "Service Unavailable",
-        _ => "Error",
-    };
-    let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        resp.status,
-        reason,
-        resp.content_type,
-        resp.body.len()
-    );
-    let _ = stream.write_all(head.as_bytes()).await;
-    let _ = stream.write_all(&resp.body).await;
-    let _ = stream.shutdown().await;
-}
-
-async fn start_server<F>(handler: F) -> String
-where
-    F: Fn(HttpRequest) -> HttpResponse + Send + Sync + 'static,
-{
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("local_addr");
-    let handler = Arc::new(handler);
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let h = Arc::clone(&handler);
-            tokio::spawn(async move {
-                let Some(req) = read_http_request(&mut stream).await else {
-                    return;
-                };
-                let resp = h(req);
-                if resp.status == 0 {
-                    // Simulate losing the response after the server received the request.
-                    return;
-                }
-                let status_text = match resp.status {
-                    200 => "OK",
-                    201 => "Created",
-                    401 => "Unauthorized",
-                    404 => "Not Found",
-                    503 => "Service Unavailable",
-                    _ => "Status",
-                };
-                let head = format!(
-                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    resp.status,
-                    status_text,
-                    resp.content_type,
-                    resp.body.len()
-                );
-                let _ = stream.write_all(head.as_bytes()).await;
-                let _ = stream.write_all(&resp.body).await;
-            });
-        }
-    });
-    format!("http://{addr}")
-}
-
-fn hex_sha256(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
 
 fn base_runner_config(forge_url: String, pods_url: String, store_dir: &Path) -> RunnerConfig {
     RunnerConfig {
@@ -249,6 +68,20 @@ fn base_runner_config(forge_url: String, pods_url: String, store_dir: &Path) -> 
 }
 
 #[tokio::test]
+async fn metadata_not_found_is_not_a_blob_cache_miss() {
+    let url = start_server(|_| HttpResponse::json(404, json!({"error":"missing"}))).await;
+    let store = HttpObjectStore::with_gce_metadata(&url, format!("{url}/token")).unwrap();
+    let tmp = TempDir::new("metadata");
+    let out = tmp.path().join("blob");
+    let digest = hex_sha256(b"example");
+    assert!(matches!(store.get_blob_to_file(&digest, &out).await,
+        Err(superschematic_tasks_runner::Error::Http {status:404, url: actual, ..}) if actual == format!("{url}/token")));
+    let store = HttpObjectStore::new(&url).unwrap();
+    assert!(!store.get_blob_to_file(&digest, &out).await.unwrap());
+    assert!(!out.exists());
+}
+
+#[tokio::test]
 async fn gcs_metadata_oauth_token_fetched_cached_and_sent_on_put_and_get() {
     let metadata_hits = Arc::new(AtomicUsize::new(0));
     let mh = Arc::clone(&metadata_hits);
@@ -282,10 +115,10 @@ async fn gcs_metadata_oauth_token_fetched_cached_and_sent_on_put_and_get() {
         let mut map = obj_state.lock().unwrap();
         match req.method.as_str() {
             "PUT" => {
-                map.insert(req.path, req.body);
+                map.insert(req.target, req.body);
                 HttpResponse::bytes(200, "text/plain", Vec::new())
             }
-            "GET" => match map.get(&req.path) {
+            "GET" => match map.get(&req.target) {
                 Some(bytes) => HttpResponse::bytes(200, "application/octet-stream", bytes.clone()),
                 None => HttpResponse::bytes(404, "text/plain", b"not found".to_vec()),
             },
@@ -384,18 +217,13 @@ async fn gcs_metadata_oauth_token_fetched_cached_and_sent_on_put_and_get() {
 
 #[tokio::test]
 async fn health_server_serves_healthz_readyz_and_status_across_lifecycle() {
-    let pods_url = start_server(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/v1/capabilities") => HttpResponse::json(
-            200,
-            json!({ "data": { "profiles": [{ "profileId": "gvisor-v1" }] } }),
-        ),
+    let pods_url = start_server(|req| match (req.method.as_str(), req.target.as_str()) {
+        ("GET", "/api/v1/capabilities") => FakePods::capabilities("gvisor-v1"),
         _ => HttpResponse::json(404, json!({ "error": "not found" })),
     })
     .await;
-    let forge_url = start_server(|req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/api/runners/register") => {
-            HttpResponse::json(201, json!({ "data": { "id": "runner-health-1" } }))
-        }
+    let forge_url = start_server(|req| match (req.method.as_str(), req.target.as_str()) {
+        ("POST", "/api/runners/register") => FakeForge::registered("runner-health-1"),
         _ => HttpResponse::json(404, json!({ "error": "not found" })),
     })
     .await;
@@ -473,14 +301,9 @@ async fn start_drain_pods_server(
 ) -> String {
     start_server(move |req| {
         let mut st = state.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/v1/capabilities") => HttpResponse::json(
-                200,
-                json!({ "data": { "profiles": [{ "profileId": "drain-v1" }] } }),
-            ),
-            ("POST", "/api/v1/pods") => {
-                HttpResponse::json(201, json!({ "data": { "podId": "pod-drain-1" } }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("GET", "/api/v1/capabilities") => FakePods::capabilities("drain-v1"),
+            ("POST", "/api/v1/pods") => FakePods::accepted(201, "pod-drain-1"),
             ("GET", "/api/v1/pods/pod-drain-1") => HttpResponse::json(
                 200,
                 json!({
@@ -537,7 +360,7 @@ async fn start_drain_pods_server(
                     }),
                 )
             }
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await
@@ -546,10 +369,8 @@ async fn start_drain_pods_server(
 async fn start_drain_forge_server(state: Arc<Mutex<DrainTestState>>) -> String {
     start_server(move |req| {
         let mut st = state.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-drain" } }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/runners/register") => FakeForge::registered("r-drain"),
             ("POST", "/api/runners/r-drain/heartbeat") => {
                 st.runner_beats += 1;
                 HttpResponse::json(200, json!({ "data": { "id": "r-drain" } }))
@@ -592,7 +413,7 @@ async fn start_drain_forge_server(state: Arc<Mutex<DrainTestState>>) -> String {
                 }
                 HttpResponse::json(200, json!({ "data": { "ok": true } }))
             }
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await
@@ -677,7 +498,7 @@ async fn permanent_claim_errors_and_once_fail_without_retry() {
     for (status, once) in [(403, false), (503, true)] {
         let calls = Arc::new(AtomicUsize::new(0));
         let probe = Arc::clone(&calls);
-        let url = start_server(move |req| match req.path.as_str() {
+        let url = start_server(move |req| match req.target.as_str() {
             "/api/runners/register" => HttpResponse::json(201, json!({"data":{"id":"runner"}})),
             "/api/runners/claim" => {
                 probe.fetch_add(1, Ordering::SeqCst);
@@ -834,7 +655,7 @@ async fn pods_client_retries_transient_503_on_get_pod_get_execution_and_delete_p
     let c = Arc::clone(&counts);
     let pods_url = start_server(move |req| {
         let mut st = c.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
+        match (req.method.as_str(), req.target.as_str()) {
             ("GET", "/api/v1/pods/pod-flaky") => {
                 st.get_pod += 1;
                 if st.get_pod <= 2 {
@@ -879,7 +700,7 @@ async fn pods_client_retries_transient_503_on_get_pod_get_execution_and_delete_p
                 }
                 HttpResponse::json(200, json!({ "data": { "terminated": true } }))
             }
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await;
@@ -936,7 +757,7 @@ async fn transfer_upload_retries_transient_503_and_succeeds_with_exact_sha256() 
 
     let pods_url = start_server(move |req| {
         let mut st = st_srv.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
+        match (req.method.as_str(), req.target.as_str()) {
             ("POST", "/api/v1/pods/pod-up/transfers") => {
                 st.create_calls += 1;
                 HttpResponse::json(
@@ -978,7 +799,7 @@ async fn transfer_upload_retries_transient_503_and_succeeds_with_exact_sha256() 
                     }),
                 )
             }
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await;
@@ -1039,7 +860,7 @@ async fn transfer_download_retries_transient_502_and_midstream_drop_cleanly() {
                 let Some(req) = read_http_request(&mut stream).await else {
                     return;
                 };
-                match (req.method.as_str(), req.path.as_str()) {
+                match (req.method.as_str(), req.target.as_str()) {
                     ("POST", "/api/v1/pods/pod-dl/transfers") => {
                         let resp = HttpResponse::json(
                             201,
@@ -1137,33 +958,35 @@ async fn transfer_non_transient_403_fails_immediately_without_retry() {
     let put_srv = Arc::clone(&put_calls);
     let get_srv = Arc::clone(&get_calls);
 
-    let pods_url = start_server(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/api/v1/pods/pod-403/transfers") => {
-            let parsed: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-            let dir = parsed["direction"].as_str().unwrap_or("upload");
-            HttpResponse::json(
-                201,
-                json!({
-                    "data": {
-                        "id": format!("tr-403-{dir}"),
-                        "podId": "pod-403",
-                        "direction": dir,
-                        "workspacePath": "file.bin",
-                        "state": "pending"
-                    }
-                }),
-            )
-        }
-        ("PUT", "/api/v1/pods/pod-403/transfers/tr-403-upload/content") => {
-            put_srv.fetch_add(1, Ordering::SeqCst);
-            HttpResponse::json(403, json!({ "error": "forbidden" }))
-        }
-        ("GET", "/api/v1/pods/pod-403/transfers/tr-403-download/content") => {
-            get_srv.fetch_add(1, Ordering::SeqCst);
-            HttpResponse::json(403, json!({ "error": "forbidden" }))
-        }
-        _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
-    })
+    let pods_url = start_server(
+        move |req| match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/v1/pods/pod-403/transfers") => {
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                let dir = parsed["direction"].as_str().unwrap_or("upload");
+                HttpResponse::json(
+                    201,
+                    json!({
+                        "data": {
+                            "id": format!("tr-403-{dir}"),
+                            "podId": "pod-403",
+                            "direction": dir,
+                            "workspacePath": "file.bin",
+                            "state": "pending"
+                        }
+                    }),
+                )
+            }
+            ("PUT", "/api/v1/pods/pod-403/transfers/tr-403-upload/content") => {
+                put_srv.fetch_add(1, Ordering::SeqCst);
+                HttpResponse::json(403, json!({ "error": "forbidden" }))
+            }
+            ("GET", "/api/v1/pods/pod-403/transfers/tr-403-download/content") => {
+                get_srv.fetch_add(1, Ordering::SeqCst);
+                HttpResponse::json(403, json!({ "error": "forbidden" }))
+            }
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
+        },
+    )
     .await;
 
     let dir = TempDir::new("transfer-403");
@@ -1229,7 +1052,7 @@ async fn transfer_upload_does_not_arm_download_read_timeout() {
                 let Some(req) = read_http_request(&mut stream).await else {
                     return;
                 };
-                match (req.method.as_str(), req.path.as_str()) {
+                match (req.method.as_str(), req.target.as_str()) {
                     ("POST", "/api/v1/pods/pod-slow/transfers") => {
                         let parsed: Value =
                             serde_json::from_slice(&req.body).unwrap_or(Value::Null);
@@ -1328,7 +1151,7 @@ async fn persistent_rate_limit_has_one_bounded_retry_budget() {
     let count = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&count);
     let url = start_server(move |req| {
-        assert_eq!(req.path, "/api/v1/pods/pod/transfers");
+        assert_eq!(req.target, "/api/v1/pods/pod/transfers");
         seen.fetch_add(1, Ordering::SeqCst);
         HttpResponse::json(429, json!({"error":"busy"}))
     })
@@ -1416,7 +1239,7 @@ async fn transfer_reuses_key_and_body_on_429_and_a_lost_reply() {
     let mut expected = None;
     for attempt in 0..3 {
         let (mut conn, req) = next_request(&listener).await;
-        assert_eq!(req.path, "/api/v1/pods/pod/transfers");
+        assert_eq!(req.target, "/api/v1/pods/pod/transfers");
         let key = req.headers["idempotency-key"].clone();
         assert!(!key.is_empty());
         let request = (key, req.body);
@@ -1454,7 +1277,10 @@ async fn execution_log_read_restarts_only_at_the_last_complete_cursor() {
     for attempt in 0..2 {
         let (mut conn, req) = next_request(&listener).await;
         assert_eq!(req.method, "GET");
-        assert_eq!(req.path, "/api/v1/pods/pod/executions/exec/events?cursor=7");
+        assert_eq!(
+            req.target,
+            "/api/v1/pods/pod/executions/exec/events?cursor=7"
+        );
         if attempt == 0 {
             conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Last-Event-Seq: 9\r\nContent-Length: 500\r\nConnection: close\r\n\r\nid: 8\ndata: partial").await.unwrap();
         } else {
@@ -1622,11 +1448,11 @@ async fn writes_starts_reads_and_keyed_completion_survive_a_service_restart() {
     for _ in 0..4 {
         let (mut conn, req) = next_request(&listener).await;
         assert!(
-            seen.insert(req.path.clone()),
+            seen.insert(req.target.clone()),
             "duplicate delivery: {}",
-            req.path
+            req.target
         );
-        let data = match (req.method.as_str(), req.path.as_str()) {
+        let data = match (req.method.as_str(), req.target.as_str()) {
             ("POST", "/api/v1/pods/pod/executions") => {
                 assert_eq!(req.headers["traceparent"], "trace-start");
                 assert_eq!(
@@ -1646,7 +1472,7 @@ async fn writes_starts_reads_and_keyed_completion_survive_a_service_restart() {
                 assert_eq!(req.headers["idempotency-key"], "complete-tr");
                 json!({"id":"tr","direction":"upload","state":"completed"})
             }
-            _ => panic!("unexpected request: {} {}", req.method, req.path),
+            _ => panic!("unexpected request: {} {}", req.method, req.target),
         };
         write_http_response(&mut conn, HttpResponse::json(200, json!({"data":data}))).await;
     }

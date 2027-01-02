@@ -17,6 +17,7 @@ fn sample_plan() -> TypePlan {
                     {"name": "id", "typeRef": {"name": "Identity.UUID"}, "required": true},
                     {"name": "totalCents", "typeRef": {"name": "Generic.Int64"}, "required": true, "validateMin": 0},
                     {"name": "paid", "typeRef": {"name": "boolean"}, "required": true},
+                    {"name": "score", "typeRef": {"name": "number"}, "validateMax": 0.5},
                     {"name": "meta", "typeRef": {"name": "Generic.JSON"}}
                 ]
             }
@@ -77,6 +78,20 @@ fn emits_valid_host_and_cross_compiled_native_objects() {
         .emit_object(&plan, Some("aarch64-unknown-linux-gnu"))
         .unwrap();
     assert_eq!(&arm64_art.object_bytes[..4], b"\x7fELF");
+    // AOT must import the same primitive helpers under their C names on both ISAs.
+    for object in [&x64_art.object_bytes, &arm64_art.object_bytes] {
+        assert_object_contains_symbols(
+            object,
+            &[
+                "ss_rt_emit_i64",
+                "ss_rt_emit_f64",
+                "ss_rt_emit_bool",
+                "ss_rt_record_i64_min",
+                "ss_rt_record_f64_max",
+            ],
+        );
+    }
+
     assert_object_contains_symbols(
         &arm64_art.object_bytes,
         &[&arm64_art.dispatch_symbol, &arm64_art.decode_row_symbol],

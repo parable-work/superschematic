@@ -1,3 +1,6 @@
+mod support;
+use support::{run_git, start_server, FakeForge, FakePods, HttpResponse, TempDir};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -5,6 +8,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::net::TcpListener;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -13,184 +17,6 @@ use superschematic_tasks_runner::{
     parse_otel_kv_list, parse_traceparent, ExecutorMode, ForgeClient, GitMode, LocalFileStore,
     MetricTemporality, PodsClient, Runner, RunnerConfig, Telemetry, TelemetryConfig,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "superschematic-tasks-runner-otel-{prefix}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-#[derive(Debug)]
-struct HttpRequest {
-    method: String,
-    path: String,
-    query: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
-}
-
-struct HttpResponse {
-    status: u16,
-    content_type: String,
-    body: Vec<u8>,
-}
-
-impl HttpResponse {
-    fn json(status: u16, mut val: Value) -> Self {
-        if (200..300).contains(&status) {
-            if let Some(obj) = val.as_object_mut() {
-                obj.entry("meta".to_string())
-                    .or_insert_with(|| json!({ "requestId": "req-otel" }));
-            }
-        }
-        Self {
-            status,
-            content_type: String::from("application/json"),
-            body: serde_json::to_vec(&val).unwrap(),
-        }
-    }
-
-    fn text(status: u16, content_type: &str, text: impl Into<String>) -> Self {
-        Self {
-            status,
-            content_type: content_type.to_string(),
-            body: text.into().into_bytes(),
-        }
-    }
-}
-
-async fn start_server<F>(handler: F) -> String
-where
-    F: Fn(HttpRequest) -> HttpResponse + Send + Sync + 'static,
-{
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().unwrap();
-    let handler = Arc::new(handler);
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let h = Arc::clone(&handler);
-            tokio::spawn(async move {
-                if let Some(req) = read_http_request(&mut stream).await {
-                    let resp = h(req);
-                    write_http_response(&mut stream, resp).await;
-                }
-            });
-        }
-    });
-    format!("http://{addr}")
-}
-
-async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpRequest> {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let mut lines = head.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (target, String::new()),
-    };
-    let mut headers = HashMap::new();
-    let mut content_length = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim().to_string();
-            if key == "content-length" {
-                content_length = val.parse().unwrap_or(0);
-            }
-            headers.insert(key, val);
-        }
-    }
-    let mut body = buf[header_end + 4..].to_vec();
-    while body.len() < content_length {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_length);
-    Some(HttpRequest {
-        method,
-        path,
-        query,
-        headers,
-        body,
-    })
-}
-
-async fn write_http_response(stream: &mut tokio::net::TcpStream, resp: HttpResponse) {
-    let reason = match resp.status {
-        200 => "OK",
-        201 => "Created",
-        202 => "Accepted",
-        404 => "Not Found",
-        _ => "Error",
-    };
-    let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        resp.status,
-        reason,
-        resp.content_type,
-        resp.body.len()
-    );
-    let _ = stream.write_all(head.as_bytes()).await;
-    let _ = stream.write_all(&resp.body).await;
-    let _ = stream.shutdown().await;
-}
-
-fn run_git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 fn init_simple_repo(root: &Path, task_file_json: &Value) -> (PathBuf, String) {
     let work = root.join("src-repo");
@@ -463,24 +289,14 @@ async fn disabled_telemetry_sends_zero_requests() {
     let forge_url = start_server(move |req| {
         let mut st = forge_st.lock().unwrap();
         match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-dis" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+            ("POST", "/api/runners/register") => FakeForge::registered("r-dis"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/report") => {
                 st.reported.push(p.to_string());
                 HttpResponse::json(200, json!({ "data": { "id": "chk-disabled" } }))
             }
-            ("POST", p) if p.ends_with("/log") => HttpResponse::json(
-                200,
-                json!({ "data": { "nextOffset": 0, "bytesStored": 0 } }),
-            ),
-            ("POST", p) if p.ends_with("/heartbeat") => {
-                HttpResponse::json(200, json!({ "data": { "ok": true } }))
-            }
+            ("POST", p) if p.ends_with("/log") => FakeForge::log(),
+            ("POST", p) if p.ends_with("/heartbeat") => FakeForge::heartbeat(),
             _ => HttpResponse::json(404, json!({ "error": "not found" })),
         }
     })
@@ -490,39 +306,41 @@ async fn disabled_telemetry_sends_zero_requests() {
     let pods_url = start_server(move |req| {
         let mut st = pods_st.lock().unwrap();
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/v1/capabilities") => {
-                HttpResponse::json(200, json!({ "data": { "profiles": [{ "profileId": "mock" }] } }))
-            }
-            ("POST", "/api/v1/templates") => {
-                HttpResponse::json(201, json!({ "data": { "id": "tpl-1", "name": "n", "digest": "d", "imageRef": "i" } }))
-            }
+            ("GET", "/api/v1/capabilities") => FakePods::capabilities("mock"),
+            ("POST", "/api/v1/templates") => HttpResponse::json(
+                201,
+                json!({ "data": { "id": "tpl-1", "name": "n", "digest": "d", "imageRef": "i" } }),
+            ),
             ("POST", "/api/v1/pods") => {
                 st.pod_create_headers.push(req.headers);
                 HttpResponse::json(202, json!({ "data": { "podId": "pod-1" } }))
             }
-            ("GET", "/api/v1/pods/pod-1") => HttpResponse::json(
+            ("GET", "/api/v1/pods/pod-1") => FakePods::ready("pod-1"),
+            ("DELETE", "/api/v1/pods/pod-1") => HttpResponse::json(
                 200,
-                json!({ "data": { "id": "pod-1", "state": "running", "runtimeEpoch": 1, "readiness": { "commandsReady": true } } }),
+                json!({ "data": { "podId": "pod-1", "state": "terminated" } }),
             ),
-            ("DELETE", "/api/v1/pods/pod-1") => {
-                HttpResponse::json(200, json!({ "data": { "podId": "pod-1", "state": "terminated" } }))
-            }
             ("PUT", "/api/v1/pods/pod-1/files") => {
                 HttpResponse::json(200, json!({ "data": { "path": "ok" } }))
             }
-            ("GET", "/api/v1/pods/pod-1/files") => {
-                HttpResponse::json(200, json!({ "data": { "path": "ci/tasks.json", "contentBase64": task_file_b64 } }))
-            }
+            ("GET", "/api/v1/pods/pod-1/files") => HttpResponse::json(
+                200,
+                json!({ "data": { "path": "ci/tasks.json", "contentBase64": task_file_b64 } }),
+            ),
             ("POST", "/api/v1/pods/pod-1/executions") => {
                 let v: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
                 if let Some(shell) = v.get("shell").and_then(Value::as_str) {
                     st.exec_shells.push(shell.to_string());
                 }
-                HttpResponse::json(201, json!({ "data": { "id": "exec-1", "state": "running" } }))
+                HttpResponse::json(
+                    201,
+                    json!({ "data": { "id": "exec-1", "state": "running" } }),
+                )
             }
-            ("GET", "/api/v1/pods/pod-1/executions/exec-1") => {
-                HttpResponse::json(200, json!({ "data": { "id": "exec-1", "state": "exited", "exitCode": 0 } }))
-            }
+            ("GET", "/api/v1/pods/pod-1/executions/exec-1") => HttpResponse::json(
+                200,
+                json!({ "data": { "id": "exec-1", "state": "exited", "exitCode": 0 } }),
+            ),
             ("GET", "/api/v1/pods/pod-1/executions/exec-1/events") => {
                 HttpResponse::text(200, "text/event-stream", "")
             }
@@ -654,13 +472,8 @@ async fn sandbox_check_exports_otlp_traces_and_delta_metrics_with_propagation() 
     let forge_url = start_server(move |req| {
         let mut st = forge_st.lock().unwrap();
         match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-otel" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+            ("POST", "/api/runners/register") => FakeForge::registered("r-otel"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/plan") => {
                 st.reported_plans += 1;
                 HttpResponse::json(
@@ -672,13 +485,8 @@ async fn sandbox_check_exports_otlp_traces_and_delta_metrics_with_propagation() 
                 st.reported_checks += 1;
                 HttpResponse::json(200, json!({ "data": { "id": "chk-build" } }))
             }
-            ("POST", p) if p.ends_with("/log") => HttpResponse::json(
-                200,
-                json!({ "data": { "nextOffset": 0, "bytesStored": 0 } }),
-            ),
-            ("POST", p) if p.ends_with("/heartbeat") => {
-                HttpResponse::json(200, json!({ "data": { "ok": true } }))
-            }
+            ("POST", p) if p.ends_with("/log") => FakeForge::log(),
+            ("POST", p) if p.ends_with("/heartbeat") => FakeForge::heartbeat(),
             _ => HttpResponse::json(404, json!({ "error": "not found" })),
         }
     })
@@ -688,9 +496,7 @@ async fn sandbox_check_exports_otlp_traces_and_delta_metrics_with_propagation() 
     let pods_url = start_server(move |req| {
         let mut st = pods_st.lock().unwrap();
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/v1/capabilities") => {
-                HttpResponse::json(200, json!({ "data": { "profiles": [{ "profileId": "mock-pod" }] } }))
-            }
+            ("GET", "/api/v1/capabilities") => FakePods::capabilities("mock-pod"),
             ("POST", "/api/v1/templates") => {
                 HttpResponse::json(201, json!({ "data": { "id": "tpl-1", "name": "n", "digest": "d", "imageRef": "i" } }))
             }
@@ -1069,13 +875,8 @@ async fn host_check_injects_traceparent_and_exports_cumulative_metrics() {
     let forge_url = start_server(move |req| {
         let mut st = forge_st.lock().unwrap();
         match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-host" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+            ("POST", "/api/runners/register") => FakeForge::registered("r-host"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/report") => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
                 if let Some(outs) = body.get("outputs").and_then(Value::as_array) {
@@ -1083,13 +884,8 @@ async fn host_check_injects_traceparent_and_exports_cumulative_metrics() {
                 }
                 HttpResponse::json(200, json!({ "data": { "id": "chk-host-otel" } }))
             }
-            ("POST", p) if p.ends_with("/log") => HttpResponse::json(
-                200,
-                json!({ "data": { "nextOffset": 0, "bytesStored": 0 } }),
-            ),
-            ("POST", p) if p.ends_with("/heartbeat") => {
-                HttpResponse::json(200, json!({ "data": { "ok": true } }))
-            }
+            ("POST", p) if p.ends_with("/log") => FakeForge::log(),
+            ("POST", p) if p.ends_with("/heartbeat") => FakeForge::heartbeat(),
             _ => HttpResponse::json(404, json!({ "error": "not found" })),
         }
     })
@@ -1226,13 +1022,8 @@ async fn unreachable_otlp_endpoint_never_fails_check() {
     let claims_f = Arc::clone(&claims);
     let rep_f = Arc::clone(&reported_ok);
     let forge_url = start_server(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/api/runners/register") => {
-            HttpResponse::json(201, json!({ "data": { "id": "r-u" } }))
-        }
-        ("POST", "/api/runners/claim") => {
-            let next = claims_f.lock().unwrap().pop_front().unwrap_or(Value::Null);
-            HttpResponse::json(200, json!({ "data": next }))
-        }
+        ("POST", "/api/runners/register") => FakeForge::registered("r-u"),
+        ("POST", "/api/runners/claim") => FakeForge::claim(&mut claims_f.lock().unwrap()),
         ("POST", p) if p.ends_with("/report") => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
             if body.get("result").and_then(Value::as_str) == Some("passed") {
@@ -1240,46 +1031,39 @@ async fn unreachable_otlp_endpoint_never_fails_check() {
             }
             HttpResponse::json(200, json!({ "data": { "id": "chk-unreach" } }))
         }
-        ("POST", p) if p.ends_with("/log") => HttpResponse::json(
-            200,
-            json!({ "data": { "nextOffset": 0, "bytesStored": 0 } }),
-        ),
-        ("POST", p) if p.ends_with("/heartbeat") => {
-            HttpResponse::json(200, json!({ "data": { "ok": true } }))
-        }
+        ("POST", p) if p.ends_with("/log") => FakeForge::log(),
+        ("POST", p) if p.ends_with("/heartbeat") => FakeForge::heartbeat(),
         _ => HttpResponse::json(404, json!({ "error": "not found" })),
     })
     .await;
 
     let pods_url = start_server(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/v1/capabilities") => {
-            HttpResponse::json(200, json!({ "data": { "profiles": [{ "profileId": "mock" }] } }))
-        }
-        ("POST", "/api/v1/templates") => {
-            HttpResponse::json(201, json!({ "data": { "id": "tpl-1", "name": "n", "digest": "d", "imageRef": "i" } }))
-        }
-        ("POST", "/api/v1/pods") => {
-            HttpResponse::json(202, json!({ "data": { "podId": "pod-1" } }))
-        }
-        ("GET", "/api/v1/pods/pod-1") => HttpResponse::json(
-            200,
-            json!({ "data": { "id": "pod-1", "state": "running", "runtimeEpoch": 1, "readiness": { "commandsReady": true } } }),
+        ("GET", "/api/v1/capabilities") => FakePods::capabilities("mock"),
+        ("POST", "/api/v1/templates") => HttpResponse::json(
+            201,
+            json!({ "data": { "id": "tpl-1", "name": "n", "digest": "d", "imageRef": "i" } }),
         ),
-        ("DELETE", "/api/v1/pods/pod-1") => {
-            HttpResponse::json(200, json!({ "data": { "podId": "pod-1", "state": "terminated" } }))
-        }
+        ("POST", "/api/v1/pods") => FakePods::accepted(202, "pod-1"),
+        ("GET", "/api/v1/pods/pod-1") => FakePods::ready("pod-1"),
+        ("DELETE", "/api/v1/pods/pod-1") => HttpResponse::json(
+            200,
+            json!({ "data": { "podId": "pod-1", "state": "terminated" } }),
+        ),
         ("PUT", "/api/v1/pods/pod-1/files") => {
             HttpResponse::json(200, json!({ "data": { "path": "ok" } }))
         }
-        ("GET", "/api/v1/pods/pod-1/files") => {
-            HttpResponse::json(200, json!({ "data": { "path": "ci/tasks.json", "contentBase64": task_file_b64 } }))
-        }
-        ("POST", "/api/v1/pods/pod-1/executions") => {
-            HttpResponse::json(201, json!({ "data": { "id": "exec-1", "state": "running" } }))
-        }
-        ("GET", "/api/v1/pods/pod-1/executions/exec-1") => {
-            HttpResponse::json(200, json!({ "data": { "id": "exec-1", "state": "exited", "exitCode": 0 } }))
-        }
+        ("GET", "/api/v1/pods/pod-1/files") => HttpResponse::json(
+            200,
+            json!({ "data": { "path": "ci/tasks.json", "contentBase64": task_file_b64 } }),
+        ),
+        ("POST", "/api/v1/pods/pod-1/executions") => HttpResponse::json(
+            201,
+            json!({ "data": { "id": "exec-1", "state": "running" } }),
+        ),
+        ("GET", "/api/v1/pods/pod-1/executions/exec-1") => HttpResponse::json(
+            200,
+            json!({ "data": { "id": "exec-1", "state": "exited", "exitCode": 0 } }),
+        ),
         ("GET", "/api/v1/pods/pod-1/executions/exec-1/events") => {
             HttpResponse::text(200, "text/event-stream", "")
         }
@@ -1416,13 +1200,8 @@ async fn host_test_reports_export_otel_metrics_and_span_attributes_for_pass_and_
     let forge_url = start_server(move |req| {
         let mut st = forge_st.lock().unwrap();
         match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-junit" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+            ("POST", "/api/runners/register") => FakeForge::registered("r-junit"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/report") => {
                 let id = p
                     .trim_start_matches("/api/checks/")
@@ -1437,13 +1216,8 @@ async fn host_test_reports_export_otel_metrics_and_span_attributes_for_pass_and_
                 st.reported.push((id.clone(), result));
                 HttpResponse::json(200, json!({ "data": { "id": id } }))
             }
-            ("POST", p) if p.ends_with("/log") => HttpResponse::json(
-                200,
-                json!({ "data": { "nextOffset": 0, "bytesStored": 0 } }),
-            ),
-            ("POST", p) if p.ends_with("/heartbeat") => {
-                HttpResponse::json(200, json!({ "data": { "ok": true } }))
-            }
+            ("POST", p) if p.ends_with("/log") => FakeForge::log(),
+            ("POST", p) if p.ends_with("/heartbeat") => FakeForge::heartbeat(),
             _ => HttpResponse::json(404, json!({ "error": "not found" })),
         }
     })
@@ -1701,25 +1475,15 @@ async fn sandbox_test_reports_export_otel_metrics_and_span_attributes() {
     let forge_url = start_server(move |req| {
         let mut st = forge_st.lock().unwrap();
         match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-po" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+            ("POST", "/api/runners/register") => FakeForge::registered("r-po"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/report") => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
                 st.reported_result = body.get("result").and_then(Value::as_str).map(String::from);
                 HttpResponse::json(200, json!({ "data": { "id": "chk-pod-otel" } }))
             }
-            ("POST", p) if p.ends_with("/log") => HttpResponse::json(
-                200,
-                json!({ "data": { "nextOffset": 0, "bytesStored": 0 } }),
-            ),
-            ("POST", p) if p.ends_with("/heartbeat") => {
-                HttpResponse::json(200, json!({ "data": { "ok": true } }))
-            }
+            ("POST", p) if p.ends_with("/log") => FakeForge::log(),
+            ("POST", p) if p.ends_with("/heartbeat") => FakeForge::heartbeat(),
             _ => HttpResponse::json(404, json!({ "error": "not found" })),
         }
     })
@@ -1729,19 +1493,12 @@ async fn sandbox_test_reports_export_otel_metrics_and_span_attributes() {
     let pods_url = start_server(move |req| {
         let mut st = pods_st.lock().unwrap();
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/v1/capabilities") => {
-                HttpResponse::json(200, json!({ "data": { "profiles": [{ "profileId": "mock" }] } }))
-            }
+            ("GET", "/api/v1/capabilities") => FakePods::capabilities("mock"),
             ("POST", "/api/v1/templates") => {
                 HttpResponse::json(201, json!({ "data": { "id": "tpl-1", "name": "n", "digest": "d", "imageRef": "i" } }))
             }
-            ("POST", "/api/v1/pods") => {
-                HttpResponse::json(202, json!({ "data": { "podId": "pod-1" } }))
-            }
-            ("GET", "/api/v1/pods/pod-1") => HttpResponse::json(
-                200,
-                json!({ "data": { "id": "pod-1", "state": "running", "runtimeEpoch": 1, "readiness": { "commandsReady": true } } }),
-            ),
+            ("POST", "/api/v1/pods") => FakePods::accepted(202,"pod-1"),
+            ("GET", "/api/v1/pods/pod-1") => FakePods::ready("pod-1"),
             ("DELETE", "/api/v1/pods/pod-1") => {
                 HttpResponse::json(200, json!({ "data": { "podId": "pod-1", "state": "terminated" } }))
             }

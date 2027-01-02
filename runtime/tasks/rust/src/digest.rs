@@ -131,60 +131,37 @@ pub fn digest_paths<P: AsRef<Path>, S: AsRef<str>>(
     root: P,
     patterns: &[S],
 ) -> Result<String, Error> {
-    if patterns.is_empty() {
-        return Err(Error::invalid(
-            "digest paths: at least one pattern is required",
-        ));
-    }
-    let pats: Vec<&str> = patterns.iter().map(AsRef::as_ref).collect();
-    for &p in &pats {
-        if let Err(err) = check_pattern(p) {
-            return Err(Error::invalid(format!(
-                "digest paths: pattern {p:?}: {err}"
-            )));
-        }
-    }
+    Ok(digest_paths_with_matches(root, patterns)?.0)
+}
+
+/// Computes [`digest_paths`] and the sorted, unique relative paths it hashed
+/// in one walk. Use this to build an archive manifest for the same output.
+pub fn digest_paths_with_matches<P: AsRef<Path>, S: AsRef<str>>(
+    root: P,
+    patterns: &[S],
+) -> Result<(String, Vec<String>), Error> {
     let root = root.as_ref();
-    if root.as_os_str().is_empty() {
-        return Err(Error::invalid("digest paths: root directory is empty"));
-    }
-    let root_meta =
-        fs::metadata(root).map_err(|err| Error::invalid(format!("digest paths: {err}")))?;
-    if !root_meta.is_dir() {
-        return Err(Error::invalid(format!(
-            "digest paths: {:?} is not a directory",
-            root
-        )));
-    }
-
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut lines: Vec<String> = Vec::new();
-
-    for prefix in start_prefixes(&pats) {
-        let (start_path, start_meta) = if prefix.is_empty() {
-            (root.to_path_buf(), root_meta.clone())
+    let mut lines = Vec::new();
+    let paths = visit_matches(root, patterns, "digest paths", |rel, path, meta| {
+        let (mode, sum) = if meta.is_symlink() {
+            let target = fs::read_link(path)
+                .map_err(|err| Error::invalid(format!("digest paths: {rel:?}: {err}")))?;
+            ("120000", sha256_hex(os_str_bytes(target.as_os_str())))
         } else {
-            match resolve_no_follow(root, &prefix)? {
-                Some((p, m)) => (p, m),
-                None => continue,
-            }
+            let mode = if is_user_executable(meta) {
+                "100755"
+            } else {
+                "100644"
+            };
+            let sum = hash_file(path)
+                .map_err(|err| Error::invalid(format!("digest paths: {rel:?}: {err}")))?;
+            (mode, sum)
         };
-        let ft = start_meta.file_type();
-        if !ft.is_dir() {
-            record_entry(
-                &prefix,
-                &start_path,
-                &start_meta,
-                &pats,
-                &mut seen,
-                &mut lines,
-            )?;
-            continue;
-        }
-        walk_no_follow(&start_path, &prefix, &pats, &mut seen, &mut lines)?;
-    }
-
+        lines.push(format!("{mode} {rel} {sum}"));
+        Ok(())
+    })?;
     if lines.is_empty() {
+        let pats: Vec<&str> = patterns.iter().map(AsRef::as_ref).collect();
         return Err(Error::invalid(format!(
             "digest paths: patterns {pats:?} matched no files under {:?}",
             root
@@ -196,56 +173,86 @@ pub fn digest_paths<P: AsRef<Path>, S: AsRef<str>>(
         hasher.update(line.as_bytes());
         hasher.update(b"\n");
     }
-    Ok(hex_encode(&hasher.finalize()))
+    Ok((hex_encode(&hasher.finalize()), paths))
 }
 
-fn matches_any(patterns: &[&str], rel: &str) -> bool {
-    patterns.iter().any(|p| covers(p, rel))
+/// Lists the regular files and symlinks [`digest_paths`] would hash without
+/// reading their contents. Returns sorted, unique, slash-separated relative
+/// paths. An empty match is valid here, for callers with optional outputs.
+pub fn matched_paths<P: AsRef<Path>, S: AsRef<str>>(
+    root: P,
+    patterns: &[S],
+) -> Result<Vec<String>, Error> {
+    visit_matches(
+        root.as_ref(),
+        patterns,
+        "collect output paths",
+        |_, _, _| Ok(()),
+    )
 }
 
-fn record_entry(
-    rel: &str,
-    full_path: &Path,
-    meta: &Metadata,
-    patterns: &[&str],
-    seen: &mut BTreeSet<String>,
-    lines: &mut Vec<String>,
-) -> Result<(), Error> {
-    if seen.contains(rel) || !matches_any(patterns, rel) {
-        return Ok(());
+// Visit entries with their original path and no-follow metadata so hashing
+// never needs to reconstruct a path or re-walk a literal prefix.
+fn visit_matches<S: AsRef<str>>(
+    root: &Path,
+    patterns: &[S],
+    context: &str,
+    mut visit: impl FnMut(&str, &Path, &Metadata) -> Result<(), Error>,
+) -> Result<Vec<String>, Error> {
+    if patterns.is_empty() {
+        return Err(Error::invalid(format!(
+            "{context}: at least one pattern is required"
+        )));
     }
-    seen.insert(rel.to_string());
-    let ft = meta.file_type();
-    if ft.is_file() {
-        let mode_str = if is_user_executable(meta) {
-            "100755"
-        } else {
-            "100644"
-        };
-        let sum = hash_file(full_path)
-            .map_err(|err| Error::invalid(format!("digest paths: {rel:?}: {err}")))?;
-        lines.push(format!("{mode_str} {rel} {sum}"));
-        Ok(())
-    } else if ft.is_symlink() {
-        let target = fs::read_link(full_path)
-            .map_err(|err| Error::invalid(format!("digest paths: {rel:?}: {err}")))?;
-        let target_bytes = os_str_bytes(target.as_os_str());
-        let sum = sha256_hex(target_bytes);
-        lines.push(format!("120000 {rel} {sum}"));
-        Ok(())
-    } else {
-        Err(Error::invalid(format!(
-            "digest paths: {rel:?} has unsupported file mode"
-        )))
+    let pats: Vec<&str> = patterns.iter().map(AsRef::as_ref).collect();
+    for &p in &pats {
+        check_pattern(p)
+            .map_err(|err| Error::invalid(format!("{context}: pattern {p:?}: {err}")))?;
     }
+    if root.as_os_str().is_empty() {
+        return Err(Error::invalid(format!(
+            "{context}: root directory is empty"
+        )));
+    }
+    let root_meta =
+        fs::metadata(root).map_err(|err| Error::invalid(format!("{context}: {err}")))?;
+    if !root_meta.is_dir() {
+        return Err(Error::invalid(format!(
+            "{context}: {:?} is not a directory",
+            root
+        )));
+    }
+
+    let mut seen = BTreeSet::new();
+    let mut record = |rel: &str, path: &Path, meta: &Metadata| {
+        if !pats.iter().any(|p| covers(p, rel)) || !seen.insert(rel.to_owned()) {
+            return Ok(());
+        }
+        if !meta.is_file() && !meta.is_symlink() {
+            return Err(Error::invalid(format!(
+                "{context}: {rel:?} has unsupported file mode"
+            )));
+        }
+        visit(rel, path, meta)
+    };
+    for prefix in start_prefixes(&pats) {
+        if prefix.is_empty() {
+            walk_no_follow(root, "", &mut record)?;
+        } else if let Some((path, meta)) = resolve_no_follow(root, &prefix, context)? {
+            if meta.is_dir() {
+                walk_no_follow(&path, &prefix, &mut record)?;
+            } else {
+                record(&prefix, &path, &meta)?;
+            }
+        }
+    }
+    Ok(seen.into_iter().collect())
 }
 
 fn walk_no_follow(
     dir_path: &Path,
     rel_prefix: &str,
-    patterns: &[&str],
-    seen: &mut BTreeSet<String>,
-    lines: &mut Vec<String>,
+    record: &mut impl FnMut(&str, &Path, &Metadata) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let entries = fs::read_dir(dir_path)?;
     for entry_res in entries {
@@ -261,9 +268,9 @@ fn walk_no_follow(
         let meta = fs::symlink_metadata(&path)?;
         let ft = meta.file_type();
         if ft.is_dir() {
-            walk_no_follow(&path, &rel, patterns, seen, lines)?;
+            walk_no_follow(&path, &rel, record)?;
         } else {
-            record_entry(&rel, &path, &meta, patterns, seen, lines)?;
+            record(&rel, &path, &meta)?;
         }
     }
     Ok(())
@@ -272,7 +279,11 @@ fn walk_no_follow(
 /// Resolves `prefix` under `root` segment-by-segment without following any
 /// symlink. Returns `None` if a segment does not exist or if an intermediate
 /// segment is a symlink or non-directory.
-fn resolve_no_follow(root: &Path, prefix: &str) -> Result<Option<(PathBuf, Metadata)>, Error> {
+fn resolve_no_follow(
+    root: &Path,
+    prefix: &str,
+    context: &str,
+) -> Result<Option<(PathBuf, Metadata)>, Error> {
     let parts: Vec<&str> = prefix.split('/').collect();
     let mut cur = root.to_path_buf();
     for (i, part) in parts.iter().enumerate() {
@@ -280,7 +291,7 @@ fn resolve_no_follow(root: &Path, prefix: &str) -> Result<Option<(PathBuf, Metad
         let meta = match fs::symlink_metadata(&cur) {
             Ok(m) => m,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(Error::invalid(format!("digest paths: {err}"))),
+            Err(err) => return Err(Error::invalid(format!("{context}: {err}"))),
         };
         if i == parts.len() - 1 {
             return Ok(Some((cur, meta)));

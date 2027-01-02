@@ -1,7 +1,9 @@
+mod support;
+use support::{run_git, start_server, FakeForge, FakePods, HttpRequest, HttpResponse, TempDir};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -13,179 +15,9 @@ use superschematic_tasks_runner::{
     tail_lines_capped, ExecutorMode, ForgeClient, GitMode, PodsClient, Runner, RunnerConfig,
     DEFAULT_INLINE_FILE_LIMIT_BYTES, FAILURE_SUMMARY_MAX_BYTES, FAILURE_SUMMARY_MAX_LINES,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 const TEST_TOOLCHAIN: &str =
     "sha256:4444444444444444444444444444444444444444444444444444444444444444";
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "superschematic-tasks-runner-live-logs-{prefix}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-#[derive(Debug)]
-struct HttpRequest {
-    method: String,
-    path: String,
-    query: String,
-    body: Vec<u8>,
-}
-
-struct HttpResponse {
-    status: u16,
-    content_type: String,
-    extra_headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl HttpResponse {
-    fn json(status: u16, mut val: Value) -> Self {
-        if (200..300).contains(&status) {
-            if let Some(obj) = val.as_object_mut() {
-                obj.entry("meta".to_string())
-                    .or_insert_with(|| json!({ "requestId": "req-live-test" }));
-            }
-        }
-        Self {
-            status,
-            content_type: String::from("application/json"),
-            extra_headers: Vec::new(),
-            body: serde_json::to_vec(&val).unwrap(),
-        }
-    }
-
-    fn sse(body: impl Into<String>, last_seq: Option<i64>) -> Self {
-        let mut extra_headers = Vec::new();
-        if let Some(seq) = last_seq {
-            extra_headers.push((String::from("X-Last-Event-Seq"), seq.to_string()));
-        }
-        Self {
-            status: 200,
-            content_type: String::from("text/event-stream"),
-            extra_headers,
-            body: body.into().into_bytes(),
-        }
-    }
-}
-
-async fn start_server<F>(handler: F) -> String
-where
-    F: Fn(HttpRequest) -> HttpResponse + Send + Sync + 'static,
-{
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
-    let addr = listener.local_addr().unwrap();
-    let handler = Arc::new(handler);
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let h = Arc::clone(&handler);
-            tokio::spawn(async move {
-                if let Some(req) = read_http_request(&mut stream).await {
-                    let resp = h(req);
-                    write_http_response(&mut stream, resp).await;
-                }
-            });
-        }
-    });
-    format!("http://{addr}")
-}
-
-async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpRequest> {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let mut lines = head.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (target, String::new()),
-    };
-    let mut content_length = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse().unwrap_or(0);
-            }
-        }
-    }
-    let body_start = header_end + 4;
-    let mut body = buf[body_start..].to_vec();
-    while body.len() < content_length {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_length);
-    Some(HttpRequest {
-        method,
-        path,
-        query,
-        body,
-    })
-}
-
-async fn write_http_response(stream: &mut tokio::net::TcpStream, resp: HttpResponse) {
-    let reason = match resp.status {
-        200 => "OK",
-        201 => "Created",
-        202 => "Accepted",
-        404 => "Not Found",
-        _ => "Error",
-    };
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        resp.status,
-        reason,
-        resp.content_type,
-        resp.body.len()
-    );
-    for (k, v) in &resp.extra_headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
-    }
-    head.push_str("\r\n");
-    let _ = stream.write_all(head.as_bytes()).await;
-    let _ = stream.write_all(&resp.body).await;
-    let _ = stream.shutdown().await;
-}
 
 fn query_i64(query: &str, key: &str) -> Option<i64> {
     for pair in query.split('&') {
@@ -196,20 +28,6 @@ fn query_i64(query: &str, key: &str) -> Option<i64> {
         }
     }
     None
-}
-
-fn run_git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 fn init_test_repo(root: &Path, tasks_json: &str) -> (PathBuf, String) {
@@ -263,16 +81,9 @@ fn handle_forge_request(
 ) -> HttpResponse {
     let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
     match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/api/runners/register") => {
-            HttpResponse::json(201, json!({ "data": { "id": "runner-live-1" } }))
-        }
-        ("POST", "/api/runners/claim") => {
-            let next = st.claims.pop_front().unwrap_or(Value::Null);
-            HttpResponse::json(200, json!({ "data": next }))
-        }
-        ("POST", p) if p.ends_with("/heartbeat") => {
-            HttpResponse::json(200, json!({ "data": { "ok": true } }))
-        }
+        ("POST", "/api/runners/register") => FakeForge::registered("runner-live-1"),
+        ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
+        ("POST", p) if p.ends_with("/heartbeat") => FakeForge::heartbeat(),
         ("POST", p) if p.ends_with("/log") => {
             if st.log_404 {
                 st.log_chunks.push(RecordedLogChunk {
@@ -771,9 +582,7 @@ async fn stream_check(mut terminal: Value, probe: Option<Probe>) -> Value {
         ("GET", "/api/v1/capabilities") => {
             HttpResponse::json(200, json!({ "data": { "defaultProfile": "mock-live" } }))
         }
-        ("POST", "/api/v1/pods") => {
-            HttpResponse::json(202, json!({ "data": { "podId": "pod-live-1" } }))
-        }
+        ("POST", "/api/v1/pods") => FakePods::accepted(202, "pod-live-1"),
         ("GET", "/api/v1/pods/pod-live-1") => HttpResponse::json(
             200,
             json!({

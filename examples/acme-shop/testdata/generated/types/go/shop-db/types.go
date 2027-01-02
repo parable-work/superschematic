@@ -1854,6 +1854,8 @@ type CheckoutAddress struct {
 
 	Country string `json:"country"`
 
+	Phone *ContactPhoneNumber `json:"phone,omitempty"`
+
 	// requiredStrings records required builtin string fields that UnmarshalJSON
 	// saw as absent or null; Validate reports them while the field still holds "".
 	// It is nil for a value that was not decoded or had every required string present.
@@ -1880,6 +1882,8 @@ func (t *CheckoutAddress) MaskSecrets() *CheckoutAddress {
 
 	masked.Country = t.Country
 
+	masked.Phone = t.Phone
+
 	return masked
 }
 
@@ -1887,7 +1891,7 @@ func (t *CheckoutAddress) MaskSecrets() *CheckoutAddress {
 // route refuses an input body with any other top-level key, as every
 // generated server does.
 func (*CheckoutAddress) JSONFieldNames() []string {
-	return []string{"recipient", "line1", "line2", "city", "postcode", "country"}
+	return []string{"recipient", "line1", "line2", "city", "postcode", "country", "phone"}
 }
 
 // dropsUndeclaredKeys reports that CheckoutAddress is not @allowUnknownFields:
@@ -1967,6 +1971,15 @@ func (t *CheckoutAddress) Validate() ValidationErrors {
 
 	}
 
+	// Validate phone (optional)
+
+	// Validate optional pointer field
+	if t.Phone != nil {
+		if valid, fieldErrs := validateContactPhoneNumberValue(*t.Phone, false); !valid {
+			errors.SetFieldErrors("phone", fieldErrs)
+		}
+	}
+
 	return errors
 }
 
@@ -1986,6 +1999,11 @@ func (t *CheckoutAddress) UnmarshalJSON(data []byte) error {
 
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
+	}
+
+	// Normalize decoded string-backed scalars with a custom normalize step.
+	if t.Phone != nil {
+		*t.Phone = normalizeScalarValue("Contact.PhoneNumber", *t.Phone)
 	}
 
 	// Record required builtin string fields left absent or null in JSON, which

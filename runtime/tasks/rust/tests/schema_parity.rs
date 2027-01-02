@@ -15,6 +15,37 @@ const TASKS_GOLDEN: &[u8] = include_bytes!("../../../../internal/tasks/testdata/
 const PLAN_GOLDEN: &[u8] =
     include_bytes!("../../../../internal/tasks/testdata/plan.sha256.golden.json");
 
+#[test]
+fn file_and_plan_validation_matches_go() {
+    // The same inputs run through the published schemas in tasks/tasks_test.go.
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        kind: String,
+        accept: bool,
+        document: Value,
+    }
+
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../../../../tasks/testdata/validation.json")).unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let input = serde_json::to_vec(&case.document).unwrap();
+        let result = match case.kind.as_str() {
+            "file" => decode_file(&input).map(|_| ()),
+            "plan" => decode_plan(&input).map(|_| ()),
+            kind => panic!("unknown document kind {kind}"),
+        };
+        assert_eq!(
+            result.is_ok(),
+            case.accept,
+            "{}/{}: {result:?}",
+            case.kind,
+            case.name
+        );
+    }
+}
+
 fn def_pattern(schema: &str, def: &str) -> String {
     let schema: Value = serde_json::from_str(schema).expect("parse schema");
     schema["$defs"][def]["pattern"]

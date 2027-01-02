@@ -764,6 +764,69 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn sqlite_preserves_existing_hyphenated_cursors() {
+        let shop = sqlite_shop();
+        let list = |page| {
+            shop.list_products(
+                anyone(),
+                ProductCatalogListProductsArgs {
+                    ids: None,
+                    q: None,
+                    page,
+                },
+            )
+        };
+        let first = list(PageRequest::first(1)).await.unwrap();
+        let anvil = product("Anvil").as_uuid().to_string();
+        assert_eq!(first.next.unwrap().decode::<String>().unwrap(), anvil);
+        let after = PageRequest::after(Cursor::encode(&anvil).unwrap(), 2);
+        assert_eq!(names(&list(after).await.unwrap()), ["Bellows", "Chisel"]);
+        let absent = Cursor::encode(SHOPPERS[0]).unwrap();
+        assert_refused_cursor(list(PageRequest::after(absent, 1)).await);
+    }
+
+    #[tokio::test]
+    async fn sqlite_rolls_back_partial_orders_and_keeps_each_orders_line_order() {
+        let shop = sqlite_shop();
+        let ctx = || shopper(SHOPPERS[0]);
+        let mut args = order_of("Chisel");
+        args.input.lines.push(types::PlaceOrderLine {
+            product_id: id(SHOPPERS[0]),
+            quantity: 3.0,
+        });
+        let missing = shop.place_order(ctx(), args.clone()).await.unwrap_err();
+        assert_eq!(missing.status.as_u16(), 400);
+        let unknown = shopper("00000000-0000-4000-8000-000000000099");
+        let forbidden = shop
+            .place_order(unknown, order_of("Anvil"))
+            .await
+            .unwrap_err();
+        assert_eq!(forbidden.status.as_u16(), 403);
+        assert!(every_order(&shop, staff).await.is_empty());
+
+        args.input.lines[1].product_id = product("Anvil");
+        let first = shop.place_order(ctx(), args).await.unwrap();
+        let second = shop.place_order(ctx(), order_of("Bellows")).await.unwrap();
+        let page = shop
+            .list_orders(
+                ctx(),
+                OrderListOrdersArgs {
+                    filter: OrderListOrdersFilter::default(),
+                    page: in_order("totalCents", 5),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(order_ids(&page), [second.id, first.id]);
+        assert_eq!(page.items[0].lines.len(), 1);
+        assert_eq!(page.items[0].lines[0].product_id, product("Bellows"));
+        assert_eq!(page.items[1].total_cents, 2 * 450 + 3 * 1999);
+        assert_eq!(page.items[1].lines.len(), 2);
+        assert_eq!(page.items[1].lines[0].product_id, product("Chisel"));
+        assert_eq!(page.items[1].lines[1].product_id, product("Anvil"));
+    }
+
+    #[tokio::test]
     async fn the_shop_in_sqlite_pages_and_searches() {
         pages_and_searches(&sqlite_shop()).await;
     }

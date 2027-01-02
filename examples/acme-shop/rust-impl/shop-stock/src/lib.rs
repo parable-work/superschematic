@@ -2,8 +2,8 @@
 //! product the warehouse holds, in shop-db's `Inventory` table, whose
 //! `Stock` behavior counts them (D70, D103). A row's `stock_on_hand` and
 //! `stock_held` are columns the behavior owns, which only its operations
-//! change; what is available, and whether it is low, is computed from them
-//! here. It runs Stock's operations through the repositories shop-db's
+//! change. Stock keeps `stock_low` in sync with those counts and the
+//! reorder level. It runs Stock's operations through the repositories shop-db's
 //! Rust types carry, in a transaction of the pool its `Deps` holds, as the
 //! member of staff a request authenticates: Stock's own permission,
 //! `stock.write`, which the behaviors' core checks, lets a count or a
@@ -36,9 +36,9 @@ use std::sync::Arc;
 
 use acme_shop_stock_api::database_types::orm::postgres::Repositories;
 use acme_shop_stock_api::database_types::orm::{
-    InventoryCreate, InventoryRow, InventoryStockCountStockParams,
-    InventoryStockReceiveStockParams, InventoryUpdate, RestockRequestCreate,
-    RestockRequestFilter, RestockRequestUpdate,
+    InventoryCreate, InventoryFilter, InventoryRow, InventoryStockCountStockParams,
+    InventoryStockReceiveStockParams, InventoryUpdate, RestockRequestCreate, RestockRequestFilter,
+    RestockRequestUpdate,
 };
 use acme_shop_stock_api::database_types::{self, RestockStatus, STOCK_LOW_QUEUE};
 use acme_shop_stock_api::types::{self, IdentityUUID};
@@ -53,7 +53,7 @@ use serde_json::json;
 use superschematic_http_runtime::orm::{
     self, Caller, ConstraintKind, Equals, FindOptions, OrderBy, PageOptions, Text, WriteOptions,
 };
-use superschematic_http_runtime::page::Page;
+use superschematic_http_runtime::page::{Cursor, Page};
 use superschematic_http_runtime::postgres::deadpool_postgres::Object;
 use superschematic_http_runtime::queue::{self, QueueDefinition};
 use superschematic_http_runtime::{ApiError, RequestContext, Shutdown};
@@ -163,7 +163,9 @@ fn view(row: &InventoryRow) -> types::StockView {
         held,
         available,
         reorder_at: row.reorder_at,
-        low: row.reorder_at.is_some_and(|at| available <= at),
+        low: row
+            .stock_low
+            .unwrap_or_else(|| row.reorder_at.is_some_and(|at| available <= at)),
     }
 }
 
@@ -179,30 +181,29 @@ fn never_stocked(product: IdentityUUID) -> types::StockView {
     }
 }
 
-/// Every Inventory row, a page at a time, in key order.
-async fn every_inventory(deps: &Deps, client: &Object) -> Result<Vec<InventoryRow>, ApiError> {
-    let repositories = Repositories::new(client).map_err(|err| failed(deps, err))?;
-    let rows = repositories.inventory().map_err(|err| failed(deps, err))?;
-    let mut all = Vec::new();
-    let mut after = None;
-    loop {
-        let page = rows
-            .find_page(
-                None,
-                &PageOptions {
-                    after: after.take(),
-                    limit: Some(500),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|err| failed(deps, err))?;
-        all.extend(page.rows);
-        match page.next {
-            Some(next) => after = Some(next),
-            None => return Ok(all),
-        }
-    }
+/// Stock maintains `stockLow` on every change, including a change of
+/// `reorderAt`. Filter that column before applying the page limit. Paging
+/// by the primary key compares the cursor directly, even if the previous
+/// product no longer matches.
+fn stock_page(args: StockListStockArgs) -> Result<(InventoryFilter, PageOptions), ApiError> {
+    let after = args
+        .page
+        .cursor
+        .as_ref()
+        .map(Cursor::decode::<IdentityUUID>)
+        .transpose()?;
+    Ok((
+        InventoryFilter {
+            stock_low: args.filter.low.map(Into::into),
+            ..Default::default()
+        },
+        PageOptions {
+            sort: Some("id".into()),
+            after: after.map(|id| json!(id)),
+            limit: Some(u32::try_from(args.page.limit.max(1)).unwrap_or(u32::MAX)),
+            ..Default::default()
+        },
+    ))
 }
 
 /// Implements the stock namespace, which StockQueries and StockMutations
@@ -224,29 +225,19 @@ impl StockImplementation for Stock {
         _ctx: RequestContext,
         args: StockListStockArgs,
     ) -> Result<Page<types::StockView>, ApiError> {
-        let after: Option<IdentityUUID> = match &args.page.cursor {
-            Some(cursor) => Some(cursor.decode()?),
-            None => None,
-        };
+        let (filter, options) = stock_page(args)?;
         let client = connection(&self.deps).await?;
-        let mut levels: Vec<_> = every_inventory(&self.deps, &client)
-            .await?
-            .iter()
-            .map(view)
-            .filter(|level| after.is_none_or(|after| level.product_id.as_uuid() > after.as_uuid()))
-            .filter(|level| {
-                args.filter.low.as_ref().is_none_or(|by| {
-                    by.eq.is_none_or(|eq| eq == level.low)
-                        && by.ne.is_none_or(|ne| ne != level.low)
-                        && (by.in_.is_empty() || by.in_.contains(&level.low))
-                        && !by.not_in.contains(&level.low)
-                })
-            })
-            .collect();
-        levels.sort_by_key(|level| *level.product_id.as_uuid());
-        let limit = usize::try_from(args.page.limit.max(1)).unwrap_or(usize::MAX);
-        levels.truncate(limit.saturating_add(1));
-        Page::from_rows(levels, args.page.limit, |level| level.product_id)
+        let repositories = Repositories::new(&client).map_err(|err| failed(&self.deps, err))?;
+        let page = repositories
+            .inventory()
+            .map_err(|err| failed(&self.deps, err))?
+            .find_page(Some(&filter), &options)
+            .await
+            .map_err(|err| failed(&self.deps, err))?;
+        Ok(Page {
+            items: page.rows.iter().map(view).collect(),
+            next: page.next.as_ref().map(Cursor::encode).transpose()?,
+        })
     }
 
     /// A product the warehouse has never stocked holds nothing.
@@ -552,8 +543,8 @@ pub struct StockJobs {
 
 #[async_trait]
 impl Jobs for StockJobs {
-    /// The supplier's order run. It reads every Inventory and files a
-    /// restock request for each that is low with none open, which catches
+    /// The supplier's order run. It pages through the low Inventory rows and
+    /// files a restock request for each with none open, which catches
     /// a count or an adjustment that ran a product low with no sale; then
     /// it orders each request it finds open, oldest first, each in a
     /// statement of its own, so a run that stops part-way keeps the orders
@@ -562,28 +553,38 @@ impl Jobs for StockJobs {
     /// fails the run.
     async fn order_restocks(&self, shutdown: Shutdown) -> Result<(), BoxError> {
         let client = self.deps.db.get().await?;
-        let low: Vec<_> = every_inventory(&self.deps, &client)
-            .await
-            .map_err(|err| format!("read the stock: {}", err.message))?
-            .iter()
-            .map(view)
-            .filter(|level| level.low)
-            .collect();
+        let repositories = Repositories::new(&client)?;
+        let inventory = repositories.inventory()?;
+        let low = InventoryFilter {
+            stock_low: Some(Equals::eq(true)),
+            ..Default::default()
+        };
+        let mut options = PageOptions {
+            sort: Some("id".into()),
+            limit: Some(ORDER_BATCH),
+            ..Default::default()
+        };
         let mut filed = 0;
-        for level in low {
-            let threshold = level.reorder_at.unwrap_or(0);
-            if file_restock(
-                &self.deps,
-                &client,
-                &level.product_id,
-                restock_quantity(level.available, threshold),
-            )
-            .await?
-            {
-                filed += 1;
+        loop {
+            let page = inventory.find_page(Some(&low), &options).await?;
+            for level in page.rows.iter().map(view) {
+                let threshold = level.reorder_at.unwrap_or(0);
+                if file_restock(
+                    &self.deps,
+                    &client,
+                    &level.product_id,
+                    restock_quantity(level.available, threshold),
+                )
+                .await?
+                {
+                    filed += 1;
+                }
+            }
+            options.after = page.next;
+            if options.after.is_none() {
+                break;
             }
         }
-        let repositories = Repositories::new(&client)?;
         let requests = repositories.restock_request()?;
         let is_open = || Some(Text::eq(RestockStatus::Open));
         let open = requests
@@ -636,5 +637,46 @@ impl Jobs for StockJobs {
             "placed the open restock orders"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acme_shop_stock_api::StockListStockFilter;
+    use superschematic_http_runtime::{filter, page::PageRequest};
+
+    #[test]
+    fn stock_pages_send_all_low_conditions_and_the_key_to_the_repository() {
+        let id: IdentityUUID = "751841bf-32ad-40b8-bc6d-f275446ac073".parse().unwrap();
+        let (filter, page) = stock_page(StockListStockArgs {
+            filter: StockListStockFilter {
+                low: Some(filter::Equals {
+                    eq: Some(true),
+                    ne: Some(false),
+                    in_: vec![true, false],
+                    not_in: vec![false],
+                    ..Default::default()
+                }),
+            },
+            page: PageRequest::after(Cursor::encode(&id).unwrap(), 2),
+        })
+        .unwrap();
+        assert_eq!(
+            json!(filter),
+            json!({"stockLow":{"eq":true,"ne":false,"in":[true,false],"notIn":[false]}})
+        );
+        assert_eq!(page.sort.as_deref(), Some("id"));
+        assert_eq!(page.after, Some(json!(id)));
+        assert_eq!(page.limit, Some(2));
+
+        let (all, first) = stock_page(StockListStockArgs {
+            filter: StockListStockFilter::default(),
+            page: PageRequest::first(5),
+        })
+        .unwrap();
+        assert_eq!(json!(all), json!({}));
+        assert_eq!(first.after, None);
+        assert_eq!(first.limit, Some(5));
     }
 }

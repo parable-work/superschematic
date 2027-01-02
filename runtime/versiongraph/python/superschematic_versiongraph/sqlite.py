@@ -56,6 +56,7 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
+from . import _sqlite_layout
 from .canonical import _civil_from_days, canonical_of, date_time_micros, uuid_canonical
 from .errors import NameTakenError, NotFoundError, VersionConflictError
 from .exactjson import dumps, loads, write_string
@@ -289,17 +290,18 @@ def released_layout(table_name: Optional[TableName] = None) -> List[str]:
     commit and the sequence of the release that wrote it, one row per entity
     of a kind of a root."""
     name_function = table_name if table_name is not None else default_table_name
-    t = _tables_of(name_function)
-    # The name function is asked for the released table only here and by an
-    # adapter of a graph that keeps released rows.
-    released = _name_of(name_function, RELEASED_TABLE)
-    return [
-        f"CREATE TABLE IF NOT EXISTS {released} ("
-        "graph TEXT NOT NULL, kind TEXT NOT NULL, root_id TEXT NOT NULL, entity_key TEXT NOT NULL, "
-        f"commit_id TEXT NOT NULL REFERENCES {t.commit} (id), sequence INTEGER NOT NULL, data TEXT NOT NULL, "
-        "PRIMARY KEY (graph, kind, root_id, entity_key)"
-        ") STRICT"
-    ]
+    return _sqlite_layout.released(_layout_names(name_function))
+
+
+def _layout_names(table_name: TableName) -> TableName:
+    # Preserve the order of the name calls. Only the released layout asks
+    # for the released table, only the base layout for its indexes.
+    names = {local: _name_of(table_name, local) for local in SQLITE_TABLES}
+
+    def name(local: str) -> str:
+        return names[local] if local in names else _name_of(table_name, local)
+
+    return name
 
 
 def sqlite_layout(table_name: TableName = default_table_name) -> List[str]:
@@ -308,84 +310,7 @@ def sqlite_layout(table_name: TableName = default_table_name) -> List[str]:
     or CREATE [UNIQUE] INDEX IF NOT EXISTS, with no trigger and no
     transaction control, for a caller that runs its own migrations.
     ``SqliteAdapter.create_tables`` runs them."""
-    t = _tables_of(table_name)
-
-    def index(local: str) -> str:
-        return _name_of(table_name, local)
-
-    def history(table: str) -> str:
-        return (
-            f"CREATE TABLE IF NOT EXISTS {table} ("
-            "history_id TEXT NOT NULL PRIMARY KEY, graph TEXT NOT NULL, id TEXT NOT NULL, _version INTEGER NOT NULL, "
-            "operation TEXT NOT NULL CHECK (operation IN ('INSERT', 'UPDATE', 'DELETE')), data TEXT NOT NULL, "
-            "recorded_at INTEGER NOT NULL"
-            ") STRICT"
-        )
-
-    return [
-        # A ref's head and a commit's ref point at each other. A ref is
-        # written before any commit of it, and its head moves to a commit
-        # only once the commit is written, so both keys are checked at once,
-        # not deferred.
-        f"CREATE TABLE IF NOT EXISTS {t.ref} ("
-        "id TEXT NOT NULL PRIMARY KEY, graph TEXT NOT NULL, root_id TEXT NOT NULL, "
-        f"parent_ref_id TEXT REFERENCES {t.ref} (id), base_commit_id TEXT REFERENCES {t.commit} (id), "
-        f"head_commit_id TEXT REFERENCES {t.commit} (id), name TEXT NOT NULL, sealed_at INTEGER, "
-        "created_at INTEGER NOT NULL, created_by TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL, "
-        "deleted_at INTEGER, deleted_by TEXT, _version INTEGER NOT NULL"
-        ") STRICT",
-        # A root's live refs have distinct names: a name already taken is
-        # this index's SQLITE_CONSTRAINT_UNIQUE.
-        f"CREATE UNIQUE INDEX IF NOT EXISTS {index('ref_live_name')} ON {t.ref} (graph, root_id, name) "
-        "WHERE deleted_at IS NULL",
-        history(t.ref_history),
-        f"CREATE UNIQUE INDEX IF NOT EXISTS {index('ref_history_version')} ON {t.ref_history} (id, _version)",
-        f"CREATE TABLE IF NOT EXISTS {t.commit} ("
-        "id TEXT NOT NULL PRIMARY KEY, graph TEXT NOT NULL, root_id TEXT NOT NULL, "
-        f"ref_id TEXT NOT NULL REFERENCES {t.ref} (id), parent_commit_id TEXT REFERENCES {t.commit} (id), "
-        "message TEXT, schema_epoch INTEGER NOT NULL, content_hash TEXT NOT NULL, sequence INTEGER, "
-        "created_at INTEGER NOT NULL, created_by TEXT NOT NULL"
-        ") STRICT",
-        f"CREATE UNIQUE INDEX IF NOT EXISTS {index('commit_sequence')} ON {t.commit} (graph, root_id, sequence)",
-        f"CREATE TABLE IF NOT EXISTS {t.patch} ("
-        f"id TEXT NOT NULL PRIMARY KEY, graph TEXT NOT NULL, commit_id TEXT NOT NULL REFERENCES {t.commit} (id), "
-        "entity_kind TEXT NOT NULL, entity_key TEXT NOT NULL, entity_id TEXT NOT NULL, entity_version INTEGER NOT NULL, "
-        "operation TEXT NOT NULL CHECK (operation IN ('ADD', 'UPDATE', 'DELETE'))"
-        ") STRICT",
-        f"CREATE UNIQUE INDEX IF NOT EXISTS {index('patch_entity')} ON {t.patch} (commit_id, entity_kind, entity_key)",
-        f"CREATE INDEX IF NOT EXISTS {index('patch_pin')} ON {t.patch} (entity_id, entity_version)",
-        f"CREATE TABLE IF NOT EXISTS {t.snapshot} ("
-        f"id TEXT NOT NULL PRIMARY KEY, graph TEXT NOT NULL, commit_id TEXT NOT NULL REFERENCES {t.commit} (id), "
-        "entity_kind TEXT NOT NULL, entity_key TEXT NOT NULL, entity_id TEXT NOT NULL, entity_version INTEGER NOT NULL"
-        ") STRICT",
-        f"CREATE UNIQUE INDEX IF NOT EXISTS {index('snapshot_entry_entity')} ON {t.snapshot} "
-        "(commit_id, entity_kind, entity_key)",
-        f"CREATE INDEX IF NOT EXISTS {index('snapshot_entry_pin')} ON {t.snapshot} (entity_id, entity_version)",
-        f"CREATE TABLE IF NOT EXISTS {t.release} ("
-        "id TEXT NOT NULL PRIMARY KEY, graph TEXT NOT NULL, root_id TEXT NOT NULL, "
-        f"commit_id TEXT NOT NULL REFERENCES {t.commit} (id), created_at INTEGER NOT NULL, created_by TEXT NOT NULL, "
-        "updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL, _version INTEGER NOT NULL"
-        ") STRICT",
-        f"CREATE UNIQUE INDEX IF NOT EXISTS {index('release_root')} ON {t.release} (graph, root_id)",
-        history(t.release_history),
-        f"CREATE UNIQUE INDEX IF NOT EXISTS {index('release_history_version')} ON {t.release_history} (id, _version)",
-        f"CREATE TABLE IF NOT EXISTS {t.member} ("
-        "id TEXT NOT NULL PRIMARY KEY, graph TEXT NOT NULL, kind TEXT NOT NULL, entity_key TEXT NOT NULL, "
-        f"ref_id TEXT NOT NULL REFERENCES {t.ref} (id), root_id TEXT NOT NULL, "
-        "tombstone INTEGER NOT NULL CHECK (tombstone IN (0, 1)), _version INTEGER NOT NULL, data TEXT NOT NULL"
-        ") STRICT",
-        # Unique on the entity key of a kind on a ref, declared as (graph,
-        # kind, ref_id, entity_key) so it also serves a read of a ref's rows
-        # of a kind.
-        f"CREATE UNIQUE INDEX IF NOT EXISTS {index('member_entity')} ON {t.member} (graph, kind, ref_id, entity_key)",
-        f"CREATE TABLE IF NOT EXISTS {t.member_history} ("
-        "history_id TEXT NOT NULL PRIMARY KEY, graph TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, "
-        "_version INTEGER NOT NULL, operation TEXT NOT NULL CHECK (operation IN ('INSERT', 'UPDATE', 'DELETE')), "
-        "data TEXT NOT NULL, recorded_at INTEGER NOT NULL"
-        ") STRICT",
-        f"CREATE UNIQUE INDEX IF NOT EXISTS {index('member_history_version')} ON {t.member_history} (id, _version)",
-        f"CREATE INDEX IF NOT EXISTS {index('member_history_recorded')} ON {t.member_history} (graph, kind, recorded_at)",
-    ]
+    return _sqlite_layout.statements(_layout_names(table_name))
 
 
 def _system_clock() -> int:

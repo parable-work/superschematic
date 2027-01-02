@@ -23,6 +23,7 @@ pub mod runner;
 pub mod store;
 pub mod telemetry;
 pub mod test_reports;
+mod transfer;
 
 pub use bundle_cache::{
     bundle_cache_key, BundleCacheStats, BundleRequest, PreparedBundle, RepoBundleCache,

@@ -8,10 +8,13 @@ use std::time::{Duration, Instant, SystemTime};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
+use crate::config::RunnerConfig;
 use crate::error::Error;
+use crate::forge::CheckClaim;
 use crate::runner::{
-    ensure_commit_in_mirror_with_depth, resolve_base_commit_in_mirror_with_depth, run_host_git,
-    run_host_git_vec, BUNDLE_BASE_REF, BUNDLE_HEAD_REF,
+    ensure_commit_in_mirror_with_depth, normalize_base_ref,
+    resolve_base_commit_in_mirror_with_depth, run_host_git, run_host_git_vec, sanitize_component,
+    BUNDLE_BASE_REF, BUNDLE_HEAD_REF,
 };
 use crate::store::{hex_encode, sha256_file};
 
@@ -34,6 +37,26 @@ pub struct BundleRequest {
     /// When true, build a shallow single-commit `.git` tar archive instead of
     /// a full-history `git bundle` packfile.
     pub shallow: bool,
+}
+
+impl BundleRequest {
+    pub(crate) fn from_claim(config: &RunnerConfig, claim: &CheckClaim, shallow: bool) -> Self {
+        Self {
+            git_dir: config.output_store.join("git"),
+            repo_slug: sanitize_component(&claim.repository),
+            clone_url: claim.git_clone_url.clone(),
+            sha: claim.sha.clone(),
+            base_ref: normalize_base_ref(claim.base_ref.as_deref()),
+            base_sha: claim
+                .base_sha
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            forge_token: config.forge_token.clone(),
+            shallow,
+        }
+    }
 }
 
 /// Snapshot of local bundle cache activity for diagnostics and tests.
@@ -189,26 +212,12 @@ impl RepoBundleCache {
             }
         }
 
-        // Serialize git mirror operations per repository so concurrent builds
-        // of different commits in the same repo never contend on `.git` locks.
-        let repo_lock = {
-            let mut locks = repo_locks.lock().await;
-            Arc::clone(
-                locks
-                    .entry(req.repo_slug.clone())
-                    .or_insert_with(|| Arc::new(Mutex::new(()))),
-            )
-        };
-        let repo_guard = repo_lock.lock_owned().await;
-
         let bundles_dir_build = bundles_dir.clone();
         let key_build = key.clone();
-        let built = tokio::task::spawn_blocking(move || {
-            let _hold_repo_lock = repo_guard;
-            build_atomic_bundle(&req, &bundles_dir_build, &key_build)
+        let built = prepare_mirror(req, repo_locks, move |req, mirror| {
+            build_atomic_bundle(req, mirror, &bundles_dir_build, &key_build)
         })
-        .await
-        .map_err(|err| Error::Execution(format!("host git bundle task failed: {err}")))??;
+        .await?;
 
         let (sha256, size_bytes) = sha256_file(&built.path).await?;
         let cached = Arc::new(CachedBundle {
@@ -451,13 +460,67 @@ fn build_shallow_git_tar(
     res
 }
 
-fn build_atomic_bundle(
-    req: &BundleRequest,
-    bundles_dir: &Path,
-    key: &str,
-) -> Result<BuiltBundleFile, Error> {
+// Host fetches and bundle builds must share one critical section for a
+// repository. Keep the guard in the blocking task even if its caller is
+// cancelled. Checkouts and hashing stay outside this lock.
+pub(crate) async fn prepare_mirror<T: Send + 'static>(
+    req: BundleRequest,
+    repo_locks: &Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
+    consume: impl FnOnce(&BundleRequest, &PreparedMirror) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    let lock = {
+        let mut locks = repo_locks.lock().await;
+        Arc::clone(locks.entry(req.repo_slug.clone()).or_default())
+    };
+    let guard = lock.lock_owned().await;
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let mirror = open_mirror(&req)?;
+        consume(&req, &mirror)
+    })
+    .await
+    .map_err(|e| Error::Execution(format!("preparing git mirror: {e}")))?
+}
+
+pub(crate) struct PreparedMirror {
+    dir: PathBuf,
+    pub(crate) path: String,
+    refs: Vec<String>,
+    base_commit: Option<String>,
+    pub(crate) base_branch: Option<String>,
+}
+
+impl PreparedMirror {
+    fn install(&mut self, name: &str, sha: &str) -> Result<(), Error> {
+        run_host_git_vec(&[
+            "-C".into(),
+            self.path.clone(),
+            "update-ref".into(),
+            name.into(),
+            sha.into(),
+        ])?;
+        self.refs.push(name.to_owned());
+        Ok(())
+    }
+}
+
+// Drop temporary refs on all paths, including failure to install the base.
+impl Drop for PreparedMirror {
+    fn drop(&mut self) {
+        for name in &self.refs {
+            let _ = run_host_git_vec(&[
+                "-C".into(),
+                self.path.clone(),
+                "update-ref".into(),
+                "-d".into(),
+                name.clone(),
+            ]);
+        }
+    }
+}
+
+fn open_mirror(req: &BundleRequest) -> Result<PreparedMirror, Error> {
     fs::create_dir_all(&req.git_dir)?;
-    fs::create_dir_all(bundles_dir)?;
 
     let mirror_name = if req.shallow {
         format!("{}.shallow.git", req.repo_slug)
@@ -492,74 +555,62 @@ fn build_atomic_bundle(
         req.base_sha.as_deref(),
         req.shallow,
     );
-    let has_base = resolved_base.is_some();
-    let base_branch = if has_base {
-        Some(req.base_ref.clone().unwrap_or_else(|| String::from("main")))
-    } else {
-        None
+    let base_branch = resolved_base
+        .as_ref()
+        .map(|_| req.base_ref.clone().unwrap_or_else(|| "main".to_owned()));
+    let mut mirror = PreparedMirror {
+        dir: mirror_dir,
+        path: mirror_str,
+        refs: Vec::new(),
+        base_commit: resolved_base.clone(),
+        base_branch,
     };
+    mirror.install(BUNDLE_HEAD_REF, &req.sha)?;
+    if let Some(base) = resolved_base {
+        mirror.install(BUNDLE_BASE_REF, &base)?;
+    }
+    Ok(mirror)
+}
 
+fn build_atomic_bundle(
+    req: &BundleRequest,
+    mirror: &PreparedMirror,
+    bundles_dir: &Path,
+    key: &str,
+) -> Result<BuiltBundleFile, Error> {
+    fs::create_dir_all(bundles_dir)?;
     let tmp_path = unique_temp_bundle_path(bundles_dir, key);
     let _ = fs::remove_file(&tmp_path);
 
-    run_host_git_vec(&[
-        "-C".into(),
-        mirror_str.clone(),
-        "update-ref".into(),
-        BUNDLE_HEAD_REF.into(),
-        req.sha.clone(),
-    ])?;
-
-    let mut bundle_refs = vec![BUNDLE_HEAD_REF.to_string()];
-    if let Some(ref bsha) = resolved_base {
-        run_host_git_vec(&[
-            "-C".into(),
-            mirror_str.clone(),
-            "update-ref".into(),
-            BUNDLE_BASE_REF.into(),
-            bsha.clone(),
-        ])?;
-        bundle_refs.push(BUNDLE_BASE_REF.to_string());
-    }
-
     let create_res = if req.shallow {
         build_shallow_git_tar(
-            &mirror_dir,
-            &mirror_str,
+            &mirror.dir,
+            &mirror.path,
             bundles_dir,
             key,
             &req.sha,
-            resolved_base.as_deref(),
+            mirror.base_commit.as_deref(),
             &tmp_path,
         )
     } else {
         let mut bundle_args = vec![
             "-C".into(),
-            mirror_str.clone(),
+            mirror.path.clone(),
             "bundle".into(),
             "create".into(),
             "-q".into(),
             tmp_path.to_string_lossy().into_owned(),
         ];
-        bundle_args.extend(bundle_refs.iter().cloned());
+        bundle_args.extend(mirror.refs.iter().cloned());
         run_host_git_vec(&bundle_args)
     };
 
-    for r in &bundle_refs {
-        let _ = run_host_git_vec(&[
-            "-C".into(),
-            mirror_str.clone(),
-            "update-ref".into(),
-            "-d".into(),
-            r.clone(),
-        ]);
-    }
     if let Err(err) = create_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }
 
-    let final_path = bundle_final_path(bundles_dir, key, has_base, req.shallow);
+    let final_path = bundle_final_path(bundles_dir, key, mirror.base_commit.is_some(), req.shallow);
     if let Err(err) = fs::rename(&tmp_path, &final_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(Error::Io(err));
@@ -567,7 +618,7 @@ fn build_atomic_bundle(
 
     Ok(BuiltBundleFile {
         path: final_path,
-        base_branch,
+        base_branch: mirror.base_branch.clone(),
     })
 }
 
