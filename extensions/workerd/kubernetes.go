@@ -299,22 +299,13 @@ func isPublic(d ir.ResolvedDeployable) bool {
 func boundSecrets(deployables []ir.ResolvedDeployable, v envValues, urlSecrets map[string]string) ([]string, error) {
 	var out []string
 	for _, d := range deployables {
-		for _, b := range d.Bindings {
-			switch b.Source {
-			case ir.BindingSecret:
-				if b.Secret != "" {
-					out = append(out, b.Secret)
-				}
-			case ir.BindingDerived:
-				vars, err := ir.DerivedVariables(b.Field, b.Value)
-				if err != nil {
-					return nil, fmt.Errorf("workerd: %s: binding %s: %w", d.Name, b.Field, err)
-				}
-				for _, dv := range vars {
-					if secret := urlSecret(dv, urlSecrets); secret != "" {
-						out = append(out, secret)
-					}
-				}
+		variables, err := registry.BindingVariables(d)
+		if err != nil {
+			return nil, fmt.Errorf("workerd: %s: %w", d.Name, err)
+		}
+		for _, variable := range variables {
+			if secret := workerSecret(variable, urlSecrets); secret != "" {
+				out = append(out, secret)
 			}
 		}
 	}

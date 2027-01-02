@@ -46,10 +46,11 @@ const PassphraseProvider = "passphrase"
 // lists no update its provider makes to it in the same deploy, and lists a
 // node that reads one of its outputs as one whose input is unknown.
 func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) ([]registry.PlannedChange, error) {
-	r, err := p.open(ctx, req, true)
+	opened, err := p.open(ctx, req, true)
 	if err != nil {
 		return nil, err
 	}
+	r := &stepRun{run: opened}
 	if err := r.checkParent(ctx); err != nil {
 		return nil, err
 	}
@@ -138,13 +139,18 @@ func urnName(urn string) string {
 // the state holds under another ID becomes its node (handOver).
 // A step without nodes, such as a migrate step, runs nothing.
 func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, step ir.DeployStep) error {
+	return (&deployment{Provisioner: p}).Apply(ctx, req, step)
+}
+
+func (p *deployment) Apply(ctx context.Context, req registry.ProvisionRequest, step ir.DeployStep) error {
 	if len(step.Resources) == 0 {
 		return nil
 	}
-	r, err := p.open(ctx, req, true)
+	opened, err := p.open(ctx, req, true)
 	if err != nil {
 		return err
 	}
+	r := &stepRun{run: opened}
 	if err := r.checkParent(ctx); err != nil {
 		return err
 	}
@@ -180,6 +186,7 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 		}
 		opts = append(opts, optup.Target(append(targets, orphans...)))
 	}
+	r.exported = nil
 	if _, err := r.stack.Up(ctx, opts...); err != nil {
 		return fmt.Errorf("pulumi: up %s, step %s: %w", r.name, stepName(step), err)
 	}
@@ -193,7 +200,7 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 // state, so the `up` recreates it, and the key nodes it replaces with it
 // (docs/stack-model.md, section 9.2). A step with no such node refreshes
 // nothing.
-func (p *Provisioner) refreshExpiring(ctx context.Context, r *run, env *ir.ResolvedEnvironment, step ir.DeployStep) error {
+func (p *Provisioner) refreshExpiring(ctx context.Context, r *stepRun, env *ir.ResolvedEnvironment, step ir.DeployStep) error {
 	expires := map[string]bool{}
 	if env != nil && env.Resources != nil {
 		for _, res := range env.Resources.Resources {
@@ -211,7 +218,7 @@ func (p *Provisioner) refreshExpiring(ctx context.Context, r *run, env *ir.Resol
 	if len(ids) == 0 {
 		return nil
 	}
-	exported, err := r.stack.Export(ctx)
+	exported, err := r.export(ctx)
 	if err != nil {
 		return fmt.Errorf("pulumi: read the state of %s: %w", r.name, err)
 	}
@@ -238,6 +245,7 @@ func (p *Provisioner) refreshExpiring(ctx context.Context, r *run, env *ir.Resol
 	if p.Progress != nil {
 		opts = append(opts, optrefresh.ProgressStreams(p.Progress))
 	}
+	r.exported = nil
 	if _, err := r.stack.Refresh(ctx, opts...); err != nil {
 		return fmt.Errorf("pulumi: refresh the rotating nodes of %s, step %s: %w", r.name, stepName(step), err)
 	}
@@ -255,8 +263,8 @@ func (p *Provisioner) refreshExpiring(ctx context.Context, r *run, env *ir.Resol
 //
 // Pulumi's engine always schedules both kinds for destruction during a
 // targeted update and refuses to proceed unless their URNs are in `--target`.
-func (r *run) dependentOrphans(ctx context.Context, ids []string) ([]string, error) {
-	exported, err := r.stack.Export(ctx)
+func (r *stepRun) dependentOrphans(ctx context.Context, ids []string) ([]string, error) {
+	exported, err := r.export(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("pulumi: read the state of %s: %w", r.name, err)
 	}
@@ -343,11 +351,11 @@ func extraTargetsFromDeployment(deployment []byte, graphKeys map[string]string, 
 // Repointing default provider references in place keeps untargeted resources on
 // the active default provider without touching or deploying them during the
 // targeted step.
-func (r *run) repointDefaultProviders(ctx context.Context, providerVersions, pluginDownloadURLs map[string]string) error {
+func (r *stepRun) repointDefaultProviders(ctx context.Context, providerVersions, pluginDownloadURLs map[string]string) error {
 	if len(providerVersions) == 0 {
 		return nil
 	}
-	exported, err := r.stack.Export(ctx)
+	exported, err := r.export(ctx)
 	if err != nil {
 		return fmt.Errorf("pulumi: read the state of %s: %w", r.name, err)
 	}
@@ -358,7 +366,7 @@ func (r *run) repointDefaultProviders(ctx context.Context, providerVersions, plu
 	if !changed {
 		return nil
 	}
-	if err := r.stack.Import(ctx, apitype.UntypedDeployment{
+	if err := r.importState(ctx, apitype.UntypedDeployment{
 		Version:    exported.Version,
 		Deployment: updated,
 	}); err != nil {
@@ -632,13 +640,14 @@ func stepName(step ir.DeployStep) string {
 // still holds as its own, stays for the parent (handOver). A run that was
 // never applied has no stack, and Destroy does nothing.
 func (p *Provisioner) Destroy(ctx context.Context, req registry.ProvisionRequest) error {
-	r, err := p.open(ctx, req, false)
+	opened, err := p.open(ctx, req, false)
 	if errors.Is(err, errNoStack) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	r := &stepRun{run: opened}
 	if err := p.handOver(ctx, r, true); err != nil {
 		return err
 	}
@@ -646,6 +655,7 @@ func (p *Provisioner) Destroy(ctx context.Context, req registry.ProvisionRequest
 	if p.Progress != nil {
 		opts = append(opts, optdestroy.ProgressStreams(p.Progress))
 	}
+	r.exported = nil
 	if _, err := r.stack.Destroy(ctx, opts...); err != nil {
 		return fmt.Errorf("pulumi: destroy %s: %w", r.name, err)
 	}
@@ -657,6 +667,10 @@ func (p *Provisioner) Destroy(ctx context.Context, req registry.ProvisionRequest
 // deploy manifest holds a secret. So is an output the stack lacks or holds
 // as unknown, which a step not yet applied has not produced.
 func (p *Provisioner) Outputs(ctx context.Context, req registry.ProvisionRequest) (map[string]map[string]any, error) {
+	return (&deployment{Provisioner: p}).Outputs(ctx, req)
+}
+
+func (p *deployment) Outputs(ctx context.Context, req registry.ProvisionRequest) (map[string]map[string]any, error) {
 	r, err := p.open(ctx, req, false)
 	if errors.Is(err, errNoStack) {
 		return nil, fmt.Errorf("pulumi: environment %s has no stack %s; apply it first", req.Environment.Environment, r.name)
@@ -671,7 +685,10 @@ func (p *Provisioner) Outputs(ctx context.Context, req registry.ProvisionRequest
 	out := map[string]map[string]any{}
 	for _, exp := range r.prog.exports {
 		value, ok := values[exp.Key]
-		if !ok || value.Secret || !known(value.Value) {
+		// A targeted update can export an empty physical ID for a
+		// resource scheduled in a later step. Other empty strings are
+		// legitimate outputs.
+		if !ok || value.Secret || !known(value.Value) || (exp.Name == "id" && value.Value == "") {
 			continue
 		}
 		if out[exp.Resource] == nil {
@@ -690,6 +707,10 @@ var _ registry.SecretOutputReader = (*Provisioner)(nil)
 // as the cloudflare target's account tokens (D64). The program exports
 // nothing for it, so the value never becomes a stack output.
 func (p *Provisioner) SecretOutput(ctx context.Context, req registry.ProvisionRequest, out ir.Output) (string, error) {
+	return (&deployment{Provisioner: p}).SecretOutput(ctx, req, out)
+}
+
+func (p *deployment) SecretOutput(ctx context.Context, req registry.ProvisionRequest, out ir.Output) (string, error) {
 	if strings.ContainsAny(out.Name, ".[") {
 		return "", fmt.Errorf("pulumi: output %q of node %s is a path; SecretOutput reads a top-level output", out.Name, out.Resource)
 	}
@@ -771,7 +792,7 @@ func plainValue(raw json.RawMessage) (string, error) {
 // errNoStack is open's error for a run that has no stack yet.
 var errNoStack = errors.New("no stack")
 
-// run is one operation on one run's stack.
+// run is the workspace, stack and checked program of a provision request.
 type run struct {
 	ws    auto.Workspace
 	stack auto.Stack
@@ -781,8 +802,9 @@ type run struct {
 	// parameters are the values of the environment's parameters.
 	parameters map[string]string
 
-	// parentOut is what parentOutputs read, once per run.
-	parentOut auto.OutputMap
+	// rendered is the expected program. Recheck the file between steps,
+	// even when opening the workspace just once.
+	rendered []byte
 }
 
 // open checks req, finds the CLI, opens a local workspace over the
@@ -802,7 +824,7 @@ func (p *Provisioner) open(ctx context.Context, req registry.ProvisionRequest, c
 	if r.prog, err = newProgram(env, p.ProviderVersions, p.PluginDownloadURLs); err != nil {
 		return r, err
 	}
-	if err := p.checkProgram(env, req.Dir); err != nil {
+	if err := r.checkProgram(req.Dir); err != nil {
 		return r, err
 	}
 	if req.Backend.URL == "" {
@@ -907,14 +929,18 @@ func (p *Provisioner) command() (auto.PulumiCommand, error) {
 
 // checkProgram refuses a directory whose Pulumi.yaml is not the one Render
 // writes for env, so a run never applies a stale program.
-func (p *Provisioner) checkProgram(env *ir.ResolvedEnvironment, dir string) error {
+func (r *run) checkProgram(dir string) error {
 	if dir == "" {
 		return fmt.Errorf("pulumi: the request names no program directory")
 	}
-	want, err := renderProgram(env, p.ProviderVersions, p.PluginDownloadURLs)
-	if err != nil {
-		return err
+	if r.rendered == nil {
+		data, err := r.prog.render()
+		if err != nil {
+			return err
+		}
+		r.rendered = data
 	}
+	env := r.prog.env
 	got, err := os.ReadFile(filepath.Join(dir, ProgramFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("pulumi: %s has no %s; render environment %s first", dir, ProgramFile, env.Environment)
@@ -922,7 +948,7 @@ func (p *Provisioner) checkProgram(env *ir.ResolvedEnvironment, dir string) erro
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(got, want) {
+	if !bytes.Equal(got, r.rendered) {
 		return fmt.Errorf("pulumi: %s is not the program environment %s renders; render it again", filepath.Join(dir, ProgramFile), env.Environment)
 	}
 	return nil
@@ -959,7 +985,7 @@ func (r *run) keepSecretsProvider(ctx context.Context, provider string) error {
 // the parent environment's stack exports every output the member reads
 // from it. A stack reference reads a missing output as null, which would
 // reach a property unnoticed.
-func (r *run) checkParent(ctx context.Context) error {
+func (r *stepRun) checkParent(ctx context.Context) error {
 	if r.prog.parent == "" {
 		return nil
 	}
@@ -986,7 +1012,7 @@ func (r *run) checkParent(ctx context.Context) error {
 }
 
 // parentOutputs reads the outputs of the parent environment's stack.
-func (r *run) parentOutputs(ctx context.Context) (auto.OutputMap, error) {
+func (r *stepRun) parentOutputs(ctx context.Context) (auto.OutputMap, error) {
 	if r.parentOut != nil {
 		return r.parentOut, nil
 	}

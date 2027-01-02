@@ -9,12 +9,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -151,6 +150,8 @@ ENTRYPOINT ["/superschematic-migrate"]
 `, version, stack.GoVersion, migrateModule)
 }
 
+var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
 func (r migrationRunner) resolveMigrateImage(ctx context.Context, env *ir.ResolvedEnvironment, v values, log io.Writer) (string, error) {
 	if log == nil {
 		log = io.Discard
@@ -166,40 +167,10 @@ func (r migrationRunner) resolveMigrateImage(ctx context.Context, env *ir.Resolv
 	if version == "" {
 		return "", fmt.Errorf("gke: this binary pins no release version for %s; set %s=<repository>@sha256:<digest>", migrateImageName, gcp.MigrateImageEnv)
 	}
-	repo := v.imageRepository + "/" + migrateImageName
-	tagged := repo + ":" + version
-	cloud := r.ext.cloud()
-	digest, err := cloud.ImageDigest(ctx, tagged)
-	if err == nil {
-		return repo + "@" + digest, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("gke: look up migration image %s: %w", tagged, err)
-	}
-	tarBytes, err := singleFileTar("Dockerfile", []byte(gkeMigrateDockerfile(version)))
-	if err != nil {
-		return "", err
-	}
-	bucket, prefix := gcsTarget(v)
-	object := prefixedObject(prefix, buildPrefix+legacyName(env.Stack)+"/"+migrateImageName+"/"+version+".tar.gz")
-	if err := cloud.WriteObject(ctx, bucket, object, tarBytes); err != nil {
-		return "", err
-	}
-	_, _ = fmt.Fprintf(log, "  build %s with Cloud Build\n", tagged)
-	res, err := cloud.RunBuild(ctx, v.project, v.region, gcp.BuildSpec{
-		Bucket:     bucket,
-		Object:     object,
-		Dockerfile: "Dockerfile",
-		Image:      tagged,
-		Timeout:    buildTimeout,
+	return r.ext.GCP.BuildImage(ctx, buildLocation(v, env.Stack, migrateImageName), gcp.ImageBuild{
+		Tag: version, ContextKey: version, Dockerfile: "Dockerfile", Log: log,
+		Archive: func() ([]byte, error) { return singleFileTar("Dockerfile", []byte(gkeMigrateDockerfile(version))) },
 	})
-	if err != nil {
-		return "", err
-	}
-	if !digestPattern.MatchString(res.Digest) {
-		return "", fmt.Errorf("gke: migration image build %s returned invalid digest %q", res.ID, res.Digest)
-	}
-	return repo + "@" + res.Digest, nil
 }
 
 func (r migrationRunner) Migrate(ctx context.Context, req registry.MigrationRequest) error {

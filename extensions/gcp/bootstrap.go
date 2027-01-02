@@ -584,7 +584,7 @@ func (b bootstrapper) Bootstrap(ctx context.Context, req registry.BootstrapReque
 	if err := req.Provisioner.Render(graph, dir); err != nil {
 		return nil, err
 	}
-	backend, err := stateStore(b).Backend(ctx, env)
+	backend, err := b.ext.StateStore(Name, stateLocation).Backend(ctx, env)
 	if err != nil {
 		return nil, err
 	}

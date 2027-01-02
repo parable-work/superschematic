@@ -769,34 +769,26 @@ func lowerProcess(ctx registry.PlatformContext) (registry.Lowered, error) {
 // the process, so no file under the output root holds it (D63). claim
 // refuses a name the platform sets itself.
 func processEnv(d ir.ResolvedDeployable, claim func(string) error) ([]any, error) {
+	variables, err := registry.BindingVariables(d)
+	if err != nil {
+		return nil, err
+	}
 	var env []any
-	for _, b := range d.Bindings {
-		if b.Source == ir.BindingDerived {
-			vars, err := ir.DerivedVariables(b.Field, b.Value)
-			if err != nil {
-				return nil, fmt.Errorf("binding %s: %w", b.Field, err)
-			}
-			for _, v := range vars {
-				if err := claim(v.Name); err != nil {
-					return nil, err
-				}
-				env = append(env, map[string]any{"name": v.Name, "value": v.Value})
-			}
-			continue
-		}
-		if err := claim(b.Field); err != nil {
+	for _, variable := range variables {
+		if err := claim(variable.Name); err != nil {
 			return nil, err
 		}
-		entry := map[string]any{"name": b.Field}
-		switch b.Source {
-		case ir.BindingLiteral, ir.BindingPeer:
-			entry["value"] = b.Value
-		case ir.BindingParameter:
-			entry["value"] = ir.Parameter(b.Parameter)
-		case ir.BindingSecret:
-			entry["secret"] = b.Secret
-		default:
-			return nil, fmt.Errorf("binding %s has source %q", b.Field, b.Source)
+		entry := map[string]any{"name": variable.Name}
+		if variable.Kind == registry.VariableSecret {
+			entry["secret"] = variable.SecretID
+		} else {
+			// The local graph carries native literal values. The process
+			// provisioner turns them into text when it starts the process.
+			value := variable.Value
+			if b := variable.Binding; b.Source == ir.BindingLiteral || b.Source == ir.BindingPeer {
+				value = b.Value
+			}
+			entry["value"] = value
 		}
 		env = append(env, entry)
 	}

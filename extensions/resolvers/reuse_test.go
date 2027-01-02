@@ -28,6 +28,7 @@ func TestPlanResolversOnlyReuseFileFacts(t *testing.T) {
 		dirs                     []string
 		manifest, source, broken string
 	}{
+		{resolvers.JSPackage, jsFiles(), []string{"web/shop", "packages/unrelated", "packages/ui", "web/shop"}, "packages/ui/package.json", "tsconfig.base.json", "{"},
 		{resolvers.RustCrate, rust, []string{"crates/unrelated", "crates/api", "crates/model"}, "crates/model/Cargo.toml", "crates/model/src/lib.rs", "[package\n"},
 		{resolvers.GoModule, goTree, []string{"go/tools", "go/api", "go/lib"}, "go/lib/go.mod", "go/lib/lib.go", "module broken\nrequire (\n"},
 	} {
@@ -76,6 +77,77 @@ func TestPlanResolversOnlyReuseFileFacts(t *testing.T) {
 			}
 			if _, err := spec.ForPlan()(req); err == nil || err.Error() != want.Error() {
 				t.Fatalf("fresh plan: got %v, want %v", err, want)
+			}
+		})
+	}
+}
+
+func TestPlanWorkspaceAndImageReuse(t *testing.T) {
+	reg, err := generator.Assemble(registry.DefaultNaming(), resolvers.Extension{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, kind string
+		files      map[string]string
+		inputs     []string
+		once       []string
+	}{
+		{
+			"pnpm", resolvers.JSPackage, map[string]string{
+				"pnpm-workspace.yaml": "packages:\n  - 'pkg/*'\n",
+				"pkg/a/package.json":  `{"name":"a","dependencies":{"b":"workspace:*"}}`,
+				"pkg/b/package.json":  `{"name":"b"}`,
+				"pkg/c/package.json":  `{"name":"c","dependencies":{"unknown":"workspace:*"}}`,
+			},
+			[]string{`{"dir":"pkg/a"}`, `{"dir":"pkg/b","workspace":"."}`, `{"dir":"pkg/c"}`},
+			[]string{"pnpm-workspace.yaml", "pkg/a/package.json", "pkg/b/package.json", "pkg/c/package.json"},
+		},
+		{
+			"generated workspace", resolvers.JSPackage, map[string]string{
+				"dist/bun.lock":  `{"workspaces":{"../a":{"name":"a"},"../b":{"name":"b"}}}`,
+				"a/package.json": `{"name":"a","dependencies":{"b":"workspace:*"}}`,
+				"b/package.json": `{"name":"b"}`,
+			},
+			[]string{`{"dir":"a","workspace":"dist"}`, `{"dir":"b","workspace":"dist"}`, `{"dir":"a"}`},
+			[]string{"dist/bun.lock", "a/package.json", "b/package.json"},
+		},
+		{
+			"image", resolvers.Image, map[string]string{
+				"Dockerfile":       "FROM scratch\nCOPY . /src\n",
+				"Other.Dockerfile": "FROM scratch\nCOPY src /src\n",
+				"a/.dockerignore":  "excluded\n",
+				"a/src/main":       "", "a/excluded": "",
+				"b/src/main": "", "b/excluded": "",
+			},
+			[]string{`{"dockerfile":"Dockerfile","context":"a"}`, `{"dockerfile":"Other.Dockerfile","context":"a"}`, `{"dockerfile":"Dockerfile","context":"b"}`},
+			[]string{"Dockerfile", "Other.Dockerfile", "a/.dockerignore"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, ok := reg.TaskResolver(tc.kind)
+			if !ok || spec.ForPlan == nil {
+				t.Fatal("missing plan resolver")
+			}
+			resolve := spec.ForPlan()
+			tree := newCommit(tc.files)
+			for _, input := range tc.inputs {
+				req := registry.TaskResolveRequest{Tree: tree, Spec: json.RawMessage(input)}
+				got, gotErr := resolve(req)
+				req.Tree = newCommit(tc.files)
+				want, wantErr := spec.Resolve(req)
+				if !reflect.DeepEqual(got, want) || (gotErr == nil) != (wantErr == nil) || gotErr != nil && gotErr.Error() != wantErr.Error() {
+					t.Errorf("%s: got %+v (%v), want %+v (%v)", input, got, gotErr, want, wantErr)
+				}
+			}
+			reads := map[string]int{}
+			for _, name := range tree.read {
+				reads[name]++
+			}
+			for _, name := range tc.once {
+				if reads[name] != 1 {
+					t.Errorf("%s read %d times, want once", name, reads[name])
+				}
 			}
 		})
 	}

@@ -16,12 +16,8 @@ import (
 // functions, triggers and views. The order matters only for the names
 // Postgres chooses for unnamed constraints, which depend on the names taken
 // before them.
-func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, error) {
+func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options, out *sqlgen.DDLOutput) (*Model, error) {
 	m := &Model{Version: ModelVersion, Dialect: Postgres, Service: opts.SchemaName}
-	out, err := sqlgen.Generate(schema, opts)
-	if err != nil {
-		return nil, err
-	}
 	if out == nil {
 		return m, nil
 	}
@@ -107,250 +103,77 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		m.Triggers = append(m.Triggers, trigger)
 	}
 
-	for _, e := range out.EnqueueTriggers {
-		m.Functions = append(m.Functions, &Function{Name: e.FunctionName, Definition: e.FunctionSQL(), Origin: e.Origin})
-		trigger, err := modelTrigger(e.Trigger(), e.Origin)
-		if err != nil {
-			return nil, err
-		}
-		if e.Backfill {
-			trigger.Backfill = e.BackfillSQL()
-		}
-		if e.BackfillOnWhenChange {
-			trigger.BackfillOnWhenChange = e.BackfillSQL()
-		}
-		trigger.When = e.WhenSQL()
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	// A @notifyChanges table's pg_notify trigger (#696): created after the
-	// table, replaced in place when `by` columns change, and dropped when
-	// removed; no backfill.
-	for _, s := range out.SubscriptionTriggers {
-		m.Functions = append(m.Functions, &Function{Name: s.FunctionName, Definition: s.FunctionSQL(), Origin: s.Origin})
-		trigger, err := modelTrigger(s.Trigger(), s.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	// A hearing table's change trigger (D103), which the planner creates
-	// after the queue's table, replaces in place and drops as it does
-	// @enqueueOnChange's; it has no backfill.
-	for _, c := range out.ChangeTriggers {
-		m.Functions = append(m.Functions, &Function{Name: c.FunctionName, Definition: c.FunctionSQL(), Origin: c.Origin})
-		trigger, err := modelTrigger(c.Trigger(), c.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	// A relative recurrence's target trigger (#626), which writes the
-	// recurring table's change queue: placed, replaced and dropped as the
-	// change trigger is; no backfill.
-	for _, c := range out.TargetChangeTriggers {
-		m.Functions = append(m.Functions, &Function{Name: c.FunctionName, Definition: c.FunctionSQL(), Origin: c.Origin})
-		trigger, err := modelTrigger(c.Trigger(), c.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-
-	// A @stateMachine's guard (D118): its function, and the trigger that
-	// refuses a move the machine does not list, which the planner places by
-	// Trigger.Refuses and Trigger.StateGuard.
-	for _, g := range out.StateGuards {
-		m.Functions = append(m.Functions, &Function{Name: g.FunctionName, Definition: g.FunctionSQL(), Origin: g.Origin})
-		trigger, err := modelTrigger(g.Trigger(), g.Origin)
-		if err != nil {
-			return nil, err
-		}
-		trigger.StateGuard = modelStateGuard(g)
-		m.Triggers = append(m.Triggers, trigger)
-	}
-
-	// A @fenced counter (D119): its function, and the trigger that refuses
-	// an update that does not advance the fence, placed as a guard's is.
-	for _, f := range out.Fences {
-		m.Functions = append(m.Functions, &Function{Name: f.FunctionName, Definition: f.FunctionSQL(), Origin: f.Origin})
-		trigger, err := modelTrigger(f.Trigger(), f.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-
-	// Cross-store erasure fenced-root check helper and fence triggers (#926).
-	if h := out.ErasureFenceHelper; h != nil {
-		m.Functions = append(m.Functions, &Function{
-			Name:       h.FunctionName,
-			Arguments:  sqlgen.ErasureFenceHelperArguments,
-			Definition: h.FunctionSQL(),
-			Origin:     h.Origin,
-		})
-	}
-	for _, ef := range out.ErasureFenceTriggers {
-		m.Functions = append(m.Functions, &Function{Name: ef.FunctionName, Definition: ef.FunctionSQL(), Origin: ef.Origin})
-		trigger, err := modelTrigger(ef.Trigger(), ef.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-
-	// An @audience table's trigger and a parent's cascade (D156): each
-	// function, and the trigger that runs it. The audience trigger resolves
-	// a table's rows once when it is created on one that holds rows, and
-	// again when a plan changes its levels (#1324); the cascade then
-	// resolves the children, which a plan may have resolved before their
-	// parent.
 	levels := map[string]string{}
 	for _, a := range resolved {
 		if key := a.LevelsKey(); key != "" {
 			levels[a.Table] = key
 		}
 	}
-	for _, a := range out.AudienceTriggers {
-		m.Functions = append(m.Functions, &Function{Name: a.FunctionName, Definition: a.FunctionSQL(), Origin: a.Origin})
-		trigger, err := modelTrigger(a.Trigger(), a.Origin)
+
+	for _, source := range out.TriggerSources(sqlgen.PostgresTriggerOrder) {
+		if h := source.Helper; h != nil {
+			m.Functions = append(m.Functions, &Function{
+				Name: h.FunctionName, Arguments: sqlgen.ErasureFenceHelperArguments,
+				Definition: h.FunctionSQL(), Origin: source.Origin,
+			})
+			continue
+		}
+		def := source.Definition
+		t := def.Trigger()
+		m.Functions = append(m.Functions, &Function{Name: t.Function, Definition: def.FunctionSQL(), Origin: source.Origin})
+		trigger, err := modelTrigger(t, source.Origin)
 		if err != nil {
 			return nil, err
 		}
-		trigger.Backfill = a.BackfillSQL()
-		trigger.BackfillNote = fmt.Sprintf("Backfilling %s resolves the audience of every row of %s while the new trigger's lock blocks writes to %s.", a.TriggerName, a.Table, a.Table)
-		if key := a.LevelsKey(); key != "" {
-			trigger.When, trigger.BackfillOnWhenChange = key, trigger.Backfill
-		}
-		if a.Public || a.Links {
-			trigger.Audience = modelAudience(a)
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	for _, c := range out.AudienceCascades {
-		m.Functions = append(m.Functions, &Function{Name: c.FunctionName, Definition: c.FunctionSQL(), Origin: c.Origin})
-		trigger, err := modelTrigger(c.Trigger(), c.Origin)
-		if err != nil {
-			return nil, err
-		}
-		trigger.Backfill = c.BackfillSQL()
-		trigger.BackfillNote = fmt.Sprintf("Backfilling %s resolves the audience of every row that inherits from %s while the new trigger's lock blocks writes to %s.", c.TriggerName, c.Table, c.Table)
-		if key := levels[c.Table]; key != "" {
-			trigger.When, trigger.BackfillOnWhenChange = key, trigger.Backfill
-		}
-		if c.Published {
-			// A child that comes to inherit from a borrowed table another
-			// child inherits from already changes the function alone (#1325).
-			children := make([]string, len(c.Children))
-			for i, child := range c.Children {
-				children[i] = child.QuotedTable + "." + child.ParentColumn
+		// Only these declarations carry additional migration metadata.
+		switch x := def.(type) {
+		case *sqlgen.EnqueueTrigger:
+			if x.Backfill {
+				trigger.Backfill = x.BackfillSQL()
 			}
-			trigger.When = strings.TrimSpace(trigger.When + " " + strings.Join(children, " "))
-			trigger.BackfillOnWhenChange = trigger.Backfill
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-
-	// Team membership triggers (#809): member validation (Refuses: true) on
-	// the @teamMembers table, and delete cleanup on the User and @team tables.
-	for _, c := range out.TeamMemberChecks {
-		m.Functions = append(m.Functions, &Function{Name: c.FunctionName, Definition: c.FunctionSQL(), Origin: c.Origin})
-		trigger, err := modelTrigger(c.Trigger(), c.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	for _, c := range out.TeamMemberClears {
-		m.Functions = append(m.Functions, &Function{Name: c.FunctionName, Definition: c.FunctionSQL(), Origin: c.Origin})
-		trigger, err := modelTrigger(c.Trigger(), c.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	// The guards on the teams an issuer's directory keeps (#1323).
-	for _, g := range out.DirectoryGuards {
-		m.Functions = append(m.Functions, &Function{Name: g.FunctionName, Definition: g.FunctionSQL(), Origin: g.Origin})
-		trigger, err := modelTrigger(g.Trigger(), g.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	for _, imm := range out.AuditImmutabilities {
-		m.Functions = append(m.Functions, &Function{Name: imm.FunctionName, Definition: imm.FunctionSQL(), Origin: imm.Origin})
-		trigger, err := modelTrigger(imm.Trigger(), imm.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-
-	// References' and attachments' triggers (D154): a target's clear and a
-	// file's release, each function and the statement trigger that runs it.
-	for _, c := range out.ReferencesClears {
-		m.Functions = append(m.Functions, &Function{Name: c.FunctionName, Definition: c.FunctionSQL(), Origin: c.Origin})
-		trigger, err := modelTrigger(c.Trigger(), c.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	for _, r := range out.AttachmentsReleases {
-		m.Functions = append(m.Functions, &Function{Name: r.FunctionName, Definition: r.FunctionSQL(), Origin: r.Origin})
-		trigger, err := modelTrigger(r.Trigger(), r.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	// The trigger that keeps the references a table's documents hold
-	// (#1348). The documents there are are read when a plan creates it, and
-	// again when it comes to read more of them.
-	for _, d := range out.ReferencesDocuments {
-		m.Functions = append(m.Functions, &Function{Name: d.FunctionName, Definition: d.FunctionSQL(), Origin: d.Origin})
-		trigger, err := modelTrigger(d.Trigger(), d.Origin)
-		if err != nil {
-			return nil, err
-		}
-		trigger.Backfill = d.BackfillSQL()
-		trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s while the new trigger's lock blocks writes to %s.", d.TriggerName, d.Table, d.Table)
-		trigger.When, trigger.BackfillOnWhenChange = d.Reads(), trigger.Backfill
-		trigger.StaleOnWhenChange = d.StaleSQL()
-		trigger.Cleanup, trigger.CleanupTable = d.CleanupSQL(), d.Sub
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	// The trigger that keeps whom a table's documents mention (#1348). The
-	// documents there are are read when a plan creates it, and it tells
-	// nobody of them.
-	for _, t := range out.MentionsTriggers {
-		m.Functions = append(m.Functions, &Function{Name: t.FunctionName, Definition: t.FunctionSQL(), Origin: t.Origin})
-		trigger, err := modelTrigger(t.Trigger(), t.Origin)
-		if err != nil {
-			return nil, err
-		}
-		trigger.Backfill = t.BackfillSQL()
-		trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s while the new trigger's lock blocks writes to %s; nobody is told of a mention that is there already.", t.TriggerName, t.Table, t.Table)
-		trigger.When, trigger.BackfillOnWhenChange = t.Reads(), trigger.Backfill
-		trigger.StaleOnWhenChange = t.StaleSQL()
-		trigger.Cleanup, trigger.CleanupTable = t.CleanupSQL(), t.Sub
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	// The search index's triggers (D155): each @searchable table's, and
-	// each of its conversation's and files' sub-tables'.
-	for _, t := range out.SearchTriggers {
-		m.Functions = append(m.Functions, &Function{Name: t.FunctionName, Definition: t.FunctionSQL(), Origin: t.Origin})
-		trigger, err := modelTrigger(t.Trigger(), t.Origin)
-		if err != nil {
-			return nil, err
-		}
-		m.Triggers = append(m.Triggers, trigger)
-	}
-	for _, c := range out.SearchChildTriggers {
-		m.Functions = append(m.Functions, &Function{Name: c.FunctionName, Definition: c.FunctionSQL(), Origin: c.Origin})
-		trigger, err := modelTrigger(c.Trigger(), c.Origin)
-		if err != nil {
-			return nil, err
+			if x.BackfillOnWhenChange {
+				trigger.BackfillOnWhenChange = x.BackfillSQL()
+			}
+			trigger.When = x.WhenSQL()
+		case *sqlgen.StateGuard:
+			trigger.StateGuard = modelStateGuard(*x)
+		case *sqlgen.AudienceTrigger:
+			trigger.Backfill = x.BackfillSQL()
+			trigger.BackfillNote = fmt.Sprintf("Backfilling %s resolves the audience of every row of %s while the new trigger's lock blocks writes to %s.", x.TriggerName, x.Table, x.Table)
+			if key := x.LevelsKey(); key != "" {
+				trigger.When, trigger.BackfillOnWhenChange = key, trigger.Backfill
+			}
+			if x.Public || x.Links {
+				trigger.Audience = modelAudience(*x)
+			}
+		case *sqlgen.AudienceCascade:
+			trigger.Backfill = x.BackfillSQL()
+			trigger.BackfillNote = fmt.Sprintf("Backfilling %s resolves the audience of every row that inherits from %s while the new trigger's lock blocks writes to %s.", x.TriggerName, x.Table, x.Table)
+			if key := levels[x.Table]; key != "" {
+				trigger.When, trigger.BackfillOnWhenChange = key, trigger.Backfill
+			}
+			if x.Published {
+				// A child that comes to inherit from a borrowed table another
+				// child inherits from already changes the function alone (#1325).
+				children := make([]string, len(x.Children))
+				for i, child := range x.Children {
+					children[i] = child.QuotedTable + "." + child.ParentColumn
+				}
+				trigger.When = strings.TrimSpace(trigger.When + " " + strings.Join(children, " "))
+				trigger.BackfillOnWhenChange = trigger.Backfill
+			}
+		case *sqlgen.ReferencesDocument:
+			trigger.Backfill = x.BackfillSQL()
+			trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s while the new trigger's lock blocks writes to %s.", x.TriggerName, x.Table, x.Table)
+			trigger.When, trigger.BackfillOnWhenChange = x.Reads(), trigger.Backfill
+			trigger.StaleOnWhenChange = x.StaleSQL()
+			trigger.Cleanup, trigger.CleanupTable = x.CleanupSQL(), x.Sub
+		case *sqlgen.MentionsTrigger:
+			trigger.Backfill = x.BackfillSQL()
+			trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s while the new trigger's lock blocks writes to %s; nobody is told of a mention that is there already.", x.TriggerName, x.Table, x.Table)
+			trigger.When, trigger.BackfillOnWhenChange = x.Reads(), trigger.Backfill
+			trigger.StaleOnWhenChange = x.StaleSQL()
+			trigger.Cleanup, trigger.CleanupTable = x.CleanupSQL(), x.Sub
 		}
 		m.Triggers = append(m.Triggers, trigger)
 	}

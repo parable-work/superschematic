@@ -2,7 +2,9 @@ package migrate_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -28,6 +30,65 @@ func openD1(t *testing.T, url string, edit func(*d1.Options)) *d1.Driver {
 	}
 	t.Cleanup(func() { _ = d.Close(context.Background()) })
 	return d
+}
+
+// Count actual read requests to the fake server. D1 sends writes in
+// batches, and each SELECT in a separate HTTP request.
+type d1Reads struct {
+	http.RoundTripper
+	steps, logs, models int
+}
+
+func (c *d1Reads) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, err := req.GetBody()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = body.Close() }()
+	var query struct{ SQL string }
+	if err := json.NewDecoder(body).Decode(&query); err != nil {
+		return nil, err
+	}
+	if strings.Contains(query.SQL, "COALESCE(model,") {
+		c.models++
+	}
+	if strings.HasPrefix(query.SQL, "SELECT") && strings.Contains(query.SQL, "superschematic_migrations") {
+		if strings.Contains(query.SQL, "step =") && strings.Contains(query.SQL, "superschematic_schema_state") {
+			c.steps++
+		} else {
+			c.logs++
+		}
+	}
+	return c.RoundTripper.RoundTrip(req)
+}
+
+func TestD1StepProgress(t *testing.T) {
+	ctx := context.Background()
+	count := new(d1Reads)
+	driver := openD1(t, testdb.NewD1(t), func(opts *d1.Options) {
+		count.RoundTripper = opts.HTTPClient.Transport
+		opts.HTTPClient.Transport = count
+	})
+	p := plan(t, migrate.SQLite, "01-create")
+	stop := errors.New("interrupt after commit")
+	r := &migrate.Runner{Driver: driver, AfterStep: func(context.Context, *migrate.Step) error { return stop }}
+	if _, err := r.Apply(ctx, p, migrate.All); !errors.Is(err, stop) {
+		t.Fatalf("interrupt = %v", err)
+	}
+	if count.models != 1 || count.logs != 0 || count.steps != 1 {
+		t.Fatalf("first step: got %+v", count)
+	}
+	count.models, count.logs, count.steps = 0, 0, 0
+	r.AfterStep = nil
+	result := apply(t, r, p, migrate.All)
+	if !result.Finished || len(result.Ran) != len(p.Steps)-1 || slices.Contains(result.Ran, p.Steps[0].Index) {
+		t.Fatalf("resume = %+v", result)
+	}
+	// The resume reads completed steps once. The final state check sees
+	// the model recorded by the last transaction.
+	if count.logs != 1 || count.models != 2 || count.steps != len(p.Steps) {
+		t.Fatalf("resume: got %+v for %d steps", count, len(p.Steps))
+	}
 }
 
 // TestD1Lease: a runner waits for the lease another holds; once that

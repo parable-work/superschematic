@@ -157,6 +157,23 @@ FROM `+table(conn, stateTable)+` WHERE service = $1`, []any{service}, func(scan 
 	return st, nil
 }
 
+// readStepState reads just the progress needed by a transactional step.
+// The log's primary key bounds the lookup to this step. On D1 both checks
+// travel in one request, without the model document or earlier log rows.
+func readStepState(ctx context.Context, conn Conn, plan *Plan, step *Step) (state, bool, error) {
+	var st state
+	var done int64
+	err := conn.Query(ctx, `SELECT model_hash, COALESCE(plan_hash, ''), COALESCE(plan_phase, ''),
+CASE WHEN EXISTS (SELECT 1 FROM `+table(conn, logTable)+` WHERE plan_hash = $2 AND step = $3 AND finished_at IS NOT NULL) THEN 1 ELSE 0 END
+FROM `+table(conn, stateTable)+` WHERE service = $1`, []any{plan.Service, plan.Hash, int64(step.Index)}, func(scan func(dest ...any) error) error {
+		return scan(&st.modelHash, &st.planHash, &st.planPhase, &done)
+	})
+	if err != nil {
+		return state{}, false, fmt.Errorf("read the state of service %s at step %d: %w", plan.Service, step.Index, err)
+	}
+	return st, done == 1, nil
+}
+
 // recordedModel is a service's model as the state records it.
 type recordedModel struct{ service, model string }
 

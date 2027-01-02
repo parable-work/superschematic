@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/tasks"
@@ -140,6 +141,27 @@ func unitsImage(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) {
 // not the context's; an `ADD` of a URL; and the base images, which a
 // Dockerfile holds to their bytes by naming a digest.
 func resolveImage(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+	return newImageResolver()(req)
+}
+
+// Several images can use the same Dockerfile with different contexts,
+// or the same ignore file with different Dockerfiles. Only file-derived
+// facts are shared. Matches, paths and generated inputs depend on the spec.
+type imageFiles struct {
+	mu      sync.Mutex
+	sources map[string][]string
+	rules   map[string][]ignoreRule
+}
+
+func newImageResolver() registry.TaskResolveFunc {
+	files := &imageFiles{sources: map[string][]string{}, rules: map[string][]ignoreRule{}}
+	return files.resolve
+}
+
+func (files *imageFiles) resolve(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+	files.mu.Lock()
+	defer files.mu.Unlock()
+
 	var spec imageInput
 	if err := json.Unmarshal(req.Spec, &spec); err != nil {
 		return registry.TaskResolution{}, err
@@ -157,9 +179,14 @@ func resolveImage(req registry.TaskResolveRequest) (registry.TaskResolution, err
 			return registry.TaskResolution{}, err
 		}
 	}
-	data, err := req.Tree.Read(dockerfile)
-	if err != nil {
-		return registry.TaskResolution{}, err
+	sources, ok := files.sources[dockerfile]
+	if !ok {
+		data, err := req.Tree.Read(dockerfile)
+		if err != nil {
+			return registry.TaskResolution{}, err
+		}
+		sources = dockerSources(string(data))
+		files.sources[dockerfile] = sources
 	}
 	r := newResolution(req.Tree)
 	// The ignore file in effect, whose lines leave files out of the
@@ -170,7 +197,8 @@ func resolveImage(req registry.TaskResolveRequest) (registry.TaskResolution, err
 		if !has(req.Tree, name) {
 			continue
 		}
-		if rules == nil {
+		rules, ok = files.rules[name]
+		if !ok {
 			ignore, err := req.Tree.Read(name)
 			if err != nil {
 				return registry.TaskResolution{}, err
@@ -178,10 +206,9 @@ func resolveImage(req registry.TaskResolveRequest) (registry.TaskResolution, err
 			if rules, err = parseDockerignore(string(ignore)); err != nil {
 				return registry.TaskResolution{}, fmt.Errorf("%s: %w", name, err)
 			}
-			if rules == nil {
-				rules = []ignoreRule{}
-			}
+			files.rules[name] = rules
 		}
+		break
 	}
 	ignore := ignoreMatcher{rules: rules, dirs: make(map[string]int)}
 	// take adds a file of the context unless the ignore file leaves it
@@ -197,7 +224,7 @@ func resolveImage(req registry.TaskResolveRequest) (registry.TaskResolution, err
 			take(entry.Path)
 		}
 	}
-	for _, source := range dockerSources(string(data)) {
+	for _, source := range sources {
 		if source == wholeContext {
 			takeContext()
 			continue

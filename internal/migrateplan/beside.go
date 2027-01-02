@@ -87,11 +87,33 @@ type compiledService struct {
 	registry *registry.Registry
 }
 
+// The compiled documents serve the load, the model checks and the layout.
+// Only the current schema may reuse the DDL tables. A behavior baseline
+// loads a different schema from its previous documents in the same request.
+type besidePlan struct {
+	dialect  sqlmigrate.Dialect
+	compiled *compiledService
+	schema   *ir.Schema
+	tables   []*sqlmigrate.Table
+}
+
+func (env Env) forPlan(dialect sqlmigrate.Dialect) Env {
+	if env.Beside != nil && (env.besidePlan == nil || env.besidePlan.dialect != dialect) {
+		env.besidePlan = &besidePlan{dialect: dialect}
+		env.Registry = env.registry()
+	}
+	return env
+}
+
 // compiled reads the service env is beside, for a plan in dialect. It is
 // nil for a plan beside none.
 func (env Env) compiled(dialect sqlmigrate.Dialect) (*compiledService, error) {
 	if env.Beside == nil {
 		return nil, nil
+	}
+	b := env.besidePlan
+	if b != nil && b.dialect == dialect && b.compiled != nil {
+		return b.compiled, nil
 	}
 	reg := env.registry()
 	docs := make([]loader.SourcedDocument, len(env.Beside.Documents))
@@ -132,6 +154,9 @@ func (env Env) compiled(dialect sqlmigrate.Dialect) (*compiledService, error) {
 		if err := CheckModel(service.model, service.name, dialect); err != nil {
 			return nil, fmt.Errorf("beside.model: %w", err)
 		}
+	}
+	if b != nil && b.dialect == dialect {
+		b.compiled = service
 	}
 	return service, nil
 }
@@ -518,14 +543,7 @@ func (c *compiledService) reduceType(doc *schemafile.Document, td *ir.TypeDef) (
 // deployed ones, or what the published service makes would rest on columns
 // that are not there. It holds every object of model, the published
 // service's, to a name the recorded model does not have, too.
-func (c *compiledService) checkBorrowed(schema *ir.Schema, model *sqlmigrate.Model, env Env) error {
-	if c.model == nil {
-		return nil
-	}
-	tables, err := env.borrowedTables(schema, model.Dialect)
-	if err != nil {
-		return err
-	}
+func (c *compiledService) checkBorrowed(schema *ir.Schema, model *sqlmigrate.Model, tables []*sqlmigrate.Table) error {
 	for _, table := range tables {
 		recorded := c.table(schema.Types[table.Origin])
 		if recorded == nil {
@@ -633,6 +651,9 @@ func objectNames(model *sqlmigrate.Model) map[string]string {
 // borrowedTables are the tables schema borrows, as a build of the service
 // they are of models them in dialect.
 func (env Env) borrowedTables(schema *ir.Schema, dialect sqlmigrate.Dialect) ([]*sqlmigrate.Table, error) {
+	if b := env.besidePlan; b != nil && b.schema == schema && b.dialect == dialect {
+		return b.tables, nil
+	}
 	deps, err := env.resolveDependencies()
 	if err != nil {
 		return nil, err

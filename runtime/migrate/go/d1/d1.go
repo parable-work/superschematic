@@ -269,6 +269,14 @@ func (d *Driver) Lock(ctx context.Context, service string) (func(context.Context
 	}, nil
 }
 
+// GuardsService reports whether commits are fenced by this service's lease.
+// A lost lease will abort the batch. Other services can still change.
+func (d *Driver) GuardsService(service string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return service != "" && d.leased == service
+}
+
 // leaseHeld is the error of a Lock that gave up: it names the holder.
 func (d *Driver) leaseHeld(ctx context.Context, service string) error {
 	held := fmt.Errorf("d1: another runner holds the lease of service %s; gave up after %s", service, d.lockWait)

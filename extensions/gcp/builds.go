@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -47,72 +48,95 @@ func accountEmail(v values, stack, role string) string {
 // digestPattern is an image digest.
 var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// imageBuilder is the gcp target's ImageBuilder.
-type imageBuilder struct{ ext Extension }
+// ImageLocation names the build's GCS context location and Artifact
+// Registry repository. Stack and Name use the target's spelling. An empty
+// ServiceAccount leaves account selection to Cloud Build.
+type ImageLocation struct {
+	Provider, Project, Region   string
+	Bucket, Prefix, Stack, Name string
+	Repository, ServiceAccount  string
+}
 
-var _ registry.ImageBuilder = imageBuilder{}
+func imageLocation(env *ir.ResolvedEnvironment, name string) (ImageLocation, error) {
+	v, err := envValues(env)
+	if err != nil {
+		return ImageLocation{}, err
+	}
+	return ImageLocation{Provider: Name, Project: v.project, Region: v.region,
+		Bucket: stateBucket(v.project), Stack: kebab(env.Stack), Name: kebab(name),
+		Repository: imageRepository(v, env.Stack, name), ServiceAccount: accountEmail(v, env.Stack, "builder"),
+	}, nil
+}
 
-// Build builds the image of req's server from its context, or finds the
-// one built from the same context, and returns it by digest.
+// ImageBuilder builds each deployable in its target's location.
+func (e Extension) ImageBuilder(locate func(*ir.ResolvedEnvironment, string) (ImageLocation, error)) registry.ImageBuilder {
+	return imageBuilder{ext: e, locate: locate}
+}
+
+type imageBuilder struct {
+	ext    Extension
+	locate func(*ir.ResolvedEnvironment, string) (ImageLocation, error)
+}
+
 func (b imageBuilder) Build(ctx context.Context, req registry.BuildRequest) (string, error) {
 	if err := req.Check(); err != nil {
 		return "", err
 	}
-	env := req.Run.Environment
-	v, err := envValues(env)
+	loc, err := b.locate(req.Run.Environment, req.Deployable)
 	if err != nil {
 		return "", err
 	}
-	log := req.Log
+	hex := strings.TrimPrefix(req.ContextDigest, "sha256:")
+	return b.ext.BuildImage(ctx, loc, ImageBuild{
+		Tag: "context-" + hex, ContextKey: hex, Dockerfile: req.Dockerfile, Extend: req.Extend, Log: req.Log,
+		Archive: func() ([]byte, error) { return os.ReadFile(req.Context) },
+	})
+}
+
+// ImageBuild describes a deployable's or migration runner's tagged build.
+// Archive is evaluated only for a cache miss.
+type ImageBuild struct {
+	Tag, ContextKey, Dockerfile, Extend string
+	Archive                             func() ([]byte, error)
+	Log                                 io.Writer
+}
+
+// BuildImage reuses an existing tag, or uploads the archive to the target
+// bucket, runs Cloud Build and returns the resulting immutable image.
+func (e Extension) BuildImage(ctx context.Context, loc ImageLocation, build ImageBuild) (string, error) {
+	cloud := e.cloud()
+	log := build.Log
 	if log == nil {
 		log = io.Discard
 	}
-	hex := strings.TrimPrefix(req.ContextDigest, "sha256:")
-	repo := imageRepository(v, env.Stack, req.Deployable)
-	object := buildPrefix + kebab(env.Stack) + "/" + kebab(req.Deployable) + "/" + hex + ".tar.gz"
-	data, err := os.ReadFile(req.Context)
-	if err != nil {
-		return "", err
-	}
-	return b.ext.build(ctx, v, env.Stack, repo, "context-"+hex, req.Dockerfile, req.Extend, object, data, log)
-}
-
-// build runs a build of image repo:tag from a context's archive, which it
-// uploads to object in the state bucket, unless the tag exists, and
-// returns the image by digest. With extend, a Dockerfile of the project's
-// in the context (D144), the build makes the generated image first and
-// repo:tag from extend over it.
-func (e Extension) build(ctx context.Context, v values, stack, repo, tag, dockerfile, extend, object string, archive []byte, log io.Writer) (string, error) {
-	cloud := e.cloud()
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, "  "+format+"\n", args...) }
-	image := repo + ":" + tag
+	image := loc.Repository + ":" + build.Tag
 	switch digest, err := cloud.ImageDigest(ctx, image); {
 	case err == nil:
 		logf("%s exists: %s", image, digest)
-		return repo + "@" + digest, nil
+		return loc.Repository + "@" + digest, nil
 	case !errors.Is(err, fs.ErrNotExist):
 		return "", err
 	}
-	bucket := stateBucket(v.project)
-	if err := cloud.WriteObject(ctx, bucket, object, archive); err != nil {
+	archive, err := build.Archive()
+	if err != nil {
 		return "", err
 	}
-	logf("build %s with Cloud Build from gs://%s/%s", image, bucket, object)
-	result, err := cloud.RunBuild(ctx, v.project, v.region, BuildSpec{
-		Bucket:         bucket,
-		Object:         object,
-		Dockerfile:     dockerfile,
-		Extend:         extend,
-		Image:          image,
-		ServiceAccount: accountEmail(v, stack, "builder"),
-		Timeout:        buildTimeout,
+	object := prefixedObject(loc.Prefix, buildPrefix+loc.Stack+"/"+loc.Name+"/"+build.ContextKey+".tar.gz")
+	if err := cloud.WriteObject(ctx, loc.Bucket, object, archive); err != nil {
+		return "", err
+	}
+	logf("build %s with Cloud Build from gs://%s/%s", image, loc.Bucket, object)
+	result, err := cloud.RunBuild(ctx, loc.Project, loc.Region, BuildSpec{
+		Bucket: loc.Bucket, Object: object, Dockerfile: build.Dockerfile, Extend: build.Extend,
+		Image: image, ServiceAccount: loc.ServiceAccount, Timeout: buildTimeout,
 	})
 	if err != nil {
 		return "", err
 	}
 	if !digestPattern.MatchString(result.Digest) {
-		return "", fmt.Errorf("gcp: build %s pushed %s with digest %q", result.ID, image, result.Digest)
+		return "", fmt.Errorf("%s: build %s pushed %s with digest %q", loc.Provider, result.ID, image, result.Digest)
 	}
 	logf("built %s: %s (logs: %s)", image, result.Digest, result.LogURL)
-	return repo + "@" + result.Digest, nil
+	return loc.Repository + "@" + result.Digest, nil
 }

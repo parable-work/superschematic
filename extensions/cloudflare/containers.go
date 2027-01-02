@@ -361,7 +361,7 @@ func containerVersion(ctx registry.PlatformContext, v accountValues, mode string
 			keepAlive = true
 		}
 		for _, k := range slices.Sorted(maps.Keys(att.Runtime.Env)) {
-			val, err := containerEnvValue(att.Runtime.Env[k])
+			val, err := ir.EnvText(att.Runtime.Env[k])
 			if err != nil {
 				return nil, fmt.Errorf("%s %s: network %s env %s: %w", d.Kind, d.Name, att.Network, k, err)
 			}
@@ -456,15 +456,6 @@ func containerVersion(ctx registry.PlatformContext, v accountValues, mode string
 		"bindings": bindings,
 	}
 	return version, nil
-}
-
-func containerEnvValue(v any) (any, error) {
-	switch v.(type) {
-	case string, ir.Output, ir.Concat, ir.Parameter, ir.Config:
-		return v, nil
-	default:
-		return literalValue(v)
-	}
 }
 
 // hasContainers reports whether any active deployable in env runs on a

@@ -387,38 +387,29 @@ func configBindings(ctx registry.PlatformContext, v accountValues) ([]any, error
 	text := func(typ, name string, value any) {
 		out = append(out, map[string]any{"type": typ, "name": name, "text": value})
 	}
-	for _, b := range d.Bindings {
-		switch b.Source {
-		case ir.BindingLiteral, ir.BindingPeer:
-			value, err := literalValue(b.Value)
-			if err != nil {
-				return nil, fmt.Errorf("binding %s: %w", b.Field, err)
-			}
-			text(bindingPlainText, b.Field, value)
-		case ir.BindingParameter:
-			text(bindingPlainText, b.Field, ir.Parameter(b.Parameter))
-		case ir.BindingSecret:
+	variables, err := registry.BindingVariables(d)
+	if err != nil {
+		return nil, err
+	}
+	for _, variable := range variables {
+		b := variable.Binding
+		switch variable.Kind {
+		case registry.VariableText:
+			text(bindingPlainText, variable.Name, variable.Value)
+		case registry.VariableSecretMember:
+			text(bindingSecretText, variable.Name, variable.Value)
+		case registry.VariableSecret:
 			if v.secretsStoreID == "" {
-				return nil, fmt.Errorf("%s %s reads secret %s from the account's Secrets Store, and environment %s records no secretsStoreId; run stack bootstrap %s, which finds or creates the store and records its id beside accountId", d.Kind, d.Name, b.Secret, env.Name, env.Name)
+				return nil, fmt.Errorf("%s %s reads secret %s from the account's Secrets Store, and environment %s records no secretsStoreId; run stack bootstrap %s, which finds or creates the store and records its id beside accountId", d.Kind, d.Name, variable.SecretID, env.Name, env.Name)
 			}
 			out = append(out, map[string]any{
 				"type":       bindingSecretsStore,
-				"name":       b.Field,
+				"name":       variable.Name,
 				"storeId":    v.secretsStoreID,
-				"secretName": SecretName(env.Stack, env.Name, b.Secret),
+				"secretName": SecretName(env.Stack, env.Name, variable.SecretID),
 			})
-		case ir.BindingDerived:
-			vars, err := ir.DerivedVariables(b.Field, b.Value)
-			if err != nil {
-				return nil, fmt.Errorf("binding %s: %w", b.Field, err)
-			}
-			for _, variable := range vars {
-				typ := bindingPlainText
-				if variable.Secret {
-					typ = bindingSecretText
-				}
-				text(typ, variable.Name, variable.Value)
-			}
+		}
+		if variable.Last && b.Source == ir.BindingDerived {
 			res, err := resourceBinding(b.Field, b.Value)
 			if err != nil {
 				return nil, err
@@ -426,8 +417,6 @@ func configBindings(ctx registry.PlatformContext, v accountValues) ([]any, error
 			if res != nil {
 				out = append(out, res)
 			}
-		default:
-			return nil, fmt.Errorf("binding %s has source %q", b.Field, b.Source)
 		}
 	}
 	slices.SortStableFunc(out, func(a, b any) int {
@@ -507,19 +496,6 @@ func resourceBinding(field string, value any) (map[string]any, error) {
 		return map[string]any{"type": bindingR2, "name": binding, "bucketName": m["name"]}, nil
 	}
 	return nil, bad(fmt.Sprintf("binding is %T, neither a service binding nor an R2 binding's name", m["binding"]))
-}
-
-// literalValue is a literal binding's value as a plain_text binding's
-// text: a string or reference expression as it is, a number or a boolean
-// in its JSON form.
-func literalValue(v any) (any, error) {
-	switch v := v.(type) {
-	case string, ir.Parameter, ir.Output, ir.Concat:
-		return v, nil
-	default:
-		data, err := json.Marshal(v)
-		return string(data), err
-	}
 }
 
 func settingString(settings map[string]any, key, def string) string {

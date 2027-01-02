@@ -111,12 +111,12 @@ func (p *program) parentNodes(outputs auto.OutputMap) map[string]parentNode {
 // a resource the state holds under another ID than its node's becomes the
 // node. No resource changes. A destroy deletes what the state holds whatever
 // its ID, so it hands over to the parent alone.
-func (p *Provisioner) handOver(ctx context.Context, r *run, destroy bool) error {
+func (p *Provisioner) handOver(ctx context.Context, r *stepRun, destroy bool) error {
 	state, handed, err := r.handOvers(ctx, destroy)
 	if err != nil || len(handed) == 0 {
 		return err
 	}
-	if err := r.stack.Import(ctx, state); err != nil {
+	if err := r.importState(ctx, state); err != nil {
 		return fmt.Errorf("pulumi: hand over %s in the state of %s: %w", nodeList(handed), r.name, err)
 	}
 	inherited, moved := handed.split()
@@ -135,11 +135,11 @@ func (p *Provisioner) handOver(ctx context.Context, r *run, destroy bool) error 
 // has no stack: the member is then the only one that holds it. A parent's
 // stack that cannot be read is an error when the state holds a node it may
 // have to give up.
-func (r *run) handOvers(ctx context.Context, destroy bool) (apitype.UntypedDeployment, handedOvers, error) {
+func (r *stepRun) handOvers(ctx context.Context, destroy bool) (apitype.UntypedDeployment, handedOvers, error) {
 	if r.prog.parent == "" && (destroy || !r.prog.hasByProperties()) {
 		return apitype.UntypedDeployment{}, nil, nil
 	}
-	state, err := r.stack.Export(ctx)
+	state, err := r.export(ctx)
 	if err != nil {
 		return state, nil, fmt.Errorf("pulumi: read the state of %s: %w", r.name, err)
 	}

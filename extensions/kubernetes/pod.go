@@ -1,12 +1,12 @@
 package kubernetes
 
 import (
-	"encoding/json"
 	"fmt"
 	"path"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Pod holds a workload's pod template and the main container in its spec.
@@ -85,43 +85,29 @@ func BindingEnv(bindings []*ir.Binding, secretName func(string) string, memberNo
 			"secretKeyRef": map[string]any{"name": name, "key": SecretKey},
 		}})
 	}
-	for _, b := range bindings {
-		switch b.Source {
-		case ir.BindingLiteral, ir.BindingPeer:
-			value, err := envValue(b.Value)
-			if err != nil {
-				return PodBindings{}, fmt.Errorf("binding %s: %w", b.Field, err)
+	variables, err := registry.BindingVariables(ir.ResolvedDeployable{Bindings: bindings})
+	if err != nil {
+		return PodBindings{}, err
+	}
+	for _, variable := range variables {
+		b := variable.Binding
+		out.VerifiesCallers = out.VerifiesCallers || b.Source == ir.BindingDerived && b.CallersOf != ""
+		switch variable.Kind {
+		case registry.VariableText:
+			out.Env = append(out.Env, map[string]any{"name": variable.Name, "value": variable.Value})
+		case registry.VariableSecret:
+			if name := secretName(variable.SecretID); name != "" {
+				addSecret(variable.Name, name)
 			}
-			out.Env = append(out.Env, map[string]any{"name": b.Field, "value": value})
-		case ir.BindingParameter:
-			out.Env = append(out.Env, map[string]any{"name": b.Field, "value": ir.Parameter(b.Parameter)})
-		case ir.BindingSecret:
-			if name := secretName(b.Secret); name != "" {
-				addSecret(b.Field, name)
-			}
-		case ir.BindingDerived:
-			out.VerifiesCallers = out.VerifiesCallers || b.CallersOf != ""
-			vars, err := ir.DerivedVariables(b.Field, b.Value)
-			if err != nil {
-				return PodBindings{}, fmt.Errorf("binding %s: %w", b.Field, err)
-			}
-			for _, variable := range vars {
-				if !variable.Secret {
-					out.Env = append(out.Env, map[string]any{"name": variable.Name, "value": variable.Value})
-					continue
-				}
-				node := memberNode(variable)
-				out.Secrets = append(out.Secrets, node)
-				addSecret(variable.Name, ir.Output{Resource: node.ID, Name: "metadata.name"})
-				// A new value rolls the pods out, since a pod reads its
-				// environment once.
-				out.Annotations["superschematic.dev/secret."+strings.ToLower(variable.Name)] = ir.Output{Resource: node.ID, Name: "metadata.resourceVersion"}
-			}
-		default:
-			return PodBindings{}, fmt.Errorf("binding %s has source %q", b.Field, b.Source)
+		case registry.VariableSecretMember:
+			node := memberNode(variable.DerivedVariable())
+			out.Secrets = append(out.Secrets, node)
+			addSecret(variable.Name, ir.Output{Resource: node.ID, Name: "metadata.name"})
+			// A new value rolls the pods out, since a pod reads its
+			// environment once.
+			out.Annotations["superschematic.dev/secret."+strings.ToLower(variable.Name)] = ir.Output{Resource: node.ID, Name: "metadata.resourceVersion"}
 		}
 	}
-
 	return out, nil
 }
 
@@ -184,16 +170,4 @@ func TokenVolumes(d ir.ResolvedDeployable, prefix string) (volumes, mounts []any
 		mounts = append(mounts, map[string]any{"name": name, "mountPath": dir, "readOnly": true})
 	}
 	return volumes, mounts, nil
-}
-
-// envValue is a literal binding's value as an environment variable's: a
-// string or a reference as it is, a number or a boolean in its JSON form.
-func envValue(v any) (any, error) {
-	switch v := v.(type) {
-	case string, ir.Parameter, ir.Output, ir.Concat:
-		return v, nil
-	default:
-		data, err := json.Marshal(v)
-		return string(data), err
-	}
 }

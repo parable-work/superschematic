@@ -112,8 +112,8 @@ const (
 	BundlePrefix = StatePrefix + "bundles/"
 	SitePrefix   = StatePrefix + "sites/"
 
-	// LockPrefix holds each run's deploy lock while a deploy or a destroy
-	// holds it (D46 and D64, amended), `<stack>/<run>.json`.
+	// LockPrefix holds each run's deploy lock or its release marker at
+	// `<stack>/<run>.json` (D46 and D64, amended).
 	LockPrefix = StatePrefix + "locks/"
 
 	// PassphraseCheck is the object, in StateBucket and in

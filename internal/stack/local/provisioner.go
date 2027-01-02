@@ -26,6 +26,7 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/migraterunner"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // MigrateEnv names the environment variable that locates the migration
@@ -1995,45 +1996,28 @@ func processEnviron(entries []EnvVar, secrets, params map[string]string, outputs
 // as it is, a number and a boolean as JSON writes them, a parameter as the
 // run's value, an output as the program's, and a concatenation joined.
 func resolveValue(v any, params map[string]string, outputs map[string]map[string]any) (string, error) {
-	switch v := v.(type) {
-	case nil:
-		return "", nil
-	case string:
-		return v, nil
-	case bool:
-		return strconv.FormatBool(v), nil
-	case float64:
-		return strconv.FormatFloat(v, 'f', -1, 64), nil
-	case int:
-		return strconv.Itoa(v), nil
-	case ir.Parameter:
-		value, ok := params[string(v)]
-		if !ok {
-			return "", fmt.Errorf("the run gives no value for parameter %s", v)
-		}
-		return value, nil
-	case ir.Output:
-		value, ok := outputs[v.Resource][v.Name]
-		if !ok {
-			return "", fmt.Errorf("resource %s has no output %s", v.Resource, v.Name)
-		}
-		return resolveValue(value, params, outputs)
-	case ir.Concat:
-		var b strings.Builder
-		for _, part := range v {
-			s, err := resolveValue(part, params, outputs)
-			if err != nil {
-				return "", err
+	r := resname.Resolver{
+		Parameters:       params,
+		MissingParameter: resname.MissingRunParameter,
+		Output: func(ref ir.Output) (string, error) {
+			value, ok := outputs[ref.Resource][ref.Name]
+			if !ok {
+				return "", fmt.Errorf("resource %s has no output %s", ref.Resource, ref.Name)
 			}
-			b.WriteString(s)
-		}
-		return b.String(), nil
+			return resolveValue(value, params, outputs)
+		},
+		Literal: func(value any) (string, error) {
+			switch v := value.(type) {
+			case nil:
+				return "", nil
+			case float64:
+				return strconv.FormatFloat(v, 'f', -1, 64), nil
+			}
+			data, err := json.Marshal(value)
+			return string(data), err
+		},
 	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
+	return r.Resolve(v)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

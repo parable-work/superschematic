@@ -19,6 +19,7 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/migraterunner"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The migration runner (docs/stack-model.md, section 18.6, D64). Each phase
@@ -461,25 +462,5 @@ func nodeString(env *ir.ResolvedEnvironment, id, property string, params map[str
 // literal is a value that is a string, a parameter or their concatenation,
 // with each parameter's value in its place.
 func literal(v any, params map[string]string) (string, error) {
-	switch v := v.(type) {
-	case string:
-		return v, nil
-	case ir.Parameter:
-		value, ok := params[string(v)]
-		if !ok {
-			return "", fmt.Errorf("parameter %s has no value", string(v))
-		}
-		return value, nil
-	case ir.Concat:
-		var b strings.Builder
-		for _, part := range v {
-			s, err := literal(part, params)
-			if err != nil {
-				return "", err
-			}
-			b.WriteString(s)
-		}
-		return b.String(), nil
-	}
-	return "", fmt.Errorf("%v is not a string", v)
+	return (resname.Resolver{Parameters: params}).Resolve(v)
 }

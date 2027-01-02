@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/embedded"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The crates of the environments of a stack that build as one binary
@@ -200,76 +200,41 @@ func (r *serverPlanner) embeddedAPI(stackName string, d *ir.ResolvedDeployable, 
 func embeddedBound(d *ir.ResolvedDeployable, edges map[string]*ir.Edge) ([]servergen.EmbeddedVariable, error) {
 	var out []servergen.EmbeddedVariable
 	for _, b := range d.Bindings {
-		switch b.Source {
-		case ir.BindingLiteral, ir.BindingPeer:
-			out = append(out, servergen.EmbeddedVariable{Name: b.Field, Value: literalVariable(b.Value), Server: d.Name})
-		case ir.BindingDerived:
+		edge := edges[b.Edge]
+		if b.Source == ir.BindingDerived {
 			if b.CallersOf != "" {
 				if len(b.ExternalCallers) > 0 {
 					return nil, fmt.Errorf("server %s admits external caller %s, but an embedded binary generates the keys of its callers as it starts and admits no other; remove it from externalCallers in this environment's settings", d.Name, b.ExternalCallers[0].Name)
 				}
-				// The field's own issuers are none: the binary adds each
-				// calling server's loopback issuer as it starts.
-				vars, err := ir.DerivedVariables(b.Field, ir.ServiceAuth{Issuers: []*ir.ServiceAuthIssuer{}})
-				if err != nil {
-					return nil, fmt.Errorf("binding %s: %w", b.Field, err)
-				}
-				for _, v := range vars {
-					if value, plain := v.Value.(string); plain {
-						out = append(out, servergen.EmbeddedVariable{Name: v.Name, Value: value, Server: d.Name})
-					}
-				}
+				// The binary adds the loopback issuer for each caller at start.
+				local := *b
+				local.Value = ir.ServiceAuth{Issuers: []*ir.ServiceAuthIssuer{}}
+				b = &local
+			} else if b.CORSOf != "" || edge != nil && edge.Kind == ir.EdgeMemoryStore {
+				// The embedded origin and memory store both run in process.
 				continue
 			}
-			if b.CORSOf != "" {
+		}
+		variables, err := registry.VariablesForBinding(b)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range variables {
+			value, plain := v.Value.(string)
+			if !plain || v.Kind != registry.VariableText {
 				continue
 			}
-			// An embedded binary runs memory stores in process
-			// (InProcessMemoryStore) rather than dialing a Redis URL.
-			if edges[b.Edge] != nil && edges[b.Edge].Kind == ir.EdgeMemoryStore {
-				continue
+			// The embedded process treats a null literal as an empty setting.
+			if b.Value == nil && (b.Source == ir.BindingLiteral || b.Source == ir.BindingPeer) {
+				value = ""
 			}
-			vars, err := ir.DerivedVariables(b.Field, b.Value)
-			if err != nil {
-				return nil, fmt.Errorf("binding %s: %w", b.Field, err)
+			if b.Source == ir.BindingDerived && b.CallersOf == "" && edge != nil && edge.Kind == ir.EdgeSQL && !strings.HasPrefix(value, "sqlite:") {
+				return nil, fmt.Errorf("binding %s holds %s for %s, which is no SQLite file: a binary's database is a file under its data directory", b.Field, v.Name, edge.Service.Name)
 			}
-			sql := edges[b.Edge] != nil && edges[b.Edge].Kind == ir.EdgeSQL
-			for _, v := range vars {
-				value, plain := v.Value.(string)
-				if !plain || v.Secret {
-					continue
-				}
-				if sql && !strings.HasPrefix(value, "sqlite:") {
-					return nil, fmt.Errorf("binding %s holds %s for %s, which is no SQLite file: a binary's database is a file under its data directory", b.Field, v.Name, edges[b.Edge].Service.Name)
-				}
-				out = append(out, servergen.EmbeddedVariable{Name: v.Name, Value: value, Server: d.Name})
-			}
+			out = append(out, servergen.EmbeddedVariable{Name: v.Name, Value: value, Server: d.Name})
 		}
 	}
 	return out, nil
-}
-
-// literalVariable is a literal binding's value as an environment variable
-// holds it: a string as it is, a whole number as its decimal, and any
-// other value as its JSON.
-func literalVariable(value any) string {
-	switch v := value.(type) {
-	case string:
-		return v
-	case bool:
-		return strconv.FormatBool(v)
-	case float64:
-		if v == float64(int64(v)) {
-			return strconv.FormatInt(int64(v), 10)
-		}
-	case nil:
-		return ""
-	}
-	data, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Sprint(value)
-	}
-	return string(data)
 }
 
 // embeddedPort is the port env's binary listens on when PORT is unset: its

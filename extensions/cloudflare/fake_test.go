@@ -403,6 +403,26 @@ func (c *fakeCloud) CreateObject(_ context.Context, account, bucket, key string,
 	return true, c.checkAccount(account)
 }
 
+func (c *fakeCloud) GetObjectETag(ctx context.Context, account, bucket, key string) ([]byte, string, error) {
+	data, _, err := c.GetObject(ctx, account, bucket, key)
+	return data, fmt.Sprintf(`"%x"`, sha256.Sum256(data)), err
+}
+
+func (c *fakeCloud) PutObjectIfMatch(_ context.Context, account, bucket, key string, data []byte, etag string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkAccount(account); err != nil {
+		return false, err
+	}
+	current, ok := c.objects[bucket+"/"+key]
+	if !ok || etag != fmt.Sprintf(`"%x"`, sha256.Sum256(current)) {
+		return false, nil
+	}
+	c.objects[bucket+"/"+key] = slices.Clone(data)
+	c.record("replace %s/%s", bucket, key)
+	return true, nil
+}
+
 func (c *fakeCloud) DeleteObject(_ context.Context, account, bucket, key string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
