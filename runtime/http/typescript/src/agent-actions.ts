@@ -1,4 +1,4 @@
-import { base64, decodeBase64Any, decodeHex } from './encoding.js';
+import { base64 as bytesToBase64, decodeBase64Any as base64ToBytes, decodeHex } from './encoding.js';
 import { covers, type Principal } from './auth.js';
 import { ObjectNotFoundError, type Bucket } from './bucket.js';
 import type { MemoryStore } from './memorystore.js';
@@ -1185,7 +1185,7 @@ export function parseAes256Key(input: Uint8Array | string | Revealable<string>):
     return new Uint8Array(input);
   }
   const raw = (typeof input === 'string' ? input : input.reveal()).trim();
-  const decoded = (raw.length === 64 ? decodeHex(raw) : undefined) ?? decodeBase64Any(raw);
+  const decoded = (raw.length === 64 ? decodeHex(raw) : undefined) ?? base64ToBytes(raw);
   if (decoded.byteLength !== 32) {
     throw new Error('AES-256-GCM key must decode to exactly 32 bytes (64 hex chars or base64 of 32 bytes)');
   }
@@ -1341,7 +1341,7 @@ export function createAes256GcmJsonBox(keyInput?: Uint8Array | string | Revealab
         encoded.fill(0);
       }
       const ct = new Uint8Array(encrypted);
-      const out = JSON.stringify({ v: 1, alg: 'AES-256-GCM', iv: base64(iv), ct: base64(ct) });
+      const out = JSON.stringify({ v: 1, alg: 'AES-256-GCM', iv: bytesToBase64(iv), ct: bytesToBase64(ct) });
       iv.fill(0);
       ct.fill(0);
       return out;
@@ -1352,8 +1352,8 @@ export function createAes256GcmJsonBox(keyInput?: Uint8Array | string | Revealab
         throw new Error('invalid encrypted box envelope');
       }
       const key = await getKey();
-      const iv = decodeBase64Any(parsed.iv);
-      const ct = decodeBase64Any(parsed.ct);
+      const iv = base64ToBytes(parsed.iv);
+      const ct = base64ToBytes(parsed.ct);
       let plainBuf: ArrayBuffer;
       try {
         plainBuf = await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv as BufferSource }, key, ct as BufferSource);
@@ -1447,8 +1447,8 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
       ...(input.selector ? { selector: input.selector } : {}),
       ...(input.header ? { header: input.header } : {}),
       expiresAt,
-      iv: base64(iv),
-      ct: base64(ctBytes),
+      iv: bytesToBase64(iv),
+      ct: bytesToBase64(ctBytes),
     };
     iv.fill(0);
     ctBytes.fill(0);
@@ -1537,8 +1537,8 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
         }
         // Delete ciphertext BEFORE decrypting so a retry or replay cannot read it again.
         await options.backend.delete(objKey);
-        const iv = decodeBase64Any(envelope.iv);
-        const ct = decodeBase64Any(envelope.ct);
+        const iv = base64ToBytes(envelope.iv);
+        const ct = base64ToBytes(envelope.ct);
         const key = await getKey();
         let plainBuf: ArrayBuffer;
         try {
