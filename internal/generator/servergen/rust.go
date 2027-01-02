@@ -1957,6 +1957,18 @@ func planRustDocker(in RustInput, s *RustServer, dir string) (*RustDocker, strin
 		}
 		d.Include = append(d.Include, r)
 	}
+	// The version graph's engine depends on the core beside it. Its
+	// directory also holds the shared order-key crate.
+	if engine := in.Paths.VersionGraphRust; engine != "" {
+		core := filepath.Join(filepath.Dir(engine), "rust")
+		if _, err := os.Stat(filepath.Join(core, RustManifestFile)); err == nil {
+			r, ok := rel(core)
+			if !ok {
+				return nil, outside("the version graph's Rust core", core), nil
+			}
+			d.Include = append(d.Include, r)
+		}
+	}
 	// superscalar's crate inherits its lints from its workspace's root,
 	// which Cargo reads when it loads the crate.
 	scalar, _ := rel(in.Paths.ScalarRust)

@@ -113,6 +113,7 @@ use superschematic_rules::{
     SchemaIssue, Stop, SubRow, SubRowsPage, UseSpec, Veto, View,
 };
 
+use crate::asked::Asked;
 use crate::declared;
 use crate::paging::{
     page, page_in, page_request, page_request_in, Page, PageRequest, NEWEST_FIRST, OLDEST_FIRST,
@@ -1094,6 +1095,9 @@ fn propose(cx: &Cx<'_, RevisionsConfig>, params: &Value) -> Hook<Value> {
 // one's type and the row exist, and a cited revision is one the row, whose
 // type composes Revisions, has. It returns the entries as they are kept.
 fn evidence_of(cx: &Cx<'_, RevisionsConfig>, entries: &[Value]) -> Hook<Vec<Value>> {
+    // Ask each entry up to its first missing answer. Unknown types need
+    // no row, and only a revision that might fold or be gone needs history.
+    let mut asked = Asked::default();
     let mut issues = Vec::new();
     let mut out = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -1104,14 +1108,20 @@ fn evidence_of(cx: &Cx<'_, RevisionsConfig>, entries: &[Value]) -> Hook<Vec<Valu
             .unwrap_or_default();
         let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
         let revision = entry.get("revision").and_then(whole);
-        let Some(spec) = cx.read_spec(type_name)? else {
+        let Some(spec) = asked.take(cx.read_spec(type_name))? else {
+            continue;
+        };
+        let Some(spec) = spec else {
             issues.push(SchemaIssue::new(
                 format!("{at}/schema"),
                 format!("{type_name} is not a type of this database"),
             ));
             continue;
         };
-        let Some(target) = cx.row_of(type_name, id)? else {
+        let Some(target) = asked.take(cx.row_of(type_name, id))? else {
+            continue;
+        };
+        let Some(target) = target else {
             issues.push(SchemaIssue::new(
                 format!("{at}/id"),
                 format!("{type_name} {id} does not exist"),
@@ -1143,7 +1153,11 @@ fn evidence_of(cx: &Cx<'_, RevisionsConfig>, entries: &[Value]) -> Hook<Vec<Valu
                 ));
                 continue;
             }
-            if let Some(issue) = cited_revision(cx, entry, cited, revision, current)? {
+            let Some(issue) = asked.take(cited_revision(cx, entry, cited, revision, current))?
+            else {
+                continue;
+            };
+            if let Some(issue) = issue {
                 issues.push(SchemaIssue::new(format!("{at}/revision"), issue));
                 continue;
             }
@@ -1156,6 +1170,7 @@ fn evidence_of(cx: &Cx<'_, RevisionsConfig>, entries: &[Value]) -> Hook<Vec<Valu
         }
         out.push(Value::Object(kept));
     }
+    asked.done()?;
     if !issues.is_empty() {
         return Err(Refusal::operation_params(cx.behavior(), cx.use_id(), PROPOSE, issues).into());
     }

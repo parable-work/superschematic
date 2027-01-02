@@ -49,6 +49,8 @@ on:
       - runtime/versiongraph/rust/Cargo.toml
       - runtime/versiongraph/rust/Cargo.lock
       - runtime/versiongraph/rust/src/**
+      - runtime/versiongraph/rust/order-keys/Cargo.toml
+      - runtime/versiongraph/rust/order-keys/src/**
       - runtime/engine/rust/Cargo.toml
       - runtime/engine/rust/Cargo.lock
       - runtime/engine/rust/ifc/Cargo.toml

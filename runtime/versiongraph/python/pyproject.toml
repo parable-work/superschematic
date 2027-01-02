@@ -48,6 +48,8 @@ cache-keys = [
     { file = "src/**/*.rs" },
     { file = "../rust/Cargo.toml" },
     { file = "../rust/src/**/*.rs" },
+    { file = "../rust/order-keys/Cargo.toml" },
+    { file = "../rust/order-keys/src/**/*.rs" },
 ]
 
 [tool.pytest.ini_options]

@@ -168,6 +168,7 @@ use superschematic_rules::{
 };
 
 use crate::declared;
+use crate::flow::{ReactionFlow, Status};
 use crate::schema::{self, Issues};
 use crate::workflow::{self, state_outcome, WorkflowOutcome};
 
@@ -390,7 +391,7 @@ impl ReactionsConfig {
             return Err(ConfigError::Schema(issues.into_issues()));
         }
         let spec = Spec::of(target);
-        let status = spec.status(raw.get("status").and_then(Value::as_str))?;
+        let status = Status::named(spec.uses, raw.get("status").and_then(Value::as_str))?;
         let read: Vec<Read> = raw
             .get("rules")
             .and_then(Value::as_array)
@@ -421,19 +422,7 @@ impl ReactionsConfig {
         }
         for (n, rule) in &rules {
             for place in places(rule) {
-                match &status {
-                    Status::Of(_) => {}
-                    Status::None => {
-                        return Err(format!(
-                            "rule {n}: {place} reads the status of Workflow, which the type does not list"
-                        )
-                        .into())
-                    }
-                    Status::Several(ids) => return Err(format!(
-                        "rule {n}: {place} reads the status of Workflow, and the type has several ({ids}): status names the field whose Workflow it reads"
-                    )
-                    .into()),
-                }
+                status.reads(&format!("rule {n}: {place}"))?;
             }
         }
         check_rules(&rules, &fields, &spec, &status)?;
@@ -681,23 +670,16 @@ impl Linking {
         let Some(field) = spec.relation(&terminal.link) else {
             return Ok(None);
         };
-        let workflows = workflows_of(spec);
-        let entry = match workflows.as_slice() {
-            [entry] => *entry,
-            [] => {
-                return Err(cx.defect(format!(
-                    "{form} names {}, which does not compose Workflow, so its rows have no terminal state",
-                    terminal.schema
-                )))
-            }
-            _ => {
-                return Err(cx.defect(format!(
-                    "{form} names {}, which has several Workflows ({}); a rule reads a linking type's one Workflow",
-                    terminal.schema,
-                    ids_of(&workflows)
-                )))
-            }
-        };
+        let entry = Status::of(&spec.uses).require(
+            || cx.defect(format!(
+                "{form} names {}, which does not compose Workflow, so its rows have no terminal state",
+                terminal.schema
+            )),
+            |ids| cx.defect(format!(
+                "{form} names {}, which has several Workflows ({ids}); a rule reads a linking type's one Workflow",
+                terminal.schema
+            )),
+        )?;
         Ok(Some(Linking {
             field: field.name.clone(),
             use_id: entry.id().to_owned(),
@@ -1005,24 +987,17 @@ fn set_each(
         return Ok(());
     };
     let flow = if each.unfinished {
-        let workflows = workflows_of(spec);
-        match workflows.as_slice() {
-            [entry] => Some((entry.id().to_owned(), entry.config_or_empty())),
-            [] => {
-                return Err(cx.defect(format!(
-                    "then.each names {} with unfinished, and {} does not compose Workflow, so its rows have no status",
-                    each.schema, each.schema
-                )))
-            }
-            _ => {
-                return Err(cx.defect(format!(
-                    "then.each names {} with unfinished, and {} has several Workflows ({}); a rule reads a type's one Workflow",
-                    each.schema,
-                    each.schema,
-                    ids_of(&workflows)
-                )))
-            }
-        }
+        let entry = Status::of(&spec.uses).require(
+            || cx.defect(format!(
+                "then.each names {} with unfinished, and {} does not compose Workflow, so its rows have no status",
+                each.schema, each.schema
+            )),
+            |ids| cx.defect(format!(
+                "then.each names {} with unfinished, and {} has several Workflows ({ids}); a rule reads a type's one Workflow",
+                each.schema, each.schema
+            )),
+        )?;
+        Some((entry.id().to_owned(), entry.config_or_empty()))
     } else {
         None
     };
@@ -1331,21 +1306,14 @@ fn move_to(
             let Some(spec) = cx.read_spec(&target)? else {
                 return Ok(());
             };
-            let workflows = workflows_of(spec);
-            let entry = match workflows.as_slice() {
-                [entry] => *entry,
-                [] => {
-                    return Err(cx.defect(format!(
-                        "a rule moves {target} {key} to {to}, but {target} does not compose Workflow"
-                    )))
-                }
-                _ => {
-                    return Err(cx.defect(format!(
-                        "a rule moves {target} {key} to {to}, and {target} has several Workflows ({}); a rule moves a type's one Workflow",
-                        ids_of(&workflows)
-                    )))
-                }
-            };
+            let entry = Status::of(&spec.uses).require(
+                || cx.defect(format!(
+                    "a rule moves {target} {key} to {to}, but {target} does not compose Workflow"
+                )),
+                |ids| cx.defect(format!(
+                    "a rule moves {target} {key} to {to}, and {target} has several Workflows ({ids}); a rule moves a type's one Workflow"
+                )),
+            )?;
             (target, key, entry.id().to_owned(), entry.config_or_empty())
         }
     };
@@ -1403,25 +1371,9 @@ fn relation_of(cx: &Cx<'_, ReactionsConfig>, link: &str) -> Hook<Option<(String,
     let Some(spec) = cx.read_spec(cx.type_name())? else {
         return Ok(None);
     };
-    Ok(spec.relation(link).and_then(|field| {
-        field
-            .relation
-            .as_ref()
-            .map(|relation| (field.name.clone(), relation.type_name.clone()))
-    }))
-}
-
-// workflows_of lists a type's Workflow uses, in list order.
-fn workflows_of(spec: &TypeSpec) -> Vec<&UseSpec> {
-    spec.uses
-        .iter()
-        .filter(|entry| entry.behavior == workflow::NAME)
-        .collect()
-}
-
-fn ids_of(uses: &[&UseSpec]) -> String {
-    let ids: Vec<&str> = uses.iter().map(|entry| entry.id()).collect();
-    listed(&ids)
+    Ok(spec
+        .to_one(link)
+        .map(|(field, relation)| (field.name.clone(), relation.type_name.clone())))
 }
 
 // listed joins names for a message, `none` for none.
@@ -1594,17 +1546,6 @@ fn places(rule: &ReactionsRule) -> Vec<&'static str> {
     places
 }
 
-/// The Workflow the rules read, as the config's `status` and the type's uses
-/// resolve it.
-enum Status<'a> {
-    /// The type lists no Workflow.
-    None,
-    /// The Workflow use the config names, or the type's one.
-    Of(&'a UseSpec),
-    /// The type lists several, by id, and the config names none.
-    Several(String),
-}
-
 // The type a config is held to: its name, its own fields, its relations, its
 // uses and the declarations of their behaviors.
 struct Spec<'a> {
@@ -1621,31 +1562,6 @@ impl<'a> Spec<'a> {
             fields: target.fields(),
             uses: target.uses(),
             target: *target,
-        }
-    }
-
-    // status resolves the Workflow the rules read: the one status names, or
-    // the type's one.
-    fn status(&self, named: Option<&str>) -> Result<Status<'a>, ConfigError> {
-        let workflows: Vec<&'a UseSpec> = self
-            .uses
-            .iter()
-            .filter(|entry| entry.behavior == workflow::NAME)
-            .collect();
-        match named {
-            Some(named) => match workflows.iter().find(|entry| entry.id() == named) {
-                Some(entry) => Ok(Status::Of(entry)),
-                None => Err(format!(
-                    "status \"{named}\" is not a Workflow of the type (its Workflows: {})",
-                    ids_of(&workflows)
-                )
-                .into()),
-            },
-            None => Ok(match workflows.as_slice() {
-                [] => Status::None,
-                [entry] => Status::Of(entry),
-                _ => Status::Several(ids_of(&workflows)),
-            }),
         }
     }
 
@@ -1669,23 +1585,10 @@ impl<'a> Spec<'a> {
     // relation is the type a to-one relation of the type points at, by the
     // relation's name.
     fn relation(&self, name: &str) -> Option<&'a str> {
-        self.fields.iter().find_map(|field| {
-            field
-                .relation
-                .as_ref()
-                .filter(|relation| relation.name == name)
-                .map(|relation| relation.type_name.as_str())
-        })
-    }
-
-    // relation_names lists the names of the type's to-one relations, in
-    // field order.
-    fn relation_names(&self) -> Vec<&'a str> {
-        self.fields
-            .iter()
-            .filter_map(|field| field.relation.as_ref())
-            .map(|relation| relation.name.as_str())
-            .collect()
+        self.target
+            .to_one(name)
+            .ok()
+            .map(|(_, relation)| relation.type_name.as_str())
     }
 }
 
@@ -1803,31 +1706,6 @@ fn qualified(at: &str, name: &str, spec: &Spec<'_>) -> Result<ReactionsField, Co
     })
 }
 
-// A Workflow config as the type holds it, when it has the shape Workflow
-// takes; one of another shape is Workflow's to refuse.
-struct Flow {
-    states: Vec<String>,
-    transitions: Vec<(Option<String>, Option<String>)>,
-}
-
-fn flow_of(entry: &UseSpec) -> Option<Flow> {
-    let config = entry.config_or_empty();
-    let states = config.get("states").filter(|states| states.is_array())?;
-    let transitions = config.get("transitions")?.as_array()?;
-    Some(Flow {
-        states: strings(Some(states)),
-        transitions: transitions
-            .iter()
-            .map(|edge| {
-                (
-                    edge.get("from").and_then(Value::as_str).map(str::to_owned),
-                    edge.get("to").and_then(Value::as_str).map(str::to_owned),
-                )
-            })
-            .collect(),
-    })
-}
-
 // check_rules holds the rules to the type's Workflow, relations and own
 // fields, in the engine's words, and refuses the cycles of the rules on the
 // row itself: the states its moves go round, and the rules whose sets set
@@ -1838,12 +1716,9 @@ fn check_rules(
     spec: &Spec<'_>,
     status: &Status<'_>,
 ) -> Result<(), ConfigError> {
-    let status_use = match status {
-        Status::Of(entry) => Some(*entry),
-        _ => None,
-    };
-    let flow = status_use.and_then(flow_of);
-    let not_state = |flow: &Flow, state: &str| {
+    let status_use = status.entry();
+    let flow = status_use.and_then(ReactionFlow::for_rules);
+    let not_state = |flow: &ReactionFlow, state: &str| {
         format!(
             "\"{state}\" is not a state of the type's Workflow ({})",
             flow.states.join(", ")
@@ -1869,7 +1744,7 @@ fn check_rules(
             _ => None,
         };
         if let Some((changes, entry)) = on_status {
-            if let Some(own) = flow_of(entry) {
+            if let Some(own) = ReactionFlow::for_rules(entry) {
                 for (key, state) in [("to", changes.to.as_ref()), ("from", changes.from.as_ref())] {
                     match state {
                         Some(Value::String(state)) if !own.states.contains(state) => {
@@ -1906,7 +1781,7 @@ fn check_rules(
                 return Err(format!(
                     "{at}: then.link {link} is not a to-one relation of {} ({})",
                     spec.name,
-                    listed(&spec.relation_names())
+                    spec.target.relation_names()
                 )
                 .into());
             }

@@ -2914,6 +2914,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "superschematic-order-keys"
+version = "0.0.0"
+
+[[package]]
 name = "superschematic-rules"
 version = "0.0.0"
 dependencies = [
@@ -2955,6 +2959,7 @@ dependencies = [
  "superscalar",
  "superschematic-audit",
  "superschematic-dataplane-jit",
+ "superschematic-order-keys",
  "superschematic-rules",
  "superschematic-rules-document",
  "superschematic-rules-testkit",

@@ -40,13 +40,14 @@ const RulesPrebuiltArchive = "rules-wasm.tar.gz"
 
 const rulesSourcesFile = "prebuilt-rules.sources"
 
-// rulesPrebuiltSources reads the checkout's engine workspace paths, shared
-// with rules_sources in scripts/prebuilt_deps.py. Each is a literal path
-// relative to the workspace, in both git and directory-walk mode.
-func rulesPrebuiltSources(checkout string) ([]string, bool) {
+// rulesPrebuiltSources reads the same literal paths as rules_sources in
+// scripts/prebuilt_deps.py. A checkout before the shared order-key crate
+// lists paths relative to the engine workspace and keeps its original key.
+func rulesPrebuiltSources(checkout string) (string, []string, bool) {
+	base := "runtime/engine/rust"
 	data, err := os.ReadFile(filepath.Join(checkout, rulesSourcesFile))
 	if err != nil {
-		return nil, false
+		return "", nil, false
 	}
 	var members []string
 	for line := range strings.SplitSeq(string(data), "\n") {
@@ -54,12 +55,16 @@ func rulesPrebuiltSources(checkout string) ([]string, bool) {
 		if member == "" || strings.HasPrefix(member, "#") {
 			continue
 		}
+		if member == "@checkout" && len(members) == 0 && base != "" {
+			base = ""
+			continue
+		}
 		if member == "." || !fs.ValidPath(member) || strings.ContainsAny(member, "\\:*?[]\x00") {
-			return nil, false
+			return "", nil, false
 		}
 		members = append(members, member)
 	}
-	return members, len(members) > 0
+	return base, members, len(members) > 0
 }
 
 // tsRulesPrebuilt is the prerelease a checkout pins for the rules family,
@@ -116,11 +121,11 @@ func rulesPrebuiltKey(checkout string) (string, bool) {
 	if rust == "" {
 		return "", false
 	}
-	members, ok := rulesPrebuiltSources(checkout)
+	base, members, ok := rulesPrebuiltSources(checkout)
 	if !ok {
 		return "", false
 	}
-	sources, err := prebuiltTreeDigest(filepath.Join(checkout, "runtime", "engine", "rust"), members)
+	sources, err := prebuiltTreeDigest(filepath.Join(checkout, base), members)
 	if err != nil {
 		return "", false
 	}
