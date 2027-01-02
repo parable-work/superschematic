@@ -41,6 +41,10 @@ type schemaVersion struct {
 	programs     *tsreader.ProgramCache
 	schemas      map[string]*ir.Schema
 	configs      map[string]*schemaconfig.SchemaConfig
+
+	// trees are the services' files as they were before any of them loaded,
+	// of a version a stack command builds from.
+	trees *sourceTrees
 }
 
 func openSchemaVersion(servicesRoot string, names naming.Naming, reg *registry.Registry) (*schemaVersion, error) {

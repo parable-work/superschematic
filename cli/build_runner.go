@@ -71,6 +71,10 @@ type buildServiceOptions struct {
 	// --rewrite-migration's stamps, else empty.
 	RewriteMigrations []string
 
+	// WroteSource is generator.Options.WroteSource: a build that stamps its
+	// services sets it.
+	WroteSource func(path string, content []byte)
+
 	// ForceWorkersBundles is generator.Options.ForceWorkersBundles.
 	ForceWorkersBundles bool
 	// Clock is generator.Options.Clock.
@@ -261,6 +265,7 @@ func generateService(opts buildServiceOptions, schema *ir.Schema, cfg *schemacon
 			ForceWorkersBundles:  opts.ForceWorkersBundles,
 			Clock:                opts.Clock,
 			RewriteMigrations:    opts.RewriteMigrations,
+			WroteSource:          opts.WroteSource,
 			RepositoryRoot:       repositoryRoot,
 			SchemasRoot:          opts.SchemasRoot,
 		})

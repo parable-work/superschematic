@@ -59,6 +59,21 @@ func (c *importedCatalog) lookup(key string) (*imports.ResolvedImport, *imports.
 	return foundImp, foundSvc, nil
 }
 
+// named returns the service a config names in an import, which no service of
+// this project may share a name with (local): its client is generated beside
+// theirs.
+func (c *importedCatalog) named(alias, name string, local bool) (*imports.ResolvedImport, *imports.BundleService, error) {
+	if local {
+		return nil, nil, fmt.Errorf("imported service %s:%s collides with local service %q", alias, name, name)
+	}
+	if c != nil {
+		if imp, svc, ok := imports.LookupService(c.resolved, alias, name); ok {
+			return imp, svc, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("imported service %s:%s not found in import %q", alias, name, alias)
+}
+
 // wrapLoadDependency wraps a local dependency loader with imported bundle fallback.
 func (c *importedCatalog) wrapLoadDependency(local func(name string) (*ir.Schema, error)) func(name string) (*ir.Schema, error) {
 	if c == nil {
@@ -168,13 +183,180 @@ func (c *importedCatalog) artifactsFunc() func(name string) map[string]ir.Prebui
 }
 
 type importedClientRequest struct {
-	alias     string
-	name      string
+	alias string
+	name  string
+	// by is the service of this project that first asked for it, itself or
+	// through a dependency of what it asked for.
+	by        string
 	needSDK   bool
 	langs     map[string]bool
 	sdkLangs  map[string]bool
 	bundle    *imports.Bundle
 	bundleSvc *imports.BundleService
+}
+
+// importRefusal is a service of an import whose client no build generates:
+// one the import does not export, or whose name another has. It reads as the
+// build's error.
+type importRefusal struct {
+	// service is the service of this project that asked for it, and alias
+	// the import.
+	service, alias string
+	err            error
+}
+
+func (e *importRefusal) Error() string { return e.err.Error() }
+
+func (e *importRefusal) Unwrap() error { return e.err }
+
+// clientRequests finds the clients localServices need: of every imported
+// service they depend on or call, and of its dependencies in its import, by
+// name, each in the languages that read it. It generates nothing, and ends
+// at the first one a build refuses. skip names local services that ask for
+// none here.
+func (c *importedCatalog) clientRequests(localServices []buildplan.Service, skip map[string]bool) (map[string]*importedClientRequest, *importRefusal) {
+	localNames := make(map[string]bool, len(localServices))
+	for _, svc := range localServices {
+		localNames[svc.Name] = true
+	}
+
+	reqs := map[string]*importedClientRequest{}
+	ensureReq := func(by, alias, name string) (*importedClientRequest, *importRefusal) {
+		if existing, ok := reqs[name]; ok {
+			if existing.alias != alias {
+				return nil, &importRefusal{by, alias, fmt.Errorf("imported service %q is referenced from both %q and %q", name, existing.alias, alias)}
+			}
+			return existing, nil
+		}
+		imp, svc, err := c.named(alias, name, localNames[name])
+		if err != nil {
+			return nil, &importRefusal{by, alias, err}
+		}
+		req := &importedClientRequest{
+			alias:     alias,
+			name:      name,
+			by:        by,
+			langs:     map[string]bool{},
+			sdkLangs:  map[string]bool{},
+			bundle:    imp.Bundle,
+			bundleSvc: svc,
+		}
+		reqs[name] = req
+		return req, nil
+	}
+
+	for _, svc := range localServices {
+		if svc.Config == nil || skip[svc.Name] {
+			continue
+		}
+		for _, dep := range svc.Config.Dependencies {
+			if dep.Import == "" {
+				continue
+			}
+			req, refusal := ensureReq(svc.Name, dep.Import, dep.Name)
+			if refusal != nil {
+				return nil, refusal
+			}
+			req.addLanguages(svc.Config, false)
+		}
+		for _, call := range svc.Config.Calls {
+			if call.Import == "" {
+				continue
+			}
+			req, refusal := ensureReq(svc.Name, call.Import, call.Name)
+			if refusal != nil {
+				return nil, refusal
+			}
+			req.needSDK = true
+			req.addLanguages(svc.Config, true)
+		}
+	}
+
+	// Expand transitive dependencies within each import bundle.
+	changed := true
+	for changed {
+		changed = false
+		for _, name := range slices.Sorted(maps.Keys(reqs)) {
+			req := reqs[name]
+			for _, dep := range req.bundleSvc.Config.Dependencies {
+				depAlias := req.alias
+				if dep.Import != "" {
+					depAlias = dep.Import
+				}
+				depReq, refusal := ensureReq(req.by, depAlias, dep.Name)
+				if refusal != nil {
+					return nil, refusal
+				}
+				for lang := range req.langs {
+					if !depReq.langs[lang] {
+						depReq.langs[lang] = true
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	return reqs, nil
+}
+
+// addLanguages has the client generated in the languages of cfg, a local
+// service that depends on it, or calls it (asCall).
+func (req *importedClientRequest) addLanguages(cfg *schemaconfig.SchemaConfig, asCall bool) {
+	// Mirror languages enabled by the calling/depending local service.
+	if typesMap, ok := cfg.Outputs["types"].(map[string]any); ok {
+		for lang, raw := range typesMap {
+			if m, ok := raw.(map[string]any); ok {
+				if en, _ := m["enabled"].(bool); en {
+					req.langs[lang] = true
+				}
+			}
+		}
+	}
+	if apiMap, ok := cfg.Outputs["api"].(map[string]any); ok {
+		if en, _ := apiMap["enabled"].(bool); en {
+			lang, _ := apiMap["language"].(string)
+			switch lang {
+			case registry.APILanguageRust:
+				req.langs[registry.LangRust] = true
+				if asCall {
+					req.sdkLangs[registry.LangRust] = true
+				}
+			case registry.APILanguageTypeScript:
+				req.langs[registry.LangTypeScript] = true
+				if asCall {
+					req.sdkLangs[registry.LangTypeScript] = true
+				}
+			default:
+				req.langs[registry.LangGo] = true
+				if asCall {
+					req.sdkLangs[registry.LangGo] = true
+				}
+			}
+		}
+	}
+	if cfg.Kind == ir.SchemaKindSite {
+		req.langs[registry.LangTypeScript] = true
+		if asCall {
+			req.sdkLangs[registry.LangTypeScript] = true
+		}
+	}
+	// Fallback to the imported service's own enabled type/sdk languages if none inferred.
+	if len(req.langs) == 0 {
+		if typesMap, ok := req.bundleSvc.Config.Outputs["types"].(map[string]any); ok {
+			for lang, raw := range typesMap {
+				if m, ok := raw.(map[string]any); ok {
+					if en, _ := m["enabled"].(bool); en {
+						req.langs[lang] = true
+					}
+				}
+			}
+		}
+	}
+	if asCall {
+		for lang := range req.langs {
+			req.sdkLangs[lang] = true
+		}
+	}
 }
 
 // buildReferencedClients generates consumer-side client types and SDKs for
@@ -195,150 +377,12 @@ func (c *importedCatalog) buildReferencedClients(
 	if c == nil || len(c.resolved) == 0 {
 		return nil, nil
 	}
-	localNames := make(map[string]bool, len(localServices))
-	for _, svc := range localServices {
-		localNames[svc.Name] = true
+	reqs, refusal := c.clientRequests(localServices, nil)
+	if refusal != nil {
+		return nil, refusal
 	}
-
-	reqs := map[string]*importedClientRequest{}
-	ensureReq := func(alias, name string) (*importedClientRequest, error) {
-		if localNames[name] {
-			return nil, fmt.Errorf("imported service %s:%s collides with local service %q", alias, name, name)
-		}
-		if existing, ok := reqs[name]; ok {
-			if existing.alias != alias {
-				return nil, fmt.Errorf("imported service %q is referenced from both %q and %q", name, existing.alias, alias)
-			}
-			return existing, nil
-		}
-		imp, svc, ok := imports.LookupService(c.resolved, alias, name)
-		if !ok {
-			return nil, fmt.Errorf("imported service %s:%s not found in import %q", alias, name, alias)
-		}
-		req := &importedClientRequest{
-			alias:     alias,
-			name:      name,
-			langs:     map[string]bool{},
-			sdkLangs:  map[string]bool{},
-			bundle:    imp.Bundle,
-			bundleSvc: svc,
-		}
-		reqs[name] = req
-		return req, nil
-	}
-
-	addLangsFromLocal := func(req *importedClientRequest, cfg *schemaconfig.SchemaConfig, asCall bool) {
-		// Mirror languages enabled by the calling/depending local service.
-		if typesMap, ok := cfg.Outputs["types"].(map[string]any); ok {
-			for lang, raw := range typesMap {
-				if m, ok := raw.(map[string]any); ok {
-					if en, _ := m["enabled"].(bool); en {
-						req.langs[lang] = true
-					}
-				}
-			}
-		}
-		if apiMap, ok := cfg.Outputs["api"].(map[string]any); ok {
-			if en, _ := apiMap["enabled"].(bool); en {
-				lang, _ := apiMap["language"].(string)
-				switch lang {
-				case registry.APILanguageRust:
-					req.langs[registry.LangRust] = true
-					if asCall {
-						req.sdkLangs[registry.LangRust] = true
-					}
-				case registry.APILanguageTypeScript:
-					req.langs[registry.LangTypeScript] = true
-					if asCall {
-						req.sdkLangs[registry.LangTypeScript] = true
-					}
-				default:
-					req.langs[registry.LangGo] = true
-					if asCall {
-						req.sdkLangs[registry.LangGo] = true
-					}
-				}
-			}
-		}
-		if cfg.Kind == ir.SchemaKindSite {
-			req.langs[registry.LangTypeScript] = true
-			if asCall {
-				req.sdkLangs[registry.LangTypeScript] = true
-			}
-		}
-		// Fallback to the imported service's own enabled type/sdk languages if none inferred.
-		if len(req.langs) == 0 {
-			if typesMap, ok := req.bundleSvc.Config.Outputs["types"].(map[string]any); ok {
-				for lang, raw := range typesMap {
-					if m, ok := raw.(map[string]any); ok {
-						if en, _ := m["enabled"].(bool); en {
-							req.langs[lang] = true
-						}
-					}
-				}
-			}
-		}
-		if asCall {
-			for lang := range req.langs {
-				req.sdkLangs[lang] = true
-			}
-		}
-	}
-
-	for _, svc := range localServices {
-		if svc.Config == nil {
-			continue
-		}
-		for _, dep := range svc.Config.Dependencies {
-			if dep.Import == "" {
-				continue
-			}
-			req, err := ensureReq(dep.Import, dep.Name)
-			if err != nil {
-				return nil, err
-			}
-			addLangsFromLocal(req, svc.Config, false)
-		}
-		for _, call := range svc.Config.Calls {
-			if call.Import == "" {
-				continue
-			}
-			req, err := ensureReq(call.Import, call.Name)
-			if err != nil {
-				return nil, err
-			}
-			req.needSDK = true
-			addLangsFromLocal(req, svc.Config, true)
-		}
-	}
-
 	if len(reqs) == 0 {
 		return nil, nil
-	}
-
-	// Expand transitive dependencies within each import bundle.
-	changed := true
-	for changed {
-		changed = false
-		for _, name := range slices.Sorted(maps.Keys(reqs)) {
-			req := reqs[name]
-			for _, dep := range req.bundleSvc.Config.Dependencies {
-				depAlias := req.alias
-				if dep.Import != "" {
-					depAlias = dep.Import
-				}
-				depReq, err := ensureReq(depAlias, dep.Name)
-				if err != nil {
-					return nil, err
-				}
-				for lang := range req.langs {
-					if !depReq.langs[lang] {
-						depReq.langs[lang] = true
-						changed = true
-					}
-				}
-			}
-		}
 	}
 
 	// Build client configs and order topologically (dependencies before dependents).

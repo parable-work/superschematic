@@ -435,7 +435,11 @@ runs on every build and a schema config cannot turn it off.
 shares: the schema, its config, the parsed outputs, the options, the
 registry, memoized `LoadDependency`, `APIOutput` and `EnvConfig`
 closures, and the `Result`. `Done(key, dir)` and `Skip(key)` record
-outputs.
+outputs. A generator that writes a file among a service's sources, at a
+path its config gives, as the core ones write projection migrations and
+route scaffolds, passes the path and the content to `Options.WroteSource`
+when that is set: a build gives a service whose sources changed meanwhile
+no stamp (section 7.4), and so tells the file from an edit.
 `InstallTargetDir` resolves a directory relative to the repository root for
 a generator that installs files outside the output root.
 

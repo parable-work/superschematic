@@ -224,6 +224,20 @@ checks the working directory when it is a service, else
 `./schemas/services` when there is one, else the working directory as a
 services root.
 
+A service that depends on, calls or deploys one of an `[imports.<alias>]`
+is checked against what the import exports. To name one the import does not
+export is an error on the service's config, for a memory store too when a
+Go server takes it. So is one whose client a build cannot generate: two
+services name it through different aliases, or a service here has its name
+or the name of one it depends on. Check resolves the imports the services
+read as a build does: from the same sources, held to
+`superschematic.lock`, with the import's handles and declarations written
+under `<schemas-root>/.superschematic/imports/`. An import that does not
+resolve, which ends a build, is one error on the naming file. The services
+that read it are `blocked` by `imports.<alias>`, and the others are
+checked. A check of one service names an import only when that service or
+one it depends on reads it.
+
 Each finding is printed as a compiler prints one, then a summary:
 
 ```
@@ -336,15 +350,23 @@ the services a schema's decorator arguments name (D41). It prints each
 result as it lands, with the files that changed; with `--json`, one
 document per line, with `changed` listing them. An edit to a config, a
 service's `package.json` or `tsconfig.json`, the naming file, the base
-tsconfig or a new service directory discovers the services again and
-re-checks them all. It never exits on errors, and stops at Ctrl-C.
+tsconfig, a new service directory or a file of an import discovers the
+services again and re-checks them all. It resolves the imports again only
+when the naming file, its local overrides, `superschematic.lock` or a file
+of an import changed, or, for one that did not resolve, each time it
+re-checks every service. It never exits on errors, and stops at Ctrl-C.
 
 It watches the `.ts`, `.json`, `.yaml`, `.yml` and `.toml` files and the
 `queries.lock` and `projections.lock` of each
 service outside `node_modules`, `dist`, `target` and hidden directories,
-but for the sentinel and the generated tables a check writes,
-the schemas root's `superschematic.toml` and `tsconfig.base.json`, and the
-file `--naming` names. It polls rather than subscribing to file events: a
+but for the sentinel and the generated tables, which a check writes, the
+schemas root's
+`superschematic.toml`, `superschematic.local.toml`, `superschematic.lock`
+and `tsconfig.base.json`, and the file `--naming` names. Of an import whose
+source is a `path` it watches the bundle file, or the same files of the
+schema tree. The lines a check adds to `src/index.ts` are no edit. Taking
+one out is, and the check of it writes the line back. It polls rather than
+subscribing to file events: a
 schema tree is small, the poll costs less than the check it starts, and it
 sees edits in a container or on a network file system that events miss.
 
@@ -584,7 +606,7 @@ crate's `Handlers`, written only while the directory holds no
 `Cargo.toml`.
 Without the flag a build writes nothing outside the output root, except a
 DB service's `projections.lock` and the projection pairs `outputs.sql.migrationsDir`
-places, and a stack's: building a `Stack` service writes each Go and TypeScript server's
+places, the route scaffolds `outputs.api.scaffoldsOutputDir` does, and a stack's: building a `Stack` service writes each Go and TypeScript server's
 entrypoint under `server/<stack>/<server>` in the output root and
 scaffolds, with no
 flag, each API its servers serve whose implementation is missing, with a
@@ -700,6 +722,29 @@ keeps the DB service's `projections.lock`
 (#790) and the depfiles its key read (#727), so a fresh checkout whose
 first build of a service comes from the cache gets the lock the next
 edit's stamp checks need, and restores a service that names others.
+
+A stamp and a cache entry say that the output is what a build of the
+sources their input hash covers writes. When a file the hash of a service
+covers is saved while a build runs, its output may or may not hold the
+edit, so the build leaves the service without a stamp, stores no entry and
+says so, and the next one builds the service again:
+
+```
+  OK: shop-api (built, not stamped: schemas/services/shop-db/src/shop.schema.ts changed while it built)
+```
+
+The `[cache] inputs` files and the schemas root's `package.json` and
+`bun.lock` enter every service's hash, so one of those saved meanwhile
+leaves out the stamp of each service built since.
+
+The files a build writes beside the sources are no such edit:
+`projections.lock`, the sentinel, the generated tables and their lines in
+`src/index.ts`, and, as the build wrote them, the projection pairs
+`outputs.sql.migrationsDir` places, the route scaffolds
+`outputs.api.scaffoldsOutputDir` does and the implementations and sites an
+`[implementation_paths]` template places in a service's directory. A
+hand-written migration, or a scaffold filled in, saved while the build
+runs is one. A file written again with the content it had is none.
 
 The cache key includes the output root relative to the repository root.
 Checkouts with the same layout can share cache entries. Changing `--out`
@@ -1584,8 +1629,8 @@ export abstract class Dev {}
 With `--watch`, dev looks for edits every `--interval` while the
 environment runs, and applies each to it. It watches:
 
-- what [`check --watch`](#check---watch) watches, and the project's
-  behaviors;
+- what [`check --watch`](#check---watch) watches, the files of the
+  project's imports among it, and the project's behaviors;
 - the code each server, worker, job, app and built site is built from, in
   the language's own files: the implementation, and the packages of your
   repository it reaches through a `go.mod`'s `replace`, a crate's `path` or
@@ -1594,7 +1639,9 @@ environment runs, and applies each to it. It watches:
 - the environment's `secrets.env`.
 
 An edit is over once two looks find the same files, so a branch checked
-out or a file a tool formats is one edit. Dev then:
+out or a file a tool formats is one edit. A schema, a config or the naming
+file saved once dev began to read the project, before its first build or
+during it, is the first edit it applies. Dev then:
 
 1. checks the services the edited files belong to and the ones that
    depend on them, and prints what it finds for those the stack reaches;

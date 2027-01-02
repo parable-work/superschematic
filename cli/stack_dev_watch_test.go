@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/parable-work/superschematic/internal/buildcache"
 	"github.com/parable-work/superschematic/internal/console"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -131,6 +132,11 @@ type stackWatched struct {
 	stop                               func()
 	read                               int
 	shown                              int
+
+	// opened runs between the project's opening and the watch's start, and
+	// checks is an extension's check, which each load of a service runs.
+	opened func()
+	checks func()
 }
 
 // watchShop writes the shop's services, with Dev, an environment of
@@ -139,6 +145,16 @@ type stackWatched struct {
 // one, or one that holds its own copies of the sites when mirrored. before
 // writes what the repository holds beside them.
 func watchShop(t *testing.T, mirrored bool, interval time.Duration, before ...func(repoRoot string)) *stackWatched {
+	t.Helper()
+	return watchShopWith(t, mirrored, interval, func(w *stackWatched) {
+		for _, f := range before {
+			f(w.repoRoot)
+		}
+	})
+}
+
+// watchShopWith is watchShop, before getting the watch to be.
+func watchShopWith(t *testing.T, mirrored bool, interval time.Duration, before func(*stackWatched)) *stackWatched {
 	t.Helper()
 	w := &stackWatched{t: t, servicesRoot: prepareStackServicesRoot(t), out: &lockedBuffer{}, prov: &reloadRecorder{Provisioner: &local.Provisioner{}}}
 	w.repoRoot = filepath.Dir(filepath.Dir(w.servicesRoot))
@@ -163,17 +179,39 @@ func watchShop(t *testing.T, mirrored bool, interval time.Duration, before ...fu
 export abstract class Dev {}
 `...), 0o644))
 
-	for _, f := range before {
-		f(w.repoRoot)
-	}
+	before(w)
+	w.begin("shop-stack", interval)
+	return w
+}
+
+// loadHook is an extension whose check runs the function it holds.
+type loadHook struct{ run func() }
+
+func (loadHook) Name() string { return "loadhook" }
+
+func (h loadHook) Register(r *registry.Registry) error {
+	return r.RegisterCheck(registry.CheckSpec{Name: "load-hook", Extension: "loadhook", Verify: func(*ir.Schema, registry.VerifyReporter) { h.run() }})
+}
+
+// begin builds the stack named stackName under the services root and
+// watches its environment Dev, as stack dev --watch does.
+func (w *stackWatched) begin(stackName string, interval time.Duration) {
+	t := w.t
+	t.Helper()
 	flags := &stackDevFlags{environment: "Dev", out: w.outputRoot, watch: true, interval: interval}
 	w.cmd = &cobra.Command{}
 	w.cmd.SetOut(w.out)
 	w.cmd.SetErr(w.out)
 	w.cmd.SetContext(context.Background())
 	a := &app{exts: []registry.Extension{&stacktest.Extension{}}}
-	project, err := openStackProject(w.cmd, a, filepath.Join(w.servicesRoot, "shop-stack"), w.outputRoot, "")
+	if w.checks != nil {
+		a.exts = append(a.exts, loadHook{w.checks})
+	}
+	project, err := openStackProject(w.cmd, a, filepath.Join(w.servicesRoot, stackName), w.outputRoot, "")
 	require.NoError(t, err)
+	if w.opened != nil {
+		w.opened()
+	}
 	w.watch, err = newStackWatch(w.cmd, a, project, flags)
 	require.NoError(t, err)
 	version := buildWhole(t, w.cmd, project)
@@ -196,9 +234,21 @@ export abstract class Dev {}
 	w.stop = func() {
 		cancel()
 		<-done
+		w.cmd.SetContext(context.Background()) // for a round of the test's own
 	}
 	t.Cleanup(w.stop)
-	return w
+}
+
+// settle looks at the files until a look applies an edit, or finds none,
+// and returns what was printed: the last look's edit is over at the next.
+func (w *stackWatched) settle() string {
+	w.t.Helper()
+	w.read = len(w.out.String())
+	last := w.watch.seen
+	for range 3 {
+		last = w.watch.poll(context.Background(), last)
+	}
+	return w.out.String()[w.read:]
 }
 
 // buildWhole builds the whole stack, as stack dev starts, and returns the
@@ -853,4 +903,196 @@ func TestStackDevWatchAppliesEditsToARunningEnvironment(t *testing.T) {
 	if t.Failed() {
 		t.Log(out.String())
 	}
+}
+
+// whenPrinted is a writer that runs then once, as soon as text is printed.
+type whenPrinted struct {
+	io.Writer
+	text string
+	then func()
+}
+
+func (w *whenPrinted) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if then := w.then; then != nil && strings.Contains(string(p), w.text) {
+		w.then = nil
+		then()
+	}
+	return n, err
+}
+
+// TestStackDevWatchStampsNoOtherEdit: a file saved while a round generates
+// its service is the next round's, and the stamp of a build that did not
+// read it is left out, so a stack dev started after the watch ended builds
+// the service.
+func TestStackDevWatchStampsNoOtherEdit(t *testing.T) {
+	for _, tc := range []struct{ service, file, loaded string }{
+		{"shop-api", "products.schema.ts", "Loaded schema shop-api "},
+		{"shop-db", "shop.schema.ts", "Loaded schema shop-db "},
+	} {
+		t.Run(tc.service, func(t *testing.T) {
+			w := watchShop(t, false, time.Hour)
+			w.stop()
+			require.NotEmpty(t, buildcache.ReadStamp(w.outputRoot, tc.service))
+			schema := w.path(tc.service, "src", tc.file)
+			w.edit(schema, "  name: string;\n", "  name: string;\n  firstEdit?: string;\n")
+			w.cmd.SetOut(&whenPrinted{Writer: w.out, text: tc.loaded, then: func() {
+				w.edit(schema, "  firstEdit?: string;\n", "  firstEdit?: string;\n  secondEdit?: string;\n")
+			}})
+			last := w.watch.poll(context.Background(), w.watch.seen)
+			w.watch.poll(context.Background(), last)
+			assert.Contains(t, w.out.String(), "  OK: "+tc.service+" (built, not stamped: "+diagnosticPath(schema)+" changed while it built)\n")
+			assert.Empty(t, buildcache.ReadStamp(w.outputRoot, tc.service))
+
+			// Another stack dev, without the watch's clock.
+			built := func(text string) bool {
+				for _, content := range treeOf(t, filepath.Join(w.outputRoot, "types", "go", tc.service)) {
+					if strings.Contains(content, text) {
+						return true
+					}
+				}
+				return false
+			}
+			require.True(t, built("FirstEdit"))
+			require.False(t, built("SecondEdit"))
+			project, err := openStackProject(w.cmd, w.watch.app, w.path("shop-stack"), w.outputRoot, "")
+			require.NoError(t, err)
+			buildWhole(t, w.cmd, project)
+			assert.True(t, built("SecondEdit"), "the build after the watch takes the output of the edit before for current")
+			assert.NotEmpty(t, buildcache.ReadStamp(w.outputRoot, tc.service))
+		})
+	}
+}
+
+// TestStackDevWatchTakesAnEditSavedAsItStarts: a file saved once the project
+// is open, while the watch's first check runs or before it, is the watch's
+// first edit: the naming file and a config, which the project read before,
+// and a service it did not find. What opening and checking write is none.
+func TestStackDevWatchTakesAnEditSavedAsItStarts(t *testing.T) {
+	naming := func(w *stackWatched) string {
+		path := filepath.Join(filepath.Dir(w.servicesRoot), "superschematic.toml")
+		require.NoError(t, os.WriteFile(path, []byte("npm_scope = \"@edited\"\n"), 0o644))
+		return path
+	}
+	config := func(w *stackWatched) string {
+		path := w.path("shop-api", "schema.config.ts")
+		w.edit(path, `name: "shop-api",`, `name: "shop-api", // edited`)
+		return path
+	}
+	service := func(w *stackWatched) string {
+		writeFiles(t, w.servicesRoot, map[string]string{"late-general/schema.config.json": `{"name": "late-general", "kind": "General", "outputs": {"types": {"go": {"enabled": true}}}}`})
+		return w.path("late-general", "schema.config.json")
+	}
+	for _, tc := range []struct {
+		name        string
+		save        func(*stackWatched) string
+		whileChecks bool
+		applied     func(*stackWatched) bool
+	}{
+		{"naming file", naming, false, func(w *stackWatched) bool { return w.watch.project.names.NpmScope == "@edited" }},
+		{"naming file during the check", naming, true, func(w *stackWatched) bool { return w.watch.project.names.NpmScope == "@edited" }},
+		{"config during the check", config, true, nil},
+		{"new service", service, false, func(w *stackWatched) bool {
+			_, found := w.watch.checker.results["late-general"]
+			return found
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var saved string
+			w := watchShopWith(t, false, time.Hour, func(w *stackWatched) {
+				// The project writes a service's sentinel and its export as it
+				// opens, and the check writes the sentinel again.
+				require.NoError(t, os.Remove(w.path("shop-db", "src", "service.generated.ts")))
+				require.NoError(t, os.WriteFile(w.path("shop-db", "src", "index.ts"), []byte("export { OrderPlaced } from \"./shop.schema\";"), 0o644))
+				require.NoError(t, os.RemoveAll(w.path("shop-media", "src")))
+				if !tc.whileChecks {
+					w.opened = func() { saved = tc.save(w) }
+					return
+				}
+				open := false
+				w.opened = func() { open = true }
+				w.checks = func() {
+					if open && saved == "" {
+						saved = tc.save(w)
+					}
+				}
+			})
+			w.stop()
+			assert.Equal(t, []string{saved}, changedFiles(w.watch.seen.schemas, w.watch.look().schemas))
+			w.prov.next = []func() (*local.Reloaded, error){func() (*local.Reloaded, error) { return &local.Reloaded{Kept: 3}, nil }}
+			assert.Contains(t, w.settle(), "changed: "+diagnosticPath(saved)+"; kept 3 (")
+			if tc.applied != nil {
+				assert.True(t, tc.applied(w))
+			}
+			assert.Empty(t, w.settle())
+		})
+	}
+}
+
+// TestStackDevWatchFollowsARemovedReExport: taking the re-export of its
+// sentinel out of a service's index is an edit, which the stack's other
+// services are checked with and whose round writes the line back.
+func TestStackDevWatchFollowsARemovedReExport(t *testing.T) {
+	const line = "export * from \"./service.generated\";\n"
+	w := watchShop(t, false, time.Hour)
+	w.stop()
+	index := w.path("shop-api", "src", "index.ts")
+	for range 2 {
+		w.edit(index, line, "")
+		printed := w.settle()
+		assert.Contains(t, printed, "changed: "+diagnosticPath(index)+"; ")
+		assert.NotContains(t, printed, "rror")
+		assert.Contains(t, string(mustRead(t, index)), line)
+		assert.Empty(t, w.settle(), "the line the round wrote is an edit")
+	}
+}
+
+// TestStackDevWatchFollowsAStackThatReachesAnImport: an edit to a service
+// of a stack that calls an imported API, and one to the import, are applied
+// as any other; a round that touches neither the import nor the files that
+// say which it is resolves nothing to check.
+func TestStackDevWatchFollowsAStackThatReachesAnImport(t *testing.T) {
+	services, upstream := importingRepo(t)
+	w := &stackWatched{t: t, servicesRoot: services, out: &lockedBuffer{}, prov: &reloadRecorder{Provisioner: &local.Provisioner{}}}
+	w.repoRoot = filepath.Dir(filepath.Dir(services))
+	w.outputRoot = filepath.Join(filepath.Dir(services), "dist")
+	w.begin("consumer-stack", time.Hour)
+	w.stop()
+	require.True(t, w.watch.look().equal(w.watch.seen), "%v", changedFiles(w.watch.seen.schemas, w.watch.look().schemas))
+
+	schema := w.path("consumer-api", "src", "api.schema.yaml")
+	w.edit(schema, "      - name: ok\n", "      - name: fine\n")
+	printed := w.settle()
+	assert.Contains(t, printed, "changed: "+diagnosticPath(schema)+"; restarted shop-api; kept 2 (")
+	assert.Equal(t, 1, w.prov.count(), printed)
+
+	api := filepath.Join(upstream, "up-api", "src", "api.schema.yaml")
+	w.edit(api, "      - name: ok\n", "      - name: fine\n")
+	printed = w.settle()
+	assert.Contains(t, printed, "changed: "+diagnosticPath(api)+"; restarted shop-api; kept 2 (")
+	assert.Equal(t, 2, w.prov.count(), printed)
+	assert.Empty(t, w.settle())
+}
+
+// TestStackDevWatchTakesAnImportTheStacksBuildTakes: a service the stack does
+// not reach may have the name of one that an import of the stack's depends
+// on. check refuses it, as build-all does; the stack builds, and its edits
+// are applied.
+func TestStackDevWatchTakesAnImportTheStacksBuildTakes(t *testing.T) {
+	services, upstream := importingRepo(t)
+	dependOnDB(t, services, upstream)
+	copyDir(t, filepath.Join(upstream, "up-db"), filepath.Join(services, "up-db"))
+	_, err := checkJSON(t, services)
+	require.Error(t, err)
+
+	w := &stackWatched{t: t, servicesRoot: services, out: &lockedBuffer{}, prov: &reloadRecorder{Provisioner: &local.Provisioner{}}}
+	w.repoRoot = filepath.Dir(filepath.Dir(services))
+	w.outputRoot = filepath.Join(filepath.Dir(services), "dist")
+	w.begin("consumer-stack", time.Hour)
+	w.stop()
+	schema := w.path("consumer-api", "src", "api.schema.yaml")
+	w.edit(schema, "      - name: ok\n", "      - name: fine\n")
+	printed := w.settle()
+	assert.Contains(t, printed, "changed: "+diagnosticPath(schema)+"; restarted shop-api; kept 2 (")
+	assert.Equal(t, 1, w.prov.count(), printed)
 }

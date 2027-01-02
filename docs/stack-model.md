@@ -2398,7 +2398,18 @@ the manifests the build wrote (a `go.mod`'s `replace`, a `Cargo.toml`'s
 then generates the services it touched, their dependents and the stack; an
 edit to an implementation generates nothing, unless the output root builds
 from a mirror of it (D65), which the stack's build, or for a site its own,
-brings up to date.
+brings up to date. The check resolves `[imports.<alias>]` as the build does,
+so a stack that reaches a service of an import is followed like any other,
+and a file of a `path` import is an edit. Whether the clients of two
+services' imports fit beside each other is left to the build, which
+generates those of the services the stack reaches, where the check covers
+the whole schemas root. The stamps of the schema tree are
+those of when the project began to open, before it read the naming file and
+the configs, so a file saved between that and the end of the first build is
+the first edit. The re-exports a check or a build adds to a service's
+`src/index.ts` are no edit, and taking one out is. A service one of whose
+sources changed while it was generated gets no build stamp: the next build,
+of this watch or of a later command, generates it.
 Then the provisioner reloads (`local.Provisioner.Reload`):
 
 - It builds every server, worker, job and site, each tool's own cache

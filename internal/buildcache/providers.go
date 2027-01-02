@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -42,75 +41,54 @@ var installedSkipDirs = map[string]bool{".git": true, "node_modules": true}
 // package that does not resolve digests as missing, so installing it
 // changes the hash.
 func providersDigest(service buildplan.Service) string {
-	if service.Config == nil || len(service.Config.Providers) == 0 {
+	trees := providerTrees(service)
+	if len(trees) == 0 {
 		return ""
 	}
-	entries := append([]string(nil), service.Config.Providers...)
-	sort.Strings(entries)
 	var b strings.Builder
-	for _, entry := range entries {
-		dir, err := schemaconfig.ResolveProvider(service.Dir, entry)
-		if err != nil {
-			_, _ = fmt.Fprintf(&b, "%s=missing\n", entry)
-			continue
+	for _, tree := range trees {
+		digest := "missing"
+		if tree.dir != "" {
+			digest = treeDigest(tree.dir, tree.skip)
 		}
-		installed := schemaconfig.IsProviderPackageName(entry) || schemaconfig.IsProviderModulePath(entry)
-		_, _ = fmt.Fprintf(&b, "%s=%s\n", entry, providerTreeDigest(dir, installed))
+		_, _ = fmt.Fprintf(&b, "%s=%s\n", tree.entry, digest)
 	}
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:])
 }
 
-// providerTreeDigest digests a provider package's directory, a link
-// followed to the directory it names, as an install links a package: as a
-// service's tree for a directory, and all but its node_modules and .git for
-// an installed package (installed).
-func providerTreeDigest(dir string, installed bool) string {
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
-	}
-	if !installed {
-		return TreeDigest(dir)
-	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return "missing"
-	}
-	var entries []string
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if path == dir {
-			return nil
-		}
-		if d.IsDir() && installedSkipDirs[d.Name()] {
-			return filepath.SkipDir
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		switch {
-		case d.Type()&os.ModeSymlink != 0:
-			target, err := os.Readlink(path)
-			if err != nil {
-				return err
-			}
-			entries = append(entries, "L "+rel+" "+target)
-		case !d.IsDir():
-			sum, err := fileSHA256(path)
-			if err != nil {
-				return err
-			}
-			entries = append(entries, "F "+rel+" "+sum)
-		}
+// providerTree is the directory of a runtime provider package, "" for one
+// that does not resolve, and the directories under it that are no input.
+type providerTree struct {
+	entry, dir string
+	skip       map[string]bool
+}
+
+// providerTrees lists the package of every runtime provider the service's
+// config lists, in the order of its entry: a directory as a service's tree,
+// an installed package as all but its node_modules and .git, and a link as
+// the directory it names, as an install links a package.
+func providerTrees(service buildplan.Service) []providerTree {
+	if service.Config == nil {
 		return nil
-	})
-	if err != nil {
-		return "error"
 	}
+	entries := append([]string(nil), service.Config.Providers...)
 	sort.Strings(entries)
-	h := sha256.Sum256([]byte(strings.Join(entries, "\n")))
-	return hex.EncodeToString(h[:])
+	trees := make([]providerTree, 0, len(entries))
+	for _, entry := range entries {
+		dir, err := schemaconfig.ResolveProvider(service.Dir, entry)
+		if err != nil {
+			trees = append(trees, providerTree{entry: entry})
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = real
+		}
+		skip := hashSkipDirs
+		if schemaconfig.IsProviderPackageName(entry) || schemaconfig.IsProviderModulePath(entry) {
+			skip = installedSkipDirs
+		}
+		trees = append(trees, providerTree{entry: entry, dir: dir, skip: skip})
+	}
+	return trees
 }

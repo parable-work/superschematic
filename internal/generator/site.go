@@ -2,6 +2,8 @@ package generator
 
 import (
 	"fmt"
+	"io/fs"
+	"path/filepath"
 
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
@@ -42,6 +44,9 @@ func (r run) generateSite() error {
 	}
 	if scaffolded {
 		r.Logf("  + site scaffold of %s written to %s\n", r.Config.Name, dir)
+		r.wroteSources(filesUnder(dir)) // none was there before
+	} else {
+		r.wroteSources([]string{filepath.Join(dir, sitegen.ConfigFile)})
 	}
 	// The build rewrites the config, which imports each SDK, but not the
 	// package.json it scaffolded, which a site that calls an API it did
@@ -64,6 +69,18 @@ func (r run) generateSite() error {
 	}
 	r.Done(sitegen.Name, dir)
 	return nil
+}
+
+// filesUnder lists the files of the directory dir and those below it.
+func filesUnder(dir string) []string {
+	var files []string
+	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			files = append(files, path)
+		}
+		return nil
+	})
+	return files
 }
 
 // siteWorkspace is the workspace the scaffold of the site at dir declares

@@ -219,3 +219,43 @@ func TestCheckPreflightRefusesAFormulaSourceBehindAServerWithNoEvaluator(t *test
 		})
 	}
 }
+
+// CheckPreflight loads what a Go API server's Deps load of a service the
+// build has no config of, an API it calls or a memory store it holds, and
+// refuses it as the build does. A server of another language loads neither.
+func TestCheckPreflightLoadsTheUnknownServicesAGoServerDoes(t *testing.T) {
+	calls := ir.ServiceRef{Name: "billing-api", Kind: ir.SchemaKindAPI}
+	store := ir.ServiceRef{Name: "shop-cache", Kind: ir.SchemaKindMemoryStore}
+	for _, tc := range []struct {
+		name string
+		edit func(*ir.Schema)
+		want string
+	}{
+		{"call", func(api *ir.Schema) { api.Calls = []ir.ServiceRef{calls} },
+			"generator: load billing-api, which orders-api calls: no such service"},
+		{"memory store", func(api *ir.Schema) { api.MemoryStores = []ir.ServiceRef{store} },
+			"generator: load shop-cache, a memory store orders-api lists: no such service"},
+		{"rate limit store", func(api *ir.Schema) { api.RateLimitStore = &store },
+			"generator: load shop-cache, a memory store orders-api lists: no such service"},
+	} {
+		for _, language := range []string{"GO", "TYPESCRIPT", "RUST"} {
+			t.Run(tc.name+" "+language, func(t *testing.T) {
+				api := ir.NewSchema("orders-api", ir.SchemaKindAPI)
+				tc.edit(api)
+				cfg := &schemaconfig.SchemaConfig{Name: "orders-api", Kind: ir.SchemaKindAPI, Outputs: map[string]any{
+					"types": map[string]any{strings.ToLower(language): map[string]any{"enabled": true}},
+					"api":   map[string]any{"enabled": true, "language": language},
+				}}
+				err := CheckPreflight(api, cfg, Options{
+					Naming:           naming.Default(),
+					LoadDependency:   func(string) (*ir.Schema, error) { return nil, errors.New("no such service") },
+					DependencyConfig: func(string) (*schemaconfig.SchemaConfig, bool) { return nil, false },
+				})
+				refused := err != nil && strings.Contains(err.Error(), tc.want)
+				if refused != (language == "GO") {
+					t.Fatalf("CheckPreflight = %v, want %q of a Go server alone", err, tc.want)
+				}
+			})
+		}
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
 	"github.com/parable-work/superschematic/internal/loader/verify"
 	"github.com/parable-work/superschematic/internal/sentinel"
+	"github.com/parable-work/superschematic/stack/stacktest"
 )
 
 // runCheckCommand runs `check` with args and returns its stdout and error.
@@ -374,15 +375,17 @@ func watchReports(t *testing.T, out *lockedBuffer) func() checkReport {
 	}
 }
 
-// TestCheckWatchPassesOverWhatACheckWrites: the sentinel and the generated
-// tables the first check wrote are no edit, so the next document is the
-// next edit's.
+// TestCheckWatchPassesOverWhatACheckWrites: the sentinel, the generated
+// tables and their lines in the service's index that the first check wrote
+// are no edit, so the next document is the next edit's.
 func TestCheckWatchPassesOverWhatACheckWrites(t *testing.T) {
 	servicesRoot := prepareTSServicesRoot(t, "fixture-version-graph-db")
 	service := filepath.Join(servicesRoot, "fixture-version-graph-db")
 	for _, written := range []string{sentinel.GeneratedFile, sentinel.TablesFile} {
 		require.NoError(t, os.Remove(filepath.Join(service, filepath.FromSlash(written))))
 	}
+	index := filepath.Join(service, filepath.FromSlash(sentinel.IndexFile))
+	require.NoError(t, os.WriteFile(index, []byte("export const own = 1;"), 0o644))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	out := &lockedBuffer{}
@@ -398,12 +401,82 @@ func TestCheckWatchPassesOverWhatACheckWrites(t *testing.T) {
 	for _, written := range []string{sentinel.GeneratedFile, sentinel.TablesFile} {
 		require.FileExists(t, filepath.Join(service, filepath.FromSlash(written)))
 	}
+	require.Contains(t, string(mustRead(t, index)), "./tables.generated")
 	time.Sleep(200 * time.Millisecond)
 	edited := firstSchemaFile(t, service)
 	writeByRename(t, edited, append(mustRead(t, edited), "\n"...))
 	assert.Equal(t, []string{edited}, next().Changed)
 	cancel()
 	require.NoError(t, <-done)
+}
+
+// TestCheckWatchFollowsARemovedReExport: taking the line a check maintains
+// out of a service's index, or removing an index that holds nothing else, is
+// an edit, and the check of it writes the line back. That it does is none.
+func TestCheckWatchFollowsARemovedReExport(t *testing.T) {
+	const line = "export * from \"./service.generated\";\n"
+	services := prepareStackServicesRoot(t)
+	index := filepath.Join(services, "shop-api", "src", "index.ts")
+	managed := filepath.Join(services, "shop-media", "src", "index.ts")
+	require.NoError(t, os.WriteFile(managed, []byte(line), 0o644))
+	ctx, cancel := context.WithCancel(context.Background())
+	out := &lockedBuffer{}
+	root := New(Config{}, &stacktest.Extension{})
+	root.SetOut(out)
+	root.SetErr(new(bytes.Buffer))
+	root.SetArgs([]string{"check", "--watch", "--json", "--interval", "20ms", services})
+	done := make(chan error, 1)
+	go func() { done <- root.ExecuteContext(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	next := watchReports(t, out)
+	first := next()
+	require.True(t, first.OK, "%+v", first.Diagnostics)
+
+	schema := filepath.Join(services, "shop-stack", "src", "stack.schema.ts")
+	for _, take := range []struct {
+		path string
+		out  func()
+	}{
+		{index, func() {
+			content := mustRead(t, index)
+			require.Contains(t, string(content), line)
+			writeByRename(t, index, bytes.Replace(content, []byte(line), nil, 1))
+		}},
+		{managed, func() { require.NoError(t, os.Remove(managed)) }},
+		{managed, func() { writeByRename(t, managed, nil) }},
+	} {
+		// Twice, since the line is back after the first.
+		for range 2 {
+			take.out()
+			report := next()
+			assert.Equal(t, []string{take.path}, report.Changed)
+			assert.True(t, report.OK, "%+v", report.Diagnostics)
+			require.Contains(t, string(mustRead(t, take.path)), line)
+		}
+		time.Sleep(100 * time.Millisecond)
+		writeByRename(t, schema, append(mustRead(t, schema), "// edited\n"...))
+		report := next()
+		assert.Equal(t, []string{schema}, report.Changed, "the line the check wrote is an edit")
+		assert.True(t, report.OK, "%+v", report.Diagnostics)
+	}
+
+	// Of a service that does not load, the line stays out, and the index is
+	// not checked again until an edit.
+	api := firstSchemaFile(t, filepath.Dir(filepath.Dir(index)))
+	whole := mustRead(t, api)
+	writeByRename(t, api, append(bytes.Clone(whole), "\nexport abstract class Broken { value: NoSuchType; }\n"...))
+	require.False(t, next().OK)
+	writeByRename(t, index, bytes.Replace(mustRead(t, index), []byte(line), nil, 1))
+	assert.Equal(t, []string{index}, next().Changed)
+	time.Sleep(100 * time.Millisecond)
+	writeByRename(t, api, whole)
+	report := next()
+	assert.Equal(t, []string{api}, report.Changed)
+	assert.True(t, report.OK, "%+v", report.Diagnostics)
+	assert.Contains(t, string(mustRead(t, index)), line)
 }
 
 // TestTheDocumentedVSCodeTaskReadsAWatch: the problem matchers of the task

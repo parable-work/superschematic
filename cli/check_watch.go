@@ -13,9 +13,11 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
+	"github.com/parable-work/superschematic/internal/imports"
 	"github.com/parable-work/superschematic/internal/queryverify"
 	"github.com/parable-work/superschematic/internal/sentinel"
 	ir "github.com/parable-work/superschematic/ir"
@@ -57,15 +59,22 @@ func (c *checker) runSettled(changed []string) checkReport {
 func (c *checker) watch(cmd *cobra.Command, flags *checkFlags) error {
 	ctx, stop := interruptible(cmd)
 	defer stop()
+	c.ctx = ctx
 	w := cmd.OutOrStdout()
 
 	seen := c.snapshot()
-	if err := writeCheckReport(w, c.runSettled(nil), flags.json, true); err != nil {
+	report := c.runSettled(nil)
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err := writeCheckReport(w, report, flags.json, true); err != nil {
 		return err
 	}
-	// Record existing scaffold manifests discovered by the initial run so the
-	// first poll does not treat them as newly added files.
+	// Record the scaffold manifests and the imports' files the initial run
+	// found so the first poll does not treat them as newly added files.
 	c.stampScaffoldManifests(seen)
+	c.followImports(seen, nil)
+	followIndexes(seen)
 	if !flags.json {
 		_, _ = fmt.Fprintf(w, "Watching %s for edits (Ctrl-C to stop)\n", diagnosticPath(c.servicesRoot))
 	}
@@ -83,9 +92,16 @@ func (c *checker) watch(cmd *cobra.Command, flags *checkFlags) error {
 		if len(files) == 0 {
 			continue
 		}
+		followed := c.imports
 		report := c.runSettled(c.servicesOf(files))
+		if ctx.Err() != nil {
+			return nil
+		}
 		// Record any newly relevant scaffold manifests (e.g. a newly declared
-		// @app whose crate already exists) without firing an extra tick.
+		// @app whose crate already exists) and import files without firing an
+		// extra tick.
+		c.followImports(seen, followed)
+		followIndexes(seen)
 		fresh := map[string]fileStamp{}
 		c.stampScaffoldManifests(fresh)
 		for path, st := range fresh {
@@ -105,65 +121,176 @@ func (c *checker) watch(cmd *cobra.Command, flags *checkFlags) error {
 	}
 }
 
-// fileStamp is what a snapshot records of one file.
+// fileStamp is what a snapshot records of one file: when it was modified and
+// its size, or, of a service's src/index.ts, what the project wrote of it.
+// A check and a build add their re-exports there, and that is no edit.
 type fileStamp struct {
 	modified time.Time
 	size     int64
+	own      string
+	// unlisted names the files beside the index that a check writes and the
+	// index does not re-export (unlistedBeside): a check adds the re-export,
+	// so one that is gone is an edit, and one that came is none. An index a
+	// snapshot holds only for these is not there or has nothing of the
+	// project's.
+	unlisted string
+}
+
+// editedSince reports whether an edit made the file s stamps of the one
+// before stamps. The zero stamp is of no file.
+func (s fileStamp) editedSince(before fileStamp) bool {
+	listed := strings.Fields(before.unlisted)
+	if slices.ContainsFunc(strings.Fields(s.unlisted), func(file string) bool { return !slices.Contains(listed, file) }) {
+		return true
+	}
+	s.unlisted, before.unlisted = "", ""
+	return s != before
+}
+
+// stampFile adds the stamp of the file at path to files, if there is one.
+func stampFile(files map[string]fileStamp, path string) {
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		files[path] = fileStamp{modified: info.ModTime(), size: info.Size()}
+	}
+}
+
+// stampIndex records in files which files a check writes the index at path
+// does not re-export.
+func stampIndex(files map[string]fileStamp, path string) {
+	stamp := files[path]
+	stamp.unlisted = unlistedBeside(path)
+	if stamp == (fileStamp{}) {
+		delete(files, path)
+		return
+	}
+	files[path] = stamp
+}
+
+// unlistedBeside names the service's sentinel and its generated tables, of
+// the two those that are there and that the index at path does not re-export.
+func unlistedBeside(path string) string {
+	content, _ := os.ReadFile(path)
+	var unlisted []string
+	for _, file := range []string{sentinel.GeneratedFile, sentinel.TablesFile} {
+		name := filepath.Base(file)
+		if info, err := os.Stat(filepath.Join(filepath.Dir(path), name)); err == nil && !info.IsDir() && !sentinel.Lists(content, file) {
+			unlisted = append(unlisted, name)
+		}
+	}
+	return strings.Join(unlisted, " ")
+}
+
+// followIndexes has seen, the snapshot a run began from, hold the re-exports
+// the run added to the services' indexes, so taking one out again is an edit.
+func followIndexes(seen map[string]fileStamp) {
+	for path, stamp := range seen {
+		if stamp.unlisted != "" {
+			stampIndex(seen, path)
+		}
+	}
+}
+
+// stampOf returns the stamp of the file at path, whose info is info, or
+// false for an index that holds nothing of the project's.
+func stampOf(path string, info fs.FileInfo) (fileStamp, bool) {
+	if strings.HasSuffix(filepath.ToSlash(path), "/"+sentinel.IndexFile) {
+		if content, err := os.ReadFile(path); err == nil {
+			own := string(sentinel.OwnIndex(content))
+			return fileStamp{own: own}, own != ""
+		}
+	}
+	return fileStamp{modified: info.ModTime(), size: info.Size()}, true
 }
 
 // snapshot stamps every file a check reads that an edit can change: the
-// schemas root's naming file and base tsconfig, the naming file --naming
-// names, and the TypeScript, JSON, YAML and TOML files of each service and
-// its queries.lock (D86), outside node_modules, dist, target and hidden
-// directories. A service's sentinel and its generated tables are left out,
-// since every check may write them.
+// schemas' (stampSchemas), the scaffold manifests and the files of the
+// imports the services read.
 func (c *checker) snapshot() map[string]fileStamp {
+	files := stampSchemas(c.schemasRoot, c.servicesRoot, c.namingPath)
+	c.stampScaffoldManifests(files)
+	c.imports.stampSources(files)
+	return files
+}
+
+// stampSchemas stamps the files of a schemas root whose edit changes what
+// loading its services finds: its base tsconfig, the files that say what its
+// naming and imports are (stampNaming) and its services' files.
+func stampSchemas(schemasRoot, servicesRoot, namingPath string) map[string]fileStamp {
 	files := map[string]fileStamp{}
-	stamp := func(path string) {
-		if info, err := os.Stat(path); err == nil && !info.IsDir() {
-			files[path] = fileStamp{modified: info.ModTime(), size: info.Size()}
+	stampNaming(files, schemasRoot, namingPath)
+	stampFile(files, filepath.Join(schemasRoot, "tsconfig.base.json"))
+	stampServices(files, servicesRoot, false)
+	return files
+}
+
+// stampNaming stamps the schemas root's naming file and the one --naming
+// names, each with the local overrides of its imports beside it, and the
+// imports' lock.
+func stampNaming(files map[string]fileStamp, schemasRoot, namingPath string) {
+	stampFile(files, filepath.Join(schemasRoot, naming.FileName))
+	stampFile(files, filepath.Join(schemasRoot, naming.LocalOverridesFileName))
+	stampFile(files, filepath.Join(schemasRoot, imports.LockFileName))
+	if namingPath != "" {
+		if abs, err := filepath.Abs(namingPath); err == nil {
+			stampFile(files, abs)
+			stampFile(files, filepath.Join(filepath.Dir(abs), naming.LocalOverridesFileName))
 		}
 	}
-	stamp(filepath.Join(c.schemasRoot, "superschematic.toml"))
-	stamp(filepath.Join(c.schemasRoot, "tsconfig.base.json"))
-	if c.namingPath != "" {
-		if abs, err := filepath.Abs(c.namingPath); err == nil {
-			stamp(abs)
-		}
-	}
-	_ = filepath.WalkDir(c.servicesRoot, func(path string, entry fs.DirEntry, err error) error {
+}
+
+// stampServices stamps the TypeScript, JSON, YAML and TOML files of each
+// service under servicesRoot and its queries.lock (D86) and projections.lock
+// (D102), outside node_modules, dist, target and hidden directories. A
+// service's sentinel and its generated tables, which every check may write,
+// are left out, and so is what it writes of the service's index, unless
+// written is set: no check writes another repository's.
+func stampServices(files map[string]fileStamp, servicesRoot string, written bool) {
+	_ = filepath.WalkDir(servicesRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			// A file removed while the walk runs is the next snapshot's.
 			return nil
 		}
 		name := entry.Name()
 		if entry.IsDir() {
-			if path == c.servicesRoot {
+			if path == servicesRoot {
 				return nil
 			}
 			skipped := strings.HasPrefix(name, ".") || name == "node_modules" || name == "dist" || name == "target"
-			if skipped || (filepath.Dir(path) == c.servicesRoot && strings.HasPrefix(name, "_")) {
+			if skipped || (filepath.Dir(path) == servicesRoot && strings.HasPrefix(name, "_")) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if strings.HasPrefix(name, ".") || writtenByCheck(path) {
+		if strings.HasPrefix(name, ".") {
 			return nil
+		}
+		if !written {
+			index := filepath.Join(filepath.Dir(path), filepath.Base(sentinel.IndexFile))
+			if writtenByCheck(path) {
+				stampIndex(files, index)
+				return nil
+			}
+			if path == index {
+				if info, err := entry.Info(); err == nil {
+					if stamp, ok := stampOf(path, info); ok {
+						files[path] = stamp
+					}
+				}
+				return nil
+			}
 		}
 		switch filepath.Ext(name) {
 		case ".ts", ".json", ".yaml", ".yml", ".toml":
-			stamp(path)
+			stampFile(files, path)
 		}
 		// A DB service's queries are held to its lock (D86), which
 		// queries verify rewrites, and its projections' built migrations
 		// to projections.lock (D102), which build writes.
 		if name == queryverify.LockFile || name == generator.ProjectionsLockFile {
-			stamp(path)
+			stampFile(files, path)
 		}
 		return nil
 	})
-	c.stampScaffoldManifests(files)
-	return files
 }
 
 // writtenByCheck reports whether path is a service's sentinel or its
@@ -252,12 +379,12 @@ func (c *checker) scaffoldManifests() map[string][]string {
 func changedFiles(before, after map[string]fileStamp) []string {
 	var changed []string
 	for path, stamp := range after {
-		if old, ok := before[path]; !ok || old != stamp {
+		if stamp.editedSince(before[path]) {
 			changed = append(changed, path)
 		}
 	}
-	for path := range before {
-		if _, ok := after[path]; !ok {
+	for path, stamp := range before {
+		if _, ok := after[path]; !ok && (fileStamp{}).editedSince(stamp) {
 			changed = append(changed, path)
 		}
 	}
@@ -267,9 +394,9 @@ func changedFiles(before, after map[string]fileStamp) []string {
 
 // servicesOf names the services the changed files belong to, or returns
 // nil, which discovers the services again and re-checks every one, when a
-// file belongs to none (the naming file, the base tsconfig, a new service)
-// or is a service's config, package.json or tsconfig.json, whose edit can
-// rename a service, move an edge or change how it loads.
+// file belongs to none (the naming file, the base tsconfig, a new service, a
+// file of an import) or is a service's config, package.json or tsconfig.json,
+// whose edit can rename a service, move an edge or change how it loads.
 func (c *checker) servicesOf(files []string) []string {
 	var names []string
 	manifests := c.scaffoldManifests()

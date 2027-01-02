@@ -151,24 +151,50 @@ func (f watchedFiles) equal(other watchedFiles) bool {
 	return maps.Equal(f.schemas, other.schemas) && maps.Equal(f.sources, other.sources)
 }
 
+// editedSince reports whether an edit made the files f of the ones before.
+func (f watchedFiles) editedSince(before watchedFiles) bool {
+	return len(changedFiles(before.schemas, f.schemas)) > 0 || len(changedFiles(before.sources, f.sources)) > 0
+}
+
 // newStackWatch begins the watch of project, whose first build is yet to
-// run: it checks every service, which writes the files a check writes, and
-// stamps the schema tree, so an edit saved during that build is one. What
-// the check finds is the build's to report.
+// run: it checks every service, and what the check finds is the build's to
+// report. The edits it looks for are those saved since the project began to
+// open, which read the naming file and the configs, or may have: the check
+// and the first build go by what it read.
 func newStackWatch(cmd *cobra.Command, a *app, project *stackProject, flags *stackDevFlags) (*stackWatch, error) {
 	c, err := newChecker(a, flags.namingPath, project.servicesRoot)
 	if err != nil {
 		return nil, err
 	}
+	c.ctx, c.ofStack = cmd.Context(), true
 	c.runSettled(nil)
 	// Some generated files name the time of their build. One time for
 	// every build of the watch leaves a file an edit does not change as it
 	// is, and so the processes that run it.
 	project.clock = codegen.FixedClock(codegen.DefaultClock()())
 	w := &stackWatch{cmd: cmd, app: a, flags: flags, project: project, checker: c, dirty: map[string]bool{}, generated: map[string]bool{}, shown: func() {}}
-	w.seen.schemas = w.schemaFiles()
+	w.seen.schemas = maps.Clone(project.files)
+	w.follow()
 	w.began = time.Now()
 	return w, nil
+}
+
+// follow adds to the files seen the ones only the project and its check name:
+// the manifests of what the build scaffolds, the behaviors, the providers and
+// the files of imports. One modified since the project began to open stays
+// out, and the next look takes it for an edit, but for a manifest, which the
+// build reads when it runs.
+func (w *stackWatch) follow() {
+	manifests := w.checker.scaffoldManifests()
+	schemas := stampSchemas(w.project.schemasRoot, w.project.servicesRoot, w.flags.namingPath)
+	for path, stamp := range w.schemaFiles() {
+		if _, ok := schemas[path]; ok {
+			continue // the project stamped it as it opened, or it is an edit
+		}
+		if _, ok := w.seen.schemas[path]; !ok && (manifests[path] != nil || !stamp.modified.After(w.project.opened)) {
+			w.seen.schemas[path] = stamp
+		}
+	}
 }
 
 // start has the watch follow the environment of req, which the first build
@@ -195,6 +221,7 @@ func (w *stackWatch) run(ctx context.Context) {
 	stopJobs := w.prov.Supervise(ctx, w.req)
 	defer stopJobs()
 	w.cmd.SetContext(ctx)
+	w.checker.ctx = ctx
 	w.printf("\nWatching %s and the code the environment runs for edits\n", diagnosticPath(w.checker.servicesRoot))
 	last := w.seen
 	for {
@@ -214,8 +241,12 @@ func (w *stackWatch) run(ctx context.Context) {
 // being checked out, is one edit.
 func (w *stackWatch) poll(ctx context.Context, last watchedFiles) watchedFiles {
 	now := w.look()
-	if now.equal(last) && !now.equal(w.seen) {
-		w.round(ctx, now)
+	if now.equal(last) {
+		if now.editedSince(w.seen) {
+			w.round(ctx, now)
+		} else {
+			w.seen = now // with the re-exports a build added
+		}
 	}
 	return now
 }
@@ -231,15 +262,11 @@ func (w *stackWatch) look() watchedFiles {
 }
 
 // schemaFiles stamps the files whose edit changes what the build
-// generates: what check --watch reads, the project's behaviors, and the
-// manifest of each package that provides a runtime.
+// generates: what check --watch reads, the files of the stack's imports
+// among them, the project's behaviors, and the manifest of each package that
+// provides a runtime.
 func (w *stackWatch) schemaFiles() map[string]fileStamp {
 	files := w.checker.snapshot()
-	stamp := func(path string) {
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			files[path] = fileStamp{modified: info.ModTime(), size: info.Size()}
-		}
-	}
 	if dir := w.project.names.BehaviorsDir(); dir != "" {
 		_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
@@ -252,13 +279,13 @@ func (w *stackWatch) schemaFiles() map[string]fileStamp {
 				return nil
 			}
 			if !strings.HasPrefix(entry.Name(), ".") {
-				stamp(path)
+				stampFile(files, path)
 			}
 			return nil
 		})
 	}
 	for _, dir := range workspaceProviderDirs(w.project.services) {
-		stamp(filepath.Join(dir, tsutil.ManifestFile))
+		stampFile(files, filepath.Join(dir, tsutil.ManifestFile))
 	}
 	return files
 }
@@ -505,7 +532,10 @@ func (w *stackWatch) generate(ctx context.Context) (bool, error) {
 	if w.full {
 		changed = nil
 	}
+	followed := w.checker.imports
 	report := w.checker.runSettled(changed)
+	w.checker.followImports(w.seen.schemas, followed)
+	followIndexes(w.seen.schemas)
 	if w.full {
 		if err := w.reopen(); err != nil {
 			if report.Errors > 0 {
@@ -595,6 +625,7 @@ func (w *stackWatch) reopen() error {
 	}
 	project.clock = w.project.clock
 	w.project = project
+	w.follow()
 	return nil
 }
 

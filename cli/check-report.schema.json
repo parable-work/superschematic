@@ -79,7 +79,7 @@
           "enum": ["ok", "error", "blocked"]
         },
         "blockedBy": {
-          "description": "The services that block a blocked one.",
+          "description": "The services that block a blocked one, and, as imports.<alias>, the imports that did not resolve.",
           "type": "array",
           "items": { "type": "string" }
         }

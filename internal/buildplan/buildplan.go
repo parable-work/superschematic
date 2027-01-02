@@ -98,6 +98,29 @@ func (s Service) buildDependencyNames() []string {
 	return s.namesOf(func(ref reference) bool { return ref.field != "calls" && ref.field != "buckets" })
 }
 
+// Names reports whether the service's config names the service name.
+func (s Service) Names(name string) bool {
+	return slices.Contains(s.dependencyNames(), name)
+}
+
+// ImportedService is a service a config names in [imports.<alias>].
+type ImportedService struct {
+	Alias, Name string
+}
+
+// ImportedServices lists the services the config names in other
+// repositories, each once, in the order of its fields.
+func (s Service) ImportedServices() []ImportedService {
+	var named []ImportedService
+	for _, ref := range s.references() {
+		service := ImportedService{Alias: ref.importAlias, Name: ref.name}
+		if ref.importAlias != "" && !slices.Contains(named, service) {
+			named = append(named, service)
+		}
+	}
+	return named
+}
+
 // callNames lists the APIs the service calls. Only its API server reads
 // them: the generated Deps imports each callee's SDK (docs/stack-model.md,
 // sections 3.3 and 8.5), so a callee's SDK builds before the caller's
@@ -129,6 +152,13 @@ func Discover(servicesRoot string, outputRoot string) ([]Service, error) {
 // DiscoverWith is Discover against a registry: its documents and generators
 // decide each service's OutputDirs. nil means the core registry.
 func DiscoverWith(servicesRoot string, outputRoot string, reg *registry.Registry) ([]Service, error) {
+	return DiscoverReading(servicesRoot, outputRoot, reg, ReadConfig)
+}
+
+// DiscoverReading is DiscoverWith reading each service's config with read,
+// which check gives to stand in for a config that reads an import that did
+// not resolve.
+func DiscoverReading(servicesRoot string, outputRoot string, reg *registry.Registry, read func(serviceDir string, reg *registry.Registry) (*schemaconfig.SchemaConfig, error)) ([]Service, error) {
 	if reg == nil {
 		reg = generator.CoreRegistry(naming.Default())
 	}
@@ -143,14 +173,14 @@ func DiscoverWith(servicesRoot string, outputRoot string, reg *registry.Registry
 			continue
 		}
 		serviceDir := filepath.Join(servicesRoot, entry.Name())
-		configPath, form, ok, err := schemaconfig.Locate(serviceDir)
+		configPath, _, ok, err := schemaconfig.Locate(serviceDir)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
 			continue
 		}
-		cfg, err := readConfig(serviceDir, form, reg)
+		cfg, err := read(serviceDir, reg)
 		if err != nil {
 			return nil, fmt.Errorf("reading config for %s: %w", serviceDir, err)
 		}
@@ -237,10 +267,6 @@ func ReadConfig(serviceDir string, reg *registry.Registry) (*schemaconfig.Schema
 	if !ok {
 		return nil, fmt.Errorf("%s has no service config (%s)", serviceDir, strings.Join(schemaconfig.FileNames, ", "))
 	}
-	return readConfig(serviceDir, form, reg)
-}
-
-func readConfig(serviceDir string, form schemaconfig.Form, reg *registry.Registry) (*schemaconfig.SchemaConfig, error) {
 	if form == schemaconfig.FormTS {
 		// The static read applies the config import rule (D34): the config
 		// package, and other services' sentinels, which EnsureSentinels

@@ -169,6 +169,7 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 	if err := buildplan.EnsureSentinels(servicesRoot, reg, cmd.OutOrStdout()); err != nil {
 		return err
 	}
+	trees := stampSourceTrees(servicesRoot, schemasRoot, activeNaming)
 	services, err := buildplan.DiscoverWith(servicesRoot, outputRoot, reg)
 	if err != nil {
 		return err
@@ -217,6 +218,7 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 		registry:       reg,
 		loaded:         newLoadedServices(),
 		imports:        importCatalog,
+		trees:          trees,
 	}
 	if flags.scaffold {
 		ctx.scaffoldRoot = repoRoot
@@ -484,7 +486,7 @@ func (ctx *buildAllTaskContext) plan(cmd *cobra.Command, services, selected []bu
 			}
 		}
 		if reuseStamps && !ctx.needsBuild(service, services) {
-			ok, action, postTree := resolveBuildAllTask(task, ctx.hasher, ctx.cacheRoot, cfg, cmd.ErrOrStderr())
+			ok, action, postTree := resolveBuildAllTask(task, ctx.hasher, ctx.trees, ctx.cacheRoot, cfg, cmd.ErrOrStderr())
 			if postTree != "" {
 				// Restoring projections.lock changed the tree of a dependency.
 				ctx.hasher.UpdateTree(service, postTree)
@@ -546,7 +548,7 @@ func executeBuildSteps(cmd *cobra.Command, steps []buildplan.Step, tasks map[str
 	return nil
 }
 
-func resolveBuildAllTask(task buildAllTask, hasher *buildcache.InputHasher, cacheRoot string, cfg buildcache.Config, errOut io.Writer) (bool, string, string) {
+func resolveBuildAllTask(task buildAllTask, hasher *buildcache.InputHasher, trees *sourceTrees, cacheRoot string, cfg buildcache.Config, errOut io.Writer) (bool, string, string) {
 	name := task.service.Name
 	entry := ""
 	if cacheRoot != "" {
@@ -575,9 +577,12 @@ func resolveBuildAllTask(task buildAllTask, hasher *buildcache.InputHasher, cach
 		_ = buildcache.DropEntry(cacheRoot, "schemas", name, task.inputHash)
 		return false, "", ""
 	}
+	// A restore may write projections.lock. With a file saved meanwhile the
+	// tree is not what the entry was built from, and the stamp stays under
+	// the key it was found by, which the next build does not compute.
 	stampHash := task.inputHash
 	postTree := ""
-	if currentTree := buildcache.TreeDigest(task.service.Dir); currentTree != task.tree {
+	if currentTree := buildcache.TreeDigest(task.service.Dir); currentTree != task.tree && len(trees.edited(task.service.Dir)) == 0 {
 		postTree = currentTree
 		if hasher != nil {
 			stampHash = task.key(hasher.RecomputeWithTree(task.service, currentTree))
@@ -658,6 +663,9 @@ type buildAllTaskContext struct {
 
 	// imports resolves cross-repo imported services from [imports.<alias>].
 	imports *importedCatalog
+
+	// trees are the services' files as they were before the build read any.
+	trees *sourceTrees
 }
 
 // loadedServices holds what each split service's base stage loaded until
@@ -833,7 +841,10 @@ func executeBuildAllPhase(cmd *cobra.Command, phase []buildplan.Step, taskByName
 // stage finishes the service: it stores the cache entry and writes the
 // stamp over every output. When the build wrote files inside service.Dir
 // (such as projections.lock), it returns the updated tree digest so the
-// caller can refresh the hasher before dependent services run.
+// caller can refresh the hasher before dependent services run. When someone
+// else did, or changed another file the service's key covers, which of the
+// two the output holds is not known: it stores and stamps nothing and
+// returns no digest.
 func executeBuildAllStep(out, errOut io.Writer, task buildAllTask, stage buildplan.Stage, ctx buildAllTaskContext) (string, error) {
 	service := task.service
 	var prof *profile.Profiler
@@ -891,6 +902,7 @@ func executeBuildAllStep(out, errOut io.Writer, task buildAllTask, stage buildpl
 		ImplementationRoot:  ctx.scaffoldRoot,
 		ForceWorkersBundles: task.forceWorkersBundles,
 		Clock:               ctx.clock,
+		WroteSource:         ctx.trees.wrote,
 	})
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", service.Name, err)
@@ -912,6 +924,22 @@ func executeBuildAllStep(out, errOut io.Writer, task buildAllTask, stage buildpl
 	if currentTree := buildcache.TreeDigest(service.Dir); currentTree != task.tree {
 		postTree = currentTree
 		postHash = task.key(ctx.hasher.RecomputeWithTree(service, currentTree))
+	}
+	// Compared after every file of the key was read for it, so one saved
+	// since is either out of the key or found here.
+	if edited := ctx.editedSources(service); len(edited) > 0 {
+		if err := invalidateBuildStamp(ctx.outputRoot, service.Name); err != nil {
+			return "", fmt.Errorf("%s: %w", service.Name, err)
+		}
+		for i, file := range edited {
+			edited[i] = diagnosticPath(file)
+		}
+		without := "not stamped"
+		if ctx.cacheRoot != "" {
+			without = "not cached or stamped"
+		}
+		_, _ = fmt.Fprintf(out, "  OK: %s (built, %s: %s changed while it built)\n", service.Name, without, listSome(edited))
+		return "", nil
 	}
 	if ctx.cacheRoot != "" {
 		if err := buildcache.StoreEntry(ctx.cacheRoot, "schemas", service.Name, inputHash, ctx.schemasRoot, task.outputRels, task.tree, service.Dir); err != nil {

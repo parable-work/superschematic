@@ -505,3 +505,60 @@ schemas = "schemas"
 		t.Fatal("expected Overridden=true for env-overridden import")
 	}
 }
+
+// TestResolveAllGoesOnPastAnImportThatDoesNotResolve: with Unresolved set,
+// each import that does not resolve is reported to it and the others
+// resolve, and what an earlier resolution wrote of the one that does not
+// stays mapped. Without it the first error ends the resolution.
+func TestResolveAllGoesOnPastAnImportThatDoesNotResolve(t *testing.T) {
+	root := t.TempDir()
+	first, second := filepath.Join(root, "first"), filepath.Join(root, "second")
+	writeUpstreamFixture(t, first)
+	writeUpstreamFixture(t, second)
+	secondNaming := filepath.Join(second, "schemas", naming.FileName)
+	data, err := os.ReadFile(secondNaming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secondNaming, []byte(strings.Replace(string(data), `"@upstream"`, `"@second"`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	schemasRoot := filepath.Join(root, "consumer", "schemas")
+	names := naming.Default()
+	names.Imports = map[string]naming.ImportConfig{
+		"first":  {Path: filepath.Join(first, "schemas")},
+		"second": {Path: filepath.Join(second, "schemas")},
+	}
+	failed := map[string]error{}
+	opts := ResolveOptions{SchemasRoot: schemasRoot, Naming: names, Materialize: true, Unresolved: func(alias string, err error) { failed[alias] = err }}
+	resolved, _, err := ResolveAll(context.Background(), opts)
+	if err != nil || len(resolved) != 2 || len(failed) != 0 {
+		t.Fatalf("resolved %v, failed %v, err %v", resolved, failed, err)
+	}
+	mapped, err := os.ReadFile(ImportsTSConfigPath(schemasRoot))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.RemoveAll(first); err != nil {
+		t.Fatal(err)
+	}
+	resolved, _, err = ResolveAll(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved["second"] == nil || len(resolved) != 1 {
+		t.Fatalf("resolved %v, want second alone", resolved)
+	}
+	if len(failed) != 1 || failed["first"] == nil || !strings.HasPrefix(failed["first"].Error(), `import "first": path `) {
+		t.Fatalf("failed %v, want first alone", failed)
+	}
+	if after, err := os.ReadFile(ImportsTSConfigPath(schemasRoot)); err != nil || string(after) != string(mapped) {
+		t.Fatalf("imports tsconfig is now (err %v):\n%s\nwant:\n%s", err, after, mapped)
+	}
+
+	opts.Unresolved = nil
+	if _, _, err := ResolveAll(context.Background(), opts); err == nil || !strings.HasPrefix(err.Error(), `import "first": path `) {
+		t.Fatalf("without Unresolved, err = %v", err)
+	}
+}

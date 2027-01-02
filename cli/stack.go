@@ -80,6 +80,11 @@ type stackProject struct {
 	// stack is the stack service; its name is the stack's.
 	stack buildplan.Service
 
+	// opened is when the project began to open, and files what its schemas
+	// root held then (stampSchemas), before it read any.
+	opened time.Time
+	files  map[string]fileStamp
+
 	// clock stamps what the build writes, when a caller sets it
 	// (closureBuild.clock).
 	clock codegen.Clock
@@ -127,15 +132,21 @@ func openServicesRoot(dir string) (*servicesRoot, error) {
 // openNaming resolves imports referenced by the services under this root.
 // Stack init opens naming with all imports, before adding a new service.
 func (r *servicesRoot) openNaming(ctx context.Context, a *app, namingPath string) (naming.Naming, *registry.Registry, map[string]*imports.ResolvedImport, error) {
+	return a.openNamingForServices(ctx, namingPath, r.schemasRoot, serviceDirectories(r.dir))
+}
+
+// serviceDirectories lists the directories of servicesRoot, whose services'
+// imports a build of any of them resolves.
+func serviceDirectories(servicesRoot string) []string {
 	var dirs []string
-	if entries, err := os.ReadDir(r.dir); err == nil {
+	if entries, err := os.ReadDir(servicesRoot); err == nil {
 		for _, e := range entries {
 			if e.IsDir() {
-				dirs = append(dirs, filepath.Join(r.dir, e.Name()))
+				dirs = append(dirs, filepath.Join(servicesRoot, e.Name()))
 			}
 		}
 	}
-	return a.openNamingForServices(ctx, namingPath, r.schemasRoot, dirs)
+	return dirs
 }
 
 // openStackProject opens the stack service at dir, or, when dir is empty,
@@ -161,6 +172,7 @@ func openStackProject(cmd *cobra.Command, a *app, dir, out, namingPath string) (
 		p.servicesRoot = filepath.Dir(p.dir)
 	}
 	p.schemasRoot = filepath.Dir(p.servicesRoot)
+	p.opened, p.files = time.Now(), stampSchemas(p.schemasRoot, p.servicesRoot, namingPath)
 	var resolvedImports map[string]*imports.ResolvedImport
 	if p.names, p.reg, resolvedImports, err = a.openNamingWithImports(cmd.Context(), namingPath, p.schemasRoot); err != nil {
 		return nil, err
@@ -240,8 +252,16 @@ func (p *stackProject) findStackService() (string, error) {
 }
 
 // openVersion reuses the discovery, sentinels and imports of this command.
+// It stamps the services before it loads any, and takes their configs as
+// discovery read them.
 func (p *stackProject) openVersion() (*schemaVersion, error) {
-	return discoveredSchemaVersion(p.servicesRoot, p.services, p.names, p.reg, p.imports)
+	trees := stampSourceTrees(p.servicesRoot, p.schemasRoot, p.names).withConfigsOf(p.files)
+	version, err := discoveredSchemaVersion(p.servicesRoot, p.services, p.names, p.reg, p.imports)
+	if err != nil {
+		return nil, err
+	}
+	version.trees = trees
+	return version, nil
 }
 
 // build builds the stack service and every service it reaches, each with
@@ -298,6 +318,7 @@ func (p *stackProject) buildServices(cmd *cobra.Command, version *schemaVersion,
 		schemasRoot:         p.schemasRoot,
 		toolDigest:          p.toolDigest,
 		version:             version,
+		trees:               version.trees,
 		importCatalog:       p.imports,
 		forceWorkersBundles: forceWorkersBundles,
 		clock:               p.clock,

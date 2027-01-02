@@ -50,6 +50,11 @@ type ResolveOptions struct {
 	HTTPClient       *http.Client
 	AllowInsecureOCI bool
 	Log              io.Writer
+
+	// Unresolved, when set, takes the error of each import that does not
+	// resolve, and ResolveAll resolves the others. Without it the first
+	// such error is ResolveAll's.
+	Unresolved func(alias string, err error)
 }
 
 // DefaultCacheRoot returns the local cache directory for fetched OCI bundles
@@ -112,7 +117,7 @@ func ResolveAll(ctx context.Context, opts ResolveOptions) (map[string]*ResolvedI
 		aliases = filtered
 	}
 
-	for _, alias := range aliases {
+	resolve := func(alias string) error {
 		cfg := opts.Naming.Imports[alias]
 		isOverridden := overridden[alias]
 
@@ -126,20 +131,20 @@ func ResolveAll(ctx context.Context, opts ResolveOptions) (map[string]*ResolvedI
 
 		bundle, lockEntry, err := resolveOne(ctx, alias, cfg, opts, cacheRoot, lockedEntry)
 		if err != nil {
-			return nil, nil, fmt.Errorf("import %q: %w", alias, err)
+			return fmt.Errorf("import %q: %w", alias, err)
 		}
 
 		if !isOverridden {
 			if opts.Check {
 				if lockedEntry == nil {
-					return nil, nil, fmt.Errorf("import %q is missing from %s; run `superschematic import sync`", alias, LockFileName)
+					return fmt.Errorf("import %q is missing from %s; run `superschematic import sync`", alias, LockFileName)
 				}
 				if !lockedEntry.Equal(lockEntry) {
-					return nil, nil, fmt.Errorf("import %q is out of sync with %s (got %s, locked %s); run `superschematic import sync`",
+					return fmt.Errorf("import %q is out of sync with %s (got %s, locked %s); run `superschematic import sync`",
 						alias, LockFileName, lockEntry.ContentSHA256, lockedEntry.ContentSHA256)
 				}
 			} else if !opts.Sync && lockedEntry != nil && lockedEntry.ContentSHA256 != "" && lockedEntry.ContentSHA256 != lockEntry.ContentSHA256 {
-				return nil, nil, fmt.Errorf("import %q content digest %s does not match %s (%s); run `superschematic import sync`",
+				return fmt.Errorf("import %q content digest %s does not match %s (%s); run `superschematic import sync`",
 					alias, lockEntry.ContentSHA256, LockFileName, lockedEntry.ContentSHA256)
 			}
 		}
@@ -149,7 +154,7 @@ func ResolveAll(ctx context.Context, opts ResolveOptions) (map[string]*ResolvedI
 		if opts.Materialize && opts.SchemasRoot != "" {
 			matDir = MaterializedDir(opts.SchemasRoot, alias)
 			if err := MaterializeImport(matDir, alias, bundle, opts.Naming); err != nil {
-				return nil, nil, fmt.Errorf("import %q: materialize TypeScript: %w", alias, err)
+				return fmt.Errorf("import %q: materialize TypeScript: %w", alias, err)
 			}
 		}
 		resolved[alias] = &ResolvedImport{
@@ -160,6 +165,19 @@ func ResolveAll(ctx context.Context, opts ResolveOptions) (map[string]*ResolvedI
 			Lock:            lockEntry,
 			MaterializedDir: matDir,
 		}
+		return nil
+	}
+	var unresolved []string
+	for _, alias := range aliases {
+		err := resolve(alias)
+		if err == nil {
+			continue
+		}
+		if opts.Unresolved == nil {
+			return nil, nil, err
+		}
+		opts.Unresolved(alias, err)
+		unresolved = append(unresolved, alias)
 	}
 
 	if opts.Check && hasLock {
@@ -171,7 +189,7 @@ func ResolveAll(ctx context.Context, opts ResolveOptions) (map[string]*ResolvedI
 	}
 
 	if opts.Materialize && opts.SchemasRoot != "" {
-		if err := writeImportsTSConfig(opts.SchemasRoot, resolved); err != nil {
+		if err := writeImportsTSConfig(opts.SchemasRoot, resolved, unresolved); err != nil {
 			return nil, nil, fmt.Errorf("write imports tsconfig: %w", err)
 		}
 	}
@@ -250,28 +268,40 @@ func resolveOne(
 	}
 }
 
-func resolvePathImport(cfg naming.ImportConfig, schemasRoot string) (*Bundle, LockEntry, error) {
+// PathSource locates what a path import reads: a bundle's file, or the
+// services root of a schema tree. A relative path is relative to schemasRoot.
+func PathSource(cfg naming.ImportConfig, schemasRoot string) (bundle, servicesRoot string, err error) {
 	target := filepath.FromSlash(cfg.Path)
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(schemasRoot, target)
 	}
 	abs, err := filepath.Abs(target)
 	if err != nil {
-		return nil, LockEntry{}, err
+		return "", "", err
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
-		return nil, LockEntry{}, fmt.Errorf("path %s: %w", cfg.Path, err)
+		return "", "", fmt.Errorf("path %s: %w", cfg.Path, err)
 	}
+	if !info.IsDir() {
+		return abs, "", nil
+	}
+	if file := filepath.Join(abs, BundleFileName); fileExists(file) {
+		return file, "", nil
+	}
+	servicesRoot, err = locateServicesRoot(abs)
+	return "", servicesRoot, err
+}
 
+func resolvePathImport(cfg naming.ImportConfig, schemasRoot string) (*Bundle, LockEntry, error) {
+	bundle, servicesRoot, err := PathSource(cfg, schemasRoot)
+	if err != nil {
+		return nil, LockEntry{}, err
+	}
 	var b *Bundle
-	if !info.IsDir() || fileExists(filepath.Join(abs, BundleFileName)) {
-		b, err = ReadBundle(abs)
+	if bundle != "" {
+		b, err = ReadBundle(bundle)
 	} else {
-		servicesRoot, findErr := locateServicesRoot(abs)
-		if findErr != nil {
-			return nil, LockEntry{}, findErr
-		}
 		b, err = Export(ExportOptions{
 			ServicesRoot: servicesRoot,
 		})
@@ -677,15 +707,40 @@ func MaterializeImport(dir, alias string, b *Bundle, consumerNaming naming.Namin
 	return nil
 }
 
-func writeImportsTSConfig(schemasRoot string, resolved map[string]*ResolvedImport) error {
+// importsTSConfig is the file, under MaterializedSubdir, that maps each
+// import's npm scope to its materialized sentinels.
+const importsTSConfig = "tsconfig.imports.json"
+
+// ImportsTSConfigPath returns the path of the tsconfig every resolution of
+// schemasRoot's imports writes.
+func ImportsTSConfigPath(schemasRoot string) string {
+	return filepath.Join(schemasRoot, filepath.FromSlash(MaterializedSubdir), importsTSConfig)
+}
+
+// writeImportsTSConfig maps the npm scope of each resolved import to what it
+// materialized. An unresolved one keeps the mapping it had, as it keeps the
+// files an earlier resolution materialized.
+func writeImportsTSConfig(schemasRoot string, resolved map[string]*ResolvedImport, unresolved []string) error {
+	if len(resolved) == 0 && len(unresolved) > 0 {
+		return nil // nothing to map that was not before
+	}
 	paths := map[string][]string{}
+	if len(unresolved) > 0 {
+		for scope, targets := range readTSConfigPaths(ImportsTSConfigPath(schemasRoot), "") {
+			for _, alias := range unresolved {
+				if slices.Equal(targets, []string{filepath.FromSlash(materializedTarget(alias))}) {
+					paths[scope] = []string{"./" + materializedTarget(alias)}
+				}
+			}
+		}
+	}
 	for _, alias := range sortedKeys(resolved) {
 		imp := resolved[alias]
 		scope := imp.Bundle.Source.NpmScope
 		if scope == "" {
 			scope = "@" + alias
 		}
-		paths[scope+"/*"] = []string{fmt.Sprintf("./%s/%s/services/*/src/index.ts", MaterializedSubdir, alias)}
+		paths[scope+"/*"] = []string{"./" + materializedTarget(alias)}
 	}
 	doc := map[string]any{
 		"compilerOptions": map[string]any{
@@ -698,11 +753,17 @@ func writeImportsTSConfig(schemasRoot string, resolved map[string]*ResolvedImpor
 		return err
 	}
 	data = append(data, '\n')
-	outDir := filepath.Join(schemasRoot, filepath.FromSlash(MaterializedSubdir))
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	path := ImportsTSConfigPath(schemasRoot)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(filepath.Join(outDir, "tsconfig.imports.json"), data, 0o644)
+	return fsutil.WriteFileAtomic(path, data, 0o644)
+}
+
+// materializedTarget is where a module of an import's npm scope is, relative
+// to the schemas root.
+func materializedTarget(alias string) string {
+	return MaterializedSubdir + "/" + alias + "/services/*/src/index.ts"
 }
 
 func detectOverriddenAliases(schemasRoot string, imports map[string]naming.ImportConfig) map[string]bool {

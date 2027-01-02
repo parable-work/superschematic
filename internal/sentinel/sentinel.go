@@ -35,8 +35,18 @@ import (
 // GeneratedFile is the sentinel path relative to the service directory.
 const GeneratedFile = "src/service.generated.ts"
 
-// indexExportLine is the line EmitService maintains in src/index.ts.
-const indexExportLine = `export * from "./service.generated";`
+// IndexFile is the service's module index, relative to the service
+// directory: the project's own, but for the re-exports EmitHandle and
+// EmitTables maintain in it (OwnIndex).
+const IndexFile = "src/index.ts"
+
+// indexExportLine is the line EmitService maintains in src/index.ts, and
+// indexExportHeader what heads an index it creates.
+const (
+	indexExportLine       = `export * from "./service.generated";`
+	indexExportLineQuoted = `export * from './service.generated';`
+	indexExportHeader     = "// The service.generated re-export is managed by superschematic; keep it in place."
+)
 
 // Options configures EnsureSiblings.
 type Options struct {
@@ -475,8 +485,13 @@ func EnsureSiblings(servicesRoot string, opts Options) error {
 // name one in @source.
 const TablesFile = "src/tables.generated.ts"
 
-// tablesExportLine is the line EmitTables maintains in src/index.ts.
-const tablesExportLine = `export * from "./tables.generated";`
+// tablesExportLine is the line EmitTables maintains in src/index.ts, and
+// tablesExportHeader what heads an index it creates.
+const (
+	tablesExportLine       = `export * from "./tables.generated";`
+	tablesExportLineQuoted = `export * from './tables.generated';`
+	tablesExportHeader     = "// The tables.generated re-export is managed by superschematic; keep it in place."
+)
 
 // TablesMarker opens the file EmitTables writes: the line that says the
 // build wrote it. EmitTables removes a file that opens with it alone, so
@@ -517,7 +532,7 @@ func EmitTables(servicePath string, content []byte) (bool, error) {
 		}
 		var kept []string
 		for _, line := range strings.Split(string(data), "\n") {
-			if trimmed := strings.TrimSpace(line); trimmed == tablesExportLine || trimmed == `export * from './tables.generated';` {
+			if trimmed := strings.TrimSpace(line); trimmed == tablesExportLine || trimmed == tablesExportLineQuoted {
 				continue
 			}
 			kept = append(kept, line)
@@ -529,7 +544,7 @@ func EmitTables(servicePath string, content []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	listed, err := ensureIndexLine(servicePath, tablesExportLine, `export * from './tables.generated';`, "// The tables.generated re-export is managed by superschematic; keep it in place.\n")
+	listed, err := ensureIndexLine(servicePath, tablesExportLine, tablesExportLineQuoted, tablesExportHeader+"\n")
 	if err != nil {
 		return false, err
 	}
@@ -556,8 +571,42 @@ func writeIfChanged(path, content string) (bool, error) {
 // the line appended unless an equivalent line (either quote style) is
 // already present. Hand-written exports are never touched.
 func ensureIndexExport(servicePath string) (bool, error) {
-	return ensureIndexLine(servicePath, indexExportLine, `export * from './service.generated';`,
-		"// The service.generated re-export is managed by superschematic; keep it in place.\n")
+	return ensureIndexLine(servicePath, indexExportLine, indexExportLineQuoted, indexExportHeader+"\n")
+}
+
+// OwnIndex returns what the project wrote of an index file (IndexFile)
+// whose content is content: its lines but the re-exports EmitHandle and
+// EmitTables maintain and the comments they head a new index with. It is
+// empty for an index they created, and the same before and after they write
+// to one.
+func OwnIndex(content []byte) []byte {
+	var own []string
+	for _, line := range strings.Split(string(content), "\n") {
+		switch strings.TrimSpace(line) {
+		case indexExportLine, indexExportLineQuoted, indexExportHeader, tablesExportLine, tablesExportLineQuoted, tablesExportHeader:
+			continue
+		}
+		own = append(own, line)
+	}
+	return []byte(strings.TrimRight(strings.Join(own, "\n"), "\n"))
+}
+
+// Lists reports whether an index file whose content is index holds the
+// re-export EmitHandle or EmitTables maintains there of file, GeneratedFile
+// or TablesFile.
+func Lists(index []byte, file string) bool {
+	if file == TablesFile {
+		return holdsLine(index, tablesExportLine, tablesExportLineQuoted)
+	}
+	return holdsLine(index, indexExportLine, indexExportLineQuoted)
+}
+
+// holdsLine reports whether content holds line, or its single-quoted form.
+func holdsLine(content []byte, line, singleQuoted string) bool {
+	return slices.ContainsFunc(strings.Split(string(content), "\n"), func(existing string) bool {
+		trimmed := strings.TrimSpace(existing)
+		return trimmed == line || trimmed == singleQuoted
+	})
 }
 
 // ensureIndexLine makes sure src/index.ts holds line, or its single-quoted
@@ -572,11 +621,8 @@ func ensureIndexLine(servicePath, line, singleQuoted, header string) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	for _, existing := range strings.Split(string(data), "\n") {
-		trimmed := strings.TrimSpace(existing)
-		if trimmed == line || trimmed == singleQuoted {
-			return false, nil
-		}
+	if holdsLine(data, line, singleQuoted) {
+		return false, nil
 	}
 	updated := string(data)
 	if updated != "" && !strings.HasSuffix(updated, "\n") {

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/buildplan"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -153,23 +154,7 @@ func (ih *InputHasher) sourcesDigest(name string) string {
 		// An API's runtime providers are what a stack that deploys it reads
 		// of it besides its sources (D159, #608).
 		entries = append(entries, current+"="+digest+providersDigest(service))
-		next := make([]string, 0, len(service.Config.Dependencies)+len(service.Config.Calls)+1)
-		for _, dep := range service.Config.Dependencies {
-			next = append(next, dep.Name)
-		}
-		if service.Config.AuthDB != "" {
-			next = append(next, service.Config.AuthDB)
-		}
-		for _, call := range service.Config.Calls {
-			next = append(next, call.Name)
-		}
-		for _, bucket := range service.Config.Buckets {
-			next = append(next, bucket.Name)
-		}
-		for _, store := range service.Config.UsedMemoryStores() {
-			next = append(next, store.Name)
-		}
-		for _, n := range next {
+		for _, n := range configNames(service) {
 			if !seen[n] {
 				seen[n] = true
 				pending = append(pending, n)
@@ -179,6 +164,28 @@ func (ih *InputHasher) sourcesDigest(name string) string {
 	sort.Strings(entries)
 	sum := sha256.Sum256([]byte(strings.Join(entries, "\n")))
 	return hex.EncodeToString(sum[:])
+}
+
+// configNames lists the services a service's config names: its
+// dependencies, authDb, calls, buckets and memory stores.
+func configNames(service buildplan.Service) []string {
+	names := make([]string, 0, len(service.Config.Dependencies)+len(service.Config.Calls)+1)
+	for _, dep := range service.Config.Dependencies {
+		names = append(names, dep.Name)
+	}
+	if service.Config.AuthDB != "" {
+		names = append(names, service.Config.AuthDB)
+	}
+	for _, call := range service.Config.Calls {
+		names = append(names, call.Name)
+	}
+	for _, bucket := range service.Config.Buckets {
+		names = append(names, bucket.Name)
+	}
+	for _, store := range service.Config.UsedMemoryStores() {
+		names = append(names, store.Name)
+	}
+	return names
 }
 
 // sortedUnique sorts values and drops repeats.
