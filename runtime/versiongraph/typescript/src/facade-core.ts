@@ -225,7 +225,7 @@ export interface TypedReleased<Kinds> {
  * kept, in milliseconds (absent is DefaultDiscardGrace); a positive
  * abandonAfter discards every change set with no write for that many
  * milliseconds; pruneBatch caps how many history images of each kind a pass
- * prunes (absent is no cap).
+ * prunes (absent is no cap). Set backfillSnapshots to repair missing snapshots.
  */
 export type GraphSweepOptions = SweepOptions;
 
@@ -569,8 +569,8 @@ export abstract class VersionGraphFacadeBase<
    * skipped. It discards change sets idle past options.abandonAfter, deletes
    * the member rows of refs discarded longer ago than options.discardGrace,
    * prunes each kind's history past its retention while keeping every pinned
-   * row version, and writes missing snapshots. Nothing calls it unless a
-   * service does.
+   * row version. Set options.backfillSnapshots to scan commit history
+   * and repair missing snapshots.
    */
   async sweep(options: GraphSweepOptions): Promise<SweepReport> {
     return (await this.#run()).sweep(options);

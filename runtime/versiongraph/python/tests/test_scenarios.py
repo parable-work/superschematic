@@ -100,7 +100,7 @@ MEMBERS = {
         "expect",
     },
     "kindEdits": {"upsert", "delete", "unset"},
-    "sweep": {"discardGraceSeconds", "abandonAfterSeconds", "pruneBatch"},
+    "sweep": {"discardGraceSeconds", "abandonAfterSeconds", "pruneBatch", "backfillSnapshots"},
     "sqlArg": {"uuid", "ref", "commit"},
     "resolution": {"kind", "entityKey", "path", "take", "value"},
     "expect": {
@@ -1190,6 +1190,7 @@ class Runner:
             discard_grace=timedelta(seconds=num(o.get("discardGraceSeconds")) or 0),
             abandon_after=timedelta(seconds=num(o.get("abandonAfterSeconds")) or 0),
             prune_batch=num(o.get("pruneBatch")) or 0,
+            backfill_snapshots=o.get("backfillSnapshots") is True,
         )
 
     def sql_arg(self, value: Any) -> str:

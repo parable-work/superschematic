@@ -1718,7 +1718,8 @@ class SqliteTx implements SyncTx {
 
   discardedRefs(graceMs: number): Ref[] {
     return this.#refs(
-      `SELECT ${refColumns} FROM ${this.#a.tables.ref} WHERE graph = ?1 AND deleted_at IS NOT NULL AND deleted_at < ?2 ORDER BY deleted_at, id`,
+      `SELECT ${refColumns} FROM ${this.#a.tables.ref} WHERE graph = ?1 AND deleted_at IS NOT NULL AND deleted_at < ?2 ` +
+        `AND id IN (SELECT ref_id FROM ${this.#a.tables.member} WHERE graph = ?1) ORDER BY deleted_at, id`,
       [this.#a.graph, this.#time - micros(graceMs)],
     );
   }

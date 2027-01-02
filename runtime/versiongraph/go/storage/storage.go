@@ -134,7 +134,7 @@ type Tx interface {
 	// image a patch or a snapshot pins, at most batchSize of them (0 for no
 	// limit). It returns how many it deleted.
 	Prune(ctx context.Context, kind string, retentionDays, batchSize int) (int64, error)
-	// DiscardedRefs reads the refs discarded longer ago than grace.
+	// DiscardedRefs reads refs past the grace period with member rows left to collect.
 	DiscardedRefs(ctx context.Context, grace time.Duration) ([]Ref, error)
 	// IdleDrafts reads the live change sets whose last write is older than
 	// idle.

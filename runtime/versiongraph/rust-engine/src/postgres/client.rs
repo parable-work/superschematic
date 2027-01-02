@@ -103,13 +103,14 @@ pub trait Conn: Send {
 }
 
 #[cfg(feature = "tokio-postgres")]
-pub use tokio_binding::TokioPostgres;
+pub use tokio_binding::{execute_on, query_on, TokioPostgres};
 
 #[cfg(feature = "tokio-postgres")]
 mod tokio_binding {
     use async_trait::async_trait;
     use tokio::sync::{Mutex, MutexGuard};
     use tokio_postgres::types::{ToSql, Type};
+    use tokio_postgres::GenericClient;
 
     use super::{Client, ClientError, Conn, SqlValue};
 
@@ -147,10 +148,12 @@ mod tokio_binding {
         }
     }
 
-    fn client_error(error: tokio_postgres::Error) -> ClientError {
-        ClientError {
-            code: error.code().map(|code| code.code().to_owned()),
-            source: Box::new(error),
+    impl From<tokio_postgres::Error> for ClientError {
+        fn from(error: tokio_postgres::Error) -> Self {
+            Self {
+                code: error.code().map(|code| code.code().to_owned()),
+                source: Box::new(error),
+            }
         }
     }
 
@@ -159,18 +162,10 @@ mod tokio_binding {
         async fn begin(&self) -> Result<Box<dyn Conn + '_>, ClientError> {
             let mut session = self.session.lock().await;
             if session.open {
-                session
-                    .client
-                    .batch_execute("ROLLBACK")
-                    .await
-                    .map_err(client_error)?;
+                session.client.batch_execute("ROLLBACK").await?;
                 session.open = false;
             }
-            session
-                .client
-                .batch_execute("BEGIN")
-                .await
-                .map_err(client_error)?;
+            session.client.batch_execute("BEGIN").await?;
             session.open = true;
             Ok(Box::new(TokioConn { session }))
         }
@@ -183,22 +178,19 @@ mod tokio_binding {
     /// The statement's arguments with the type each is sent as: a text as
     /// `text`, which the statement casts, so a hyphenated UUID or JSON text
     /// reaches Postgres as written.
-    fn typed(args: &[SqlValue]) -> (Vec<Type>, Vec<Box<dyn ToSql + Sync + Send>>) {
-        let mut types = Vec::with_capacity(args.len());
-        let mut values: Vec<Box<dyn ToSql + Sync + Send>> = Vec::with_capacity(args.len());
-        for arg in args {
-            let (ty, value): (Type, Box<dyn ToSql + Sync + Send>) = match arg {
-                SqlValue::Text(s) => (Type::TEXT, Box::new(s.clone())),
-                SqlValue::Int(n) => (Type::INT8, Box::new(*n)),
-                SqlValue::Bool(b) => (Type::BOOL, Box::new(*b)),
-                SqlValue::TextList(list) => (Type::TEXT_ARRAY, Box::new(list.clone())),
-                SqlValue::IntList(list) => (Type::INT8_ARRAY, Box::new(list.clone())),
-                SqlValue::Null => (Type::TEXT, Box::new(None::<String>)),
-            };
-            types.push(ty);
-            values.push(value);
-        }
-        (types, values)
+    fn typed(args: &[SqlValue]) -> Vec<(&(dyn ToSql + Sync), Type)> {
+        args.iter()
+            .map(|arg| -> (&(dyn ToSql + Sync), Type) {
+                match arg {
+                    SqlValue::Text(s) => (s, Type::TEXT),
+                    SqlValue::Int(n) => (n, Type::INT8),
+                    SqlValue::Bool(b) => (b, Type::BOOL),
+                    SqlValue::TextList(list) => (list, Type::TEXT_ARRAY),
+                    SqlValue::IntList(list) => (list, Type::INT8_ARRAY),
+                    SqlValue::Null => (&None::<String>, Type::TEXT),
+                }
+            })
+            .collect()
     }
 
     fn cell(row: &tokio_postgres::Row, i: usize) -> Result<SqlValue, ClientError> {
@@ -220,7 +212,30 @@ mod tokio_binding {
                 .try_get::<_, Option<String>>(i)
                 .map(|v| v.map_or(SqlValue::Null, SqlValue::Text)),
         };
-        value.map_err(client_error)
+        value.map_err(ClientError::from)
+    }
+
+    /// Runs a typed query on an existing Postgres client or transaction in
+    /// one round trip. Pool bindings can borrow their checked-out client.
+    pub async fn query_on<C: GenericClient + Sync>(
+        client: &C,
+        sql: &str,
+        args: &[SqlValue],
+    ) -> Result<Vec<Vec<SqlValue>>, ClientError> {
+        let rows = client.query_typed(sql, &typed(args)).await?;
+        rows.iter()
+            .map(|row| (0..row.len()).map(|i| cell(row, i)).collect())
+            .collect()
+    }
+
+    /// Executes a typed statement in one round trip, returning the number
+    /// of affected rows. As with [`query_on`], the caller owns the transaction.
+    pub async fn execute_on<C: GenericClient + Sync>(
+        client: &C,
+        sql: &str,
+        args: &[SqlValue],
+    ) -> Result<u64, ClientError> {
+        Ok(client.execute_typed(sql, &typed(args)).await?)
     }
 
     #[async_trait]
@@ -230,53 +245,24 @@ mod tokio_binding {
             sql: &str,
             args: &[SqlValue],
         ) -> Result<Vec<Vec<SqlValue>>, ClientError> {
-            let (types, values) = typed(args);
-            let client = &self.session.client;
-            let statement = client
-                .prepare_typed(sql, &types)
-                .await
-                .map_err(client_error)?;
-            let params: Vec<&(dyn ToSql + Sync)> = values
-                .iter()
-                .map(|v| v.as_ref() as &(dyn ToSql + Sync))
-                .collect();
-            let rows = client
-                .query(&statement, &params)
-                .await
-                .map_err(client_error)?;
-            rows.iter()
-                .map(|row| (0..row.len()).map(|i| cell(row, i)).collect())
-                .collect()
+            query_on(&self.session.client, sql, args).await
         }
 
         async fn execute(&mut self, sql: &str, args: &[SqlValue]) -> Result<u64, ClientError> {
-            let (types, values) = typed(args);
-            let client = &self.session.client;
-            let statement = client
-                .prepare_typed(sql, &types)
-                .await
-                .map_err(client_error)?;
-            let params: Vec<&(dyn ToSql + Sync)> = values
-                .iter()
-                .map(|v| v.as_ref() as &(dyn ToSql + Sync))
-                .collect();
-            client
-                .execute(&statement, &params)
-                .await
-                .map_err(client_error)
+            execute_on(&self.session.client, sql, args).await
         }
 
         async fn commit(mut self: Box<Self>) -> Result<(), ClientError> {
             let result = self.session.client.batch_execute("COMMIT").await;
             // A failed COMMIT ends the transaction too.
             self.session.open = false;
-            result.map_err(client_error)
+            result.map_err(ClientError::from)
         }
 
         async fn rollback(mut self: Box<Self>) -> Result<(), ClientError> {
             let result = self.session.client.batch_execute("ROLLBACK").await;
             self.session.open = false;
-            result.map_err(client_error)
+            result.map_err(ClientError::from)
         }
     }
 }

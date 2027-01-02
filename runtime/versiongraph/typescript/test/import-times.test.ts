@@ -483,3 +483,46 @@ test("dateTimeMicros reads a date-time with an offset to the microsecond, and mi
     expect(() => microsDateTime(refused)).toThrow(RangeError);
   }
 });
+
+test("one materialization per commit and transaction", () => {
+  const g = open();
+  try {
+    const { engine, made } = g;
+    const { main, draft } = lines(g);
+    const first = engine.save(cook, draft.id, draft.version, mix());
+    engine.commit(cook, draft.id, first.ref.version);
+    const base = engine.merge(cook, draft.id, main.id, main.version).ref;
+    const waiting = engine.branch(cook, base.id, "waiting");
+    const update = engine.branch(cook, base.id, "update");
+    const saved = engine.save(cook, update.id, update.version, mix("Mix well"));
+    made.length = 0;
+
+    const check = (...commits: string[]) => {
+      // Each tree holds one kind, so each takes one call to images.
+      expect(made.filter((c) => c.method === "walk").map((c) => c.args[0])).toEqual(commits);
+      expect(made.filter((c) => c.method === "images")).toHaveLength(commits.length);
+      made.length = 0;
+    };
+
+    const updated = engine.commit(cook, update.id, saved.ref.version, { tag: true });
+    check(base.head!);
+    const moved = engine.merge(cook, update.id, base.id, base.version);
+    check(base.head!, updated.ref.head!);
+    const rebased = engine.rebase(cook, waiting.id, waiting.version);
+    expect(rebased.ref.base).toBe(moved.ref.head);
+    expect(rebased.commit).toBeNull();
+    check(base.head!, moved.ref.head!);
+
+    for (let i = 0; i < 2; i++) {
+      expect(engine.diff(base.head!, base.head!)).toEqual([]);
+      check(base.head!);
+    }
+    // A public result is mutable and must not affect a later operation.
+    engine.materialize(base.head!).tree.step!.length = 0;
+    check(base.head!);
+    expect(engine.materialize(base.head!).tree.step).toHaveLength(1);
+    check(base.head!);
+  } finally {
+    g.close();
+  }
+});

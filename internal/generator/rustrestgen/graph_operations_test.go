@@ -67,7 +67,7 @@ func TestWriteRustAPIGoldenGraphOperations(t *testing.T) {
 	for file, wants := range map[string][]string{
 		"src/interfaces.rs": {"async fn get_recipe(", "pub graphs: crate::graphs::Graphs,"},
 		"src/router.rs":     {"crate::graphs::recipe_save(", "crate::graphs::recipe_entity_history("},
-		"src/graphs.rs":     {"pub(crate) async fn recipe_branch(", ".save_values(&actor, &row.id, body.version, &edits)", "impl engine::postgres::Client for GraphPool"},
+		"src/graphs.rs":     {"pub(crate) async fn recipe_branch(", ".save_values(&actor, &row.id, body.version, &edits)", "impl engine::postgres::Client for GraphPool", "engine::postgres::query_on(", "engine::postgres::execute_on("},
 		"src/deps.rs":       {"graphs: crate::graphs::Graphs::new(db),"},
 		"Cargo.toml":        {`superschematic-versiongraph-engine = { path = "../../../../runtime/versiongraph/rust-engine" }`, `features = ["postgres"]`},
 	} {

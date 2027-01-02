@@ -117,7 +117,7 @@ const members = {
     "expect",
   ],
   kindEdits: ["upsert", "delete", "unset"],
-  sweep: ["discardGraceSeconds", "abandonAfterSeconds", "pruneBatch"],
+  sweep: ["discardGraceSeconds", "abandonAfterSeconds", "pruneBatch", "backfillSnapshots"],
   sqlArg: ["uuid", "ref", "commit"],
   resolution: ["kind", "entityKey", "path", "take", "value"],
   expect: [
@@ -999,6 +999,7 @@ class Runner {
             options.discardGrace = (num(o.get("discardGraceSeconds")) ?? 0) * 1000;
             options.abandonAfter = (num(o.get("abandonAfterSeconds")) ?? 0) * 1000;
             options.pruneBatch = num(o.get("pruneBatch")) ?? 0;
+            options.backfillSnapshots = o.get("backfillSnapshots") === true;
           }
           report = await engine.sweep(options);
           break;

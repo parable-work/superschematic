@@ -31,10 +31,12 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -471,9 +473,24 @@ func (e *Engine) kind(name string) (*kindRoles, error) {
 	return k, nil
 }
 
+// operationTx belongs to a single invocation of the storage callback.
+// Only immutable commits are reusable. A ref's own rows can change between
+// two compositions, and the same adapter may serve another transaction.
+type operationTx struct {
+	storage.Tx
+	materialized map[string]materialized
+}
+
+type materialized struct {
+	tree Tree
+	resolved
+}
+
 // transact runs fn in one transaction of the engine's storage.
 func (e *Engine) transact(ctx context.Context, fn func(ctx context.Context, tx storage.Tx) error) error {
-	return e.storage.Transact(ctx, fn)
+	return e.storage.Transact(ctx, func(ctx context.Context, tx storage.Tx) error {
+		return fn(ctx, &operationTx{Tx: tx})
+	})
 }
 
 // CreatePrimary creates a primary line of root: a ref with no parent.
@@ -1574,6 +1591,14 @@ func (e *Engine) materialize(ctx context.Context, tx storage.Tx, commit string) 
 // written past a step without an epoch boundary is ErrSchemaEpoch. The
 // tree is then read through every step above its commit's epoch.
 func (e *Engine) materializePins(ctx context.Context, tx storage.Tx, commit string) (Tree, resolved, error) {
+	// Borrow the tree and pins read-only. Copy on write when building a
+	// child's snapshot or handing a history row to a mutating adapter.
+	op, _ := tx.(*operationTx)
+	if op != nil {
+		if cached, ok := op.materialized[commit]; ok {
+			return cached.tree, cached.resolved, nil
+		}
+	}
 	r, err := e.resolve(ctx, tx, commit)
 	if err != nil {
 		return nil, r, err
@@ -1587,6 +1612,12 @@ func (e *Engine) materializePins(ctx context.Context, tx storage.Tx, commit stri
 	}
 	if tree, err = e.upgrade(tree, r.epoch); err != nil {
 		return nil, r, err
+	}
+	if op != nil && commit != "" {
+		if op.materialized == nil {
+			op.materialized = make(map[string]materialized)
+		}
+		op.materialized[commit] = materialized{tree, r}
 	}
 	return tree, r, nil
 }
@@ -1763,7 +1794,7 @@ func (e *Engine) deleteEntity(ctx context.Context, tx storage.Tx, ref storage.Re
 	if !ok {
 		return fmt.Errorf("%w: %s %s", ErrEntityNotFound, kind, key)
 	}
-	_, err := e.writeRow(ctx, tx, kind, ref, row, true, actor, at)
+	_, err := e.writeRow(ctx, tx, kind, ref, bytes.Clone(row), true, actor, at)
 	return err
 }
 
@@ -1893,6 +1924,7 @@ func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opt
 	}
 	if opts.Tag || b.full || prior.distance+1 >= e.snapshotEvery {
 		if !b.full {
+			pins = maps.Clone(pins)
 			pins.apply(nearest)
 		}
 		if len(pins) > 0 {

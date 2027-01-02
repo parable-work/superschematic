@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::canonical;
-use crate::core::{Change, Conflict, Core, Finding, Resolution, Tree};
+use crate::core::{Change, Conflict, Core, Finding, PreparedTree, Resolution, Tree};
 use crate::storage::{
     Commit, NewCommit, NewRef, Patch, Pin, Ref, RefUpdate, Release, ReleaseWrite, ReleasedWrite,
     RowWrite, SnapshotEntry, Storage, Tx,
@@ -61,10 +61,8 @@ pub struct Engine {
     pub(crate) kinds: Arc<Vec<KindRoles>>,
     pub(crate) storage: Arc<dyn Storage>,
     pub(crate) schema_epoch: i64,
-    /// The graph's epoch steps ([`Engine::with_epochs`]), and each step's
-    /// epoch.
-    pub(crate) epochs: Arc<Value>,
-    pub(crate) steps: Arc<Vec<i64>>,
+    /// Epoch steps checked against this engine's graph.
+    steps: Arc<Vec<superschematic_versiongraph::Step>>,
     pub(crate) walk_ceiling: usize,
     pub(crate) snapshot_every: usize,
     /// The permission a write that names a time needs
@@ -365,6 +363,15 @@ pub(crate) struct Resolved {
     pub(crate) oldest: i64,
 }
 
+/// Only immutable history images are shared. Each operation starts a fresh
+/// memo, and composing a ref always reads its mutable rows again.
+type Materializations = HashMap<String, Arc<Materialized>>;
+
+struct Materialized {
+    tree: PreparedTree,
+    resolved: Resolved,
+}
+
 /// What a commit writes so that every row version it pins was written at
 /// the engine's epoch (see `Engine::boundary`).
 #[derive(Default)]
@@ -424,20 +431,18 @@ impl Engine {
     ) -> Result<Self, Error> {
         let descriptor: Value = serde_json::from_str(descriptor)
             .map_err(|e| Error::Invalid(format!("read the descriptor: {e}")))?;
-        let core = Core { descriptor };
-        core.validate(&Tree::new())?;
+        let core = Core::new(descriptor)?;
         #[derive(Deserialize)]
         struct Kinds {
             kinds: Vec<KindRoles>,
         }
-        let kinds: Kinds = serde_json::from_value(core.descriptor.clone())
+        let kinds: Kinds = Kinds::deserialize(&*core.descriptor)
             .map_err(|e| Error::Invalid(format!("read the descriptor: {e}")))?;
         Ok(Engine {
             core,
             kinds: Arc::new(kinds.kinds),
             storage,
             schema_epoch: options.schema_epoch,
-            epochs: Arc::new(Value::Array(Vec::new())),
             steps: Arc::new(Vec::new()),
             walk_ceiling: if options.walk_ceiling == 0 {
                 DEFAULT_WALK_CEILING
@@ -565,23 +570,16 @@ impl Engine {
     pub fn with_epochs(mut self, epochs: &str) -> Result<Self, Error> {
         let epochs: Value = serde_json::from_str(epochs)
             .map_err(|e| Error::Invalid(format!("read the epoch steps: {e}")))?;
-        self.core
-            .upgrade(&epochs, self.schema_epoch, self.schema_epoch, &Tree::new())?;
-        #[derive(Deserialize)]
-        struct Step {
-            epoch: i64,
-        }
-        let steps: Vec<Step> = serde_json::from_value(epochs.clone())
-            .map_err(|e| Error::Invalid(format!("read the epoch steps: {e}")))?;
-        self.steps = Arc::new(steps.into_iter().map(|step| step.epoch).collect());
-        self.epochs = Arc::new(epochs);
+        self.steps = Arc::new(self.core.steps(epochs, self.schema_epoch)?);
         Ok(self)
     }
 
     /// Whether an epoch step lies above `from` and at most `to`: whether a
     /// row written at `from` reads differently at `to`.
     fn transforms_between(&self, from: i64, to: i64) -> bool {
-        self.steps.iter().any(|&step| step > from && step <= to)
+        self.steps
+            .iter()
+            .any(|step| step.epoch > from && step.epoch <= to)
     }
 
     /// The engine of the graph `descriptor` describes, as [`Engine::new`]
@@ -757,23 +755,31 @@ impl Engine {
             let Some(kind_edits) = edits.get(&k.name) else {
                 continue;
             };
-            for row in &kind_edits.upsert {
-                let stored = self
-                    .write_row(tx, &k.name, &r, row.clone(), false, actor, at)
-                    .await?;
-                saved.entry(k.name.clone()).or_default().push(stored);
+            if !kind_edits.upsert.is_empty() {
+                let writes = kind_edits
+                    .upsert
+                    .iter()
+                    .cloned()
+                    .map(|row| row_write(&r, row, actor, at))
+                    .collect();
+                saved.insert(k.name.clone(), tx.upsert_rows(&k.name, writes).await?);
             }
             deletes = deletes || !kind_edits.delete.is_empty();
         }
         self.check_saved(&saved)?;
         if deletes {
-            let (composed, _, _) = self.compose_ref(tx, &r).await?;
-            let by_key = self.index(&composed)?;
+            let (composed, _, _) = self
+                .compose_ref(tx, &r, &mut Materializations::new())
+                .await?;
+            let by_key = self.index(composed.rows())?;
             for k in self.kinds.iter() {
+                let mut writes = Vec::new();
                 for key in edits.get(&k.name).map_or(&[][..], |e| &e.delete[..]) {
                     let key = id("entity key", key)?;
-                    self.delete_entity(tx, &r, &by_key, &k.name, &key, actor, at)
-                        .await?;
+                    writes.push(delete_write(&r, &by_key, &k.name, &key, actor, at)?);
+                }
+                if !writes.is_empty() {
+                    tx.upsert_rows(&k.name, writes).await?;
                 }
             }
         }
@@ -930,10 +936,15 @@ impl Engine {
                 conflicts: Vec::new(),
             });
         }
-        let base = self.materialize_tree(tx, d.base.as_deref()).await?;
-        let theirs = self.materialize_tree(tx, parent.head.as_deref()).await?;
-        let (ours, _, own) = self.compose_ref(tx, &d).await?;
-        let merged = self.core_merge(&base, &ours, &theirs, resolutions)?;
+        let mut memo = Materializations::new();
+        let base = self
+            .materialize_tree(tx, d.base.as_deref(), &mut memo)
+            .await?;
+        let theirs = self
+            .materialize_tree(tx, parent.head.as_deref(), &mut memo)
+            .await?;
+        let (ours, _, own) = self.compose_ref(tx, &d, &mut memo).await?;
+        let merged = self.core_merge(&base.tree, &ours, &theirs.tree, resolutions)?;
         if !merged.conflicts.is_empty() {
             return Ok(MergeResult {
                 ref_: d,
@@ -943,7 +954,7 @@ impl Engine {
         }
         let mut moved = d.clone();
         moved.base = parent.head.clone();
-        self.overlay(tx, &moved, &theirs, &merged.merged, &ours, &own, actor)
+        self.overlay(tx, &moved, &theirs.tree, &merged.merged, &ours, &own, actor)
             .await?;
         let own_since = d.head.as_deref().or(d.base.as_deref());
         let written = match self
@@ -954,6 +965,7 @@ impl Engine {
                 actor,
                 own_since,
                 None,
+                &mut memo,
             )
             .await
         {
@@ -1113,13 +1125,14 @@ impl Engine {
         // A first release, and a release of the commit already released,
         // write the whole tree over whatever the tables hold of the root.
         let replace = before.is_none_or(|before| before == commit.id);
-        let from = if replace {
-            Tree::new()
-        } else {
-            self.materialize_tree(tx, before).await?
-        };
-        let to = self.materialize_tree(tx, Some(&commit.id)).await?;
-        let changes = self.core.diff(&from, &to)?;
+        let mut memo = Materializations::new();
+        let from = self
+            .materialize_tree(tx, if replace { None } else { before }, &mut memo)
+            .await?;
+        let to = self
+            .materialize_tree(tx, Some(&commit.id), &mut memo)
+            .await?;
+        let changes = self.core.diff(&from.tree, &to.tree)?;
         for k in self.kinds.iter().filter(|k| k.keeps_released()) {
             let mut write = ReleasedWrite {
                 root: commit.root.clone(),
@@ -1243,9 +1256,10 @@ impl Engine {
             return Ok(Some(image.clone()));
         }
         let tree = Tree::from([(kind.to_owned(), vec![image.clone()])]);
-        let mut upgraded =
-            self.core
-                .upgrade(&self.epochs, commit.schema_epoch, self.schema_epoch, &tree)?;
+        let mut upgraded = self
+            .core
+            .upgrade(&self.steps, commit.schema_epoch, self.schema_epoch, tree)?
+            .into_rows();
         let row = upgraded
             .remove(kind)
             .and_then(|rows| rows.into_iter().next());
@@ -1392,22 +1406,28 @@ impl Engine {
     /// Reads a commit's tree: the row versions its pin set holds, read from
     /// history, as the engine's epoch reads them. No commit is the empty
     /// tree.
-    async fn materialize_tree(&self, tx: &mut dyn Tx, commit: Option<&str>) -> Result<Tree, Error> {
-        let (tree, _) = self.materialize_pins(tx, commit).await?;
-        Ok(tree)
+    async fn materialize_tree(
+        &self,
+        tx: &mut dyn Tx,
+        commit: Option<&str>,
+        memo: &mut Materializations,
+    ) -> Result<Arc<Materialized>, Error> {
+        if let Some(cached) = commit.and_then(|id| memo.get(id)) {
+            return Ok(Arc::clone(cached));
+        }
+        let (tree, resolved) = self.materialize_pins(tx, commit).await?;
+        let materialized = Arc::new(Materialized { tree, resolved });
+        if let Some(id) = commit {
+            memo.insert(id.to_owned(), Arc::clone(&materialized));
+        }
+        Ok(materialized)
     }
 
-    /// `materialize_tree`, with the commit's pin set (see `resolve`). A tree
-    /// is read at its commit's epoch, so every row version it pins must have
-    /// been pinned by a commit no epoch step separates from it; a commit
-    /// written past a step without an epoch boundary is
-    /// [`Error::SchemaEpoch`]. The tree is then read through every step
-    /// above its commit's epoch.
     async fn materialize_pins(
         &self,
         tx: &mut dyn Tx,
         commit: Option<&str>,
-    ) -> Result<(Tree, Resolved), Error> {
+    ) -> Result<(PreparedTree, Resolved), Error> {
         let r = self.resolve(tx, commit).await?;
         if self.transforms_between(r.oldest, r.epoch) {
             return Err(Error::SchemaEpoch(format!(
@@ -1417,12 +1437,13 @@ impl Engine {
                 r.oldest
             )));
         }
-        let mut tree = self.images(tx, &r.pins).await?;
-        if self.transforms_between(r.epoch, self.schema_epoch) {
-            tree = self
-                .core
-                .upgrade(&self.epochs, r.epoch, self.schema_epoch, &tree)?;
-        }
+        let rows = self.images(tx, &r.pins).await?;
+        let tree = if self.transforms_between(r.epoch, self.schema_epoch) {
+            self.core
+                .upgrade(&self.steps, r.epoch, self.schema_epoch, rows)?
+        } else {
+            rows.into()
+        };
         Ok((tree, r))
     }
 
@@ -1468,11 +1489,12 @@ impl Engine {
         &self,
         tx: &mut dyn Tx,
         r: &Ref,
-    ) -> Result<(Tree, Vec<Finding>, Tree), Error> {
-        let base = self.materialize_tree(tx, r.base.as_deref()).await?;
-        let own = self.own_rows(tx, &r.id).await?;
-        let (tree, findings) = self.core.compose(&base, &own)?;
-        Ok((tree, findings, own))
+        memo: &mut Materializations,
+    ) -> Result<(PreparedTree, Vec<Finding>, Tree), Error> {
+        let base = self.materialize_tree(tx, r.base.as_deref(), memo).await?;
+        let own = PreparedTree::from(self.own_rows(tx, &r.id).await?);
+        let (tree, findings) = self.core.compose(&base.tree, &own)?;
+        Ok((tree, findings, own.into_rows()))
     }
 
     /// Holds the rows a save wrote to the core's rules for a row, as a
@@ -1489,75 +1511,23 @@ impl Engine {
             .into_iter()
             .map(|(kind, rows)| (kind, rows.into_values().collect()))
             .collect();
-        self.order(&tree).map(|_| ())
+        self.order(&tree.into()).map(|_| ())
     }
 
     /// The tree in the core's order: rows by their order column, then by
     /// entity key. A materialized tree comes out of history in no order.
-    fn order(&self, tree: &Tree) -> Result<Tree, Error> {
-        let (tree, _) = self.core.compose(tree, &Tree::new())?;
+    fn order(&self, tree: &PreparedTree) -> Result<PreparedTree, Error> {
+        let (tree, _) = self.core.compose(tree, &PreparedTree::default())?;
         Ok(tree)
     }
 
-    fn tree_result(&self, tree: Tree, findings: Vec<Finding>) -> Result<TreeResult, Error> {
+    fn tree_result(&self, tree: PreparedTree, findings: Vec<Finding>) -> Result<TreeResult, Error> {
         let content_hash = self.core.content_hash(&tree)?;
         Ok(TreeResult {
-            tree,
+            tree: tree.into_rows(),
             content_hash,
             findings,
         })
-    }
-
-    /// Writes a row onto a ref as the ref's row of its entity: live, or with
-    /// `tombstone` set, the row that deletes the entity on the ref. `at` is
-    /// the time the write names, `None` for the storage's clock, and then
-    /// the write names none to its adapter. It returns the row as stored.
-    #[allow(clippy::too_many_arguments)]
-    async fn write_row(
-        &self,
-        tx: &mut dyn Tx,
-        kind: &str,
-        r: &Ref,
-        row: Value,
-        tombstone: bool,
-        actor: &str,
-        at: Option<&str>,
-    ) -> Result<Value, Error> {
-        tx.upsert_row(
-            kind,
-            RowWrite {
-                ref_id: r.id.clone(),
-                root: r.root.clone(),
-                row,
-                tombstone,
-                actor: actor.to_owned(),
-                at: at.map(str::to_owned),
-            },
-        )
-        .await
-    }
-
-    /// Writes the row that deletes an entity on a ref: a copy of the
-    /// entity's effective row, so every required column holds, with its
-    /// tombstone set, at the time `at` names (`None` for the storage's
-    /// clock).
-    #[allow(clippy::too_many_arguments)]
-    async fn delete_entity(
-        &self,
-        tx: &mut dyn Tx,
-        r: &Ref,
-        composed: &Index,
-        kind: &str,
-        key: &str,
-        actor: &str,
-        at: Option<&str>,
-    ) -> Result<(), Error> {
-        let Some(row) = composed.get(kind).and_then(|rows| rows.get(key)) else {
-            return Err(Error::EntityNotFound(format!("{kind} {key}")));
-        };
-        self.write_row(tx, kind, r, row.clone(), true, actor, at)
-            .await?;
-        Ok(())
     }
 
     /// Composes the ref, diffs it against its last commit (or its base) and
@@ -1572,6 +1542,7 @@ impl Engine {
     /// commit's time, and the time of the rows it writes at an epoch
     /// boundary. (`options`' own time is not read here: the caller checks
     /// it and passes what it found.)
+    #[allow(clippy::too_many_arguments)]
     async fn write_commit(
         &self,
         tx: &mut dyn Tx,
@@ -1580,15 +1551,18 @@ impl Engine {
         actor: &str,
         own_since: Option<&str>,
         at: Option<&str>,
+        memo: &mut Materializations,
     ) -> Result<Commit, Error> {
-        let (composed, _, own) = self.compose_ref(tx, r).await?;
+        let (composed, _, own) = self.compose_ref(tx, r, memo).await?;
         let findings = self.core.validate(&composed)?;
         if !findings.is_empty() {
             return Err(Error::InvalidTree(findings));
         }
         let parent = r.head.clone().or_else(|| r.base.clone());
-        let (previous, prior) = self.materialize_pins(tx, parent.as_deref()).await?;
-        let changes = self.core.diff(&previous, &composed)?;
+        let materialized = self.materialize_tree(tx, parent.as_deref(), memo).await?;
+        let previous = &materialized.tree;
+        let prior = &materialized.resolved;
+        let changes = self.core.diff(previous, &composed)?;
         if changes.is_empty() {
             return Err(Error::NothingToCommit);
         }
@@ -1596,7 +1570,7 @@ impl Engine {
         let boundary = self
             .boundary(tx, r, &composed, parent.as_deref(), own_since, actor, at)
             .await?;
-        let previous_by_key = self.index(&previous)?;
+        let previous_by_key = self.index(previous.rows())?;
         let mut patches = Vec::with_capacity(changes.len());
         for change in &changes {
             let kind = self.kind(&change.kind)?;
@@ -1625,8 +1599,8 @@ impl Engine {
                         change.kind, change.entity_key
                     ))
                 })?;
-                rewritten = self
-                    .write_row(tx, &change.kind, r, row, false, actor, at)
+                rewritten = tx
+                    .upsert_row(&change.kind, row_write(r, row, actor, at))
                     .await?;
                 pinned = Some(&rewritten);
             }
@@ -1686,12 +1660,13 @@ impl Engine {
         // snapshotted with the rows it wrote, so no later read walks past
         // it.
         if options.tag || boundary.full || prior.distance + 1 >= self.snapshot_every {
-            let mut pins = prior.pins;
-            if boundary.full {
-                pins = self.pins_of(&boundary.written)?;
+            let pins = if boundary.full {
+                self.pins_of(&boundary.written)?
             } else {
+                let mut pins = prior.pins.clone();
                 apply(&mut pins, patches.into_iter());
-            }
+                pins
+            };
             if !pins.is_empty() {
                 let entries: Vec<SnapshotEntry> = pins.into_values().collect();
                 tx.insert_snapshot(&written.id, &entries).await?;
@@ -1723,7 +1698,7 @@ impl Engine {
         &self,
         tx: &mut dyn Tx,
         r: &Ref,
-        composed: &Tree,
+        composed: &PreparedTree,
         parent: Option<&str>,
         own_since: Option<&str>,
         actor: &str,
@@ -1745,19 +1720,24 @@ impl Engine {
         }
         // Each live entity's row, with every content column the descriptor
         // declares, as diff gives an added row.
-        for change in self.core.diff(&Tree::new(), composed)? {
-            let row = change.row.ok_or_else(|| {
-                Error::Invalid(format!(
-                    "no {} row to write for {}",
-                    change.kind, change.entity_key
-                ))
-            })?;
-            let stored = self
-                .write_row(tx, &change.kind, r, row, false, actor, at)
-                .await?;
-            boundary
-                .written
-                .insert((change.kind, change.entity_key), stored);
+        let mut changes = self.core.diff(&PreparedTree::default(), composed)?;
+        for group in changes.chunk_by_mut(|a, b| a.kind == b.kind) {
+            let mut writes = Vec::with_capacity(group.len());
+            for change in group.iter_mut() {
+                let row = change.row.take().ok_or_else(|| {
+                    Error::Invalid(format!(
+                        "no {} row to write for {}",
+                        change.kind, change.entity_key
+                    ))
+                })?;
+                writes.push(row_write(r, row, actor, at));
+            }
+            let stored = tx.upsert_rows(&group[0].kind, writes).await?;
+            for (change, row) in group.iter().zip(stored) {
+                boundary
+                    .written
+                    .insert((change.kind.clone(), change.entity_key.clone()), row);
+            }
         }
         Ok(boundary)
     }
@@ -1794,10 +1774,11 @@ impl Engine {
         seal: bool,
         actor: &str,
         at: Option<&str>,
+        memo: &mut Materializations,
     ) -> Result<(Ref, Option<Commit>), Error> {
         let own_since = r.head.as_deref().or(r.base.as_deref());
         let written = match self
-            .write_commit(tx, r, options, actor, own_since, at)
+            .write_commit(tx, r, options, actor, own_since, at, memo)
             .await
         {
             Ok(commit) => Some(commit),
@@ -1822,6 +1803,7 @@ impl Engine {
     /// the merge left it: the merged row, or the row that deletes the
     /// entity, each at the time the merge names (`at`, `None` for the
     /// storage's clock).
+    #[allow(clippy::too_many_arguments)]
     async fn merge_in(
         &self,
         tx: &mut dyn Tx,
@@ -1830,50 +1812,56 @@ impl Engine {
         resolutions: &[Resolution],
         actor: &str,
         at: Option<&str>,
+        memo: &mut Materializations,
     ) -> Result<Vec<Conflict>, Error> {
-        let base = self.materialize_tree(tx, source.base.as_deref()).await?;
+        let base = self
+            .materialize_tree(tx, source.base.as_deref(), memo)
+            .await?;
         let theirs = match &source.head {
-            None => base.clone(),
-            Some(head) => self.materialize_tree(tx, Some(head)).await?,
+            None => Arc::clone(&base),
+            Some(head) => self.materialize_tree(tx, Some(head), memo).await?,
         };
-        let (ours, _, _) = self.compose_ref(tx, target).await?;
-        let result = self.core_merge(&base, &ours, &theirs, resolutions)?;
+        let (ours, _, _) = self.compose_ref(tx, target, memo).await?;
+        let result = self.core_merge(&base.tree, &ours, &theirs.tree, resolutions)?;
         if !result.conflicts.is_empty() {
             return Ok(result.conflicts);
         }
-        let merged_by_key = self.index(&result.merged)?;
-        let ours_by_key = self.index(&ours)?;
-        for outcome in &result.entities {
-            // A result equal to ours is ours' side, a delete on both sides
-            // included, so a delete from another side deletes a live entity
-            // of ours.
-            if outcome.side == "ours" {
-                continue;
+        let merged_by_key = self.index(result.merged.rows())?;
+        let ours_by_key = self.index(ours.rows())?;
+        for group in result.entities.chunk_by(|a, b| a.kind == b.kind) {
+            let kind = &group[0].kind;
+            let mut writes = Vec::new();
+            for outcome in group {
+                // A delete on both sides is ours, so a delete from another
+                // side always deletes a live entity of ours.
+                if outcome.side == "ours" {
+                    continue;
+                }
+                if outcome.deleted {
+                    writes.push(delete_write(
+                        target,
+                        &ours_by_key,
+                        kind,
+                        &outcome.entity_key,
+                        actor,
+                        at,
+                    )?);
+                    continue;
+                }
+                let Some(row) = merged_by_key
+                    .get(kind)
+                    .and_then(|rows| rows.get(&outcome.entity_key))
+                else {
+                    return Err(Error::Invalid(format!(
+                        "the merge left no {} row for {}",
+                        outcome.kind, outcome.entity_key
+                    )));
+                };
+                writes.push(row_write(target, row.clone(), actor, at));
             }
-            if outcome.deleted {
-                self.delete_entity(
-                    tx,
-                    target,
-                    &ours_by_key,
-                    &outcome.kind,
-                    &outcome.entity_key,
-                    actor,
-                    at,
-                )
-                .await?;
-                continue;
+            if !writes.is_empty() {
+                tx.upsert_rows(kind, writes).await?;
             }
-            let Some(row) = merged_by_key
-                .get(&outcome.kind)
-                .and_then(|rows| rows.get(&outcome.entity_key))
-            else {
-                return Err(Error::Invalid(format!(
-                    "the merge left no {} row for {}",
-                    outcome.kind, outcome.entity_key
-                )));
-            };
-            self.write_row(tx, &outcome.kind, target, row.clone(), false, actor, at)
-                .await?;
         }
         Ok(Vec::new())
     }
@@ -1882,9 +1870,9 @@ impl Engine {
     /// entity keys in their canonical form.
     fn core_merge(
         &self,
-        base: &Tree,
-        ours: &Tree,
-        theirs: &Tree,
+        base: &PreparedTree,
+        ours: &PreparedTree,
+        theirs: &PreparedTree,
         resolutions: &[Resolution],
     ) -> Result<crate::core::MergeOutput, Error> {
         let resolutions = resolutions
@@ -1896,7 +1884,7 @@ impl Engine {
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        self.core.merge(base, ours, theirs, &resolutions)
+        self.core.merge(base, ours, theirs, resolutions)
     }
 
     /// Writes a ref's own rows so that, over the tree of its base (`base`),
@@ -1910,9 +1898,9 @@ impl Engine {
         &self,
         tx: &mut dyn Tx,
         r: &Ref,
-        base: &Tree,
-        want: &Tree,
-        current: &Tree,
+        base: &PreparedTree,
+        want: &PreparedTree,
+        current: &PreparedTree,
         own: &Tree,
         actor: &str,
     ) -> Result<(), Error> {
@@ -1920,9 +1908,10 @@ impl Engine {
         let moved = self.core.diff(current, want)?;
         let differs: HashSet<Entity> = moved.into_iter().map(|c| (c.kind, c.entity_key)).collect();
         let own_by_key = self.index(own)?;
-        let base_by_key = self.index(base)?;
+        let base_by_key = self.index(base.rows())?;
         let mut kept: HashSet<Entity> = HashSet::with_capacity(changes.len());
-        for change in &changes {
+        let mut needed = Vec::new();
+        for change in changes {
             let at = (change.kind.clone(), change.entity_key.clone());
             kept.insert(at.clone());
             let kind = self.kind(&change.kind)?;
@@ -1937,25 +1926,12 @@ impl Engine {
                 if own_row.is_some() && tombstone {
                     continue;
                 }
-                self.delete_entity(
-                    tx,
-                    r,
-                    &base_by_key,
-                    &change.kind,
-                    &change.entity_key,
-                    actor,
-                    None,
-                )
-                .await?;
+            } else if own_row.is_some() && !tombstone && !differs.contains(&at) {
                 continue;
             }
-            if own_row.is_some() && !tombstone && !differs.contains(&at) {
-                continue;
-            }
-            let row = change.row.clone().unwrap_or(Value::Null);
-            self.write_row(tx, &change.kind, r, row, false, actor, None)
-                .await?;
+            needed.push(change);
         }
+        write_changes(tx, r, &base_by_key, needed, actor).await?;
         for k in self.kinds.iter() {
             let Some(rows) = own_by_key.get(&k.name) else {
                 continue;
@@ -1979,32 +1955,69 @@ impl Engine {
         &self,
         tx: &mut dyn Tx,
         r: &Ref,
-        tree: &Tree,
+        tree: &PreparedTree,
         actor: &str,
+        memo: &mut Materializations,
     ) -> Result<(), Error> {
-        let (current, _, _) = self.compose_ref(tx, r).await?;
+        let (current, _, _) = self.compose_ref(tx, r, memo).await?;
         let changes = self.core.diff(&current, tree)?;
-        let current_by_key = self.index(&current)?;
-        for change in changes {
-            if change.operation == "DELETE" {
-                self.delete_entity(
-                    tx,
-                    r,
-                    &current_by_key,
-                    &change.kind,
-                    &change.entity_key,
-                    actor,
-                    None,
-                )
-                .await?;
-                continue;
-            }
-            let row = change.row.unwrap_or(Value::Null);
-            self.write_row(tx, &change.kind, r, row, false, actor, None)
-                .await?;
-        }
-        Ok(())
+        let current_by_key = self.index(current.rows())?;
+        write_changes(tx, r, &current_by_key, changes, actor).await
     }
+}
+
+/// A write at the stated time, or at the storage clock when none is given.
+fn row_write(r: &Ref, row: Value, actor: &str, at: Option<&str>) -> RowWrite {
+    RowWrite {
+        ref_id: r.id.clone(),
+        root: r.root.clone(),
+        row,
+        tombstone: false,
+        actor: actor.to_owned(),
+        at: at.map(str::to_owned),
+    }
+}
+
+/// A tombstone copies the effective row so all required columns hold.
+fn delete_write(
+    r: &Ref,
+    composed: &Index,
+    kind: &str,
+    key: &str,
+    actor: &str,
+    at: Option<&str>,
+) -> Result<RowWrite, Error> {
+    let Some(row) = composed.get(kind).and_then(|rows| rows.get(key)) else {
+        return Err(Error::EntityNotFound(format!("{kind} {key}")));
+    };
+    Ok(RowWrite {
+        tombstone: true,
+        ..row_write(r, row.clone(), actor, at)
+    })
+}
+
+/// Apply an overlay or revert in diff order. Only neighboring changes of
+/// the same kind share a call, including tombstones among live writes.
+async fn write_changes(
+    tx: &mut dyn Tx,
+    r: &Ref,
+    base: &Index,
+    mut changes: Vec<Change>,
+    actor: &str,
+) -> Result<(), Error> {
+    for group in changes.chunk_by_mut(|a, b| a.kind == b.kind) {
+        let mut writes = Vec::with_capacity(group.len());
+        for change in group.iter_mut() {
+            let write = if change.operation == "DELETE" {
+                delete_write(r, base, &change.kind, &change.entity_key, actor, None)?
+            } else {
+                row_write(r, change.row.take().unwrap_or(Value::Null), actor, None)
+            };
+            writes.push(write);
+        }
+        tx.upsert_rows(&group[0].kind, writes).await?;
+    }
+    Ok(())
 }
 
 impl<'a> EngineOn<'a> {
@@ -2139,18 +2152,21 @@ impl<'a> EngineOn<'a> {
         let result = async {
             let tx = &mut *tx;
             let r = self.engine.read_draft(tx, &ref_id, version).await?;
-            let (composed, _, _) = self.engine.compose_ref(tx, &r).await?;
+            let (composed, _, _) = self
+                .engine
+                .compose_ref(tx, &r, &mut Materializations::new())
+                .await?;
             let arranged = self
                 .engine
                 .core
                 .arrange(&composed, kind, parent.as_deref(), &keys)?;
             let mut saved = Tree::new();
-            for row in arranged {
-                let stored = self
-                    .engine
-                    .write_row(tx, kind, &r, row, false, &actor, None)
-                    .await?;
-                saved.entry(kind.to_owned()).or_default().push(stored);
+            if !arranged.is_empty() {
+                let writes = arranged
+                    .into_iter()
+                    .map(|row| row_write(&r, row, &actor, None))
+                    .collect();
+                saved.insert(kind.to_owned(), tx.upsert_rows(kind, writes).await?);
             }
             let ref_ = tx
                 .update_ref(RefUpdate {
@@ -2234,9 +2250,10 @@ impl<'a> EngineOn<'a> {
             self.engine
                 .follows(tx, time, s.head.as_deref(), "the head of the ref it merges")
                 .await?;
+            let mut memo = Materializations::new();
             let conflicts = self
                 .engine
-                .merge_in(tx, &s, &t, resolutions, &actor, at)
+                .merge_in(tx, &s, &t, resolutions, &actor, at, &mut memo)
                 .await?;
             if !conflicts.is_empty() {
                 return Ok(MergeResult {
@@ -2247,7 +2264,7 @@ impl<'a> EngineOn<'a> {
             }
             let (ref_, commit) = self
                 .engine
-                .commit_and_move(tx, &t, options, true, false, &actor, at)
+                .commit_and_move(tx, &t, options, true, false, &actor, at, &mut memo)
                 .await?;
             Ok(MergeResult {
                 ref_,
@@ -2296,11 +2313,26 @@ impl<'a> EngineOn<'a> {
             if commit.root != r.root {
                 return Err(Error::RootMismatch);
             }
-            let tree = self.engine.materialize_tree(tx, Some(&to_commit)).await?;
-            self.engine.revert_rows(tx, &r, &tree, &actor).await?;
+            let mut memo = Materializations::new();
+            let tree = self
+                .engine
+                .materialize_tree(tx, Some(&to_commit), &mut memo)
+                .await?;
+            self.engine
+                .revert_rows(tx, &r, &tree.tree, &actor, &mut memo)
+                .await?;
             let (ref_, commit) = self
                 .engine
-                .commit_and_move(tx, &r, &CommitOptions::default(), true, false, &actor, None)
+                .commit_and_move(
+                    tx,
+                    &r,
+                    &CommitOptions::default(),
+                    true,
+                    false,
+                    &actor,
+                    None,
+                    &mut memo,
+                )
                 .await?;
             Ok(CommitResult { ref_, commit })
         }
@@ -2357,9 +2389,9 @@ impl<'a> EngineOn<'a> {
             let release = tx.read_release(&root).await?;
             let tree = self
                 .engine
-                .materialize_tree(tx, Some(&release.commit))
+                .materialize_tree(tx, Some(&release.commit), &mut Materializations::new())
                 .await?;
-            let tree = self.engine.order(&tree)?;
+            let tree = self.engine.order(&tree.tree)?;
             let tree = self.engine.tree_result(tree, Vec::new())?;
             Ok(ReleasedResult { release, tree })
         }
@@ -2374,9 +2406,9 @@ impl<'a> EngineOn<'a> {
         let result = async {
             let tree = self
                 .engine
-                .materialize_tree(&mut *tx, Some(&commit))
+                .materialize_tree(&mut *tx, Some(&commit), &mut Materializations::new())
                 .await?;
-            let tree = self.engine.order(&tree)?;
+            let tree = self.engine.order(&tree.tree)?;
             self.engine.tree_result(tree, Vec::new())
         }
         .await;
@@ -2390,7 +2422,10 @@ impl<'a> EngineOn<'a> {
         let result = async {
             let tx = &mut *tx;
             let r = self.engine.read_ref(tx, &ref_id, None, false).await?;
-            let (tree, findings, _) = self.engine.compose_ref(tx, &r).await?;
+            let (tree, findings, _) = self
+                .engine
+                .compose_ref(tx, &r, &mut Materializations::new())
+                .await?;
             self.engine.tree_result(tree, findings)
         }
         .await;
@@ -2404,9 +2439,16 @@ impl<'a> EngineOn<'a> {
         let mut tx = self.storage.begin().await?;
         let result = async {
             let tx = &mut *tx;
-            let from_tree = self.engine.materialize_tree(tx, Some(&from)).await?;
-            let to_tree = self.engine.materialize_tree(tx, Some(&to)).await?;
-            self.engine.core.diff(&from_tree, &to_tree)
+            let mut memo = Materializations::new();
+            let from_tree = self
+                .engine
+                .materialize_tree(tx, Some(&from), &mut memo)
+                .await?;
+            let to_tree = self
+                .engine
+                .materialize_tree(tx, Some(&to), &mut memo)
+                .await?;
+            self.engine.core.diff(&from_tree.tree, &to_tree.tree)
         }
         .await;
         finish(tx, result).await
@@ -2528,7 +2570,16 @@ impl<'a> EngineOn<'a> {
                 .await?;
             let (ref_, commit) = self
                 .engine
-                .commit_and_move(&mut *tx, &r, options, allow_empty, seal, &actor, at)
+                .commit_and_move(
+                    &mut *tx,
+                    &r,
+                    options,
+                    allow_empty,
+                    seal,
+                    &actor,
+                    at,
+                    &mut Materializations::new(),
+                )
                 .await?;
             Ok(CommitResult { ref_, commit })
         }

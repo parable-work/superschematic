@@ -155,7 +155,7 @@ export interface Tx {
    * many it deleted.
    */
   prune(kind: string, retentionDays: number, batchSize: number): Promise<number>;
-  /** Reads the refs discarded longer ago than graceMs milliseconds. */
+  /** Reads refs past the grace period with member rows left to collect. */
   discardedRefs(graceMs: number): Promise<Ref[]>;
   /** Reads the live change sets whose last write is older than idleMs milliseconds. */
   idleDrafts(idleMs: number): Promise<Ref[]>;
@@ -290,7 +290,7 @@ export interface SyncTx {
    * many it deleted.
    */
   prune(kind: string, retentionDays: number, batchSize: number): number;
-  /** Reads the refs discarded longer ago than graceMs milliseconds. */
+  /** Reads refs past the grace period with member rows left to collect. */
   discardedRefs(graceMs: number): Ref[];
   /** Reads the live change sets whose last write is older than idleMs milliseconds. */
   idleDrafts(idleMs: number): Ref[];

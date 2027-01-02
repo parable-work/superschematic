@@ -885,16 +885,18 @@ const DefaultDiscardGrace = engine.DefaultDiscardGrace
 // after a ref is discarded its member rows are kept (0 is
 // DefaultDiscardGrace); a positive AbandonAfter discards every change set
 // with no write for that long; PruneBatch caps how many history images of
-// each kind a pass prunes (0 is no cap).
+// each kind a pass prunes (0 is no cap). BackfillSnapshots scans commit
+// history to repair missing snapshots.
 type GraphSweepOptions struct {
 	Actor        {{ .UUIDGoType }}
 	DiscardGrace time.Duration
 	AbandonAfter time.Duration
 	PruneBatch   int
+	BackfillSnapshots bool
 }
 
 func (o GraphSweepOptions) engine() engine.SweepOptions {
-	opts := engine.SweepOptions{DiscardGrace: o.DiscardGrace, AbandonAfter: o.AbandonAfter, PruneBatch: o.PruneBatch}
+	opts := engine.SweepOptions{DiscardGrace: o.DiscardGrace, AbandonAfter: o.AbandonAfter, PruneBatch: o.PruneBatch, BackfillSnapshots: o.BackfillSnapshots}
 	if !reflect.ValueOf(o.Actor).IsZero() {
 		opts.Actor = uuidText(o.Actor)
 	}

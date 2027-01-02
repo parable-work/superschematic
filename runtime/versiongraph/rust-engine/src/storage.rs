@@ -67,6 +67,20 @@ pub trait Tx: Send {
     /// row of the entity. The write's history image is recorded at the
     /// adapter's clock either way.
     async fn upsert_row(&mut self, kind: &str, write: RowWrite) -> Result<Value, Error>;
+    /// Writes rows of one kind in order, returning the stored row for each
+    /// input, including every version of an entity written more than once.
+    /// Adapters can batch the statements when they preserve these semantics.
+    async fn upsert_rows(
+        &mut self,
+        kind: &str,
+        writes: Vec<RowWrite>,
+    ) -> Result<Vec<Value>, Error> {
+        let mut stored = Vec::with_capacity(writes.len());
+        for write in writes {
+            stored.push(self.upsert_row(kind, write).await?);
+        }
+        Ok(stored)
+    }
     /// Hard-deletes the ref's row of an entity, recording `actor` as the
     /// delete's actor in history. It reports whether there was one.
     async fn remove_row(
@@ -156,7 +170,7 @@ pub trait Tx: Send {
         retention_days: i64,
         batch_size: i64,
     ) -> Result<i64, Error>;
-    /// Reads the refs discarded longer ago than `grace`.
+    /// Reads refs past the grace period with member rows left to collect.
     async fn discarded_refs(&mut self, grace: Duration) -> Result<Vec<Ref>, Error>;
     /// Reads the live change sets whose last write is older than `idle`.
     async fn idle_drafts(&mut self, idle: Duration) -> Result<Vec<Ref>, Error>;
