@@ -4,7 +4,8 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ObjectNotFoundError, contentBucket, contentObjectName, inMemoryBucket, prefixBucket, type Bucket, type ListPage } from './bucket';
-import { openS3Bucket, presignV4 } from './bucket-s3';
+import { openS3Bucket, presignV4, signV4 } from './bucket-s3';
+import { presignV4 as presignR2 } from './r2';
 import { openBucket } from './buckets';
 import { loadBucket } from './stackconfig';
 
@@ -173,6 +174,26 @@ describe('S3 signing', () => {
     expect(url).toEndWith('X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404');
   });
 
+  test('temporary credentials sign identical S3 and R2 URLs and bind request headers', async () => {
+    const url = new URL('https://objects.example:9443/a%20b/%E2%98%83.txt');
+    const keys = { accessKeyId: 'TEST', secretAccessKey: 'test-secret', sessionToken: 'a +b%/=' };
+    const date = new Date('2026-01-02T03:04:05Z');
+    const contentType = ' text/plain ';
+    const signed = presignV4({ method: 'PUT', url, query: [] }, keys, 'auto', contentType, 600, date);
+    expect(signed).toContain('X-Amz-Security-Token=a%20%2Bb%25%2F%3D');
+    expect(signed).toEndWith('X-Amz-Signature=d8cda941bb030eac89cbc72415abc4717036272aa7849b927899af33deaf00b8');
+    expect(await presignR2({
+      ...keys, method: 'PUT', host: url.host, path: '/a b/\u2603.txt', date, region: 'auto', contentType, expiresInSeconds: 600,
+    })).toBe(signed);
+
+    const headers = signV4(
+      { method: 'PUT', url, query: [['z', '/b'], ['a', 'a b']] },
+      { 'Content-Type': contentType, 'If-None-Match': '*' }, keys, 'auto', 'UNSIGNED-PAYLOAD', date
+    );
+    expect(headers['x-amz-security-token']).toBe(keys.sessionToken);
+    expect(headers.authorization).toEndWith('Signature=edca3a4c73f74c9f39b7e8b7b63f6585d3db1ee334be36e7a2fdc16331c96b00');
+  });
+
   test("a PUT URL signs its content type, and a session token rides in it", async () => {
     const bucket = openS3Bucket(
       { name: 'media', provider: 's3', region: 'eu-west-1', pathStyle: false },
@@ -200,7 +221,6 @@ describe('a bucket on an S3-compatible store', () => {
       await probe.list({ pageSize: 1 });
     } catch {
       // Make the bucket: a PUT of its path, signed with the environment's keys.
-      const { signV4 } = await import('./bucket-s3');
       const url = new URL(`${s3Endpoint}/${name}`);
       const headers = signV4(
         { method: 'PUT', url, query: [] },

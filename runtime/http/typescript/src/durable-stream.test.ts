@@ -9,6 +9,7 @@ import {
   parseDurableStreamCursor,
   type DurableObjectNamespaceLike,
   type DurableObjectStateLike,
+  type DurableStreamSnapshot,
 } from './durable-stream.js';
 import { mountManualOperation } from './hono.js';
 import { keepHyperdriveAlive, withHyperdrive } from './hyperdrive.js';
@@ -344,4 +345,66 @@ describe('durable resumable streaming turns (#793)', () => {
     expect(parseDurableStreamCursor(new Request('https://x.test/s', { headers: { 'last-event-id': '42:abc' } }))).toBe(42);
     expect(parseDurableStreamCursor(new Request('https://x.test/s?after=17'))).toBe(17);
   });
+});
+
+test('live events during a delayed replay arrive once, including completion', async () => {
+  const store = new InProcessMemoryStore('delayed');
+  let state: DurableStreamSnapshot | null = null;
+  let delay = false;
+  const replay = Promise.withResolvers<DurableStreamSnapshot | null>();
+  const reading = Promise.withResolvers<void>();
+  const broker = createMemoryStoreDurableStreamBroker(store, {
+    stateStore: {
+      async get() {
+        if (!delay) return state;
+        delay = false;
+        reading.resolve();
+        return replay.promise;
+      },
+      async set(_id, snapshot) { state = snapshot; },
+    },
+  });
+  try {
+    await broker.create('delayed');
+    await broker.append('delayed', 'delta', { n: 1 });
+    const sub = await broker.subscribe('delayed', new Request('https://example.test/'), {
+      authorize: () => { delay = true; return true; },
+      heartbeatMs: 0,
+    });
+    await reading.promise;
+    await broker.append('delayed', 'delta', { n: 2 });
+    const overlapping = state;
+    await broker.complete('delayed');
+    replay.resolve(overlapping);
+    expect(parseSseFrames(await sub.text()).map(event => event.id)).toEqual(['1', '2', '3']);
+  } finally {
+    await store.close();
+  }
+});
+
+test('abort while a stream subscription is being established releases it once', async () => {
+  const attaching = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const detached = Promise.withResolvers<void>();
+  const store = new InProcessMemoryStore('cancel');
+  let stops = 0;
+  store.subscribe = async () => {
+    attaching.resolve();
+    await finish.promise;
+    return { async unsubscribe() { stops++; detached.resolve(); } };
+  };
+  try {
+    const broker = createMemoryStoreDurableStreamBroker(store);
+    await broker.create('cancel');
+    const controller = new AbortController();
+    const sub = await broker.subscribe('cancel', new Request('https://example.test/', { signal: controller.signal }));
+    await attaching.promise;
+    controller.abort();
+    finish.resolve();
+    await detached.promise;
+    expect(await sub.text()).toBe('');
+    expect(stops).toBe(1);
+  } finally {
+    await store.close();
+  }
 });

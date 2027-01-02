@@ -36,7 +36,6 @@
 package fieldcrypt
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -44,15 +43,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"math"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/parable-work/superschematic/ir/canonicaljson"
 )
 
 // Version is the string envelope's version, its first part.
@@ -481,98 +477,10 @@ func (k *Keyring) BlindIndexValueAll(table, field, typeTag, canonicalJSON string
 	return out, nil
 }
 
-// CanonicalJSON marshals value into compact canonical JSON with sorted object
-// keys and no HTML escaping, producing identical bytes across Go, TypeScript,
-// and Rust (#661).
+// CanonicalJSON serializes a typed field for sealing and blind indexing
+// in the shared [canonicaljson.Field] profile.
 func CanonicalJSON(value any) (string, error) {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return "", err
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var parsed any
-	if err := dec.Decode(&parsed); err != nil {
-		return "", err
-	}
-	var buf bytes.Buffer
-	if err := writeCanonicalJSON(&buf, parsed); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
-}
-
-func writeCanonicalJSON(buf *bytes.Buffer, v any) error {
-	switch x := v.(type) {
-	case nil:
-		buf.WriteString("null")
-	case bool:
-		if x {
-			buf.WriteString("true")
-		} else {
-			buf.WriteString("false")
-		}
-	case json.Number:
-		s := x.String()
-		if f, err := strconv.ParseFloat(s, 64); err == nil {
-			if math.IsNaN(f) || math.IsInf(f, 0) {
-				return fmt.Errorf("non-finite JSON number %q", s)
-			}
-			if f == 0 {
-				buf.WriteByte('0')
-				return nil
-			}
-			if math.Trunc(f) == f && math.Abs(f) < 1e21 && !strings.ContainsAny(s, "eE") {
-				if iv, ierr := strconv.ParseInt(s, 10, 64); ierr == nil {
-					buf.WriteString(strconv.FormatInt(iv, 10))
-					return nil
-				}
-			}
-		}
-		buf.WriteString(s)
-	case string:
-		var tmp bytes.Buffer
-		enc := json.NewEncoder(&tmp)
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(x); err != nil {
-			return err
-		}
-		b := tmp.Bytes()
-		if len(b) > 0 && b[len(b)-1] == '\n' {
-			b = b[:len(b)-1]
-		}
-		buf.Write(b)
-	case []any:
-		buf.WriteByte('[')
-		for i, item := range x {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			if err := writeCanonicalJSON(buf, item); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte(']')
-	case map[string]any:
-		keys := slices.Sorted(maps.Keys(x))
-		buf.WriteByte('{')
-		for i, k := range keys {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			if err := writeCanonicalJSON(buf, k); err != nil {
-				return err
-			}
-			buf.WriteByte(':')
-			if err := writeCanonicalJSON(buf, x[k]); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte('}')
-	default:
-		return fmt.Errorf("unsupported JSON value type %T", v)
-	}
-	return nil
+	return canonicaljson.Field(value)
 }
 
 // NewRowKey is a random version 4 UUID, which the ORM gives a row of a

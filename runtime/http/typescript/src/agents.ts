@@ -1,3 +1,4 @@
+import { base64, base64url, decodeBase64 } from './encoding.js';
 import { isToolAllowed, matchesToolPattern } from './providers/tool-pattern.js';
 import type { Authenticator, GrantReach, PermissionMatcher, Principal } from './auth.js';
 import { covers, hasAnyPermission } from './auth.js';
@@ -118,7 +119,8 @@ import type { VfsTmpSnapshotFile } from './vfs/spill.js';
 import { canonicalJson } from './mcpconfirm.js';
 import type { Inbound, SendDecision, SendInput } from './inbound.js';
 import type { Notifier, ReplyAction } from './notify.js';
-import type { PlainRepository } from './orm.js';
+import { repositoriesOf, type PlainRepository } from './orm.js';
+import { repositoryStatus } from './orm-problem.js';
 import { partyPrincipal } from './parties.js';
 import {
   AGENT_PLANES,
@@ -1645,13 +1647,6 @@ type Values = Record<string, any>;
 /** A repository as the agents run it, its uses' operations under their members beside its own. */
 type RepositoryShape = Pick<PlainRepository<Values>, 'def' | 'findOne' | 'findMany' | 'createOne' | 'updateOne'> & { readonly [use: string]: any };
 
-function repositoriesOf(orm: any): [string, RepositoryShape][] {
-  return Object.entries(orm).filter((entry): entry is [string, RepositoryShape] => {
-    const value = entry[1] as RepositoryShape | undefined;
-    return typeof value === 'object' && value !== null && typeof value.def === 'object' && typeof value.findOne === 'function';
-  });
-}
-
 const DEFAULT_DISPATCHER: CoreCaller = { subject: 'agent-dispatcher', permissions: [] };
 
 const TOKEN_PATTERNS: readonly RegExp[] = [/grant_[A-Za-z0-9_-]{16,}/gu, /Bearer\s+[A-Za-z0-9._~+/=-]+/gu];
@@ -2070,17 +2065,6 @@ function extractThinking(completion: ModelCompletion): string | undefined {
 const MAX_VISION_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_TEXT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
-/** Workers-safe base64 encoding without Buffer or node:* imports. */
-function bytesToBase64(bytes: Uint8Array): string {
-  const CHUNK = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    const slice = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
-    binary += String.fromCharCode(...slice);
-  }
-  return btoa(binary);
-}
-
 function isModelContentBlock(value: unknown): value is ModelContentBlock {
   if (!value || typeof value !== 'object') return false;
   const b = value as Record<string, unknown>;
@@ -2269,12 +2253,10 @@ export function createAgents(options: AgentsOptions): Agents {
 
   const shortActionId = (): string => {
     const bytes = globalThis.crypto.getRandomValues(new Uint8Array(12));
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
-    return btoa(bin).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
+    return base64url(bytes);
   };
 
-  const all = repositoriesOf(orm);
+  const all = repositoriesOf<RepositoryShape>(orm);
   const memberOf = (part: string): string | undefined => all.find(([, r]) => r.def.agents === part)?.[0];
   const actionsMember = memberOf('actions');
   const memoryMember = memberOf('memory');
@@ -2702,14 +2684,6 @@ export function createAgents(options: AgentsOptions): Agents {
     return 'bin';
   };
 
-  const decodeBase64Bytes = (b64: string): Uint8Array => {
-    const clean = b64.replace(/\s+/gu, '');
-    const bin = atob(clean);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  };
-
   /**
    * Persists any binary image/document content blocks into the run's object bucket
    * under `agent-runs/<runId>/media/<uuid>.<ext>` and returns compact `document_ref`
@@ -2728,7 +2702,7 @@ export function createAgents(options: AgentsOptions): Agents {
         const name = block.type === 'document' ? (block.title ?? 'document.pdf') : 'image';
         const ext = mediaExtFor(block.mediaType);
         try {
-          const bytes = decodeBase64Bytes(block.dataBase64);
+          const bytes = decodeBase64(block.dataBase64.replace(/\s+/gu, ''));
           const assetName = `${crypto.randomUUID()}.${ext}`;
           const objectKey = `agent-runs/${runId}/media/${assetName}`;
           await mediaBucket.put(objectKey, bytes, { contentType: block.mediaType });
@@ -5614,6 +5588,14 @@ export function createAgents(options: AgentsOptions): Agents {
     });
     const record = (name: string, args: unknown, outcome: string, counts: Values, ref?: string): Promise<void> =>
       recordCall(String(run.id), name, args, outcome, counts, ref);
+    const toolFailure = async (error: unknown, name: string, args: unknown, application = false): Promise<McpCallOutcome> => {
+      // Application tools may supply an explicit status. Built-in file and
+      // reference tools only surface the repository's 403 and 404.
+      const explicit = application ? (error as { status?: unknown } | null)?.status : undefined;
+      const status = typeof explicit === 'number' ? explicit : repositoryStatus(error) ?? (application ? 500 : 400);
+      await record(name, args, `failed ${status}`, {});
+      return problem(status, status === 404 ? 'not_found' : status === 403 ? 'forbidden' : 'failed', redactText(error instanceof Error ? error.message : String(error)));
+    };
     const counter = (cls: OperationClass): string => (cls === 'read' ? 'reads' : cls === 'messageParty' ? 'messagesSent' : 'writes');
     for (const [name, tool] of Object.entries(tools)) {
       if (!allowed(definition, name)) continue;
@@ -5649,10 +5631,7 @@ export function createAgents(options: AgentsOptions): Agents {
             if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: name }));
             return { result: tool.untrusted ? { untrusted: true, content: result } : result };
           } catch (err) {
-            const status = typeof (err as { status?: unknown }).status === 'number' ? Number((err as { status: number }).status) : err instanceof Error && err.name === 'AccessRefusedError' ? 403 : err instanceof Error && err.name === 'NotFoundError' ? 404 : 500;
-            const detail = err instanceof Error ? err.message : String(err);
-            await record(name, args, `failed ${status}`, {});
-            return problem(status, status === 404 ? 'not_found' : status === 403 ? 'forbidden' : 'failed', redactText(detail));
+            return toolFailure(err, name, args, true);
           }
         },
       });
@@ -6834,9 +6813,7 @@ export function createAgents(options: AgentsOptions): Agents {
                 },
               };
             } catch (err) {
-              const status = err instanceof Error && err.name === 'NotFoundError' ? 404 : err instanceof Error && err.name === 'AccessRefusedError' ? 403 : 400;
-              await record('list_attachments', { table, key }, `failed ${status}`, {});
-              return problem(status, status === 404 ? 'not_found' : status === 403 ? 'forbidden' : 'failed', redactText(err instanceof Error ? err.message : String(err)));
+              return toolFailure(err, 'list_attachments', { table, key });
             }
           },
         });
@@ -6899,7 +6876,7 @@ export function createAgents(options: AgentsOptions): Agents {
                   await record('read_attachment', { fileId, mode }, 'payload_too_large', {});
                   return problem(413, 'payload_too_large', `attachment ${file.name} exceeds ${MAX_VISION_ATTACHMENT_BYTES} bytes for vision mode`);
                 }
-                const dataBase64 = bytesToBase64(bytes);
+                const dataBase64 = base64(bytes);
                 const mediaBlock: ModelContentBlock = isPdf
                   ? { type: 'document', mediaType: 'application/pdf', dataBase64, title: file.name }
                   : { type: 'image', mediaType: file.mediaType, dataBase64 };
@@ -7067,9 +7044,7 @@ export function createAgents(options: AgentsOptions): Agents {
                 },
               };
             } catch (err) {
-              const status = err instanceof Error && err.name === 'NotFoundError' ? 404 : err instanceof Error && err.name === 'AccessRefusedError' ? 403 : 400;
-              await record('file_attachment', args, `failed ${status}`, {});
-              return problem(status, status === 404 ? 'not_found' : status === 403 ? 'forbidden' : 'failed', redactText(err instanceof Error ? err.message : String(err)));
+              return toolFailure(err, 'file_attachment', args);
             }
           },
         });
@@ -7127,9 +7102,7 @@ export function createAgents(options: AgentsOptions): Agents {
             if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: 'link_reference', fromTable, toTable }));
             return { result: { linked: true, reference: ref } };
           } catch (err) {
-            const status = err instanceof Error && err.name === 'NotFoundError' ? 404 : err instanceof Error && err.name === 'AccessRefusedError' ? 403 : 400;
-            await record('link_reference', args, `failed ${status}`, {});
-            return problem(status, status === 404 ? 'not_found' : status === 403 ? 'forbidden' : 'failed', redactText(err instanceof Error ? err.message : String(err)));
+            return toolFailure(err, 'link_reference', args);
           }
         },
       });

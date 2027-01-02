@@ -1,3 +1,4 @@
+import { hex } from './encoding.js';
 import { hasAnyPermission, intersectPermissions, type PermissionMatcher, type Principal } from './auth.js';
 import { DATABASE_ENDED } from './batch-routes.js';
 import { ObjectNotFoundError, type Bucket } from './bucket.js';
@@ -667,10 +668,6 @@ async function deleteParts(bucket: Bucket, id: string, parts: number): Promise<v
       if (!(error instanceof ObjectNotFoundError)) throw error;
     }
   }
-}
-
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function interrupted(): HttpProblem {

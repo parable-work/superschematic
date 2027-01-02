@@ -1,4 +1,4 @@
-import { activeGrants, reachesOf, rolesByName } from './access.js';
+import { grantsForHolders, reachesOf, rolesByName } from './access.js';
 import type { GrantReach, Principal } from './auth.js';
 import { heldQuery, ormDefinition, ormDialect, ormTenantScope } from './orm.js';
 import { quoteIdentifier } from './sql-text.js';
@@ -141,38 +141,64 @@ interface AccessTable {
  * one refuses it.
  */
 export async function readerOf(orm: object, reader: Reader, now = new Date()): Promise<Principal> {
+  const principals = await principalsOf(orm, [reader], now, false);
+  return principals.get(reader)!;
+}
+
+/** @internal Prepare only this transaction's readers. Membership and role
+ * lookups are shared, but grants, teams and the final row read stay scoped
+ * to each recipient. A missing membership gets no principal. */
+export function notificationReaders(orm: object, readers: readonly Reader[], now: Date): Promise<Map<Reader, Principal>> {
+  return principalsOf(orm, readers, now, true);
+}
+
+async function principalsOf(orm: object, readers: readonly Reader[], now: Date, membersOnly: boolean): Promise<Map<Reader, Principal>> {
+  const out = new Map<Reader, Principal>();
+  if (readers.length === 0) return out;
+  const users = readers.filter(r => r.kind === 'user').map(r => r.id);
+  const standings = tellsPeople(orm) ? await standingsOf(orm, users) : undefined;
+  const check = membersOnly && ormDefinition(orm)?.people?.members !== undefined;
+  const allowed = check ? readers.filter(r => r.kind !== 'user' || standings?.get(idKey(r.id))?.member) : readers;
   const system = (orm as { asSystem(): Record<string, unknown> }).asSystem();
   const tables = Object.entries(system).filter((entry): entry is [string, AccessTable] => typeof entry[1] === 'object' && entry[1] !== null && (entry[1] as AccessTable).def !== undefined);
-  let grants: GrantReach[] | undefined;
-  if (reader.kind !== 'user' || tables.some(([, table]) => table.def?.access === 'grants')) {
-    const held = await activeGrants(system, { holder: reader.id, now });
-    if (held.length > 0 || reader.kind !== 'user') {
-      // The UserRole table: the grants table's role relation's target, or the table access marks roles.
-      const member =
-        tables.find(([, table]) => table.def?.name === 'UserRoleGrant')?.[1].def?.relations?.find(relation => relation.field === 'role')?.target ??
-        tables.find(([, table]) => table.def?.access === 'roles')?.[0];
-      const byName = await rolesByName(member === undefined ? undefined : (system[member] as Parameters<typeof rolesByName>[0]), held.map(grant => grant.role));
-      grants = held.map(grant => ({
+  const hasGrants = tables.some(([, table]) => table.def?.access === 'grants');
+  const holders = allowed.filter(r => r.kind !== 'user' || hasGrants).map(r => r.id);
+  const held = await grantsForHolders(system, holders, now);
+  const byHolder = new Map<string, GrantReach[]>();
+  if (held.length) {
+    const member =
+      tables.find(([, table]) => table.def?.name === 'UserRoleGrant')?.[1].def?.relations?.find(relation => relation.field === 'role')?.target ??
+      tables.find(([, table]) => table.def?.access === 'roles')?.[0];
+    const byName = await rolesByName(member === undefined ? undefined : (system[member] as Parameters<typeof rolesByName>[0]), held.map(grant => grant.role));
+    for (const grant of held) {
+      const holder = idKey(grant.holder);
+      const grants = byHolder.get(holder) ?? [];
+      grants.push({
         id: String(grant.id),
         targetType: String(grant.targetType),
         targetId: String(grant.targetId),
         reaches: reachesOf(byName.get(String(grant.role))?.reaches as string[] | undefined),
-      }));
+      });
+      byHolder.set(holder, grants);
     }
   }
-  let teams: string[] | undefined;
-  if (reader.kind === 'user' && hasTeamMembers(orm)) {
-    try {
-      teams = await teamsOf(orm, [reader.id]);
-    } catch {
-      teams = [];
-    }
+  const teamMembers = hasTeamMembers(orm);
+  const unknownGuest = standings !== undefined || marksMembers(orm);
+  for (const reader of allowed) {
+    const key = idKey(reader.id);
+    const user = reader.kind === 'user';
+    const grants = user && !hasGrants ? undefined : byHolder.get(key) ?? (user ? undefined : []);
+    const guest = user && (standings?.get(key)?.guest ?? unknownGuest);
+    // teamsOf returns the union of its inputs. Never pass a group of users.
+    const teams = user && teamMembers ? await teamsOf(orm, [reader.id]).catch(() => []) : undefined;
+    out.set(reader, {
+      subject: reader.id,
+      kind: reader.kind,
+      permissions: [],
+      ...(guest ? { guest: true } : {}),
+      ...(grants ? { grants } : {}),
+      ...(teams ? { teams } : {}),
+    });
   }
-  return withStanding(orm, {
-    subject: reader.id,
-    kind: reader.kind,
-    permissions: [],
-    ...(grants ? { grants } : {}),
-    ...(teams ? { teams } : {}),
-  });
+  return out;
 }

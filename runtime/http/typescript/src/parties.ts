@@ -1,6 +1,6 @@
 import type { GrantReach, Principal } from './auth.js';
 import { activeGrants, grantEnded, permissionsOf, reachesOf, rolesByName, type GrantRow } from './access.js';
-import type { PlainRepository } from './orm.js';
+import { repositoriesOf, type PlainRepository } from './orm.js';
 import { uuidValue } from './uuid.js';
 
 /*
@@ -35,26 +35,19 @@ type Values = Record<string, unknown>;
 
 type RepositoryShape = Pick<PlainRepository, 'def' | 'findOne' | 'findMany'>;
 
-function repositoriesOf(orm: object): [string, RepositoryShape][] {
-  return Object.entries(orm).filter((entry): entry is [string, RepositoryShape] => {
-    const value = entry[1] as RepositoryShape | undefined;
-    return typeof value === 'object' && value !== null && typeof value.def === 'object' && typeof value.findOne === 'function';
-  });
-}
-
 function system(orm: object): object {
   return (orm as { asSystem(): object }).asSystem();
 }
 
 /** The repository member of orm whose table is to access what kind says, or undefined. */
 function accessMember(orm: object, kind: 'grants' | 'roles'): RepositoryShape | undefined {
-  return repositoriesOf(orm).find(([, repository]) => repository.def?.access === kind)?.[1];
+  return repositoriesOf<RepositoryShape>(orm).find(([, repository]) => repository.def?.access === kind)?.[1];
 }
 
 /** The @party tables of orm, by type name: each one's repository member. */
 export function partyTablesOf(orm: object): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [member, repository] of repositoriesOf(orm)) {
+  for (const [member, repository] of repositoriesOf<RepositoryShape>(orm)) {
     if (repository.def?.party && repository.def.name) out[repository.def.name] = member;
   }
   return out;

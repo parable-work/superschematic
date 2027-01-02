@@ -6,6 +6,10 @@ import {
   IdentityService,
   hashPassword,
   mountIdentityRoutes,
+  hashToken,
+  newApiKey,
+  postgresIdentityStore,
+  type PgPool,
   type EmailVerifier,
   type IdentityServiceOptions,
   type RegistrationOptions,
@@ -793,5 +797,53 @@ for (const { kind, on, descriptor } of memberCases) {
       await expect(register('beta', 'ada@example.com')).rejects.toMatchObject({ status: 409 });
       expect(await memberships()).toEqual(['alpha ada@example.com']);
     });
+  });
+}
+
+const postgres = databaseKinds.find(kind => kind.name === 'postgres');
+if (postgres) {
+  test('session and API key authentication each take one scoped connection and roll back a refusal', async () => {
+    const db = await postgres.open(postgresDDL + MEMBERS_DDL.postgres);
+    open.push(db);
+    const pool = (db as TestDatabase & { pool: PgPool }).pool;
+    const statements: string[] = [];
+    let releases = 0;
+    const tracked: PgPool = {
+      query: config => pool.query(config),
+      async connect() {
+        const client = await pool.connect();
+        return {
+          query(config) {
+            statements.push(config.text);
+            return client.query(config);
+          },
+          release(error) {
+            releases++;
+            client.release(error);
+          },
+        };
+      },
+    };
+    const store = postgresIdentityStore(tracked, withMembers());
+    const service = new IdentityService({ store, config: TEST_CONFIG, now: () => at(), registration: FIRST_USER });
+    const ada = await inTenant('alpha', () => service.register({ login: 'ada@example.com', name: 'Ada User', password: NEW_PASSWORD, session: 'bearer' }));
+    if (ada.pending) throw new Error('admin pending');
+    const key = newApiKey();
+    await inTenant('alpha', () => store.createApiKey({
+      userId: ada.user.id, name: 'integration', permissions: null, tokenHash: hashToken(key), createdAt: at(), expiresAt: at(60000),
+    }));
+    for (const token of [ada.session.token, key]) {
+      for (const tenant of ['alpha', 'beta'] as const) {
+        statements.length = 0;
+        releases = 0;
+        const auth = inTenant(tenant, () => service.authenticateToken(token, 'bearer'));
+        if (tenant === 'alpha') expect(names([...(await auth).roles])).toEqual(['admin', 'member']);
+        else await expect(auth).rejects.toMatchObject({ status: 403 });
+        expect(statements.filter(sql => sql === 'BEGIN')).toHaveLength(1);
+        expect(statements.filter(sql => sql.includes('set_config'))).toHaveLength(1);
+        expect(statements.at(-1)).toBe(tenant === 'alpha' ? 'COMMIT' : 'ROLLBACK');
+        expect(releases).toBe(1);
+      }
+    }
   });
 }

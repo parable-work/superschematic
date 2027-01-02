@@ -74,6 +74,7 @@ type blindIndexVector struct {
 	Table   string   `json:"table"`
 	Field   string   `json:"field"`
 	TypeTag string   `json:"typeTag,omitempty"`
+	Input   string   `json:"input,omitempty"`
 	Value   string   `json:"value"`
 	Current string   `json:"current"`
 	All     []string `json:"all"`
@@ -179,7 +180,14 @@ func buildVectors(t *testing.T) vectors {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return blindIndexVector{name, secret, table, field, typeTag, value, cur, all}
+		return blindIndexVector{name, secret, table, field, typeTag, "", value, cur, all}
+	}
+	// Keep the source JSON as text. Each reader must serialize the typed
+	// value itself, including the spelling of numbers and the order of keys.
+	typedBidx := func(name, input, canonical string) blindIndexVector {
+		v := bidx(name, both, "Account", "profile", "Profile", canonical)
+		v.Input = input
+		return v
 	}
 	token := seal("a Plaid access token", both, "PlaidItem", "accessToken", row, "access-sandbox-8ab976e3-8c64-4ff1-9f71-a3e5f9d1b2c0", fixedNonce(7))
 	empty := seal("the empty text", current, "PlaidItem", "accessToken", row, "", fixedNonce(30))
@@ -247,6 +255,9 @@ func buildVectors(t *testing.T) vectors {
 			bidx("string unicode", both, "Note", "code", "", "caf\u00e9 \u2603"),
 			bidx("typed number", both, "Account", "accountNumber", "number", "42"),
 			bidx("typed object", both, "Account", "address", "Address", `{"city":"NYC","zip":"10001"}`),
+			typedBidx("typed raw separators", `{"\u2029":"a\u2028b\u2029c\\u2028"}`, "{\"\u2029\":\"a\u2028b\u2029c\\\\u2028\"}"),
+			typedBidx("typed UTF-8 key order", `[{"\ud83d\udd11":1,"\ue000":2,"a":3}]`, "[{\"a\":3,\"\ue000\":2,\"\U0001f511\":1}]"),
+			typedBidx("typed double formatting", `[1e21,1.5e17,1e-6,1e-7,-0.0,1.2500,1000000000000000.2]`, `[1e+21,150000000000000000,0.000001,1e-7,0,1.25,1000000000000000.2]`),
 		},
 	}
 }
@@ -354,6 +365,15 @@ func TestParityVectors(t *testing.T) {
 		}
 	}
 	for _, b := range v.BlindIndexes {
+		if b.Input != "" {
+			var value any
+			if err := json.Unmarshal([]byte(b.Input), &value); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := CanonicalJSON(value); err != nil || got != b.Value {
+				t.Fatalf("%s: canonical JSON %q, error %v; want %q", b.Name, got, err, b.Value)
+			}
+		}
 		ring, err := ParseKeys(b.Keyring)
 		if err != nil {
 			t.Fatal(err)

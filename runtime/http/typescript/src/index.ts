@@ -675,29 +675,11 @@ export type {
   SignedUrlOptions,
 } from './bucket.js';
 export { MAX_SEARCH_TERMS, foldText, ftsTrigramQuery, likePattern, searchMatches, searchTerms, searchTextFtsTable, unescapeLikePattern } from './search.js';
-export {
-  ENVIRONMENT_OBJECT_ROW,
-  SEARCH_ENVIRONMENT_SEQUENCE,
-  callEnvironmentSearchTool,
-  environmentSearchMcpTool,
-  environmentSearchRoutes,
-  indexEnvironmentSearch,
-  reindexEnvironmentSearch,
-  searchEnvironment,
-  type EnvironmentCopy,
-  type EnvironmentIndex,
-  type EnvironmentSearchDefinition,
-  type EnvironmentSearchHit,
-  type EnvironmentSearchOptions,
-  type EnvironmentSearchRequest,
-  type EnvironmentSearchResult,
-  type EnvironmentSearchRoutesOptions,
-} from './search-environment.js';
+export * from './search-environment.js';
 export { LOG_LEVELS, createLogger } from './logger.js';
-export { SECRET_MASK, SecretValue, revealed } from './secret.js';
+export * from './secret.js';
 export { LINK_ENDED, MEMBERS_PRINCIPAL, SHARE_LINK_HEADER, SHARE_LINK_TOKEN_PREFIX, SIGN_IN_REQUIRED } from './share.js';
 export type { InvitationsDefinition, MentionsDefinition, PeopleDefinition, ShareDefinition, ShareLevelDefinition, ShareLinksDefinition, ShareTargetDefinition } from './share.js';
-export type { Revealable } from './secret.js';
 export type { LogFields, LogLevel, Logger, LoggerOptions } from './logger.js';
 export {
   BehaviorSignalCollector,

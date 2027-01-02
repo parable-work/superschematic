@@ -45,6 +45,15 @@ describe('rewriteTenantSql', () => {
     expect(del.values).toEqual(['o1', 'o1', TENANT_A, TENANT_A]);
   });
 
+  test('scans a quoted assignment and nested conditions without moving the returning clause', () => {
+    const sql = `UPDATE "order" SET "note" = 'ß) WHERE it''s FROM "order"' WHERE EXISTS (SELECT 1 FROM "order_seats" AS s WHERE s."id" = $1 LIMIT 1) OR id = $2 RETURNING "id"`;
+    const result = rewriteTenantSql(sql, ['a', 'b'], tables, active, pgPh);
+    expect(result.text).toBe(`UPDATE "order" SET "note" = 'ß) WHERE it''s FROM "order"' WHERE "tenant_id" = $3::uuid AND (EXISTS (SELECT 1 FROM "order_seats" AS s WHERE s."tenant_id" = $4::uuid AND (s."id" = $1) LIMIT 1) OR id = $2) RETURNING "id"`);
+    expect(result.values).toEqual(['a', 'b', TENANT_A, TENANT_A]);
+    expect(rewriteTenantSql('DELETE FROM "order" RETURNING "id"', [], tables, active, pgPh).text)
+      .toBe('DELETE FROM "order" WHERE "tenant_id" = $1::uuid RETURNING "id"');
+  });
+
   test('fails closed with NoTenantError when no tenant is active, and bypass refuses inserts', () => {
     expect(() => rewriteTenantSql('SELECT 1 FROM "order" WHERE "id" = $1', ['o1'], tables, missing, pgPh)).toThrow(NoTenantError);
     expect(rewriteTenantSql('SELECT 1 FROM "order" WHERE "id" = $1', ['o1'], tables, bypass, pgPh).text).toBe('SELECT 1 FROM "order" WHERE "id" = $1');

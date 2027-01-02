@@ -68,7 +68,7 @@ type Call = readonly [method: string, ...args: unknown[]];
 function fake(
   member: string,
   columns: unknown,
-  answers: Partial<Record<'findOne' | 'findPage' | 'createOne' | 'updateOne' | 'deleteOne', (...args: any[]) => unknown>> = {},
+  answers: Partial<Record<'findOne' | 'findPage' | 'createOne' | 'updateOne' | 'deleteOne' | 'upsertOne', (...args: any[]) => unknown>> = {},
   extraDef: Record<string, unknown> = {}
 ) {
   const calls: Call[] = [];
@@ -89,6 +89,7 @@ function fake(
     createOne: method('createOne'),
     updateOne: method('updateOne'),
     deleteOne: method('deleteOne'),
+    upsertOne: method('upsertOne'),
   };
   const orm = {
     as(principal: unknown) {
@@ -2144,6 +2145,24 @@ describe('table operations: version fencing, PUT upsert, and nested views (#679)
     expect(
       await problemOf(tableDeleteCheck(makeOrm('ok'), deleteOp, ctxWithHeaders({ 'if-match': '"2"' }), request({ id: 'i1' })))
     ).toMatchObject({ status: 409, code: 'conflict' });
+  });
+
+  test('upsert and its check refuse the same transition before writing', async () => {
+    const op: TableOperation = {
+      ...update,
+      kind: 'upsert',
+      body: ['status'],
+      transitions: { status: (from, to) => from === 'open' && to === 'closed' },
+    };
+    const columns = [...issueColumns, { name: 'status', column: 'status', required: true }];
+    const input = request({ id: 'i1' }, { status: 'open' });
+    for (const handler of [tableUpsert, tableUpsertCheck]) {
+      const { orm, calls } = fake('issue', columns, { findOne: () => ({ ...row, status: 'closed' }) });
+      expect(await problemOf(handler(orm, op, ctx, input))).toMatchObject({
+        status: 409, code: 'conflict', detail: 'Issue.status cannot move from closed to open',
+      });
+      expect(calls.map(([method]) => method)).toEqual(['findOne', 'findOne']);
+    }
   });
 
   test('tableUpsert inserts or replaces by key, clears omitted nullable fields, and enforces required columns', async () => {

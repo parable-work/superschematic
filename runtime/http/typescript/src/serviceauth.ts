@@ -1,3 +1,4 @@
+import { base64url as base64urlEncode, decodeBase64, decodeBase64url as base64urlDecode, isObject } from './encoding.js';
 import type { OperationServiceCallers, RequestContext } from './operation.js';
 import { runtimeServiceUnavailable, serviceForbidden, serviceUnauthorized } from './problem.js';
 import { readCapped } from './read-capped.js';
@@ -477,10 +478,6 @@ function keyKindOf(jwk: PublicJwk): KeyKind {
   }
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** How an authenticator fetches a key set unless its fetchKeys option says otherwise. */
 export async function fetchJwks(url: string, bearer?: string, ca?: string): Promise<unknown> {
   const headers: Record<string, string> = { accept: 'application/json' };
@@ -542,23 +539,7 @@ export async function readTextFile(path: string): Promise<string> {
   return fs.readFile(path, 'utf8');
 }
 
-const BASE64URL = /^[A-Za-z0-9_-]*$/u;
-
-/** Unpadded base64url to bytes; undefined when the text is not that. */
-export function base64urlDecode(text: string): Uint8Array<ArrayBuffer> | undefined {
-  if (!BASE64URL.test(text) || text.length % 4 === 1) return undefined;
-  const binary = atob(text.replace(/-/gu, '+').replace(/_/gu, '/') + '='.repeat((4 - (text.length % 4)) % 4));
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
-}
-
-/** Bytes to unpadded base64url. */
-export function base64urlEncode(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
-}
+export { base64urlDecode, base64urlEncode };
 
 /*
 An Ed25519 key's PEM (D63). The generic connector's key node, the Pulumi tls
@@ -591,10 +572,7 @@ function pemContent(text: string, label: string): Uint8Array<ArrayBuffer> {
   }
   const body = trimmed.slice(begin.length, trimmed.length - end.length).replace(/[ \t\r\n]/gu, '');
   if (body.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(body)) throw new Error(`the PEM ${label} block is not base64`);
-  const binary = atob(body);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
+  return decodeBase64(body);
 }
 
 function hasPrefix(bytes: Uint8Array, prefix: Uint8Array, length: number): boolean {

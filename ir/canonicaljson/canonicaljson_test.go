@@ -40,6 +40,19 @@ func TestJS(t *testing.T) {
 	}
 }
 
+func TestField(t *testing.T) {
+	input := json.RawMessage(`{"\ud83d\ude00":1,"\ue000":[1.25e+2,-0,1e-7,123456789012345678901234567890,1e400,"\u2028\u2029"]}`)
+	want := "{\"\ue000\":[125,0,1e-7,123456789012345678901234567890,1e400,\"\u2028\u2029\"],\"\U0001F600\":1}"
+	if got, err := Field(input); err != nil || got != want {
+		t.Errorf("Field = %q, %v, want %q", got, err, want)
+	}
+	for _, invalid := range []any{math.Inf(1), []any{math.NaN()}, json.Number("malformed"), make(chan int)} {
+		if _, err := Field(invalid); err == nil {
+			t.Errorf("Field(%T) should fail", invalid)
+		}
+	}
+}
+
 func TestAudit(t *testing.T) {
 	for _, c := range []struct {
 		value any

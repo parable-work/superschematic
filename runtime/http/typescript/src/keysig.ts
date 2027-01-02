@@ -12,6 +12,7 @@ import { covers, type Authenticator, type Principal, type PrincipalKind } from '
 import { MemoryStoreUnavailableError, type MemoryStore } from './memorystore.js';
 import type { RequestContext } from './operation.js';
 import { forbidden, HttpProblem, payloadTooLarge, serviceUnavailable, unauthorized } from './problem.js';
+import { base64url as base64urlEncode, decodeBase64url, decodeHex, hex } from './encoding.js';
 import { sha256 } from './sha256.js';
 
 export const KEYSIG_SCHEME = 'KeySig';
@@ -189,20 +190,13 @@ function schnorrVerify(pub: Uint8Array, msg: Uint8Array, sig: Uint8Array): boole
 }
 
 export function bytesToHex(bytes: Uint8Array): string {
-  let hex = '';
-  for (const b of bytes) hex += b.toString(16).padStart(2, '0');
-  return hex;
+  return hex(bytes);
 }
 
 export function hexToBytes(hex: string): Uint8Array {
-  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/u.test(hex)) {
-    throw new Error('keysig: invalid hex string');
-  }
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
+  const bytes = decodeHex(hex);
+  if (!bytes) throw new Error('keysig: invalid hex string');
+  return bytes;
 }
 
 function toSecretBytes(secret: Uint8Array | string): Uint8Array {
@@ -214,18 +208,9 @@ function toSecretBytes(secret: Uint8Array | string): Uint8Array {
 }
 
 function base64urlDecode(input: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]*$/u.test(input)) throw new Error('keysig: invalid base64url');
-  const pad = input.length % 4 === 0 ? '' : '='.repeat(4 - (input.length % 4));
-  const binary = atob(input.replace(/-/gu, '+').replace(/_/gu, '/') + pad);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
-
-function base64urlEncode(bytes: Uint8Array): string {
-  let binary = '';
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
+  const bytes = decodeBase64url(input);
+  if (!bytes) throw new Error('keysig: invalid base64url');
+  return bytes;
 }
 
 /** Lowercase hex SHA-256 of raw request body bytes. */

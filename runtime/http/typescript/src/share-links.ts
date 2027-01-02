@@ -1,6 +1,6 @@
 import { derivePrincipal, type Authenticator, type Principal } from './auth.js';
 import type { RequestContext } from './operation.js';
-import { ormDefinition, ormTenantScope, type PlainRepository } from './orm.js';
+import { ormDefinition, ormTenantScope, repositoryOfType, type PlainRepository } from './orm.js';
 import { forbidden, unauthorized, type HttpProblem } from './problem.js';
 import { sha256Hex } from './sha256.js';
 import { LINK_ENDED, SHARE_LINK_HEADER, SHARE_LINK_TOKEN_PREFIX, SIGN_IN_REQUIRED, type ShareLinksDefinition } from './share.js';
@@ -54,10 +54,7 @@ export interface ShareLinkRow {
 
 type Repository = Pick<PlainRepository, 'def' | 'findOne'>;
 
-/** The repository of orm whose table is the type name, or undefined. */
-export function repositoryOfType<R = PlainRepository>(orm: object, name: string): R | undefined {
-  return Object.values(orm).find(value => typeof value === 'object' && value !== null && (value as Repository).def?.name === name && typeof (value as Repository).findOne === 'function') as R | undefined;
-}
+export { repositoryOfType } from './orm.js';
 
 /** The @shareLinks table of orm's database, or undefined. */
 function linksOf(orm: object): ShareLinksDefinition | undefined {

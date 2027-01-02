@@ -1,4 +1,4 @@
-import { heldQuery, ormDefinition, ormDialect, ormTenantScope } from './orm.js';
+import { heldQuery, ormDefinition, ormDialect, ormTenantScope, repositoryOfType } from './orm.js';
 import { readerOf, standingsOf, tellsPeople } from './people.js';
 import type { MentionsDefinition } from './share.js';
 import { quoteIdentifier } from './sql-text.js';
@@ -29,9 +29,9 @@ interface Reads {
 }
 
 function repositoryOf(orm: object, type: string): Reads {
-  const found = Object.values(orm).find(value => typeof value === 'object' && value !== null && (value as Reads).def?.name === type && typeof (value as Reads).findOne === 'function');
+  const found = repositoryOfType<Reads>(orm, type);
   if (!found) throw new Error(`mentions: the repositories hold no ${type}`);
-  return found as Reads;
+  return found;
 }
 
 /**

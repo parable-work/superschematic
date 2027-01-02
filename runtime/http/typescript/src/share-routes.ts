@@ -1,12 +1,14 @@
+import { base64url } from './encoding.js';
 import type { AccessCaller } from './caller.js';
 import { behaviorCaller, coreOperation } from './behavior-routes.js';
 import { databaseError } from './database-error.js';
 import type { RequestContext } from './operation.js';
-import { calledOrm, holdRow, ormDefinition, requireSharing, vouchedOrm, type OrmDefinition, type PlainRepository } from './orm.js';
-import { HttpProblem, conflict, forbidden, notFound, unauthorized } from './problem.js';
+import { calledOrm, holdRow, ormDefinition, repositoryOfType, requireSharing, vouchedOrm, type OrmDefinition, type PlainRepository } from './orm.js';
+import { conflict, forbidden, notFound, unauthorized } from './problem.js';
+import { repositoryProblem } from './orm-problem.js';
 import { rowAccess } from './rowfeature-routes.js';
 import { SHARE_LINK_HEADER, SHARE_LINK_TOKEN_PREFIX, SIGN_IN_REQUIRED, type ShareTargetDefinition } from './share.js';
-import { linkEnded, linkPrincipal, openShareLink, repositoryOfType, shareLinkTokenHash, type ShareLinkRow } from './share-links.js';
+import { linkEnded, linkPrincipal, openShareLink, shareLinkTokenHash, type ShareLinkRow } from './share-links.js';
 import { memberRefusal } from './table-routes.js';
 import { idKey, uuidValue } from './uuid.js';
 
@@ -169,9 +171,7 @@ const INVITATION_VIEW = ['id', 'email', 'targetType', 'targetId', 'level', 'invi
 function newToken(): string {
   const random = new Uint8Array(32);
   crypto.getRandomValues(random);
-  let text = '';
-  for (const byte of random) text += String.fromCharCode(byte);
-  return SHARE_LINK_TOKEN_PREFIX + btoa(text).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+  return SHARE_LINK_TOKEN_PREFIX + base64url(random);
 }
 
 /**
@@ -188,28 +188,8 @@ async function inShareTransaction<T>(orm: object, type: string, ctx: RequestCont
         .transaction(tx => work(tx, vouchedOrm(tx, principal as AccessCaller & { readonly subject: string })))
     );
   } catch (error) {
-    throw problemOf(type, error);
+    throw repositoryProblem(error, type, 'share') ?? error;
   }
-}
-
-/** The problem an error of the repositories is; any other error is the server's own. */
-function problemOf(type: string, error: unknown): unknown {
-  if (error instanceof HttpProblem || !(error instanceof Error)) return error;
-  switch (error.name) {
-    case 'NotFoundError':
-      return notFound(`${type} not found`, { cause: error });
-    case 'AccessRefusedError':
-      return forbidden(error.message, { cause: error });
-    case 'NoUserError':
-      return unauthorized(undefined, { cause: error });
-    case 'NoTenantError':
-      return forbidden('Tenant context is required', { cause: error });
-    case 'VersionConflictError':
-      return conflict(error.message, { cause: error });
-    case 'ListLimitError':
-      return new HttpProblem(422, error.message, { cause: error });
-  }
-  return error;
 }
 
 /**
@@ -419,7 +399,7 @@ async function openedLink(orm: object, operation: ShareLinkOperation, ctx: Reque
     return { targetType, targetId, level };
   } catch (error) {
     if (error instanceof Error && error.name === 'NotFoundError') throw linkEnded();
-    throw problemOf(operation.type, error);
+    throw repositoryProblem(error, operation.type, 'share') ?? error;
   }
 }
 

@@ -1,6 +1,6 @@
 import type { Principal } from './auth.js';
 import { requestIdOf } from './envelope.js';
-import { Channel, jsonCodec, type MemoryStore, type Subscription } from './memorystore.js';
+import { Channel, jsonCodec, type MemoryStore } from './memorystore.js';
 import { ErrorCode, HttpProblem, problemResponse } from './problem.js';
 
 /*
@@ -276,6 +276,142 @@ interface InternalStreamRecord {
   events: DurableStreamEvent[];
 }
 
+function streamWrites(
+  getBroker: () => DurableStreamBroker,
+  write: (id: string, event: string, data: unknown, status?: DurableStreamStatus) => DurableStreamEvent | Promise<DurableStreamEvent>
+): Pick<DurableStreamBroker, 'append' | 'complete' | 'fail' | 'cancel' | 'runDetached'> {
+  const cancelControllers = new Map<string, Set<AbortController>>();
+
+  const registerCancel = (id: string, ac: AbortController): (() => void) => {
+    let set = cancelControllers.get(id);
+    if (!set) {
+      set = new Set();
+      cancelControllers.set(id, set);
+    }
+    set.add(ac);
+    return () => {
+      set?.delete(ac);
+      if (set && set.size === 0) cancelControllers.delete(id);
+    };
+  };
+
+  return {
+    async append(streamId, event, data) {
+      return write(validateStreamId(streamId), event, data);
+    },
+    async complete(streamId, data = {}, event = 'done') {
+      return write(validateStreamId(streamId), event, data, 'completed');
+    },
+    async fail(streamId, error, code) {
+      return write(validateStreamId(streamId), 'error', { error: errorDetailOf(error), ...(code ? { code } : {}) }, 'failed');
+    },
+    async cancel(streamId, reason = 'cancelled') {
+      const id = validateStreamId(streamId);
+      for (const controller of [...(cancelControllers.get(id) ?? [])]) controller.abort(reason);
+      return write(id, 'cancelled', { reason }, 'cancelled');
+    },
+    async runDetached(streamId, request, producer, opts) {
+      return runDetachedOnBroker(getBroker(), streamId, request, producer, opts, { register: registerCancel });
+    },
+  };
+}
+
+type StreamReplay = Pick<DurableStreamSnapshot, 'status' | 'events'> | null | undefined;
+type StopListening = () => void;
+
+/** Subscribe first and buffer live deltas during replay. A sequence seen in
+ * the snapshot and the live feed is sent only once, even at completion. */
+function replayStream(
+  request: Request,
+  afterSeq: number,
+  options: DurableStreamSubscribeOptions | undefined,
+  listen: (notify: StreamListener) => StopListening | Promise<StopListening>,
+  replay: () => StreamReplay | Promise<StreamReplay>
+): ReadableStream<Uint8Array> {
+  const heartbeatMs = options?.heartbeatMs ?? DEFAULT_DURABLE_STREAM_HEARTBEAT_MS;
+  const maxLifetimeSeconds = options?.maxLifetimeSeconds ?? DEFAULT_DURABLE_STREAM_MAX_LIFETIME_SECONDS;
+  const encoder = new TextEncoder();
+  let unsubscribe: StopListening | undefined;
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: StopListening | undefined;
+  let closed = false;
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (onAbort) request.signal.removeEventListener('abort', onAbort);
+    if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer);
+    if (lifetimeTimer !== undefined) clearTimeout(lifetimeTimer);
+    unsubscribe?.();
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let sentSeq = afterSeq;
+      const sendText = (text: string) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(text));
+        } catch {
+          cleanup();
+        }
+      };
+      const close = () => {
+        if (closed) return;
+        cleanup();
+        controller.close();
+      };
+      const send = (event: DurableStreamEvent) => {
+        if (event.seq <= sentSeq) return;
+        sentSeq = event.seq;
+        sendText(formatDurableSseEvent(event));
+      };
+      if (request.signal.aborted) return close();
+      onAbort = close;
+      request.signal.addEventListener('abort', close, { once: true });
+
+      try {
+        let buffer: StreamDelta[] | undefined = [];
+        unsubscribe = await listen((event, status) => {
+          if (closed) return;
+          if (buffer) {
+            buffer.push({ event, status });
+            return;
+          }
+          send(event);
+          if (isTerminalStatus(status)) close();
+        });
+        // An asynchronous subscription can finish after cancellation.
+        if (closed) return unsubscribe();
+        const snapshot = await replay();
+        if (!snapshot || closed) return close();
+        for (const event of snapshot.events) send(event);
+        let terminal = isTerminalStatus(snapshot.status);
+        for (const delta of buffer) {
+          send(delta.event);
+          terminal ||= isTerminalStatus(delta.status);
+        }
+        buffer = undefined;
+        if (terminal || closed) return close();
+        if (Number.isFinite(heartbeatMs) && heartbeatMs > 0) {
+          heartbeatTimer = setInterval(() => sendText(': keepalive\n\n'), heartbeatMs);
+        }
+        if (Number.isFinite(maxLifetimeSeconds) && maxLifetimeSeconds > 0) {
+          lifetimeTimer = setTimeout(() => {
+            sendText(`event: reconnect\ndata: ${JSON.stringify({ afterSeq: sentSeq })}\n\n`);
+            close();
+          }, maxLifetimeSeconds * 1000);
+        }
+      } catch (error) {
+        cleanup();
+        throw error;
+      }
+    },
+    cancel: cleanup,
+  });
+}
+
 type StreamListener = (event: DurableStreamEvent, status: DurableStreamStatus) => void;
 
 export interface MemoryDurableStreamBrokerOptions {
@@ -294,21 +430,6 @@ export function createMemoryDurableStreamBroker(options: MemoryDurableStreamBrok
   const now = options.now ?? (() => new Date());
   const streams = new Map<string, InternalStreamRecord>();
   const listeners = new Map<string, Set<StreamListener>>();
-  const cancelControllers = new Map<string, Set<AbortController>>();
-
-  const registerCancel = (id: string, ac: AbortController): (() => void) => {
-    let set = cancelControllers.get(id);
-    if (!set) {
-      set = new Set();
-      cancelControllers.set(id, set);
-    }
-    set.add(ac);
-    return () => {
-      set?.delete(ac);
-      if (set && set.size === 0) cancelControllers.delete(id);
-    };
-  };
-
   const toSnapshot = (rec: InternalStreamRecord, afterSeq = 0, limit?: number): DurableStreamSnapshot => {
     let events = rec.events.filter(e => e.seq > afterSeq);
     if (limit !== undefined && limit >= 0) events = events.slice(0, limit);
@@ -393,27 +514,7 @@ export function createMemoryDurableStreamBroker(options: MemoryDurableStreamBrok
       return toSnapshot(rec, 0);
     },
 
-    async append(streamId, event, data) {
-      return pushEvent(validateStreamId(streamId), event, data);
-    },
-
-    async complete(streamId, data = {}, event = 'done') {
-      return pushEvent(validateStreamId(streamId), event, data, 'completed');
-    },
-
-    async fail(streamId, error, code) {
-      const detail = errorDetailOf(error);
-      return pushEvent(validateStreamId(streamId), 'error', { error: detail, ...(code ? { code } : {}) }, 'failed');
-    },
-
-    async cancel(streamId, reason = 'cancelled') {
-      const id = validateStreamId(streamId);
-      const ctrls = cancelControllers.get(id);
-      if (ctrls) {
-        for (const ac of [...ctrls]) ac.abort(reason);
-      }
-      return pushEvent(id, 'cancelled', { reason }, 'cancelled');
-    },
+    ...streamWrites(() => broker, pushEvent),
 
     async read(streamId, opts) {
       const rec = liveRecord(validateStreamId(streamId));
@@ -432,124 +533,19 @@ export function createMemoryDurableStreamBroker(options: MemoryDurableStreamBrok
         return problemResponse(new HttpProblem(403, 'Not authorized to read this stream', { code: ErrorCode.FORBIDDEN }), requestIdOf(request));
       }
       const afterSeq = parseDurableStreamCursor(request, opts?.afterSeq);
-      const heartbeatMs = opts?.heartbeatMs ?? DEFAULT_DURABLE_STREAM_HEARTBEAT_MS;
-      const maxLifetimeSeconds = opts?.maxLifetimeSeconds ?? DEFAULT_DURABLE_STREAM_MAX_LIFETIME_SECONDS;
-      const encoder = new TextEncoder();
-
-      let unsubscribe: (() => void) | undefined;
-      let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-      let lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
-      let closed = false;
-
-      const cleanup = () => {
-        if (closed) return;
-        closed = true;
-        unsubscribe?.();
-        if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer);
-        if (lifetimeTimer !== undefined) clearTimeout(lifetimeTimer);
-      };
-
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          let sentSeq = afterSeq;
-          const sendText = (text: string) => {
-            if (closed) return;
-            try {
-              controller.enqueue(encoder.encode(text));
-            } catch {
-              cleanup();
-            }
-          };
-          const closeStream = () => {
-            if (closed) return;
-            cleanup();
-            try {
-              controller.close();
-            } catch {
-              // Already closed.
-            }
-          };
-
-          // Subscribe before reading replay to guarantee zero-gap, zero-duplicate delivery.
-          let replaying = true;
-          const buffered: { event: DurableStreamEvent; status: DurableStreamStatus }[] = [];
-          const onEvent: StreamListener = (event, status) => {
-            if (closed) return;
-            if (replaying) {
-              buffered.push({ event, status });
-              return;
-            }
-            if (event.seq <= sentSeq) return;
-            sentSeq = event.seq;
-            sendText(formatDurableSseEvent(event));
-            if (isTerminalStatus(status)) closeStream();
-          };
-          let set = listeners.get(id);
-          if (!set) {
-            set = new Set();
-            listeners.set(id, set);
-          }
-          set.add(onEvent);
-          unsubscribe = () => {
-            set?.delete(onEvent);
-            if (set && set.size === 0) listeners.delete(id);
-          };
-
-          const current = liveRecord(id);
-          if (!current) {
-            closeStream();
-            return;
-          }
-          for (const ev of current.events) {
-            if (ev.seq <= sentSeq) continue;
-            sentSeq = ev.seq;
-            sendText(formatDurableSseEvent(ev));
-          }
-          replaying = false;
-          let latestStatus: DurableStreamStatus = current.status;
-          for (const item of buffered) {
-            latestStatus = item.status;
-            if (item.event.seq <= sentSeq) continue;
-            sentSeq = item.event.seq;
-            sendText(formatDurableSseEvent(item.event));
-          }
-          if (isTerminalStatus(latestStatus)) {
-            closeStream();
-            return;
-          }
-
-          const onAbort = () => closeStream();
-          if (request.signal.aborted) {
-            closeStream();
-            return;
-          }
-          request.signal.addEventListener('abort', onAbort, { once: true });
-          const origUnsub = unsubscribe;
-          unsubscribe = () => {
-            request.signal.removeEventListener('abort', onAbort);
-            origUnsub?.();
-          };
-
-          if (heartbeatMs > 0) {
-            heartbeatTimer = setInterval(() => sendText(': keepalive\n\n'), heartbeatMs);
-          }
-          if (maxLifetimeSeconds > 0) {
-            lifetimeTimer = setTimeout(() => {
-              sendText(`event: reconnect\ndata: ${JSON.stringify({ afterSeq: sentSeq })}\n\n`);
-              closeStream();
-            }, maxLifetimeSeconds * 1000);
-          }
-        },
-        cancel() {
-          cleanup();
-        },
-      });
-
+      const body = replayStream(request, afterSeq, opts, notify => {
+        let set = listeners.get(id);
+        if (!set) {
+          set = new Set();
+          listeners.set(id, set);
+        }
+        set.add(notify);
+        return () => {
+          set.delete(notify);
+          if (set.size === 0 && listeners.get(id) === set) listeners.delete(id);
+        };
+      }, () => liveRecord(id));
       return new Response(body, { status: 200, headers: sseResponseHeaders(id, opts?.headers) });
-    },
-
-    async runDetached(streamId, request, producer, opts) {
-      return runDetachedOnBroker(broker, streamId, request, producer, opts, { register: registerCancel });
     },
 
     async prune(at = now()) {
@@ -586,12 +582,12 @@ export interface MemoryStoreDurableStreamBrokerOptions {
   readonly now?: () => Date;
 }
 
-interface PublishedMemoryStreamDelta {
+interface StreamDelta {
   readonly event: DurableStreamEvent;
   readonly status: DurableStreamStatus;
 }
 
-const deltaCodec = jsonCodec<PublishedMemoryStreamDelta>(raw => {
+const deltaCodec = jsonCodec<StreamDelta>(raw => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid durable stream delta');
   const obj = raw as Record<string, unknown>;
   if (!obj.event || typeof obj.event !== 'object' || typeof obj.status !== 'string') {
@@ -636,22 +632,7 @@ export function createMemoryStoreDurableStreamBroker(
   const defaultTtlSeconds = options.defaultTtlSeconds ?? DEFAULT_DURABLE_STREAM_TTL_SECONDS;
   const maxEvents = options.maxEventsPerStream ?? DEFAULT_DURABLE_STREAM_MAX_EVENTS;
   const now = options.now ?? (() => new Date());
-  const channelFor = (id: string) => new Channel<PublishedMemoryStreamDelta>({ declaration: prefix, name: `${prefix}:${id}` }, deltaCodec);
-  const cancelControllers = new Map<string, Set<AbortController>>();
-
-  const registerCancel = (id: string, ac: AbortController): (() => void) => {
-    let set = cancelControllers.get(id);
-    if (!set) {
-      set = new Set();
-      cancelControllers.set(id, set);
-    }
-    set.add(ac);
-    return () => {
-      set?.delete(ac);
-      if (set && set.size === 0) cancelControllers.delete(id);
-    };
-  };
-
+  const channelFor = (id: string) => new Channel<StreamDelta>({ declaration: prefix, name: `${prefix}:${id}` }, deltaCodec);
   const remainingTtlMs = (expiresAtIso: string): number => Math.max(1000, new Date(expiresAtIso).getTime() - now().getTime());
 
   const mutate = async (
@@ -712,26 +693,7 @@ export function createMemoryStoreDurableStreamBroker(
       return initial;
     },
 
-    async append(streamId, event, data) {
-      return mutate(streamId, event, data);
-    },
-
-    async complete(streamId, data = {}, event = 'done') {
-      return mutate(streamId, event, data, 'completed');
-    },
-
-    async fail(streamId, error, code) {
-      return mutate(streamId, 'error', { error: errorDetailOf(error), ...(code ? { code } : {}) }, 'failed');
-    },
-
-    async cancel(streamId, reason = 'cancelled') {
-      const id = validateStreamId(streamId);
-      const ctrls = cancelControllers.get(id);
-      if (ctrls) {
-        for (const ac of [...ctrls]) ac.abort(reason);
-      }
-      return mutate(id, 'cancelled', { reason }, 'cancelled');
-    },
+    ...streamWrites(() => broker, mutate),
 
     async read(streamId, opts) {
       const id = validateStreamId(streamId);
@@ -753,111 +715,11 @@ export function createMemoryStoreDurableStreamBroker(
         return problemResponse(new HttpProblem(403, 'Not authorized to read this stream', { code: ErrorCode.FORBIDDEN }), requestIdOf(request));
       }
       const afterSeq = parseDurableStreamCursor(request, opts?.afterSeq);
-      const heartbeatMs = opts?.heartbeatMs ?? DEFAULT_DURABLE_STREAM_HEARTBEAT_MS;
-      const maxLifetimeSeconds = opts?.maxLifetimeSeconds ?? DEFAULT_DURABLE_STREAM_MAX_LIFETIME_SECONDS;
-      const encoder = new TextEncoder();
-
-      let closed = false;
-      let subscription: Subscription | undefined;
-      let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-      let lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
-      let abortCleanup: (() => void) | undefined;
-
-      const cleanup = () => {
-        if (closed) return;
-        closed = true;
-        abortCleanup?.();
-        if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer);
-        if (lifetimeTimer !== undefined) clearTimeout(lifetimeTimer);
-        void subscription?.unsubscribe().catch(() => undefined);
-      };
-
-      const body = new ReadableStream<Uint8Array>({
-        async start(controller) {
-          let sentSeq = afterSeq;
-          const sendText = (text: string) => {
-            if (closed) return;
-            try {
-              controller.enqueue(encoder.encode(text));
-            } catch {
-              cleanup();
-            }
-          };
-          const closeStream = () => {
-            if (closed) return;
-            cleanup();
-            try {
-              controller.close();
-            } catch {
-              // Already closed.
-            }
-          };
-
-          let replaying = true;
-          const buffered: PublishedMemoryStreamDelta[] = [];
-          subscription = await channelFor(id).subscribe(store, msg => {
-            if (closed) return;
-            if (replaying) {
-              buffered.push(msg);
-              return;
-            }
-            if (msg.event.seq <= sentSeq) return;
-            sentSeq = msg.event.seq;
-            sendText(formatDurableSseEvent(msg.event));
-            if (isTerminalStatus(msg.status)) closeStream();
-          });
-
-          const snap = await broker.read(id, { afterSeq });
-          if (!snap) {
-            closeStream();
-            return;
-          }
-          for (const ev of snap.events) {
-            if (ev.seq <= sentSeq) continue;
-            sentSeq = ev.seq;
-            sendText(formatDurableSseEvent(ev));
-          }
-          replaying = false;
-          let latestStatus: DurableStreamStatus = snap.status;
-          for (const msg of buffered) {
-            latestStatus = msg.status;
-            if (msg.event.seq <= sentSeq) continue;
-            sentSeq = msg.event.seq;
-            sendText(formatDurableSseEvent(msg.event));
-          }
-          if (isTerminalStatus(latestStatus)) {
-            closeStream();
-            return;
-          }
-
-          const onAbort = () => closeStream();
-          if (request.signal.aborted) {
-            closeStream();
-            return;
-          }
-          request.signal.addEventListener('abort', onAbort, { once: true });
-          abortCleanup = () => request.signal.removeEventListener('abort', onAbort);
-
-          if (heartbeatMs > 0) {
-            heartbeatTimer = setInterval(() => sendText(': keepalive\n\n'), heartbeatMs);
-          }
-          if (maxLifetimeSeconds > 0) {
-            lifetimeTimer = setTimeout(() => {
-              sendText(`event: reconnect\ndata: ${JSON.stringify({ afterSeq: sentSeq })}\n\n`);
-              closeStream();
-            }, maxLifetimeSeconds * 1000);
-          }
-        },
-        cancel() {
-          cleanup();
-        },
-      });
-
+      const body = replayStream(request, afterSeq, opts, async notify => {
+        const subscription = await channelFor(id).subscribe(store, msg => notify(msg.event, msg.status));
+        return () => { void subscription.unsubscribe().catch(() => undefined); };
+      }, () => broker.read(id, { afterSeq }));
       return new Response(body, { status: 200, headers: sseResponseHeaders(id, opts?.headers) });
-    },
-
-    async runDetached(streamId, request, producer, opts) {
-      return runDetachedOnBroker(broker, streamId, request, producer, opts, { register: registerCancel });
     },
   };
 
@@ -1110,76 +972,13 @@ export class DurableStreamObject {
         url.searchParams.get('maxLifetimeSeconds') ?? String(DEFAULT_DURABLE_STREAM_MAX_LIFETIME_SECONDS),
         10
       );
-      const encoder = new TextEncoder();
-      let closed = false;
-      let listener: StreamListener | undefined;
-      let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-      let lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
-
-      const cleanup = () => {
-        if (closed) return;
-        closed = true;
-        if (listener) this.#listeners.delete(listener);
-        if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer);
-        if (lifetimeTimer !== undefined) clearTimeout(lifetimeTimer);
-      };
-
-      const streamBody = new ReadableStream<Uint8Array>({
-        start: controller => {
-          let sentSeq = afterSeq;
-          const sendText = (text: string) => {
-            if (closed) return;
-            try {
-              controller.enqueue(encoder.encode(text));
-            } catch {
-              cleanup();
-            }
-          };
-          const closeStream = () => {
-            if (closed) return;
-            cleanup();
-            try {
-              controller.close();
-            } catch {
-              // Already closed.
-            }
-          };
-
-          listener = (ev, status) => {
-            if (closed || ev.seq <= sentSeq) return;
-            sentSeq = ev.seq;
-            sendText(formatDurableSseEvent(ev));
-            if (isTerminalStatus(status)) closeStream();
-          };
-          this.#listeners.add(listener);
-
-          const replay = this.#readEvents(afterSeq);
-          for (const ev of replay) {
-            if (ev.seq <= sentSeq) continue;
-            sentSeq = ev.seq;
-            sendText(formatDurableSseEvent(ev));
-          }
-          const latestMeta = this.#readMeta();
-          if (!latestMeta || isTerminalStatus(latestMeta.status as DurableStreamStatus)) {
-            closeStream();
-            return;
-          }
-
-          if (Number.isFinite(heartbeatMs) && heartbeatMs > 0) {
-            heartbeatTimer = setInterval(() => sendText(': keepalive\n\n'), heartbeatMs);
-          }
-          if (Number.isFinite(maxLifetimeSeconds) && maxLifetimeSeconds > 0) {
-            lifetimeTimer = setTimeout(() => {
-              sendText(`event: reconnect\ndata: ${JSON.stringify({ afterSeq: sentSeq })}\n\n`);
-              closeStream();
-            }, maxLifetimeSeconds * 1000);
-          }
-        },
-        cancel() {
-          cleanup();
-        },
+      const streamBody = replayStream(request, afterSeq, { heartbeatMs, maxLifetimeSeconds }, notify => {
+        this.#listeners.add(notify);
+        return () => { this.#listeners.delete(notify); };
+      }, () => {
+        const latest = this.#readMeta();
+        return latest && { events: this.#readEvents(afterSeq), status: latest.status as DurableStreamStatus };
       });
-
       return new Response(streamBody, { status: 200, headers: sseResponseHeaders(String(meta.stream_id)) });
     }
 
@@ -1202,21 +1001,6 @@ export function createDurableObjectStreamBroker(
 ): DurableStreamBroker {
   const defaultTtlSeconds = options.defaultTtlSeconds ?? DEFAULT_DURABLE_STREAM_TTL_SECONDS;
   const maxEvents = options.maxEventsPerStream ?? DEFAULT_DURABLE_STREAM_MAX_EVENTS;
-  const cancelControllers = new Map<string, Set<AbortController>>();
-
-  const registerCancel = (id: string, ac: AbortController): (() => void) => {
-    let set = cancelControllers.get(id);
-    if (!set) {
-      set = new Set();
-      cancelControllers.set(id, set);
-    }
-    set.add(ac);
-    return () => {
-      set?.delete(ac);
-      if (set && set.size === 0) cancelControllers.delete(id);
-    };
-  };
-
   const stubFor = (streamId: string): DurableObjectStubLike => {
     const id = validateStreamId(streamId);
     if (typeof namespace.getByName === 'function') return namespace.getByName(id);
@@ -1249,30 +1033,10 @@ export function createDurableObjectStreamBroker(
       });
     },
 
-    async append(streamId, event, data) {
-      return doPost<DurableStreamEvent>(validateStreamId(streamId), '/append', { event, data, maxEvents });
-    },
-
-    async complete(streamId, data = {}, event = 'done') {
-      return doPost<DurableStreamEvent>(validateStreamId(streamId), '/complete', { event, data, maxEvents });
-    },
-
-    async fail(streamId, error, code) {
-      return doPost<DurableStreamEvent>(validateStreamId(streamId), '/fail', {
-        event: 'error',
-        data: { error: errorDetailOf(error), ...(code ? { code } : {}) },
-        maxEvents,
-      });
-    },
-
-    async cancel(streamId, reason = 'cancelled') {
-      const id = validateStreamId(streamId);
-      const ctrls = cancelControllers.get(id);
-      if (ctrls) {
-        for (const ac of [...ctrls]) ac.abort(reason);
-      }
-      return doPost<DurableStreamEvent>(id, '/cancel', { event: 'cancelled', data: { reason }, maxEvents });
-    },
+    ...streamWrites(() => broker, (id, event, data, status) => {
+      const path = status === 'completed' ? '/complete' : status === 'failed' ? '/fail' : status === 'cancelled' ? '/cancel' : '/append';
+      return doPost<DurableStreamEvent>(id, path, { event, data, maxEvents });
+    }),
 
     async read(streamId, opts) {
       const id = validateStreamId(streamId);
@@ -1309,10 +1073,6 @@ export function createDurableObjectStreamBroker(
         return problemResponse(new HttpProblem(res.status === 404 ? 404 : 502, `Durable stream subscribe failed (${res.status})`), requestIdOf(request));
       }
       return new Response(res.body, { status: 200, headers: sseResponseHeaders(id, opts?.headers) });
-    },
-
-    async runDetached(streamId, request, producer, opts) {
-      return runDetachedOnBroker(broker, streamId, request, producer, opts, { register: registerCancel });
     },
   };
 

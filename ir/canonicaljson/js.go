@@ -6,6 +6,9 @@
 //     confirmations, approval parameter hashes, deploy pins and
 //     subscription result hashes use it, in TypeScript (canonicaljson.ts)
 //     and Rust (mcp::canonical_json) alike.
+//   - [Field], the typed encrypted field profile: UTF-8 byte order for
+//     object members, raw line and paragraph separators in strings, and
+//     ECMAScript double formatting. See runtime/schema/testdata/fieldcrypt_parity.json.
 //   - [Audit], the audit chain's profile: members sorted by UTF-8 bytes and
 //     numbers never in exponent form. An audit entry's stored hash is over
 //     it, so it does not change.
@@ -56,11 +59,25 @@ func JSChecked(value any) (string, error) {
 	return w.buf.String(), w.err
 }
 
+// Field returns the text sealed in typed encrypted fields and used for
+// their blind indexes. Like [JS] it writes exact integers and ECMAScript
+// doubles, but sorts keys by UTF-8 bytes. Always marshal first to respect
+// custom encoders and reject unsupported values (including non-finite floats).
+func Field(value any) (string, error) {
+	w := jsWriter{field: true}
+	w.write(w.marshal(value))
+	if w.err != nil {
+		return "", w.err
+	}
+	return w.buf.String(), nil
+}
+
 // jsWriter writes the profile's text into buf, keeping the first error
 // encoding/json gave.
 type jsWriter struct {
-	buf bytes.Buffer
-	err error
+	buf   bytes.Buffer
+	err   error
+	field bool
 }
 
 // plain is value as a decoder gives it: itself when it is one, else its
@@ -70,6 +87,10 @@ func (w *jsWriter) plain(value any) any {
 	case nil, bool, string, float64, json.Number, map[string]any, []any:
 		return value
 	}
+	return w.marshal(value)
+}
+
+func (w *jsWriter) marshal(value any) any {
 	data, err := json.Marshal(value)
 	if err == nil {
 		decoder := json.NewDecoder(bytes.NewReader(data))
@@ -97,7 +118,18 @@ func (w *jsWriter) write(value any) {
 	case float64:
 		buf.WriteString(JSNumber(v))
 	case json.Number:
-		buf.WriteString(numberText(v.String()))
+		text := v.String()
+		if w.field && !strings.ContainsAny(text, ".eE") && text != "-0" {
+			// Preserve even integer literals beyond the 64-bit range.
+			buf.WriteString(text)
+		} else {
+			number := numberText(text)
+			if w.field && number == "null" {
+				// Keep out-of-range decimal literals distinct from JSON null.
+				number = text
+			}
+			buf.WriteString(number)
+		}
 	case []any:
 		buf.WriteByte('[')
 		for i, item := range v {
@@ -112,7 +144,11 @@ func (w *jsWriter) write(value any) {
 		for key := range v {
 			keys = append(keys, key)
 		}
-		slices.SortFunc(keys, compareUTF16)
+		if w.field {
+			slices.Sort(keys)
+		} else {
+			slices.SortFunc(keys, compareUTF16)
+		}
 		buf.WriteByte('{')
 		for i, key := range keys {
 			if i > 0 {

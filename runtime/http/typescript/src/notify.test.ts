@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import type { Principal } from './auth.js';
 import { createLogger } from './logger.js';
 import { NotifierError, createNotifier, normaliseAddress, quietDelaySeconds, sameId, type NoticeRow, type RecipientSpec } from './notify.js';
 
@@ -323,4 +324,50 @@ describe('fromBehaviorEvent and onBehaviorEvent', () => {
     expect(enqueued).toHaveLength(1);
     expect(enqueued[0]!.event).toMatchObject({ table: 'Ticket', key: 't-1', kind: 'ticket.assigned', payload: { via: 'hook' } });
   });
+});
+
+test('fan-out shares preference and grant reads while keeping the reader of each notice separate', async () => {
+  const recipients = ['ada', 'bob', 'cy'];
+  const { orm, notices } = mockRoutingOrm([
+    { id: 'r1', enabled: true, eventKind: 'ticket.assigned', recipients: recipients.map(principal => ({ principal })) },
+    { id: 'r2', enabled: true, eventKind: 'ticket.assigned', recipients: [{ principal: 'dan' }] },
+  ], [{ id: 'ticket', title: 'Fix valve' }]);
+  const counts: Record<string, number> = {};
+  function track(name: string, def: Record<string, unknown>, rows: Record<string, unknown>[]) {
+    const repository = mockRepo({ def: { name, key: 'id', ...def }, rows });
+    const read = repository.findMany;
+    repository.findMany = filter => {
+      const counter = name === 'preferences' && (filter?.principal as { isNull?: boolean })?.isNull ? 'default' : name;
+      counts[counter] = (counts[counter] ?? 0) + 1;
+      return read(filter);
+    };
+    orm[name] = repository;
+  }
+  track('preferences', { notifier: 'preferences' }, [
+    { principal: null, eventKind: '*', urgency: '*', channels: ['inapp'] },
+    { principal: 'bob', eventKind: 'ticket.assigned', urgency: 'normal', channels: [] },
+  ]);
+  track('roles', { access: 'roles' }, [{ name: 'look', reaches: ['Ticket:read'] }]);
+  track('grants', { access: 'grants' }, [
+    { id: 'grant1', holder: 'ada', targetType: 'Ticket', targetId: 'ticket', role: 'look', startsAt: new Date(0) },
+    { id: 'grant2', holder: 'bob', targetType: 'Ticket', targetId: 'other', role: 'look', startsAt: new Date(0) },
+  ]);
+  const readers: [string, string[]][] = [];
+  orm.as = (actor: Principal) => {
+    const targets = actor.grants?.map(g => g.targetId) ?? [];
+    readers.push([actor.subject, targets]);
+    return targets.includes('ticket') || actor.subject === 'dan'
+      ? orm
+      : { ticket: mockRepo({ def: { name: 'Ticket', key: 'id' }, rows: [] }) };
+  };
+  const notifier = createNotifier({ orm, dispatch: {} as never });
+  const route = (id: string) => notifier.handle({
+    step: 'route', event: { id, table: 'Ticket', key: 'ticket', kind: 'ticket.assigned', payload: {}, at: 0 },
+  });
+  await route('first');
+  expect(notices.map(n => n.recipient)).toEqual(['ada', 'dan']);
+  expect(readers).toEqual([['ada', ['ticket']], ['bob', ['other']], ['cy', []], ['dan', []]]);
+  expect(counts).toEqual({ default: 1, preferences: 2, grants: 2, roles: 1 });
+  await route('second');
+  expect(counts.default).toBe(2);
 });

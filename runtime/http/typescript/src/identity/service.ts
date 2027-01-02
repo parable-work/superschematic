@@ -979,7 +979,6 @@ export class IdentityService {
    */
   async authenticateToken(token: string, transport: Transport, request?: IdentityRequest): Promise<IdentityPrincipal> {
     if (this.signIn) throw unauthenticated(new Error("the API's users sign in with an external issuer"));
-    if (transport === 'bearer' && isApiKey(token)) return this.authenticateApiKey(token, request);
     if (transport === 'bearer' && isOAuthAccessToken(token)) {
       if (!this.oauth) throw unauthenticated(new Error('the API serves no OAuth'));
       // A token is held to this API's resource when the request says
@@ -989,9 +988,25 @@ export class IdentityService {
         : undefined;
       return this.oauth.authenticate(token, audience);
     }
+    const resolve = (store: IdentityStore) => transport === 'bearer' && isApiKey(token)
+      ? this.authenticateApiKey(store, token, request)
+      : this.authenticateSession(store, token, transport);
+    if (this.store.withAuthentication) {
+      try {
+        return await this.store.withAuthentication(resolve);
+      } catch (error) {
+        // Invitation claims can open their own transaction. Release the
+        // authentication connection first, then revalidate the credential.
+        if (!(error instanceof NeedsInvitationClaim)) throw error;
+      }
+    }
+    return resolve(this.store);
+  }
+
+  private async authenticateSession(store: IdentityStore, token: string, transport: Transport): Promise<IdentityPrincipal> {
     let rec;
     try {
-      rec = await this.store.findSession(hashToken(token));
+      rec = await store.findSession(hashToken(token));
     } catch (error) {
       if (isStoreError(error, 'not_found')) throw unauthenticated(new Error('no session has the token'));
       throw error;
@@ -1005,12 +1020,12 @@ export class IdentityService {
     const lastSeen = (session.lastSeenAt ?? session.createdAt).getTime();
     const idle = this.config.idleTimeoutSeconds * 1000;
     if (idle > 0 && now - lastSeen >= idle) throw unauthenticated(new Error('the session is idle'));
-    const guest = await this.standing(user);
+    const guest = await this.standing(user, undefined, store);
     const interval = this.config.touchIntervalSeconds * 1000;
     if (session.lastSeenAt === null || now - session.lastSeenAt.getTime() >= interval) {
-      await this.store.touchSession(session.id, new Date(now), new Date(now - interval));
+      await store.touchSession(session.id, new Date(now), new Date(now - interval));
     }
-    const roles = await this.store.userRoles(user.id);
+    const roles = await store.userRoles(user.id);
     return {
       id: user.id,
       login: user.login,
@@ -1035,10 +1050,10 @@ export class IdentityService {
    * roles narrowed to them (narrowRoles); one made with none holds them
    * whole, as a session does.
    */
-  private async authenticateApiKey(token: string, request?: IdentityRequest): Promise<IdentityPrincipal> {
+  private async authenticateApiKey(store: IdentityStore, token: string, request?: IdentityRequest): Promise<IdentityPrincipal> {
     let rec;
     try {
-      rec = await this.store.findApiKey(hashToken(token));
+      rec = await store.findApiKey(hashToken(token));
     } catch (error) {
       if (isStoreError(error, 'not_found')) throw unauthenticated(new Error('no API key has the token'));
       throw error;
@@ -1062,12 +1077,12 @@ export class IdentityService {
         throw unauthenticated(new Error('the client address is not allowed for this API key'));
       }
     }
-    const guest = await this.standing(user);
+    const guest = await this.standing(user, undefined, store);
     const interval = this.config.touchIntervalSeconds * 1000;
     if (key.lastUsedAt === null || now - key.lastUsedAt.getTime() >= interval) {
-      await this.store.touchApiKey(key.id, new Date(now), new Date(now - interval));
+      await store.touchApiKey(key.id, new Date(now), new Date(now - interval));
     }
-    const held = await this.store.userRoles(user.id);
+    const held = await store.userRoles(user.id);
     const roles = key.permissions === null ? held : narrowRoles(held, key.permissions);
     return {
       id: user.id,
@@ -1124,11 +1139,12 @@ export class IdentityService {
    * claims the invitations the tenant has open for that address and looks
    * once more. verified is the address the request's own issuer vouches for.
    */
-  private async standing(user: { readonly id: string; readonly guest?: boolean }, verified?: string): Promise<boolean> {
+  private async standing(user: { readonly id: string; readonly guest?: boolean }, verified?: string, store = this.store): Promise<boolean> {
     const tenant = currentTenant();
-    if (!tenant || !this.store.hasTenantMembers?.()) return user.guest === true;
-    let membership = await membershipOf(this.store, tenant.tenantId, user.id);
-    if (!membership && (await this.claimConfirmed(user.id, verified, true)) > 0) membership = await membershipOf(this.store, tenant.tenantId, user.id);
+    if (!tenant || !store.hasTenantMembers?.()) return user.guest === true;
+    let membership = await membershipOf(store, tenant.tenantId, user.id);
+    if (!membership && store !== this.store && this.store.invitations?.()) throw new NeedsInvitationClaim();
+    if (!membership && (await this.claimConfirmed(user.id, verified, true)) > 0) membership = await membershipOf(store, tenant.tenantId, user.id);
     // The answer is the same with an invitation waiting for an address
     // nobody confirmed, and without one.
     if (!membership) throw identityForbidden('User is not an active member of this tenant');
@@ -1845,3 +1861,6 @@ export class IdentityService {
     }
   }
 }
+
+/** A missing membership may need a separate invitation write. */
+class NeedsInvitationClaim extends Error {}

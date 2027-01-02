@@ -83,6 +83,8 @@ export type SqlWork<T> = Generator<SqlStatement, T, unknown>;
 
 /** Runs a store's operations in one dialect. */
 export interface SqlRunner {
+  /** Bind authentication's statements to one tenant transaction when needed. */
+  withAuthentication?<T>(read: (runner: SqlRunner) => Promise<T>): Promise<T>;
   readonly dialect: SqlDialect;
   /** Drives work, in one transaction when transaction is true. */
   run<T>(work: () => SqlWork<T>, transaction: boolean): Promise<T>;
@@ -459,6 +461,16 @@ export class SqlIdentityStore implements IdentityStore {
 
   get dialect(): SqlDialect {
     return this.runner.dialect;
+  }
+
+  withAuthentication<T>(read: (store: IdentityStore) => Promise<T>): Promise<T> {
+    // A derived store may carry state or implement additional checks of its
+    // own. Only bind the standard SQL store, and never mutate a shared runner.
+    if (Object.getPrototypeOf(this) !== SqlIdentityStore.prototype || !this.runner.withAuthentication) return read(this);
+    return this.runner.withAuthentication(runner => {
+      if (runner === this.runner) return read(this);
+      return read(Object.create(this, { runner: { value: runner } }) as SqlIdentityStore);
+    });
   }
 
   private run<T>(work: () => SqlWork<T>, transaction = false): Promise<T> {

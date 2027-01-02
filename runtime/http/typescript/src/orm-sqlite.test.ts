@@ -2,9 +2,10 @@ import { afterAll, describe, expect, setSystemTime, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { appendAuditChainEntry, exportAuditChain, verifyAuditChain, type AuditChainTableSpec, type AuditSqlExecutor } from './audit-store.js';
 import { WebFieldKeyring, type SqlDatabase, type SqlPreparedStatement, type SqlValue } from './d1.js';
 import { FieldKeyring } from './fieldcrypt.js';
-import { NotFoundError, PageKeyError, VersionConflictError, audienceConditions, type Clauses, type Orm, type OrmDefinition, type TableStatements, type UpsertResult } from './orm.js';
+import { NotFoundError, PageKeyError, VersionConflictError, audienceConditions, type AuditChainRepository, type Clauses, type Orm, type OrmDefinition, type TableStatements, type UpsertResult } from './orm.js';
 import { sqliteOrm, sqliteOrmPool } from './orm-sqlite.js';
 import { HOLDS, SEAT } from './row-rule.js';
 import { base62UUID, uuidValue } from './uuid.js';
@@ -187,6 +188,47 @@ const clauses: Clauses = {
   null: 'NULL',
   notIn: '%s NOT IN (%s)',
 };
+
+test('the SQL audit store and ORM append to and verify the same scoped SQLite chains', async () => {
+  const db = openSqlite(join(dir, 'chain.sqlite'));
+  try {
+    await db.exec('CREATE TABLE chain (id TEXT PRIMARY KEY, scope_id TEXT NOT NULL, action TEXT NOT NULL, seq INTEGER NOT NULL, prev_hash TEXT NOT NULL, entry_hash TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(scope_id, seq))');
+    const bindings = { id: 'id', scopeId: 'scope_id', action: 'action', seq: 'seq', prevHash: 'prev_hash', entryHash: 'entry_hash', createdAt: 'created_at' };
+    const columns = Object.values(bindings).join(', ');
+    const definition: OrmDefinition = {
+      dialect: 'sqlite', clauses, defaultLimit: 100, historyActorCTE: '', clearHistoryActor: '',
+      tables: {
+        events: {
+          name: 'Event', table: 'chain', key: 'id', uniqueKeys: {},
+          auditChain: { scopeField: 'scopeId', scopeColumn: 'scope_id' },
+          columns: Object.entries(bindings).map(([name, column]) => ({
+            name, column, field: name, qualified: `chain.${column}`, key: name === 'id', required: true, sortable: name === 'seq', filter: ['eq'],
+          })),
+          statements: {
+            columns, qualifiedColumns: columns,
+            findMany: 'SELECT %s FROM chain%s%s%s',
+            live: '', liveWhere: '', liveCondition: '',
+            insert: 'INSERT INTO chain (%s) VALUES (%s) RETURNING %s',
+          } as TableStatements,
+        },
+      },
+    };
+    type Events = AuditChainRepository<unknown, { id: string; scopeId: string; action: string }, unknown, 'seq', 'seq', string, string>;
+    const { events } = sqliteOrm<{ events: Events }>(db, definition);
+    const pool = sqliteOrmPool(db);
+    const exec: AuditSqlExecutor = { query: (text, values = []) => pool.query({ text, values: [...values] }) };
+    const spec: AuditChainTableSpec = { table: 'chain', scopeColumn: 'scope_id', dialect: 'sqlite', extraColumns: [{ column: 'action', field: 'action' }] };
+    await appendAuditChainEntry(exec, spec, 'first', { id: 'one', action: 'create' });
+    await events.append({ id: 'two', scopeId: 'first', action: 'update' });
+    await events.append({ id: 'three', scopeId: 'other', action: 'create' });
+    expect(await events.verifyChain('first')).toMatchObject({ entryCount: 2, headSeq: 2 });
+    expect(await verifyAuditChain(exec, spec, 'other')).toMatchObject({ entryCount: 1, headSeq: 1 });
+    const opts = { now: new Date('2026-11-26T00:00:00Z') };
+    expect(await events.exportChain('first', opts)).toEqual(await exportAuditChain(exec, spec, 'first', opts));
+  } finally {
+    db.close();
+  }
+});
 
 const noteColumns = '"id", "title", "created_at", "updated_at"';
 

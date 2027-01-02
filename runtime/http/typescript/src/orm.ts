@@ -1,23 +1,16 @@
 import { accessCallerOf, currentAccess, isMember, type AccessCaller, type Caller } from './caller.js';
 import { currentConformance, recordConformanceAction } from './conformance.js';
 import {
-  AUDIT_HASH_VERSION,
   AuditSigner,
-  GENESIS_HASH,
   GLOBAL_SCOPE_ID,
-  canonicalJson,
-  computeCheckpointDigest,
-  computeEntryHash,
   formatUtcMicros,
-  parseUtcMicros,
   toStoragePrecision,
-  verifyChain,
   type ChainEntry,
   type ChainExportBundle,
   type ChainVerificationResult,
-  type SignedChainCheckpoint,
   type VerifyChainOptions,
 } from './audit.js';
+import { exportStoredChain, nextAuditEntry, storedAuditEntry, verifyStoredChain } from './audit-store.js';
 import { NoTenantError, currentTenant, isSystemBypass, isTenantContext, type TenantContext } from './tenancy.js';
 import { covers, type GrantReach } from './auth.js';
 import { sha256Hex } from './sha256.js';
@@ -2306,6 +2299,24 @@ export interface PlainRepository<Row = Record<string, unknown>> {
   restore?(id: unknown, patch?: Readonly<Record<string, unknown>>, options?: WriteOptions): Promise<Row>;
 }
 
+/**
+ * Discover repositories by ORM member, in declaration order. Read-only
+ * consumers such as calendars and search also accept findMany-only stores.
+ * Enumerate the given handle, since transactions and caller-scoped views
+ * carry different repositories for the same table definition.
+ */
+export function repositoriesOf<R = PlainRepository>(orm: object, method: 'findOne' | 'findMany' = 'findOne'): [string, R][] {
+  return Object.entries(orm).filter((entry): entry is [string, R] => {
+    const value = entry[1] as Partial<PlainRepository> | undefined;
+    return typeof value === 'object' && value !== null && typeof value.def === 'object' && typeof value[method] === 'function';
+  });
+}
+
+/** Resolve a table by its definition's name, which can differ from its ORM member. */
+export function repositoryOfType<R = PlainRepository>(orm: object, type: string, method: 'findOne' | 'findMany' = 'findOne'): R | undefined {
+  return repositoriesOf<R & Pick<PlainRepository, 'def'>>(orm, method).find(([, repository]) => repository.def?.name === type)?.[1];
+}
+
 /** What createOrm and ormOf take beside the pool. */
 export interface OrmOptions {
   /**
@@ -3178,6 +3189,13 @@ class TableRepository implements PlainRepository<Values> {
     return ` AND ${this.tenantColumnQuoted()} = ${fill(this.clauses.placeholder, paramIndex)}`;
   }
 
+  /** Bind the tenant after a statement's other conditions, at the next placeholder. */
+  private tenantTail(args: unknown[], tenant: TenantContext | undefined): string {
+    if (!tenant) return '';
+    args.push(tenant.tenantId);
+    return this.tenantAndSql(args.length);
+  }
+
   private tenantQualifiedAndSql(paramIndex: number): string {
     return ` AND ${this.tenantColumnQualified()} = ${fill(this.clauses.placeholder, paramIndex)}`;
   }
@@ -3321,6 +3339,11 @@ class TableRepository implements PlainRepository<Values> {
     if (!(await this.reachesRow(id, write, includeDeleted))) throw await this.unreached(id, write, includeDeleted);
   }
 
+  /** A behavior writes through the core by key alone, so establish tenant reach before handing it the key. */
+  private requireWriteReach(id: unknown, includeDeleted = false): Promise<void> {
+    return this.behaviors ? this.requireTenantReach(id, true, includeDeleted) : this.requireReach(id, true, includeDeleted);
+  }
+
   /** requireReach for a write, which the references and the files of a row ask of the row (rowFeatureHost). */
   async [REQUIRE_WRITE](id: unknown): Promise<void> {
     await this.requireReach(id, true);
@@ -3332,7 +3355,7 @@ class TableRepository implements PlainRepository<Values> {
     if (level !== undefined && level !== 'read' && (await this.reachesRow(id, false, includeDeleted))) {
       return new AccessRefusedError(`${this.def.name} ${String(id)}: the caller needs the level ${level} on the row`, level);
     }
-    return new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    return this.missingRow(id);
   }
 
   /**
@@ -3358,15 +3381,9 @@ class TableRepository implements PlainRepository<Values> {
     if (audience === undefined) return;
     const admits = async (key: unknown, write: AudienceNeed): Promise<boolean> => {
       const tenant = held.resolveTenantForReadOrModify();
-      const column = held.keyColumn();
-      const args: unknown[] = [held.encode(key, column, parent.column)];
-      const conditions = [fill(held.clauses.eq, column.qualified, 1), ...audienceConditions(audience, sees, args, 1, write)];
-      if (tenant) {
-        args.push(tenant.tenantId);
-        conditions.push(held.tenantConditionSql(args.length));
-      }
-      const s = held.def.statements;
-      const found = await run(this.runner, fill(s.findOne, s.columns, held.liveWhere(held.whereOf(conditions), false), ''), args);
+      const args: unknown[] = [held.encode(key, held.keyColumn(), parent.column)];
+      const conditions = audienceConditions(audience, sees, args, 1, write);
+      const found = await held.guardedKeyRows(args, conditions, tenant, false, this.runner);
       return found.rows.length > 0;
     };
     for (const key of keys.values()) {
@@ -3444,21 +3461,15 @@ class TableRepository implements PlainRepository<Values> {
       }
       return { level, shares: true };
     }
-    throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    throw this.missingRow(id);
   }
 
   /** Locks the row whose key is id, on Postgres (holdRow). */
   async [REPOSITORY_HOLD](id: unknown): Promise<void> {
     if (this.orm.dialect === 'sqlite') return;
-    const key = this.keyColumn();
-    const args: unknown[] = [this.encode(id, key, 'key')];
-    let text = `SELECT 1 FROM ${this.def.table} WHERE ${key.column} = ${fill(this.clauses.placeholder, 1)}`;
-    const tenant = this.resolveTenantForReadOrModify();
-    if (tenant) {
-      args.push(tenant.tenantId);
-      text += this.tenantAndSql(args.length);
-    }
-    await run(this.runner, `${text} FOR UPDATE`, args);
+    const args = [this.encodedKey(id)];
+    const sql = this.probeKey('1') + this.tenantTail(args, this.resolveTenantForReadOrModify());
+    await run(this.runner, `${sql} FOR UPDATE`, args);
   }
 
   /** Holds the caller to seeing the row whose key is id, and to being one who may edit it (#1348). */
@@ -3485,8 +3496,7 @@ class TableRepository implements PlainRepository<Values> {
   private async holdsValues(id: unknown, change: Values, members: readonly string[], owner?: string, includeDeleted = false): Promise<boolean> {
     const sees = this.sees;
     const tenant = this.resolveTenantForReadOrModify();
-    const key = this.keyColumn();
-    const args: unknown[] = [this.encode(id, key, 'key')];
+    const args = [this.encodedKey(id)];
     const same: string[] = [];
     for (const member of members) {
       const column = this.def.columns.find(each => each.name === member);
@@ -3513,13 +3523,7 @@ class TableRepository implements PlainRepository<Values> {
       });
       held = `(${owner} IN (${mine.join(', ')}) OR ${fill(this.group, held)})`;
     }
-    const conditions = [fill(this.clauses.eq, key.qualified, 1), held];
-    if (tenant) {
-      args.push(tenant.tenantId);
-      conditions.push(this.tenantConditionSql(args.length));
-    }
-    const s = this.def.statements;
-    const { rows } = await run(this.runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(conditions), includeDeleted), ''), args);
+    const { rows } = await this.guardedKeyRows(args, [held], tenant, includeDeleted);
     return rows.length > 0;
   }
 
@@ -3546,15 +3550,8 @@ class TableRepository implements PlainRepository<Values> {
    */
   private async reachesRow(id: unknown, write: AudienceNeed, includeDeleted = false): Promise<boolean> {
     const tenant = this.resolveTenantForReadOrModify();
-    const key = this.keyColumn();
-    const args: unknown[] = [this.encode(id, key, 'key')];
-    const conditions = [fill(this.clauses.eq, key.qualified, 1), ...this.accessConditions(args, 1, write)];
-    if (tenant) {
-      args.push(tenant.tenantId);
-      conditions.push(this.tenantConditionSql(args.length));
-    }
-    const s = this.def.statements;
-    const { rows } = await run(this.runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(conditions), includeDeleted), ''), args);
+    const args = [this.encodedKey(id)];
+    const { rows } = await this.guardedKeyRows(args, this.accessConditions(args, 1, write), tenant, includeDeleted);
     return rows.length > 0;
   }
 
@@ -3853,6 +3850,30 @@ class TableRepository implements PlainRepository<Values> {
     const column = this.def.columns.find(c => c.name === member);
     if (!column) throw new Error(`orm: ${this.def.name} has no column ${member}`);
     return column;
+  }
+
+  private encodedKey(id: unknown): unknown {
+    return this.encode(id, this.keyColumn(), 'key');
+  }
+
+  private missingRow(id: unknown): NotFoundError {
+    return new NotFoundError(`${this.def.name} ${String(id)} not found`);
+  }
+
+  /** A SELECT by key for a lock or failed-write probe, after checking the caller's reach. */
+  private probeKey(columns: string, predicate = ''): string {
+    return `SELECT ${columns} FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}${predicate}`;
+  }
+
+  /** The key is the first argument. Hold the row to the caller's conditions and tenant together. */
+  private guardedKeyRows(args: unknown[], conditions: string[], tenant: TenantContext | undefined, includeDeleted: boolean, runner = this.runner) {
+    const s = this.def.statements;
+    const where = [fill(this.clauses.eq, this.keyColumn().qualified, 1), ...conditions];
+    if (tenant) {
+      args.push(tenant.tenantId);
+      where.push(this.tenantConditionSql(args.length));
+    }
+    return run(runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(where), includeDeleted), ''), args);
   }
 
   private keyColumn(): TableColumn {
@@ -4539,7 +4560,7 @@ class TableRepository implements PlainRepository<Values> {
       // A row the caller does not see is not there (D156).
       if (repo.held) {
         const row = await repo.findOne({ [repo.def.key]: { eq: id } }, options as FindOptions<string> & ReadSpec);
-        if (row === null) throw new NotFoundError(`${repo.def.name} ${String(id)} not found`);
+        if (row === null) throw repo.missingRow(id);
         return row;
       }
       const s = repo.def.statements;
@@ -4550,14 +4571,11 @@ class TableRepository implements PlainRepository<Values> {
         selection = repo.selection(options, [], false);
         text = fill(s.getOneFields, repo.selectText(selection));
       }
-      const args: unknown[] = [repo.encode(id, repo.keyColumn(), 'key')];
+      const args: unknown[] = [repo.encodedKey(id)];
       let sql = options.includeDeleted ? text : text + s.live;
-      if (tenant) {
-        args.push(tenant.tenantId);
-        sql += repo.tenantAndSql(args.length);
-      }
+      sql += repo.tenantTail(args, tenant);
       const { rows } = await run(repo.runner, sql, args);
-      if (rows.length === 0) throw new NotFoundError(`${repo.def.name} ${String(id)} not found`);
+      if (rows.length === 0) throw repo.missingRow(id);
       return (await repo.loaded(rows, options, selection))[0]!;
     });
   }
@@ -4592,10 +4610,7 @@ class TableRepository implements PlainRepository<Values> {
       const placeholders = values.map((_, i) => fill(repo.clauses.placeholder, i + 1)).join(', ');
       const s = repo.def.statements;
       let sql = fill(s.getMany, placeholders) + s.live;
-      if (tenant) {
-        values.push(tenant.tenantId);
-        sql += repo.tenantAndSql(values.length);
-      }
+      sql += repo.tenantTail(values, tenant);
       const { rows } = await run(repo.runner, sql, values);
       for (const row of rows) {
         const decoded = await repo.decode(row);
@@ -5310,26 +5325,11 @@ class TableRepository implements PlainRepository<Values> {
   private async readLiveRow(id: unknown, encodedKey: unknown): Promise<{ raw: Record<string, unknown>; decoded: Values }> {
     const tenant = this.resolveTenantForReadOrModify();
     const s = this.def.statements;
-    let rows: Record<string, unknown>[];
-    if (this.held && s.findOne) {
-      const key = this.keyColumn();
-      const args: unknown[] = [encodedKey];
-      const conditions = [fill(this.clauses.eq, key.qualified, 1), ...this.accessConditions(args, 1, true)];
-      if (tenant) {
-        args.push(tenant.tenantId);
-        conditions.push(this.tenantConditionSql(args.length));
-      }
-      ({ rows } = await run(this.runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(conditions), false), ''), args));
-    } else {
-      const args: unknown[] = [encodedKey];
-      let sql = s.getOne + s.live;
-      if (tenant) {
-        args.push(tenant.tenantId);
-        sql += this.tenantAndSql(args.length);
-      }
-      ({ rows } = await run(this.runner, sql, args));
-    }
-    if (rows.length === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    const args = [encodedKey];
+    const { rows } = this.held && s.findOne
+      ? await this.guardedKeyRows(args, this.accessConditions(args, 1, true), tenant, false)
+      : await run(this.runner, s.getOne + s.live + this.tenantTail(args, tenant), args);
+    if (rows.length === 0) throw this.missingRow(id);
     const raw = rows[0]!;
     return { raw, decoded: await this.decode(raw) };
   }
@@ -5366,6 +5366,22 @@ class TableRepository implements PlainRepository<Values> {
     return expectedVersion;
   }
 
+  /** Check the version first, then the named fences, even for an idempotent list update. */
+  private assertFences(id: unknown, raw: Values, fences: readonly ExpectedFence[], expectedVersion?: number): void {
+    if (expectedVersion !== undefined) {
+      const stored = Number(raw._version);
+      if (stored !== expectedVersion) {
+        throw new VersionConflictError(`${this.def.name} ${String(id)} is at version ${stored}, not ${expectedVersion}`);
+      }
+    }
+    for (const { fence, column, expected } of fences) {
+      const stored = Number(raw[columnKey(fence.column)]);
+      if (stored !== expected) {
+        throw new VersionConflictError(`${this.def.name} ${String(id)} ${fence.field ?? column.name} is ${stored}, not ${expected}`);
+      }
+    }
+  }
+
   /**
    * Resolves a 0-row UPDATE on a plain table that carried ID-list deltas (#814):
    * checks existence (NotFoundError), fence match (VersionConflictError), max
@@ -5380,18 +5396,7 @@ class TableRepository implements PlainRepository<Values> {
     expectedVersion?: number
   ): Promise<Values> {
     const { raw, decoded } = await this.readLiveRow(id, encodedKey);
-    if (expectedVersion !== undefined) {
-      const stored = Number(raw._version);
-      if (stored !== expectedVersion) {
-        throw new VersionConflictError(`${this.def.name} ${String(id)} is at version ${stored}, not ${expectedVersion}`);
-      }
-    }
-    for (const { fence, column, expected } of fences) {
-      const stored = Number(raw[columnKey(fence.column)]);
-      if (stored !== expected) {
-        throw new VersionConflictError(`${this.def.name} ${String(id)} ${fence.field ?? column.name} is ${stored}, not ${expected}`);
-      }
-    }
+    this.assertFences(id, raw, fences, expectedVersion);
     let anyChanged = false;
     for (const op of ops) {
       const rawCurrent = decoded[op.column.name];
@@ -5413,7 +5418,7 @@ class TableRepository implements PlainRepository<Values> {
     if (fences.length > 0 || expectedVersion !== undefined) {
       throw new VersionConflictError(`${this.def.name} ${String(id)} is at another version`);
     }
-    throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    throw this.missingRow(id);
   }
 
   /**
@@ -5425,20 +5430,43 @@ class TableRepository implements PlainRepository<Values> {
     return this.def.hasVersion ?? this.def.columns.some(column => column.name === '_version');
   }
 
-  /** Throws VersionConflictError if a live row holds encodedKey, or one deleted keeps, a restore's (#1360); otherwise NotFoundError (#679). */
-  private async versionMiss(id: unknown, encodedKey: unknown, tenant: TenantContext | undefined, deleted?: string): Promise<never> {
-    const args: unknown[] = [encodedKey];
-    const held = `SELECT 1 FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}`;
-    let sql = deleted === undefined ? (this.def.statements.version ?? held + this.def.statements.live) : held + deleted;
-    if (tenant) {
-      args.push(tenant.tenantId);
-      sql += this.tenantAndSql(args.length);
+  /**
+   * Complete an update by key. Stamps and list operations have bound their
+   * values already. A restore uses the same fences but targets deleted rows.
+   */
+  private updateByKey(
+    sets: string[], args: unknown[], key: unknown, tenant: TenantContext | undefined,
+    expectedVersion: number | undefined, fences: readonly ExpectedFence[], predicate = this.def.statements.live,
+  ): string {
+    const s = this.def.statements;
+    sets.push(...fenceBumps(this.def.fences, sets));
+    for (const { fence } of fences) {
+      if (!sets.some(set => set.startsWith(`${fence.column} = `))) sets.push(fence.bump);
     }
-    const found = await run(this.runner, sql, args);
+    args.push(key);
+    let text = fill(s.update, sets.join(', '), args.length);
+    if (expectedVersion !== undefined) {
+      args.push(expectedVersion);
+      text += s.versionFence ? fill(s.versionFence, args.length) : ` AND _version = ${fill(this.clauses.placeholder, args.length)}`;
+    }
+    for (const { fence, column, expected } of fences) {
+      args.push(this.encode(expected, column, 'expectedFences'));
+      text += ` AND ${fence.column} = ${fill(this.clauses.placeholder, args.length)}`;
+    }
+    return text + predicate + this.tenantTail(args, tenant);
+  }
+
+  /** Throws VersionConflictError if a live row holds encodedKey, or one deleted keeps, a restore's (#1360); otherwise NotFoundError (#679). */
+  private async versionMiss(id: unknown, encodedKey: unknown, tenant: TenantContext | undefined, predicate?: string, conflict?: () => void): Promise<never> {
+    const args = [encodedKey];
+    const s = this.def.statements;
+    const sql = predicate === undefined ? s.version ?? this.probeKey('1', s.live) : this.probeKey('1', predicate);
+    const found = await run(this.runner, sql + this.tenantTail(args, tenant), args);
     if (found.rows.length > 0) {
+      conflict?.();
       throw new VersionConflictError(`${this.def.name} ${String(id)} is at another version`);
     }
-    throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    throw this.missingRow(id);
   }
 
   /** value, the column or a value of it, as an upsert only if changed compares the column (D89). */
@@ -5480,7 +5508,7 @@ class TableRepository implements PlainRepository<Values> {
     return this.withTenantTransaction(async repo => {
       // A row the caller may not write is not there (D156), and neither is
       // another tenant's, which the core's update would read by its key.
-      await (repo.behaviors ? repo.requireTenantReach(id, true) : repo.requireReach(id, true));
+      await repo.requireWriteReach(id);
       await repo.requireChange(id, update);
       const fences = resolveExpectedFences(repo.def, options.expectedFences, update);
       if (repo.behaviors) return repo.atomically(r => r.updateThroughCore(id, update, options.preconditions, fences, expectedVersion));
@@ -5491,7 +5519,7 @@ class TableRepository implements PlainRepository<Values> {
         let prevRow: Values | undefined;
         if (tracingActive && ((repo.def.stateMachines && repo.def.stateMachines.length > 0) || (repo.def.fences && repo.def.fences.length > 0))) {
           try {
-            const loadedPrev = await repo.readLiveRow(id, repo.encode(id, repo.keyColumn(), 'key'));
+            const loadedPrev = await repo.readLiveRow(id, repo.encodedKey(id));
             prevRow = loadedPrev.decoded;
           } catch {
             // Row may not exist; let UPDATE handle NotFoundError.
@@ -5500,55 +5528,21 @@ class TableRepository implements PlainRepository<Values> {
         const args: unknown[] = [];
         const sets = repo.setClauses(await repo.sealedUpdate(update, id, 'update'), args, true);
         if (sets.length === 0) throw new Error(`orm: update ${repo.def.name}: no fields to update`);
-        // Each fence the assignments advance, their stamps among them (D119).
-        sets.push(...fenceBumps(repo.def.fences, sets));
-        for (const { fence } of fences) {
-          if (!sets.some(set => set.startsWith(`${fence.column} = `))) sets.push(fence.bump);
-        }
-        const encodedKey = repo.encode(id, repo.keyColumn(), 'key');
-        args.push(encodedKey);
-        const s = repo.def.statements;
-        let text = fill(s.update, sets.join(', '), args.length);
-        if (expectedVersion !== undefined) {
-          args.push(expectedVersion);
-          text += s.versionFence ? fill(s.versionFence, args.length) : ` AND _version = ${fill(repo.clauses.placeholder, args.length)}`;
-        }
-        for (const { fence, column, expected } of fences) {
-          args.push(repo.encode(expected, column, 'expectedFences'));
-          text += ` AND ${fence.column} = ${fill(repo.clauses.placeholder, args.length)}`;
-        }
-        text += s.live;
-        if (tenant) {
-          args.push(tenant.tenantId);
-          text += repo.tenantAndSql(args.length);
-        }
-        text += s.returning;
+        const encodedKey = repo.encodedKey(id);
+        const text = repo.updateByKey(sets, args, encodedKey, tenant, expectedVersion, fences) + repo.def.statements.returning;
+        const recordFailure = () => {
+          if (tracingActive) recordConformanceFencesAndStates(repo.def, String(id), prevRow, undefined, fences, update, false);
+        };
         let rows: Values[];
         try {
           rows = (await run(repo.runner, text, args)).rows;
         } catch (err) {
-          if (tracingActive) {
-            recordConformanceFencesAndStates(repo.def, String(id), prevRow, undefined, fences, update, false);
-          }
+          recordFailure();
           throw err;
         }
         if (rows.length === 0) {
-          if (fences.length > 0 || expectedVersion !== undefined) {
-            const existsArgs: unknown[] = [encodedKey];
-            let existsSql = `SELECT 1 FROM ${repo.def.table} WHERE ${repo.keyColumn().column} = ${fill(repo.clauses.placeholder, 1)}${s.live}`;
-            if (tenant) {
-              existsArgs.push(tenant.tenantId);
-              existsSql += repo.tenantAndSql(existsArgs.length);
-            }
-            const exists = await run(repo.runner, existsSql, existsArgs);
-            if (exists.rows.length > 0) {
-              if (tracingActive) {
-                recordConformanceFencesAndStates(repo.def, String(id), prevRow, undefined, fences, update, false);
-              }
-              throw new VersionConflictError(`${repo.def.name} ${String(id)} is at another version`);
-            }
-          }
-          throw new NotFoundError(`${repo.def.name} ${String(id)} not found`);
+          if (fences.length > 0 || expectedVersion !== undefined) return repo.versionMiss(id, encodedKey, tenant, repo.def.statements.live, recordFailure);
+          throw repo.missingRow(id);
         }
         repo.wakeSearch(1);
         const decoded = await repo.decode(rows[0]!);
@@ -5559,7 +5553,7 @@ class TableRepository implements PlainRepository<Values> {
         return decoded;
       }
 
-      const encodedKey = repo.encode(id, repo.keyColumn(), 'key');
+      const encodedKey = repo.encodedKey(id);
       const sealedOrdinary = await repo.sealedUpdate(ordinary, id, 'update');
       const args: unknown[] = [];
       const ordinarySets = repo.setClauses(sealedOrdinary, args, false);
@@ -5567,18 +5561,7 @@ class TableRepository implements PlainRepository<Values> {
       if (ordinarySets.length === 0 && activeListOps.length === 0) {
         // Only empty list ops were passed: read the live row without executing UPDATE.
         const { raw, decoded } = await repo.readLiveRow(id, encodedKey);
-        if (expectedVersion !== undefined) {
-          const stored = Number(raw._version);
-          if (stored !== expectedVersion) {
-            throw new VersionConflictError(`${repo.def.name} ${String(id)} is at version ${stored}, not ${expectedVersion}`);
-          }
-        }
-        for (const { fence, column, expected } of fences) {
-          const stored = Number(raw[columnKey(fence.column)]);
-          if (stored !== expected) {
-            throw new VersionConflictError(`${repo.def.name} ${String(id)} ${fence.field ?? column.name} is ${stored}, not ${expected}`);
-          }
-        }
+        repo.assertFences(id, raw, fences, expectedVersion);
         return decoded;
       }
 
@@ -5607,27 +5590,8 @@ class TableRepository implements PlainRepository<Values> {
         }
       }
       repo.stamp(sets, sealedOrdinary, args);
-      sets.push(...fenceBumps(repo.def.fences, sets));
-      for (const { fence } of fences) {
-        if (!sets.some(set => set.startsWith(`${fence.column} = `))) sets.push(fence.bump);
-      }
-
-      args.push(encodedKey);
       const s = repo.def.statements;
-      let text = fill(s.update, sets.join(', '), args.length);
-      if (expectedVersion !== undefined) {
-        args.push(expectedVersion);
-        text += s.versionFence ? fill(s.versionFence, args.length) : ` AND _version = ${fill(c.placeholder, args.length)}`;
-      }
-      for (const { fence, column, expected } of fences) {
-        args.push(repo.encode(expected, column, 'expectedFences'));
-        text += ` AND ${fence.column} = ${fill(c.placeholder, args.length)}`;
-      }
-      text += s.live;
-      if (tenant) {
-        args.push(tenant.tenantId);
-        text += repo.tenantAndSql(args.length);
-      }
+      let text = repo.updateByKey(sets, args, encodedKey, tenant, expectedVersion, fences);
       for (const bound of boundListOps) {
         if (bound.addIdx === undefined || bound.op.max === undefined) continue;
         args.push(bound.op.max);
@@ -5684,14 +5648,13 @@ class TableRepository implements PlainRepository<Values> {
       sets.push(...fenceBumps(repo.def.fences, sets));
       const where = repo.liveWhere(repo.whereOf(repo.conditions(filter, args, args.length, true)), false);
       const { rowCount } = await run(repo.runner, fill(repo.def.statements.updateMany, sets.join(', '), where), args);
-      repo.wakeChanges(rowCount);
-      repo.wakeSearch(rowCount);
+      repo.wakeChangesAndSearch(rowCount);
       return rowCount;
     });
   }
 
   /**
-   * Wakes the worker of the table's change queue after a write past the
+   * Wakes the change and search workers after a write past the
    * behaviors' core of count rows (D145), each of which its trigger wrote a
    * change of: updateMany's, deleteMany's and hardDeleteOne's. A write
    * through the core wakes it from the rules adapter. A table no behavior
@@ -5699,9 +5662,10 @@ class TableRepository implements PlainRepository<Values> {
    * Worker on D1 sends it to the worker's Workflow (D151, #702), and a
    * process with no waker sends nothing.
    */
-  private wakeChanges(count: number): void {
+  private wakeChangesAndSearch(count: number): void {
     const queue = this.behaviors?.changes?.queue;
     if (queue !== undefined && count > 0) wakeAfterEnqueue(queueWakeKey(this.orm.database, queue));
+    this.wakeSearch(count);
   }
 
   /**
@@ -6220,10 +6184,7 @@ class TableRepository implements PlainRepository<Values> {
       const values = cells.map(cell => cell.value);
       let text = key.held;
       const tenant = this.requireTenantForInsert();
-      if (tenant) {
-        values.push(tenant.tenantId);
-        text += this.tenantAndSql(values.length);
-      }
+      text += this.tenantTail(values, tenant);
       return { text, values };
     }
     return undefined;
@@ -6248,10 +6209,7 @@ class TableRepository implements PlainRepository<Values> {
       return `(${placeholders.join(', ')})`;
     });
     let text = fill(key.rows!, tuples.join(', '));
-    if (tenant !== undefined && !includeTenantInTuple) {
-      values.push(tenant.tenantId);
-      text += this.tenantAndSql(values.length);
-    }
+    if (!includeTenantInTuple) text += this.tenantTail(values, tenant);
     return { text, values };
   }
 
@@ -6328,10 +6286,7 @@ class TableRepository implements PlainRepository<Values> {
     const values = cells.map(cell => cell.value);
     let heldSql = key.held;
     const tenant = this.requireTenantForInsert();
-    if (tenant) {
-      values.push(tenant.tenantId);
-      heldSql += this.tenantAndSql(values.length);
-    }
+    heldSql += this.tenantTail(values, tenant);
     const { rows } = await run(this.runner, heldSql, values);
     const raw = rows[0];
     const deletedAt = this.audit('deletedAt');
@@ -6546,32 +6501,37 @@ class TableRepository implements PlainRepository<Values> {
     const tenant = this.resolveTenantForReadOrModify();
     refuseExpectedFences(this.def.name, options.expectedFences, expectedVersion !== undefined ? 'deleteOneIfVersion' : 'deleteOne');
     return this.withTenantTransaction(async repo => {
-      await (repo.behaviors ? repo.requireTenantReach(id, true) : repo.requireReach(id, true));
+      await repo.requireWriteReach(id);
       if (repo.behaviors) return repo.atomically(r => r.deleteThroughCore(id, options.preconditions, expectedVersion));
       repo.refusePreconditions(options.preconditions);
       if (!repo.def.softDelete) return repo.hardDeleteOneFenced(id, expectedVersion);
       const user = repo.requireUser();
-      const key = repo.encode(id, repo.keyColumn(), 'key');
+      const key = repo.encodedKey(id);
       const deletedBy = repo.audit('deletedBy');
       const args: unknown[] = deletedBy ? [new Date(), repo.encode(user, deletedBy, 'deletedBy'), key] : [new Date(), key];
-      let sql: string;
-      if (expectedVersion !== undefined) {
-        args.push(expectedVersion);
-        sql = repo.def.statements.softDeleteIfVersion ?? `${repo.def.statements.softDelete} AND _version = ${fill(repo.clauses.placeholder, args.length)}`;
-      } else {
-        sql = repo.def.statements.softDelete;
-      }
-      if (tenant) {
-        args.push(tenant.tenantId);
-        sql += repo.tenantAndSql(args.length);
-      }
-      const { rowCount } = await run(repo.runner, sql, args);
-      if (rowCount === 0) {
-        if (expectedVersion !== undefined) await repo.versionMiss(id, key, tenant);
-        throw new NotFoundError(`${repo.def.name} ${String(id)} not found`);
-      }
-      repo.wakeSearch(rowCount);
+      await repo.deleteByKey(id, key, args, tenant, expectedVersion, 'soft');
     });
+  }
+
+  private async deleteByKey(
+    id: unknown, key: unknown, args: unknown[], tenant: TenantContext | undefined, expectedVersion: number | undefined, mode: 'soft' | 'hard',
+  ): Promise<void> {
+    const s = this.def.statements;
+    let sql = mode === 'soft' ? s.softDelete : s.delete;
+    if (expectedVersion !== undefined) {
+      args.push(expectedVersion);
+      const fenced = mode === 'soft' ? s.softDeleteIfVersion : s.deleteIfVersion;
+      sql = fenced ?? `${sql} AND _version = ${fill(this.clauses.placeholder, args.length)}`;
+    }
+    if (mode === 'hard' && this.def.historyActor) sql = this.orm.historyActorCTE + sql;
+    const { rowCount } = await run(this.runner, sql + this.tenantTail(args, tenant), args);
+    if (mode === 'hard') await this.clearActor();
+    if (rowCount === 0) {
+      if (expectedVersion !== undefined) await this.versionMiss(id, key, tenant);
+      throw this.missingRow(id);
+    }
+    if (mode === 'hard') this.wakeChangesAndSearch(rowCount);
+    else this.wakeSearch(rowCount);
   }
 
   async deleteMany(filter: Values | null): Promise<number> {
@@ -6585,8 +6545,7 @@ class TableRepository implements PlainRepository<Values> {
         const args: unknown[] = deletedBy ? [new Date(), repo.encode(user, deletedBy, 'deletedBy')] : [new Date()];
         const where = repo.liveWhere(repo.whereOf(repo.conditions(filter, args, args.length, true)), false);
         const { rowCount } = await run(repo.runner, fill(s.softDeleteMany, where), args);
-        repo.wakeChanges(rowCount);
-        repo.wakeSearch(rowCount);
+        repo.wakeChangesAndSearch(rowCount);
         return rowCount;
       }
       const args: unknown[] = repo.def.historyActor ? [repo.actor()] : [];
@@ -6594,8 +6553,7 @@ class TableRepository implements PlainRepository<Values> {
       const text = (repo.def.historyActor ? repo.orm.historyActorCTE : '') + fill(s.deleteMany, where);
       const { rowCount } = await run(repo.runner, text, args);
       await repo.clearActor();
-      repo.wakeChanges(rowCount);
-      repo.wakeSearch(rowCount);
+      repo.wakeChangesAndSearch(rowCount);
       return rowCount;
     });
   }
@@ -6609,29 +6567,9 @@ class TableRepository implements PlainRepository<Values> {
     const tenant = this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
       await repo.requireReach(id, true);
-      const key = repo.encode(id, repo.keyColumn(), 'key');
-      const s = repo.def.statements;
-      const args: unknown[] = repo.def.historyActor ? [repo.actor(), key] : [key];
-      let stmt: string;
-      if (expectedVersion !== undefined) {
-        args.push(expectedVersion);
-        stmt = s.deleteIfVersion ?? `${s.delete} AND _version = ${fill(repo.clauses.placeholder, args.length)}`;
-      } else {
-        stmt = s.delete;
-      }
-      let text = (repo.def.historyActor ? repo.orm.historyActorCTE : '') + stmt;
-      if (tenant) {
-        args.push(tenant.tenantId);
-        text += repo.tenantAndSql(args.length);
-      }
-      const { rowCount } = await run(repo.runner, text, args);
-      await repo.clearActor();
-      if (rowCount === 0) {
-        if (expectedVersion !== undefined) await repo.versionMiss(id, key, tenant);
-        throw new NotFoundError(`${repo.def.name} ${String(id)} not found`);
-      }
-      repo.wakeChanges(rowCount);
-      repo.wakeSearch(rowCount);
+      const key = repo.encodedKey(id);
+      const args = repo.def.historyActor ? [repo.actor(), key] : [key];
+      await repo.deleteByKey(id, key, args, tenant, expectedVersion, 'hard');
     });
   }
 
@@ -6655,7 +6593,7 @@ class TableRepository implements PlainRepository<Values> {
     refuseExpectedFences(this.def.name, options.expectedFences, 'restore');
     const tenant = this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
-      await (repo.behaviors ? repo.requireTenantReach(id, true, true) : repo.requireReach(id, true, true));
+      await repo.requireWriteReach(id, true);
       repo.requireUser();
       await repo.requireChange(id, patch, repo.caller(), true);
       if (repo.behaviors) return repo.atomically(r => r.restoreThroughCore(id, patch, options.preconditions, expectedVersion));
@@ -6670,19 +6608,8 @@ class TableRepository implements PlainRepository<Values> {
       // so only one with a patch stamps who updated it.
       if (sets.length > 0) repo.stamp(sets, patch, args);
       for (const column of deletedBy ? [deletedAt, deletedBy] : [deletedAt]) sets.push(fill(repo.clauses.setNull, column.column));
-      sets.push(...fenceBumps(repo.def.fences, sets));
-      const key = repo.encode(id, repo.keyColumn(), 'key');
-      args.push(key);
-      let sql = fill(s.update, sets.join(', '), args.length);
-      if (expectedVersion !== undefined) {
-        args.push(expectedVersion);
-        sql += s.versionFence ? fill(s.versionFence, args.length) : ` AND _version = ${fill(repo.clauses.placeholder, args.length)}`;
-      }
-      sql += s.deleted;
-      if (tenant) {
-        args.push(tenant.tenantId);
-        sql += repo.tenantAndSql(args.length);
-      }
+      const key = repo.encodedKey(id);
+      const sql = repo.updateByKey(sets, args, key, tenant, expectedVersion, [], s.deleted);
       const { rows } = await run(repo.runner, sql + s.returning, args);
       if (rows.length === 0) {
         if (expectedVersion !== undefined) await repo.versionMiss(id, key, tenant, s.deleted);
@@ -6936,10 +6863,7 @@ class TableRepository implements PlainRepository<Values> {
       const keyCol = repo.keyColumn();
       const args: unknown[] = [repo.encode(id, keyCol, 'key'), version];
       let sql = `SELECT ${h.data} FROM ${h.table} WHERE ${keyCol.column} = ${fill(repo.clauses.placeholder, 1)} AND _version = ${fill(repo.clauses.placeholder, 2)} AND ${h.operation} <> 'DELETE'`;
-      if (tenant) {
-        args.push(tenant.tenantId);
-        sql += repo.tenantAndSql(args.length);
-      }
+      sql += repo.tenantTail(args, tenant);
       const { rows } = await run(repo.runner, sql, args);
       if (rows.length === 0) {
         throw new NotFoundError(`${repo.def.name} ${String(id)} version ${version} not found`);
@@ -7050,10 +6974,7 @@ class TableRepository implements PlainRepository<Values> {
       const keyCol = repo.keyColumn();
       const args: unknown[] = [repo.encode(id, keyCol, 'key')];
       let sql = `SELECT _version, ${h.operation}, ${h.recordedAt}, ${h.data} FROM ${h.table} WHERE ${keyCol.column} = ${fill(repo.clauses.placeholder, 1)}`;
-      if (tenant) {
-        args.push(tenant.tenantId);
-        sql += repo.tenantAndSql(args.length);
-      }
+      sql += repo.tenantTail(args, tenant);
       sql += ` ORDER BY _version ASC${repo.historyLimitOffset(options)}`;
       const { rows } = await run(repo.runner, sql, args);
       const opKey = columnKey(h.operation);
@@ -7080,11 +7001,7 @@ class TableRepository implements PlainRepository<Values> {
       await repo.requireReach(id, false, true);
       const keyCol = repo.keyColumn();
       const args: unknown[] = [repo.encode(id, keyCol, 'key'), tsDate];
-      let tenantClause = '';
-      if (tenant) {
-        args.push(tenant.tenantId);
-        tenantClause = repo.tenantAndSql(args.length);
-      }
+      const tenantClause = repo.tenantTail(args, tenant);
       const deletedCond =
         h.deletedAt !== undefined
           ? repo.orm.dialect === 'sqlite'
@@ -7117,11 +7034,7 @@ class TableRepository implements PlainRepository<Values> {
       const keyCol = repo.keyColumn();
       const encodedRel = String(repo.encode(relationId, col, relationField));
       const args: unknown[] = [tsDate, encodedRel];
-      let tenantClause = '';
-      if (tenant) {
-        args.push(tenant.tenantId);
-        tenantClause = repo.tenantAndSql(args.length);
-      }
+      const tenantClause = repo.tenantTail(args, tenant);
       const sqlite = repo.orm.dialect === 'sqlite';
       const deletedCond =
         h.deletedAt !== undefined
@@ -7498,28 +7411,11 @@ class TableRepository implements PlainRepository<Values> {
       if (expectedVersion !== undefined && !colList.includes('_version')) colList.push('_version');
       const cols = colList.join(', ');
       const lock = this.orm.dialect === 'sqlite' ? '' : ' FOR UPDATE';
-      const encodedKey = this.encode(id, this.keyColumn(), 'key');
-      const lockArgs: unknown[] = [encodedKey];
-      let lockSql = `SELECT ${cols} FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}${this.def.statements.live}`;
-      const tenant = this.resolveTenantForReadOrModify();
-      if (tenant) {
-        lockArgs.push(tenant.tenantId);
-        lockSql += this.tenantAndSql(lockArgs.length);
-      }
-      const current = await run(this.runner, `${lockSql}${lock}`, lockArgs);
-      if (current.rows.length === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
-      if (expectedVersion !== undefined) {
-        const stored = Number(current.rows[0]!._version);
-        if (stored !== expectedVersion) {
-          throw new VersionConflictError(`${this.def.name} ${String(id)} is at version ${stored}, not ${expectedVersion}`);
-        }
-      }
-      for (const { fence, column, expected } of fences) {
-        const stored = Number(current.rows[0]![columnKey(fence.column)]);
-        if (stored !== expected) {
-          throw new VersionConflictError(`${this.def.name} ${String(id)} ${fence.field ?? column.name} is ${stored}, not ${expected}`);
-        }
-      }
+      const args = [this.encodedKey(id)];
+      const sql = this.probeKey(cols, this.def.statements.live) + this.tenantTail(args, this.resolveTenantForReadOrModify());
+      const { rows } = await run(this.runner, sql + lock, args);
+      if (rows.length === 0) throw this.missingRow(id);
+      this.assertFences(id, rows[0]!, fences, expectedVersion);
     }
     const sealed = await this.sealedUpdate(update, id, 'update');
     const listOps = this.coreListOps(sealed);
@@ -7542,10 +7438,7 @@ class TableRepository implements PlainRepository<Values> {
         ...(hasListOps ? { listOps } : {}),
       });
     } catch (error) {
-      if (error instanceof RulesVersionConflictError) {
-        throw Object.assign(new VersionConflictError(error.message), { cause: error });
-      }
-      throw this.notFound(error, id);
+      throw this.coreWriteError(error, id);
     }
     return this.getOne(id);
   }
@@ -7579,10 +7472,7 @@ class TableRepository implements PlainRepository<Values> {
         ...(expectedVersion !== undefined ? { expectedVersion } : {}),
       });
     } catch (error) {
-      if (error instanceof RulesVersionConflictError) {
-        throw Object.assign(new VersionConflictError(error.message), { cause: error });
-      }
-      throw this.notFound(error, id);
+      throw this.coreWriteError(error, id);
     }
     if (!this.def.softDelete) await this.clearActor();
   }
@@ -7614,14 +7504,7 @@ class TableRepository implements PlainRepository<Values> {
         ...(expectedVersion !== undefined ? { expectedVersion } : {}),
       });
     } catch (error) {
-      if (error instanceof RulesVersionConflictError) {
-        throw Object.assign(new VersionConflictError(error.message), { cause: error });
-      }
-      if (error instanceof RulesRefusal && error.refusal.code === 'not_found') {
-        if (this.namesAnother(error.refusal.message, id)) throw Object.assign(new NotFoundError(error.refusal.message), { cause: error });
-        throw Object.assign(new NotFoundError(`${this.def.name} ${String(id)} not found among its deleted rows`), { cause: error });
-      }
-      throw error;
+      throw this.coreWriteError(error, id, true);
     }
     const parent = this.def.audience?.parent;
     if (parent === undefined) return this.getOne(id);
@@ -7635,10 +7518,17 @@ class TableRepository implements PlainRepository<Values> {
     }
   }
 
+  private coreWriteError(error: unknown, id: unknown, restoring = false): unknown {
+    if (error instanceof RulesVersionConflictError) return Object.assign(new VersionConflictError(error.message), { cause: error });
+    return this.notFound(error, id, restoring);
+  }
+
   /** error as the repository throws it: the core's not_found of the row as NotFoundError, as the repository's own statements throw it. */
-  private notFound(error: unknown, id: unknown): unknown {
+  private notFound(error: unknown, id: unknown, restoring = false): unknown {
     if (error instanceof RulesRefusal && error.refusal.code === 'not_found') {
-      const message = this.namesAnother(error.refusal.message, id) ? error.refusal.message : `${this.def.name} ${String(id)} not found`;
+      const message = this.namesAnother(error.refusal.message, id)
+        ? error.refusal.message
+        : `${this.def.name} ${String(id)} not found${restoring ? ' among its deleted rows' : ''}`;
       return Object.assign(new NotFoundError(message), { cause: error });
     }
     return error;
@@ -7874,18 +7764,24 @@ class TableRepository implements PlainRepository<Values> {
     });
   }
 
-  /**
-   * The members the table's uses add (D103): under each use's member, its
-   * field or the behavior's for a use the table implements, its
-   * operations, each of a row taking the row's key and each of the table
-   * as a whole (D104) none; a use with none (Reactions) adds none. A use
-   * whose member is one the repository has throws, which the build refuses
-   * first.
-   */
-  async append(input: Values): Promise<Values> {
-    this.refuseLink('appends');
+  private chainDefinition(): AuditChainDefinition {
     const chain = this.def.auditChain;
     if (!chain) throw new Error(`orm: ${this.def.name} is not an @auditChain table`);
+    return chain;
+  }
+
+  private auditPayload(row: Values, scopeField: string | undefined, stored: boolean): Values {
+    const payload: Values = {};
+    for (const [key, value] of Object.entries(row)) {
+      if (key === 'id' || key === 'seq' || key === 'prevHash' || key === 'entryHash' || key === 'createdAt' || key === scopeField) continue;
+      payload[key] = stored && value instanceof Date ? formatUtcMicros(toStoragePrecision(value)) : value;
+    }
+    return payload;
+  }
+
+  async append(input: Values): Promise<Values> {
+    this.refuseLink('appends');
+    const chain = this.chainDefinition();
     const scopeField = chain.scopeField;
     let scopeId = GLOBAL_SCOPE_ID;
     if (scopeField) {
@@ -7897,46 +7793,15 @@ class TableRepository implements PlainRepository<Values> {
         if (tc) scopeId = tc.tenantId;
       }
     }
-    const rawTable = this.def.table.replaceAll('"', '');
     const runAppend = async (repo: TableRepository): Promise<Values> => {
-      if (this.orm.dialect !== 'sqlite') {
-        await run(repo.runner, 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${rawTable}:${scopeId}`]);
-      }
-      let prevSeq = 0;
-      let prevHash = GENESIS_HASH;
-      const scopeCol = chain.scopeColumn;
-      const headRes = scopeCol
-        ? await run(
-            repo.runner,
-            this.orm.dialect === 'sqlite'
-              ? `SELECT "seq", "entry_hash" FROM ${this.def.table} WHERE "${scopeCol}" = ?1 ORDER BY "seq" DESC LIMIT 1`
-              : `SELECT "seq", "entry_hash" FROM ${this.def.table} WHERE "${scopeCol}"::text = $1 ORDER BY "seq" DESC LIMIT 1`,
-            [scopeId],
-          )
-        : await run(repo.runner, `SELECT "seq", "entry_hash" FROM ${this.def.table} ORDER BY "seq" DESC LIMIT 1`, []);
-      if (headRes.rows.length > 0) {
-        prevSeq = Number(headRes.rows[0]!.seq);
-        prevHash = String(headRes.rows[0]!.entry_hash).trim();
-      }
-      const nextSeq = prevSeq + 1;
-      const micros = toStoragePrecision(new Date());
-      const createdAt = this.orm.dialect === 'sqlite' ? formatUtcMicros(micros) : new Date(Math.trunc(micros / 1000));
-      const payloadObj: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(input)) {
-        if (k === 'id' || k === 'seq' || k === 'prevHash' || k === 'entryHash' || k === 'createdAt' || k === scopeField) {
-          continue;
-        }
-        payloadObj[k] = v;
-      }
-      const canon = canonicalJson(payloadObj);
-      const entryHash = computeEntryHash(scopeId, nextSeq, prevHash, micros, canon);
-      return repo.createOne({
-        ...input,
-        seq: nextSeq,
-        prevHash,
-        entryHash,
-        createdAt,
-      });
+      const { seq, prevHash, entryHash, createdAtMicros } = await nextAuditEntry(
+        { query: (text, values = []) => run(repo.runner, text, [...values]) },
+        { table: repo.def.table.replaceAll('"', ''), ormTable: repo.def.table, dialect: repo.orm.dialect ?? 'postgres', scopeColumn: chain.scopeColumn },
+        scopeId,
+        repo.auditPayload(input, scopeField, false),
+      );
+      const createdAt = repo.orm.dialect === 'sqlite' ? formatUtcMicros(createdAtMicros) : new Date(Math.trunc(createdAtMicros / 1000));
+      return repo.createOne({ ...input, seq, prevHash, entryHash, createdAt });
     };
     // Even an unscoped chain must hold its advisory lock from the head
     // read through the insert. Reuse the caller's transaction if present.
@@ -7944,49 +7809,15 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async verifyChain(scopeId?: string, opts: VerifyChainOptions = {}): Promise<ChainVerificationResult> {
-    const chain = this.def.auditChain;
-    if (!chain) throw new Error(`orm: ${this.def.name} is not an @auditChain table`);
-    const effectiveScope = scopeId && scopeId.length > 0 ? scopeId : GLOBAL_SCOPE_ID;
-    const entries = await this.readChainEntries(effectiveScope);
-    return verifyChain(entries, {
-      ...opts,
-      expectedScopeId: opts.expectedScopeId ?? effectiveScope,
-    });
+    return verifyStoredChain(scope => this.readChainEntries(scope), scopeId, opts);
   }
 
   async exportChain(scopeId?: string, opts: AuditExportOptions = {}): Promise<ChainExportBundle> {
-    const chain = this.def.auditChain;
-    if (!chain) throw new Error(`orm: ${this.def.name} is not an @auditChain table`);
-    const effectiveScope = scopeId && scopeId.length > 0 ? scopeId : GLOBAL_SCOPE_ID;
-    const entries = await this.readChainEntries(effectiveScope);
-    const verified = verifyChain(entries, { expectedScopeId: effectiveScope });
-    const rawTable = this.def.table.replaceAll('"', '');
-    const cpBody = {
-      table: rawTable,
-      scopeId: effectiveScope,
-      headSeq: verified.headSeq,
-      headHash: verified.headHash,
-      entryCount: verified.entryCount,
-      exportedAtMicros: toStoragePrecision(opts.now ?? new Date()),
-    };
-    let checkpoint: SignedChainCheckpoint;
-    if (opts.signer) {
-      checkpoint = await opts.signer.signCheckpoint(cpBody);
-    } else {
-      checkpoint = { ...cpBody, checkpointDigest: computeCheckpointDigest(cpBody) };
-    }
-    return {
-      kind: 'auditChainExport',
-      version: AUDIT_HASH_VERSION,
-      table: rawTable,
-      scopeId: effectiveScope,
-      entries,
-      checkpoint,
-    };
+    return exportStoredChain(this.def.table.replaceAll('"', ''), scope => this.readChainEntries(scope), scopeId, opts);
   }
 
   private async readChainEntries(scopeId: string): Promise<ChainEntry[]> {
-    const chain = this.def.auditChain!;
+    const chain = this.chainDefinition();
     const scopeField = chain.scopeField;
     const filter = scopeField && scopeId !== GLOBAL_SCOPE_ID ? { [scopeField]: scopeId } : null;
     const found = await this.findMany(filter, { orderBy: [{ field: 'seq', desc: false }], limit: 100_000, count: false });
@@ -7997,28 +7828,19 @@ class TableRepository implements PlainRepository<Values> {
           ? String(row[scopeField])
           : GLOBAL_SCOPE_ID;
       if (scopeField && scopeId !== GLOBAL_SCOPE_ID && rowScope !== scopeId) continue;
-      const createdRaw = row.createdAt;
-      const createdAtMicros =
-        createdRaw instanceof Date ? toStoragePrecision(createdRaw) : parseUtcMicros(String(createdRaw));
-      const payloadObj: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(row)) {
-        if (k === 'id' || k === 'seq' || k === 'prevHash' || k === 'entryHash' || k === 'createdAt' || k === scopeField) {
-          continue;
-        }
-        payloadObj[k] = v instanceof Date ? formatUtcMicros(toStoragePrecision(v)) : v;
-      }
-      entries.push({
-        scopeId: rowScope,
-        seq: Number(row.seq),
-        prevHash: String(row.prevHash).trim(),
-        entryHash: String(row.entryHash).trim(),
-        createdAtMicros,
-        payload: payloadObj,
-      });
+      entries.push(storedAuditEntry(rowScope, row.seq, row.prevHash, row.entryHash, row.createdAt, this.auditPayload(row, scopeField, true)));
     }
     return entries;
   }
 
+  /**
+   * The members the table's uses add (D103): under each use's member, its
+   * field or the behavior's for a use the table implements, its
+   * operations, each of a row taking the row's key and each of the table
+   * as a whole (D104) none; a use with none (Reactions) adds none. A use
+   * whose member is one the repository has throws, which the build refuses
+   * first.
+   */
   bindUses(): void {
     for (const use of this.behaviors?.uses ?? []) {
       if (use.operations.length === 0 && !use.view?.length) continue;

@@ -9,7 +9,8 @@ the Rust (superschematic-audit, superschematic-http-runtime::audit) and Go
 Workers stays clean.
 */
 
-import { auditNumber } from './canonicaljson.js';
+import { base64url, decodeBase64Any, decodeHex, hex } from './encoding.js';
+import { auditNumber, compareUtf8Bytes } from './canonicaljson.js';
 import { Sha256 } from './sha256.js';
 
 /** Current TLV hash format version. */
@@ -185,16 +186,6 @@ export function parseUtcMicros(input: string): number {
   return Math.trunc(utcMs / 1000) * 1_000_000 + fracMicros;
 }
 
-function compareUtf8Bytes(a: string, b: string): number {
-  const ab = textEncoder.encode(a);
-  const bb = textEncoder.encode(b);
-  const len = Math.min(ab.length, bb.length);
-  for (let i = 0; i < len; i++) {
-    if (ab[i]! !== bb[i]!) return ab[i]! - bb[i]!;
-  }
-  return ab.length - bb.length;
-}
-
 function escapeCanonicalString(s: string): string {
   let out = '"';
   for (let i = 0; i < s.length; i++) {
@@ -238,45 +229,13 @@ export function canonicalJson(value: unknown): string {
   throw new Error(`unsupported canonical JSON value type: ${typeof value}`);
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i]!.toString(16).padStart(2, '0');
-  }
-  return out;
-}
-
-function hexToBytes(hex: string): Uint8Array | null {
-  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) return null;
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-
-function base64UrlEncode(bytes: Uint8Array): string {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function base64DecodeAny(input: string): Uint8Array {
-  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
-  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
-  const bin = atob(padded);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
 function decodePem(pem: string): Uint8Array {
   const body = pem
     .split(/\r?\n/)
     .map(l => l.trim())
     .filter(l => l.length > 0 && !l.startsWith('-----'))
     .join('');
-  return base64DecodeAny(body);
+  return decodeBase64Any(body);
 }
 
 function startsWithBytes(buf: Uint8Array, prefix: Uint8Array): boolean {
@@ -318,7 +277,7 @@ export function computeEntryHash(
   updateTlv(sha, 0x03, textEncoder.encode(prevHash));
   updateTlv(sha, 0x04, encodeI64Be(createdAtUtcMicros));
   updateTlv(sha, 0x05, textEncoder.encode(canonicalPayload));
-  return bytesToHex(sha.digest());
+  return hex(sha.digest());
 }
 
 /** Canonicalize payload and compute the TLV SHA-256 entry hash. */
@@ -350,7 +309,7 @@ export function computeReceiptDigest(body: DecisionReceiptBody): string {
   const sha = new Sha256();
   sha.update(textEncoder.encode(RECEIPT_DOMAIN_PREFIX));
   sha.update(textEncoder.encode(canonical));
-  return bytesToHex(sha.digest());
+  return hex(sha.digest());
 }
 
 /** Input for minting a signed @versionGraph release decision receipt (D138, #925). */
@@ -408,7 +367,7 @@ export function computeCheckpointDigest(body: ChainCheckpointBody): string {
   const sha = new Sha256();
   sha.update(textEncoder.encode(CHECKPOINT_DOMAIN_PREFIX));
   sha.update(textEncoder.encode(canonical));
-  return bytesToHex(sha.digest());
+  return hex(sha.digest());
 }
 
 /** Compute the RFC 7638 JWK thumbprint keyId for a 32-byte raw Ed25519 public key. */
@@ -416,10 +375,10 @@ export function ed25519KeyId(publicKeyBytes: Uint8Array): string {
   if (publicKeyBytes.length !== 32) {
     throw new Error(`expected 32-byte Ed25519 public key, got ${publicKeyBytes.length}`);
   }
-  const x = base64UrlEncode(publicKeyBytes);
+  const x = base64url(publicKeyBytes);
   const jwk = `{"crv":"Ed25519","kty":"OKP","x":"${x}"}`;
   const digest = new Sha256().update(textEncoder.encode(jwk)).digest();
-  return base64UrlEncode(digest);
+  return base64url(digest);
 }
 
 /** Verify a sequence of ChainEntry rows, throwing AuditTamperError pinpointing exact (scopeId, seq). */
@@ -509,9 +468,9 @@ export function parseEd25519PublicKey(input: string): Uint8Array {
     }
     throw new Error('not an Ed25519 SubjectPublicKeyInfo PEM');
   }
-  const hex = hexToBytes(trimmed);
-  if (hex && hex.length === 32) return hex;
-  const b64 = base64DecodeAny(trimmed);
+  const rawHex = trimmed.length === 64 ? decodeHex(trimmed) : undefined;
+  if (rawHex) return rawHex;
+  const b64 = decodeBase64Any(trimmed);
   if (b64.length === 32) return b64;
   if (b64.length === ED25519_SPKI_PREFIX.length + 32 && startsWithBytes(b64, ED25519_SPKI_PREFIX)) {
     return b64.slice(ED25519_SPKI_PREFIX.length);
@@ -530,9 +489,9 @@ function parsePrivateKeyPkcs8(input: string): Uint8Array<ArrayBuffer> {
     copy.set(der);
     return copy;
   }
-  const hex = hexToBytes(trimmed);
-  if (hex && hex.length === 32) return pkcs8FromSeed(hex);
-  const b64 = base64DecodeAny(trimmed);
+  const rawHex = trimmed.length === 64 ? decodeHex(trimmed) : undefined;
+  if (rawHex) return pkcs8FromSeed(rawHex);
+  const b64 = decodeBase64Any(trimmed);
   if (b64.length === 32) return pkcs8FromSeed(b64);
   if (b64.length === ED25519_PKCS8_PREFIX.length + 32 && startsWithBytes(b64, ED25519_PKCS8_PREFIX)) {
     return pkcs8FromSeed(b64.slice(ED25519_PKCS8_PREFIX.length));
@@ -557,7 +516,7 @@ export class AuditSigner {
     const privateKey = await crypto.subtle.importKey('pkcs8', pkcs8, { name: 'Ed25519' }, true, ['sign']);
     const jwk = (await crypto.subtle.exportKey('jwk', privateKey)) as { x?: string };
     if (!jwk.x) throw new Error('failed to derive Ed25519 public key from private key');
-    const pubBytes = base64DecodeAny(jwk.x);
+    const pubBytes = decodeBase64Any(jwk.x);
     const keyId = keyIdOverride ?? ed25519KeyId(pubBytes);
     return new AuditSigner(privateKey, pubBytes, keyId);
   }
@@ -565,7 +524,7 @@ export class AuditSigner {
   async signDigest(hexDigest: string): Promise<string> {
     const data = textEncoder.encode(hexDigest);
     const sig = await crypto.subtle.sign({ name: 'Ed25519' }, this.privateKey, data);
-    return base64UrlEncode(new Uint8Array(sig));
+    return base64url(new Uint8Array(sig));
   }
 
   async signReceipt(body: DecisionReceiptBody): Promise<DecisionReceipt> {
@@ -600,7 +559,7 @@ export async function verifyDigestSignature(
 ): Promise<boolean> {
   const spki = spkiFromPublicBytes(publicKeyBytes);
   const key = await crypto.subtle.importKey('spki', spki, { name: 'Ed25519' }, false, ['verify']);
-  const sigRaw = base64DecodeAny(signatureB64.trim());
+  const sigRaw = decodeBase64Any(signatureB64.trim());
   const sig = new Uint8Array(new ArrayBuffer(sigRaw.length));
   sig.set(sigRaw);
   const data = textEncoder.encode(hexDigest);

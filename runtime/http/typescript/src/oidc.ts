@@ -13,6 +13,7 @@ import type { Authenticator, Principal } from './auth.js';
 import type { RequestContext } from './operation.js';
 import type { ExternalCaller, ExternalSignIn, ExternalUser } from './identity/external.js';
 import { forbidden, HttpProblem, serviceUnavailable, unauthorized } from './problem.js';
+import { base64url as base64UrlEncode, decodeBase64url } from './encoding.js';
 import { fetchKeySet, type PublicJwk } from './serviceauth.js';
 
 const TEXT_ENCODER = new TextEncoder();
@@ -168,27 +169,10 @@ function trimTrailingSlashes(url: string): string {
   return url.replace(/\/+$/u, '');
 }
 
-export function base64UrlEncode(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]!);
-  }
-  return btoa(binary).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
-}
+export { base64UrlEncode };
 
 export function base64UrlDecode(segment: string): Uint8Array | null {
-  if (!segment || !/^[A-Za-z0-9_-]+$/u.test(segment)) return null;
-  const padded = segment.replace(/-/gu, '+').replace(/_/gu, '/') + '='.repeat((4 - (segment.length % 4)) % 4);
-  try {
-    const binary = atob(padded);
-    const out = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      out[i] = binary.charCodeAt(i);
-    }
-    return out;
-  } catch {
-    return null;
-  }
+  return segment ? decodeBase64url(segment) ?? null : null;
 }
 
 export function randomBase64Url(byteLength = 32): string {
@@ -904,33 +888,132 @@ function withQuery(endpoint: string, params: URLSearchParams): string {
   return `${endpoint}${endpoint.includes('?') ? '&' : '?'}${params.toString()}`;
 }
 
-async function exchangeToken(
-  fetchImpl: typeof globalThis.fetch,
-  tokenEndpoint: string,
-  clientId: string,
-  clientSecret: string | undefined,
-  form: URLSearchParams
-): Promise<TokenEndpointResponse> {
-  const headers: Record<string, string> = {
-    'content-type': 'application/x-www-form-urlencoded',
-    accept: 'application/json',
-  };
-  if (clientSecret) {
-    headers.authorization = buildBasicAuth(clientId, clientSecret);
-  } else {
-    form.set('client_id', clientId);
+const UNAVAILABLE = [503, 'service_unavailable', 'The identity provider is unavailable'] as const;
+
+function answer(c: Context, status: 400 | 401 | 403 | 503, error: string, description: string): Response {
+  return c.json({ error, error_description: description }, status);
+}
+
+type CompleteLogin = (c: Context, tx: LoginTransaction, exchange: () => Promise<TokenEndpointResponse>) => Promise<Response | void>;
+
+/**
+ * Both route families run the same authorization code flow. Each verifies
+ * the tokens it consumes, decides how to report an exchange failure, and
+ * sets its own session cookie before the final redirect.
+ */
+function authorizationCodeFlow(options: OidcVerifierOptions, mode: 'bff' | 'sign-in') {
+  const signIn = mode === 'sign-in';
+  const routes = signIn ? 'the sign-in routes' : 'BFF auth routes';
+  if (!options.sessionSecret) throw new Error(`oidc: sessionSecret is required for ${routes}`);
+  if (!options.redirectUri) throw new Error(`oidc: redirectUri is required for ${routes}`);
+
+  const { sessionSecret, redirectUri } = options;
+  const verifier = new OidcTokenVerifier(options);
+  if (signIn) requireSecureUrl(verifier.issuerUrl, 'the issuerUrl of the sign-in routes');
+  const redirect = signIn ? requireSecureUrl(redirectUri, 'the redirectUri of the sign-in routes') : undefined;
+  const origin = redirect?.origin ?? redirectOrigin(redirectUri);
+  const cookieSecure = options.cookieSecure ?? (redirect ? redirect.protocol === 'https:' : !isLocalhostHttp(redirectUri));
+  const cipher = new OidcSessionCipher(sessionSecret);
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const now = options.now ?? (() => Date.now());
+  const scopes = options.scopes?.length ? options.scopes : DEFAULT_OIDC_SCOPES;
+  const sessionCookieName = options.sessionCookieName ?? DEFAULT_SESSION_COOKIE_NAME;
+  const txCookieName = `${sessionCookieName}_tx`;
+  const defaultReturnTo = options.defaultReturnTo ?? '/';
+  const app = new Hono();
+  const endpoints = () => verifier.endpoints().catch(() => null);
+
+  async function exchangeToken(c: Context, tokenEndpoint: string, form: URLSearchParams): Promise<TokenEndpointResponse> {
+    const headers: Record<string, string> = {
+      'content-type': 'application/x-www-form-urlencoded',
+      accept: 'application/json',
+    };
+    if (options.clientSecret) {
+      headers.authorization = buildBasicAuth(verifier.clientId, options.clientSecret);
+    } else {
+      form.set('client_id', verifier.clientId);
+    }
+    const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(TOKEN_TIMEOUT_MS)]);
+    signal.throwIfAborted();
+    const resp = await fetchImpl(tokenEndpoint, {
+      method: 'POST',
+      headers,
+      body: form.toString(),
+      signal,
+      ...(signIn ? { redirect: 'manual' as const } : {}),
+    });
+    const body = (await resp.json().catch(() => ({}))) as TokenEndpointResponse;
+    signal.throwIfAborted();
+    if (!resp.ok || !body.access_token) {
+      const desc = body.error_description || body.error || `token endpoint returned ${resp.status}`;
+      throw unauthorized(desc);
+    }
+    return body;
   }
-  const resp = await fetchImpl(tokenEndpoint, {
-    method: 'POST',
-    headers,
-    body: form.toString(),
+
+  app.get('/login', async c => {
+    if (signIn) c.header('cache-control', 'no-store');
+    const issuer = await endpoints();
+    if (!issuer) return answer(c, ...UNAVAILABLE);
+    const tx: LoginTransaction = {
+      state: randomBase64Url(24),
+      verifier: randomBase64Url(32),
+      nonce: randomBase64Url(24),
+      returnTo: sanitizeReturnTo(c.req.query('return_to') ?? c.req.query('returnTo'), defaultReturnTo),
+      expiresAt: Math.floor(now() / 1000) + TX_COOKIE_TTL_SECONDS,
+      ...(signIn ? { issuer: verifier.issuerUrl } : {}),
+    };
+    setCookie(c, txCookieName, await cipher.seal(tx), {
+      httpOnly: true,
+      secure: cookieSecure,
+      sameSite: 'Lax',
+      path: '/',
+      maxAge: TX_COOKIE_TTL_SECONDS,
+    });
+    const params = new URLSearchParams({
+      response_type: 'code',
+      client_id: verifier.clientId,
+      redirect_uri: redirectUri,
+      scope: scopes.join(' '),
+      code_challenge: await pkceChallengeS256(tx.verifier),
+      code_challenge_method: 'S256',
+      state: tx.state,
+      nonce: tx.nonce,
+    });
+    return c.redirect(withQuery(issuer.authorizationEndpoint, params), 302);
   });
-  const body = (await resp.json().catch(() => ({}))) as TokenEndpointResponse;
-  if (!resp.ok || !body.access_token) {
-    const desc = body.error_description || body.error || `token endpoint returned ${resp.status}`;
-    throw unauthorized(desc);
+
+  function callback(refuse: typeof answer, complete: CompleteLogin) {
+    app.get('/callback', async c => {
+      if (signIn) c.header('cache-control', 'no-store');
+      const rawTx = getCookie(c, txCookieName);
+      deleteCookie(c, txCookieName, { path: '/', ...(signIn ? { secure: cookieSecure } : {}) });
+
+      const error = c.req.query('error');
+      const code = c.req.query('code');
+      const state = c.req.query('state');
+      // The BFF exposes the issuer's error. Built-in sign-in accepts an
+      // issuer refusal only after checking the transaction and issuer.
+      if (!signIn && error) return refuse(c, 400, error, c.req.query('error_description') ?? error);
+      if (!state || !rawTx || (!signIn && !code)) {
+        return refuse(c, 400, 'invalid_request', signIn ? 'Missing authorization state' : 'Missing authorization callback state or code');
+      }
+      const tx = await cipher.open<LoginTransaction>(rawTx);
+      if (!tx || tx.state !== state || (signIn && tx.issuer !== verifier.issuerUrl) || Math.floor(now() / 1000) > tx.expiresAt) {
+        return refuse(c, 400, 'invalid_state', 'Invalid or expired authorization state');
+      }
+      if (signIn && error !== undefined) return refuse(c, 400, 'authorization_failed', 'The identity provider did not sign the account in');
+      if (!code) return refuse(c, 400, 'invalid_request', 'Missing authorization code');
+
+      const issuer = await endpoints();
+      if (!issuer) return refuse(c, ...UNAVAILABLE);
+      const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: tx.verifier });
+      const failure = await complete(c, tx, () => exchangeToken(c, issuer.tokenEndpoint, form));
+      return failure ?? c.redirect(locationOn(origin, sanitizeReturnTo(tx.returnTo, defaultReturnTo)), 302);
+    });
   }
-  return body;
+
+  return { app, verifier, cipher, sessionCookieName, cookieSecure, origin, fetchImpl, endpoints, exchangeToken, callback };
 }
 
 function userProfileFromClaims(claims: OidcTokenClaims) {
@@ -957,25 +1040,7 @@ function userProfileFromClaims(claims: OidcTokenClaims) {
  * With `users`, the routes also sign the user in as a row of the project's User table.
  */
 export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
-  if (!options.sessionSecret) {
-    throw new Error('oidc: sessionSecret is required for BFF auth routes');
-  }
-  if (!options.redirectUri) {
-    throw new Error('oidc: redirectUri is required for BFF auth routes');
-  }
-  const verifier = new OidcTokenVerifier(options);
-  const cipher = new OidcSessionCipher(options.sessionSecret);
-  const fetchImpl = options.fetch ?? globalThis.fetch;
-  const now = options.now ?? (() => Date.now());
-  const scopes = options.scopes?.length ? options.scopes : DEFAULT_OIDC_SCOPES;
-  const sessionCookieName = options.sessionCookieName ?? DEFAULT_SESSION_COOKIE_NAME;
-  const txCookieName = `${sessionCookieName}_tx`;
-  const cookieSecure = options.cookieSecure ?? !isLocalhostHttp(options.redirectUri);
-  const defaultReturnTo = options.defaultReturnTo ?? '/';
-  const redirectUri = options.redirectUri;
-  const origin = redirectOrigin(redirectUri);
-
-  const app = new Hono();
+  const { app, verifier, cipher, sessionCookieName, cookieSecure, fetchImpl, endpoints, exchangeToken, callback } = authorizationCodeFlow(options, 'bff');
 
   function writeSessionCookie(c: Context, sealed: string) {
     setCookie(c, sessionCookieName, sealed, {
@@ -1016,89 +1081,12 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
     return c.json({ authenticated: true, user: { ...(user ? { id: user.id } : {}), ...userProfileFromClaims(claims) } });
   }
 
-  /** The issuer's endpoints, or null while its discovery document cannot be read, which the route answers 503. */
-  async function endpoints(): Promise<OidcEndpoints | null> {
-    try {
-      return await verifier.endpoints();
-    } catch {
-      return null;
-    }
-  }
-
-  const unavailable = (c: Context) =>
-    c.json({ error: 'service_unavailable', error_description: 'The identity provider is unavailable' }, 503);
-
-  app.get('/login', async c => {
-    const issuer = await endpoints();
-    if (!issuer) return unavailable(c);
-    const state = randomBase64Url(24);
-    const verifierCode = randomBase64Url(32);
-    const nonce = randomBase64Url(24);
-    const challenge = await pkceChallengeS256(verifierCode);
-    const returnTo = sanitizeReturnTo(c.req.query('return_to') ?? c.req.query('returnTo'), defaultReturnTo);
-
-    const tx: LoginTransaction = {
-      state,
-      verifier: verifierCode,
-      nonce,
-      returnTo,
-      expiresAt: Math.floor(now() / 1000) + TX_COOKIE_TTL_SECONDS,
-    };
-    const sealedTx = await cipher.seal(tx);
-    setCookie(c, txCookieName, sealedTx, {
-      httpOnly: true,
-      secure: cookieSecure,
-      sameSite: 'Lax',
-      path: '/',
-      maxAge: TX_COOKIE_TTL_SECONDS,
-    });
-
-    const params = new URLSearchParams({
-      response_type: 'code',
-      client_id: verifier.clientId,
-      redirect_uri: redirectUri,
-      scope: scopes.join(' '),
-      code_challenge: challenge,
-      code_challenge_method: 'S256',
-      state,
-      nonce,
-    });
-    return c.redirect(withQuery(issuer.authorizationEndpoint, params), 302);
-  });
-
-  app.get('/callback', async c => {
-    const errParam = c.req.query('error');
-    if (errParam) {
-      deleteCookie(c, txCookieName, { path: '/' });
-      const desc = c.req.query('error_description') ?? errParam;
-      return c.json({ error: errParam, error_description: desc }, 400);
-    }
-    const code = c.req.query('code');
-    const state = c.req.query('state');
-    const rawTx = getCookie(c, txCookieName);
-    deleteCookie(c, txCookieName, { path: '/' });
-
-    if (!code || !state || !rawTx) {
-      return c.json({ error: 'invalid_request', error_description: 'Missing authorization callback state or code' }, 400);
-    }
-    const tx = await cipher.open<LoginTransaction>(rawTx);
-    if (!tx || tx.state !== state || Math.floor(now() / 1000) > tx.expiresAt) {
-      return c.json({ error: 'invalid_state', error_description: 'Invalid or expired authorization state' }, 400);
-    }
-    const issuer = await endpoints();
-    if (!issuer) return unavailable(c);
-
+  callback(answer, async (c, tx, exchange) => {
     let session: OidcSession;
     let accessClaims: OidcTokenClaims;
     let idClaims: OidcTokenClaims | null = null;
     try {
-      const form = new URLSearchParams({
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: redirectUri,
-        code_verifier: tx.verifier,
-      });
-      const tok = await exchangeToken(fetchImpl, issuer.tokenEndpoint, verifier.clientId, options.clientSecret, form);
+      const tok = await exchange();
       accessClaims = await verifier.verifyAccessToken(tok.access_token!);
       if (tok.id_token) {
         idClaims = await verifier.verifyIdToken(tok.id_token, tx.nonce);
@@ -1119,19 +1107,16 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
       return c.json({ error: 'access_denied', error_description: user.refused }, 403);
     }
     writeSessionCookie(c, await cipher.seal(session));
-    return c.redirect(locationOn(origin, sanitizeReturnTo(tx.returnTo, defaultReturnTo)), 302);
   });
 
-  app.post('/refresh', async c => {
-    const rawCookie = getCookie(c, sessionCookieName);
-    if (!rawCookie) return c.json({ error: 'unauthenticated' }, 401);
-    const session = await cipher.open<OidcSession>(rawCookie);
+  // Both an explicit refresh and /me's retry rotate the same session.
+  async function refresh(c: Context, session: OidcSession | null, source: 'refresh' | 'me') {
     if (!session?.refreshToken) {
       clearSessionCookie(c);
-      return c.json({ error: 'unauthenticated' }, 401);
+      return c.json(source === 'me' ? { authenticated: false } : { error: 'unauthenticated' }, 401);
     }
     const issuer = await endpoints();
-    if (!issuer) return unavailable(c);
+    if (!issuer) return answer(c, ...UNAVAILABLE);
     let claims: OidcTokenClaims;
     let next: OidcSession;
     try {
@@ -1139,7 +1124,7 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
         grant_type: 'refresh_token',
         refresh_token: session.refreshToken,
       });
-      const tok = await exchangeToken(fetchImpl, issuer.tokenEndpoint, verifier.clientId, options.clientSecret, form);
+      const tok = await exchangeToken(c, issuer.tokenEndpoint, form);
       claims = await verifier.verifyAccessToken(tok.access_token!);
       next = {
         accessToken: tok.access_token!,
@@ -1150,9 +1135,15 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
       writeSessionCookie(c, await cipher.seal(next));
     } catch {
       clearSessionCookie(c);
-      return c.json({ error: 'refresh_failed' }, 401);
+      return c.json(source === 'me' ? { authenticated: false } : { error: 'refresh_failed' }, 401);
     }
     return profile(c, claims, 'cookie', next.idToken);
+  }
+
+  app.post('/refresh', async c => {
+    const rawCookie = getCookie(c, sessionCookieName);
+    if (!rawCookie) return c.json({ error: 'unauthenticated' }, 401);
+    return refresh(c, await cipher.open<OidcSession>(rawCookie), 'refresh');
   });
 
   app.post('/logout', async c => {
@@ -1202,37 +1193,12 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
       return c.json({ authenticated: false }, 401);
     }
     let claims: OidcTokenClaims;
-    let idToken = session.idToken;
     try {
       claims = await verifier.verifyAccessToken(session.accessToken);
     } catch {
-      if (!session.refreshToken) {
-        clearSessionCookie(c);
-        return c.json({ authenticated: false }, 401);
-      }
-      const issuer = await endpoints();
-      if (!issuer) return unavailable(c);
-      try {
-        const form = new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: session.refreshToken,
-        });
-        const tok = await exchangeToken(fetchImpl, issuer.tokenEndpoint, verifier.clientId, options.clientSecret, form);
-        claims = await verifier.verifyAccessToken(tok.access_token!);
-        const next: OidcSession = {
-          accessToken: tok.access_token!,
-          refreshToken: tok.refresh_token ?? session.refreshToken,
-          idToken: tok.id_token ?? session.idToken,
-          expiresAt: claims.exp,
-        };
-        idToken = next.idToken;
-        writeSessionCookie(c, await cipher.seal(next));
-      } catch {
-        clearSessionCookie(c);
-        return c.json({ authenticated: false }, 401);
-      }
+      return refresh(c, session, 'me');
     }
-    return profile(c, claims, 'cookie', idToken);
+    return profile(c, claims, 'cookie', session.idToken);
   });
 
   return app;
@@ -1353,40 +1319,26 @@ function refusalLocation(target: string, error: string, reason: OidcRefusalReaso
  * The issuer's access token is neither read nor kept.
  */
 export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
-  if (!options.sessionSecret) throw new Error('oidc: sessionSecret is required for the sign-in routes');
-  if (!options.redirectUri) throw new Error('oidc: redirectUri is required for the sign-in routes');
-  const verifier = new OidcTokenVerifier(options);
-  requireSecureUrl(verifier.issuerUrl, 'the issuerUrl of the sign-in routes');
-  const { protocol, origin } = requireSecureUrl(options.redirectUri, 'the redirectUri of the sign-in routes');
+  const { app, verifier, origin, callback } = authorizationCodeFlow(options, 'sign-in');
   const domains = checkDomains(options.allowedDomains);
   const google = new URL(verifier.issuerUrl).hostname === new URL(GOOGLE_ISSUER_URL).hostname;
   if (google && !domains && !options.resolveUser) {
     throw new Error('oidc: anyone can have a Google account, so the sign-in routes need allowedDomains or resolveUser');
   }
-  const { identity, redirectUri } = options;
+  const { identity } = options;
   const resolveUser = options.resolveUser ?? (({ email }: OidcSignInClaims) => identity.userOfLogin!(email));
   if (!options.resolveUser && !identity.userOfLogin) throw new Error('oidc: the sign-in routes need resolveUser, or an identity service with userOfLogin');
 
-  const cipher = new OidcSessionCipher(options.sessionSecret);
-  const fetchImpl = options.fetch ?? globalThis.fetch;
-  const now = options.now ?? (() => Date.now());
-  const scopes = options.scopes?.length ? options.scopes : DEFAULT_OIDC_SCOPES;
-  const txCookieName = `${options.sessionCookieName ?? DEFAULT_SESSION_COOKIE_NAME}_tx`;
-  const cookieSecure = options.cookieSecure ?? protocol === 'https:';
-  const defaultReturnTo = options.defaultReturnTo ?? '/';
   const { refusalReturnTo } = options;
   if (refusalReturnTo !== undefined && sanitizeReturnTo(refusalReturnTo, '') === '') {
     throw new Error(`oidc: refusalReturnTo is ${JSON.stringify(refusalReturnTo)}, which is no path on this origin, such as "/sign-in"`);
   }
 
-  const answer = (c: Context, status: 400 | 401 | 403 | 503, error: string, description: string) =>
-    c.json({ error, error_description: description }, status);
   /** Refuses the callback, which a browser is at because the issuer sent it there. */
   const refuse = (c: Context, status: 400 | 401 | 403 | 503, error: string, description: string, reason?: OidcRefusalReason) =>
     refusalReturnTo === undefined ? answer(c, status, error, description) : c.redirect(locationOn(origin, refusalLocation(refusalReturnTo, error, reason)), 302);
   const denied = (c: Context, description: string, reason?: OidcRefusalReason) => refuse(c, 403, 'access_denied', description, reason);
   const notHere = (c: Context, reason: OidcRefusalReason) => denied(c, 'The account may not sign in here', reason);
-  const UNAVAILABLE = [503, 'service_unavailable', 'The identity provider is unavailable'] as const;
   const refusesUser = (error: unknown): error is HttpProblem => error instanceof HttpProblem && [401, 403, 404].includes(error.status);
 
   /** Why the claims' account may not sign in, whoever its user is, or null. */
@@ -1399,65 +1351,10 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
     return domain !== undefined && domains.has(domain.toLowerCase()) ? null : ['The domain of the account is not allowed', 'domain_not_allowed'];
   }
 
-  const app = new Hono();
-
-  app.get('/login', async c => {
-    c.header('cache-control', 'no-store');
-    let issuer: OidcEndpoints;
-    try {
-      issuer = await verifier.endpoints();
-    } catch {
-      return answer(c, ...UNAVAILABLE);
-    }
-    const tx: LoginTransaction = {
-      state: randomBase64Url(24),
-      verifier: randomBase64Url(32),
-      nonce: randomBase64Url(24),
-      returnTo: sanitizeReturnTo(c.req.query('return_to') ?? c.req.query('returnTo'), defaultReturnTo),
-      expiresAt: Math.floor(now() / 1000) + TX_COOKIE_TTL_SECONDS,
-      issuer: verifier.issuerUrl,
-    };
-    setCookie(c, txCookieName, await cipher.seal(tx), {
-      httpOnly: true,
-      secure: cookieSecure,
-      sameSite: 'Lax',
-      path: '/',
-      maxAge: TX_COOKIE_TTL_SECONDS,
-    });
-    const params = new URLSearchParams({
-      response_type: 'code',
-      client_id: verifier.clientId,
-      redirect_uri: redirectUri,
-      scope: scopes.join(' '),
-      code_challenge: await pkceChallengeS256(tx.verifier),
-      code_challenge_method: 'S256',
-      state: tx.state,
-      nonce: tx.nonce,
-    });
-    return c.redirect(withQuery(issuer.authorizationEndpoint, params), 302);
-  });
-
-  app.get('/callback', async c => {
-    c.header('cache-control', 'no-store');
-    const rawTx = getCookie(c, txCookieName);
-    deleteCookie(c, txCookieName, { path: '/', secure: cookieSecure });
-    const state = c.req.query('state');
-    if (!state || !rawTx) return refuse(c, 400, 'invalid_request', 'Missing authorization state');
-    const tx = await cipher.open<LoginTransaction>(rawTx);
-    if (!tx || tx.state !== state || tx.issuer !== verifier.issuerUrl || Math.floor(now() / 1000) > tx.expiresAt) {
-      return refuse(c, 400, 'invalid_state', 'Invalid or expired authorization state');
-    }
-    if (c.req.query('error') !== undefined) return refuse(c, 400, 'authorization_failed', 'The identity provider did not sign the account in');
-    const code = c.req.query('code');
-    if (!code) return refuse(c, 400, 'invalid_request', 'Missing authorization code');
-
+  callback(refuse, async (c, tx, exchange) => {
     let claims: OidcTokenClaims;
     try {
-      const { tokenEndpoint } = await verifier.endpoints();
-      const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: tx.verifier });
-      const send = ((url: string, init?: RequestInit) =>
-        fetchImpl(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS) })) as typeof globalThis.fetch;
-      const { id_token: idToken } = await exchangeToken(send, tokenEndpoint, verifier.clientId, options.clientSecret, form);
+      const { id_token: idToken } = await exchange();
       if (typeof idToken !== 'string') throw unauthorized('The token endpoint answered no ID token');
       claims = await verifier.verifySignInToken(idToken, tx.nonce);
     } catch (error) {
@@ -1484,7 +1381,6 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
       return notHere(c, error.code === 'pending_approval' ? 'pending_approval' : 'disabled');
     }
     c.header('set-cookie', identity.sessionCookie(session.token), { append: true });
-    return c.redirect(locationOn(origin, sanitizeReturnTo(tx.returnTo, defaultReturnTo)), 302);
   });
 
   return app;

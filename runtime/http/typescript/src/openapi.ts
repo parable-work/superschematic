@@ -1,3 +1,4 @@
+import { isObject } from './encoding.js';
 import type { Env, Hono } from 'hono';
 
 /*
@@ -31,10 +32,6 @@ export interface OpenAPIOptions {
   readonly openAPIVersion?: string;
   /** The URL of the one server the served document lists; DEFAULT_OPENAPI_BASE_URL when absent or empty. */
   readonly openAPIBaseURL?: string;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** value with the keys of every object sorted, as the Go and Rust servers encode a document they parsed. */

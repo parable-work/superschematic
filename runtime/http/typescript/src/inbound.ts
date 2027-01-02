@@ -3,7 +3,7 @@ import { covers } from './auth.js';
 import { activeGrants } from './access.js';
 import type { Bucket } from './bucket.js';
 import { createLogger, type Logger } from './logger.js';
-import type { PlainRepository } from './orm.js';
+import { repositoriesOf, type PlainRepository } from './orm.js';
 import { normaliseAddress, sameId, type ChannelIdentityRow, type Notifier, type ReplyOutcome } from './notify.js';
 import { identityLapsed, partyPrincipal, partyTablesOf, sameUUID, type PartyRef } from './parties.js';
 import type { ChannelAdapter, InboundAttachment, InboundAuthentication, InboundMessage, WebhookRequest } from './providers/channel.js';
@@ -343,13 +343,6 @@ type Values = Record<string, unknown>;
 
 type RepositoryShape = Pick<PlainRepository, 'def' | 'findOne' | 'findMany' | 'createOne' | 'updateOne' | 'updateMany'>;
 
-function repositoriesOf(orm: object): [string, RepositoryShape][] {
-  return Object.entries(orm).filter((entry): entry is [string, RepositoryShape] => {
-    const value = entry[1] as RepositoryShape | undefined;
-    return typeof value === 'object' && value !== null && typeof value.def === 'object' && typeof value.findOne === 'function';
-  });
-}
-
 const DEFAULT_ADDRESS_KINDS: Readonly<Record<string, 'email' | 'phone' | 'handle'>> = { email: 'email', sms: 'phone', voice: 'phone' };
 
 /** The results of an SPF or DKIM check that fail it. */
@@ -447,7 +440,7 @@ export function createInbound(options: InboundOptions): Inbound {
   ].filter((addr, i, arr) => Boolean(addr) && arr.indexOf(addr) === i);
   const inboundAddress = inboundAddresses[0];
 
-  const all = repositoriesOf(orm);
+  const all = repositoriesOf<RepositoryShape>(orm);
   const conversationsMember = all.find(([, r]) => r.def.conversations === 'conversations')?.[0];
   const messagesMember = all.find(([, r]) => r.def.conversations === 'messages')?.[0];
   const identitiesMember = all.find(([, r]) => r.def.notifier === 'channelIdentities')?.[0];
@@ -1130,7 +1123,7 @@ export function createInbound(options: InboundOptions): Inbound {
     if (!row) throw new InboundError(`no message ${input.message}`);
     // Whoever files it must read the row it goes on: a party's run, held
     // to its grants, reaches the rows its role's paths reach.
-    const target = repositoriesOf(orm).find(([, r]) => r.def.name === input.to.table);
+    const target = repositoriesOf<RepositoryShape>(orm).find(([, r]) => r.def.name === input.to.table);
     if (!target) throw new InboundError(`${input.to.table} is no table of the database`);
     const seen = await orm.as(input.as)[target[0]].findOne({ [target[1].def.key]: { eq: input.to.key } });
     if (!seen) throw new InboundError(`${input.to.table} ${input.to.key} is not there`);

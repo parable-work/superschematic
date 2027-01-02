@@ -3,7 +3,7 @@ import { reachesOf, rolesByName } from './access.js';
 import type { Principal } from './auth.js';
 import { accessCallerOf } from './caller.js';
 import { requestIdOf } from './envelope.js';
-import { heldQuery, ormDialect, ormTenantScope, type PlainRepository } from './orm.js';
+import { heldQuery, ormDialect, ormTenantScope, repositoriesOf, repositoryOfType, type PlainRepository } from './orm.js';
 import { badRequest, methodNotAllowed, problemResponse, unauthorized, type HttpProblem } from './problem.js';
 import { postgresQuery, searchPlan } from './search-query.js';
 import { NoTenantError } from './tenancy.js';
@@ -138,17 +138,7 @@ function whole(value: number | undefined, fallback: number, min: number, max: nu
 
 /** The repositories of orm, each by its ORM member. */
 function members(orm: object): Map<string, Repository> {
-  const out = new Map<string, Repository>();
-  for (const [member, value] of Object.entries(orm)) {
-    const repository = value as Repository | undefined;
-    if (typeof repository === 'object' && repository !== null && typeof repository.def === 'object' && typeof repository.findMany === 'function') out.set(member, repository);
-  }
-  return out;
-}
-
-function repositoryOfType(orm: object, type: string): Repository | undefined {
-  for (const repository of members(orm).values()) if (repository.def?.name === type) return repository;
-  return undefined;
+  return new Map(repositoriesOf<Repository>(orm, 'findMany'));
 }
 
 function accessRepository(orm: object, kind: 'grants' | 'roles'): Repository | undefined {
@@ -165,7 +155,7 @@ function accessRepository(orm: object, kind: 'grants' | 'roles'): Repository | u
  */
 function reachFilter(orm: object, type: string, path: string, targetType: string, targetId: string): Values | undefined {
   const byMember = members(orm);
-  let at = repositoryOfType(orm, type);
+  let at = repositoryOfType<Repository>(orm, type, 'findMany');
   const steps = path.split('.');
   for (const step of steps) {
     if (!at) return undefined;
@@ -222,7 +212,7 @@ function entriesOf(grant: CopiedGrant | { readonly id: string; readonly reaches:
 
 /** The reach of the row of table whose key, as its index holds it, is key: the entries of grants that reach it. */
 async function reachOfRow(system: object, grants: readonly CopiedGrant[], table: string, definition: SearchableDefinition, key: string): Promise<string[]> {
-  const repository = repositoryOfType(system, table);
+  const repository = repositoryOfType<Repository>(system, table, 'findMany');
   if (!repository || grants.length === 0) return [];
   const wire = definition.uuid ? uuidFromDb(key) : key;
   const out: string[] = [];
@@ -376,7 +366,7 @@ async function copyGrant(system: OrmShape, copy: EnvironmentCopy, key: string): 
     if (own) await add(grant.targetType, grant.id, [held(own.definition, grant.targetId)]);
     for (const [table, paths] of Object.entries(grant.reaches)) {
       const source = sources.get(table);
-      const repository = repositoryOfType(system, table);
+      const repository = repositoryOfType<Repository>(system, table, 'findMany');
       if (!source || !repository) continue;
       for (const path of paths) {
         const entry = `${grant.id}:${table}:${path}`;

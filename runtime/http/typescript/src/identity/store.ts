@@ -273,6 +273,9 @@ import type { OAuthStore } from './oauthstore.js';
  * IdentityStoreError.
  */
 export interface IdentityStore {
+  /** Scope token lookup, membership, touch and roles to one connection.
+   * The supplied store is valid only during the callback. */
+  withAuthentication?<T>(read: (store: IdentityStore) => Promise<T>): Promise<T>;
   /** The user whose login equals login once the login scalar parses it, with their password hash. */
   findLogin(login: string): Promise<LoginRecord>;
   /** findLogin by the user's id. */

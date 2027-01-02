@@ -25,18 +25,17 @@ import { decodeJsonParam, decodeParams } from './params.js';
 import {
   HttpProblem,
   badRequest,
-  forbidden,
   gatewayTimeout,
   internal,
   notFound,
   notImplemented,
   payloadTooLarge,
   problemResponse,
-  refusedCheck,
   serviceUnauthorized,
   tooManyRequests,
   unauthorized,
 } from './problem.js';
+import { handlerRefusal, tenantRefusal } from './orm-problem.js';
 import { MemoryRateLimitStore, clientIpOf, remoteAddressKey, type PrincipalRateLimitStore, type RateLimitOptions, type RateLimitStore } from './ratelimit.js';
 import { authorizeService, type ServiceAuthenticator } from './serviceauth.js';
 import { RequestBindingError, externalPrincipal, type RequestBinding } from './request-binding.js';
@@ -891,38 +890,6 @@ function httpExceptionResponse(error: HTTPException, requestId: string): Respons
   return problemResponse(problemFromHttpException(error), requestId);
 }
 
-/**
- * The 400 of a write whose value its column refuses, such as a document a
- * RichText field may not hold (InvalidValueError), for an operation the
- * implementation writes, or undefined for any other error. It names the
- * field as the body's own check does (#1348).
- */
-function refusedValue(error: unknown): HttpProblem | undefined {
-  if (!(error instanceof Error) || error.name !== 'InvalidValueError') return undefined;
-  // By its name, since a bundle may hold the class twice, and by its members,
-  // since an app may have an error of that name.
-  const { field, reasons } = error as Error & { field?: unknown; reasons?: unknown };
-  if (typeof field !== 'string' || !Array.isArray(reasons)) return undefined;
-  return badRequest('A value does not fit its field', {
-    cause: error,
-    details: { reason: 'validation failed' },
-    extensions: { errors: { [field]: reasons.map(message => ({ validator: 'richText', message })) } },
-  });
-}
-
-/**
- * The 403 of a write the repositories refuse its caller, for an operation the
- * implementation writes: a share link alone writes no row whatever runs
- * behind @linkAccess() (#1360), and neither does a caller who only reads the
- * row. Its words stay in the server, since they name the row; needs is what
- * the caller lacks.
- */
-function refusedAccess(error: unknown): HttpProblem | undefined {
-  if (!(error instanceof Error) || error.name !== 'AccessRefusedError') return undefined;
-  const { needs } = error as Error & { needs?: unknown };
-  return forbidden(undefined, { cause: error, ...(typeof needs === 'string' ? { details: { needs } } : {}) });
-}
-
 async function failureResponse(error: unknown, ctx: RequestContext, options: RouterRuntimeOptions): Promise<Response> {
   // Answered already, by this function, for a row of a batch (#819).
   if (error instanceof AnsweredFailure) return error.response;
@@ -935,15 +902,14 @@ async function failureResponse(error: unknown, ctx: RequestContext, options: Rou
     if (error.status === 429 && typeof retryAfter === 'number') response.headers.set('retry-after', String(retryAfter));
     return response;
   }
-  if (error instanceof Error && error.name === 'NoTenantError') {
-    return problemResponse(forbidden('Tenant context is required', { cause: error }), ctx.requestId);
-  }
+  const tenant = tenantRefusal(error);
+  if (tenant) return problemResponse(tenant, ctx.requestId);
   if (options.onError) {
     const mapped = await options.onError(error, ctx);
     if (mapped instanceof Response) return mapped;
     if (mapped instanceof HttpProblem) return problemResponse(mapped, ctx.requestId);
   }
-  const refused = refusedValue(error) ?? refusedCheck(error) ?? refusedAccess(error);
+  const refused = handlerRefusal(error, true);
   if (refused) return problemResponse(refused, ctx.requestId);
   logInternalError(options.logger, failureSiteOf(ctx), error);
   return problemResponse(internal(undefined, { cause: error }), ctx.requestId);
@@ -1544,13 +1510,12 @@ export function errorHandler<E extends Env>(
     const requestId = requestIdOf(c.req.raw);
     if (error instanceof HTTPException) return httpExceptionResponse(error, requestId);
     if (error instanceof HttpProblem) return problemResponse(error, requestId);
-    if (error instanceof Error && error.name === 'NoTenantError') {
-      return problemResponse(forbidden('Tenant context is required', { cause: error }), requestId);
-    }
+    const tenant = tenantRefusal(error);
+    if (tenant) return problemResponse(tenant, requestId);
     const mapped = map?.(error, requestId);
     if (mapped instanceof Response) return mapped;
     if (mapped instanceof HttpProblem) return problemResponse(mapped, requestId);
-    const refused = refusedValue(error) ?? refusedCheck(error);
+    const refused = handlerRefusal(error, false);
     if (refused) return problemResponse(refused, requestId);
     logInternalError(options.logger, { requestId, method: c.req.method, path: c.req.path }, error);
     return problemResponse(internal(undefined, { cause: error }), requestId);

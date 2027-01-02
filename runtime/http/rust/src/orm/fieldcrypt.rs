@@ -166,67 +166,10 @@ pub fn is_valid_type_tag(tag: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Serializes `value` to compact canonical JSON with sorted object keys,
-/// matching Go and TypeScript byte for byte (#661).
+/// Serializes a typed field for sealing and blind indexing in the shared
+/// field profile (UTF-8 key order, raw separators and ECMAScript doubles).
 pub fn canonical_json(value: &Value) -> Result<String, String> {
-    let mut out = String::new();
-    write_canonical_json(&mut out, value)?;
-    Ok(out)
-}
-
-fn write_canonical_json(out: &mut String, value: &Value) -> Result<(), String> {
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                out.push_str(&i.to_string());
-            } else if let Some(u) = n.as_u64() {
-                out.push_str(&u.to_string());
-            } else if let Some(f) = n.as_f64() {
-                if !f.is_finite() {
-                    return Err("canonical_json: non-finite number".to_owned());
-                }
-                if f == 0.0 {
-                    out.push('0');
-                } else if f.fract() == 0.0 && f.abs() < 9007199254740992.0 {
-                    out.push_str(&(f as i64).to_string());
-                } else {
-                    out.push_str(&serde_json::to_string(n).map_err(|e| e.to_string())?);
-                }
-            } else {
-                out.push_str(&n.to_string());
-            }
-        }
-        Value::String(s) => {
-            out.push_str(&serde_json::to_string(s).map_err(|e| e.to_string())?);
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_canonical_json(out, item)?;
-            }
-            out.push(']');
-        }
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (i, key) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&serde_json::to_string(key).map_err(|e| e.to_string())?);
-                out.push(':');
-                write_canonical_json(out, &map[*key])?;
-            }
-            out.push('}');
-        }
-    }
-    Ok(())
+    Ok(crate::mcp::field_json(value))
 }
 
 fn additional_data(cell: FieldCell<'_>) -> Vec<u8> {
@@ -792,6 +735,7 @@ mod tests {
         field: String,
         #[serde(rename = "typeTag")]
         type_tag: Option<String>,
+        input: Option<String>,
         value: String,
         current: String,
         all: Vec<String>,
@@ -924,6 +868,10 @@ mod tests {
             }
         }
         for b in v.blind_indexes {
+            if let Some(input) = &b.input {
+                let value: Value = serde_json::from_str(input).expect("the typed input");
+                assert_eq!(canonical_json(&value).unwrap(), b.value, "{}", b.name);
+            }
             let ring = FieldKeyring::parse(&b.keyring).expect("the keyring");
             let (cur, all) = match &b.type_tag {
                 Some(tag) => (

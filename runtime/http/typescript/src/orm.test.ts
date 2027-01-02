@@ -4,6 +4,8 @@ import { sqliteOrm } from './orm-sqlite';
 import { openSqlite } from './sqlite';
 import {
   fenceBumps,
+  repositoriesOf,
+  repositoryOfType,
   isIdListUpdate,
   ListLimitError,
   NotFoundError,
@@ -24,6 +26,20 @@ import type { RowField } from './pgcodec';
 import { RulesRefusal, withRulesCore, type RulesLayout } from './rules';
 import { bumpVersion, rulesCore } from './rules.testing';
 import { uuidFromDb, uuidToDb } from './uuid';
+
+test('repository discovery respects the current handle, declaration order and required lookup method', () => {
+  const def = { name: 'Issue' };
+  const issues = { def, findOne: async () => null };
+  const alternate = { ...issues };
+  const calendar = { def, findMany: async () => [] };
+  const orm = { metadata: { def }, issues, alternate, calendar, transaction() {} };
+  expect(repositoriesOf(orm).map(([member]) => member)).toEqual(['issues', 'alternate']);
+  expect(repositoryOfType(orm, 'Issue')).toBe(issues);
+  expect(repositoryOfType(orm, 'issues')).toBeUndefined();
+  expect(repositoryOfType(orm, 'Issue', 'findMany')).toBe(calendar);
+  const scoped = { ...issues };
+  expect(repositoryOfType({ ...orm, issues: scoped }, 'Issue')).toBe(scoped);
+});
 
 // The statements an ORM's transaction runs around its function (D89),
 // over a pool that records each statement and answers with rows of its

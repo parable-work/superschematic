@@ -1,3 +1,5 @@
+import { Database } from 'bun:sqlite';
+import { sqliteDatabaseOf } from './sqlite-database.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -241,4 +243,51 @@ describe('ping', () => {
     };
     await expect(ping(wrong)).rejects.toThrow('answered SELECT 1 with 2');
   });
+});
+
+test('file statements reuse one metadata query and evict cold SQL', async () => {
+  const sqlite = new Database(':memory:');
+  let probes = 0;
+  let released = 0;
+  const preparations = new Map<string, number>();
+  const db = sqliteDatabaseOf({
+    exclusive: true,
+    prepare(sql) {
+      preparations.set(sql, (preparations.get(sql) ?? 0) + 1);
+      const stmt = sqlite.prepare(sql);
+      return {
+        all: stmt.all.bind(stmt),
+        get() {
+          if (sql.includes('total_changes()')) probes++;
+          return stmt.get();
+        },
+        finalize() { released++; stmt.finalize(); },
+      };
+    },
+    exec(sql) { sqlite.run(sql); },
+    close() { sqlite.close(); },
+  }, ':memory:');
+  opened.push(db);
+  await db.exec('CREATE TABLE event(id INTEGER PRIMARY KEY)');
+  const hot = db.prepare('SELECT * FROM event');
+  probes = 0;
+  const write = await db.prepare('INSERT INTO event DEFAULT VALUES').run();
+  expect(write.meta.changes).toBe(1);
+  expect((await hot.all()).meta.changes).toBe(0);
+  expect(probes).toBe(2);
+  const cold = db.prepare('SELECT 0');
+  for (let i = 0; i < 150; i++) {
+    await db.prepare('SELECT ' + i).all();
+    await hot.all();
+  }
+  expect(released).toBeGreaterThan(0);
+  await cold.all();
+  expect(preparations.get('SELECT 0')).toBe(2);
+  expect(preparations.get('SELECT * FROM event')).toBe(1);
+  await db.prepare('INSERT INTO event DEFAULT VALUES RETURNING id').first();
+  const result = await hot.all();
+  expect(result.meta.changes).toBe(0);
+  expect(result.meta.last_row_id).toBe(2);
+  db.close();
+  expect(released).toBe([...preparations.values()].reduce((a, b) => a + b, 0));
 });

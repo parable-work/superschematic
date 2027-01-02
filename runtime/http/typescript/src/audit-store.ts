@@ -78,6 +78,36 @@ function buildPayloadValue(spec: AuditChainTableSpec, values: Record<string, unk
 }
 
 /**
+ * Build a link on the transaction that will insert it. The ORM supplies
+ * its generated SQL table name (already quoted), and compares any kind
+ * of scope column as text. The direct store binds the column's own type.
+ */
+export async function nextAuditEntry(
+  tx: AuditSqlExecutor,
+  spec: Pick<AuditChainTableSpec, 'table' | 'scopeColumn' | 'dialect'> & { readonly ormTable?: string },
+  scopeId: string,
+  payload: unknown,
+  now?: Date,
+) {
+  const postgres = spec.dialect === 'postgres';
+  if (postgres) {
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${spec.table}:${scopeId}`]);
+  }
+  const table = spec.ormTable ?? quoteIdent(spec.table);
+  const cast = postgres && spec.ormTable !== undefined ? '::text' : '';
+  const parameter = !postgres && spec.ormTable !== undefined ? '?1' : sqlFor(spec.dialect).positional(1);
+  const where = spec.scopeColumn ? ` WHERE ${quoteIdent(spec.scopeColumn)}${cast} = ${parameter}` : '';
+  const result = await tx.query(`SELECT "seq", "entry_hash" FROM ${table}${where} ORDER BY "seq" DESC LIMIT 1`, spec.scopeColumn ? [scopeId] : []);
+  const head = result.rows[0];
+  const seq = head ? Number(head.seq) + 1 : 1;
+  const prevHash = head ? String(head.entry_hash).trim() : GENESIS_HASH;
+  const createdAtMicros = toStoragePrecision(now ?? new Date());
+  const canonicalPayload = canonicalJson(payload);
+  const entryHash = computeEntryHash(scopeId, seq, prevHash, createdAtMicros, canonicalPayload);
+  return { seq, prevHash, entryHash, createdAtMicros, canonicalPayload };
+}
+
+/**
  * Append one hash-chained row inside an active transaction executor.
  *
  * On Postgres, acquires `pg_advisory_xact_lock(hashtextextended(<table>:<scope>, 0))`
@@ -91,41 +121,10 @@ export async function appendAuditChainEntry(
   values: Record<string, unknown>,
   now: Date = new Date(),
 ): Promise<AppendAuditResult> {
-  const scopeId = scopeIdInput && scopeIdInput.length > 0 ? scopeIdInput : GLOBAL_SCOPE_ID;
+  const scopeId = scopeIdInput || GLOBAL_SCOPE_ID;
   const tableQ = quoteIdent(spec.table);
   const placeholder = sqlFor(spec.dialect).positional;
-
-  if (spec.dialect === 'postgres') {
-    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${spec.table}:${scopeId}`]);
-  }
-
-  let prevSeq = 0;
-  let prevHash = GENESIS_HASH;
-  if (spec.scopeColumn) {
-    const res = await tx.query(
-      `SELECT "seq", "entry_hash" FROM ${tableQ} WHERE ${quoteIdent(spec.scopeColumn)} = ${placeholder(1)} ORDER BY "seq" DESC LIMIT 1`,
-      [scopeId],
-    );
-    const head = res.rows[0];
-    if (head) {
-      prevSeq = Number(head.seq);
-      prevHash = String(head.entry_hash).trim();
-    }
-  } else {
-    const res = await tx.query(`SELECT "seq", "entry_hash" FROM ${tableQ} ORDER BY "seq" DESC LIMIT 1`);
-    const head = res.rows[0];
-    if (head) {
-      prevSeq = Number(head.seq);
-      prevHash = String(head.entry_hash).trim();
-    }
-  }
-
-  const nextSeq = prevSeq + 1;
-  const micros = toStoragePrecision(now);
-  const tsStr = formatUtcMicros(micros);
-  const canonicalPayload = canonicalJson(buildPayloadValue(spec, values));
-  const entryHash = computeEntryHash(scopeId, nextSeq, prevHash, micros, canonicalPayload);
-
+  const { seq, prevHash, entryHash, createdAtMicros, canonicalPayload } = await nextAuditEntry(tx, spec, scopeId, buildPayloadValue(spec, values), now);
   const id = typeof values.id === 'string' && values.id.length > 0 ? values.id : crypto.randomUUID();
   const cols: string[] = ['"id"'];
   const placeholders: string[] = [placeholder(1)];
@@ -156,16 +155,21 @@ export async function appendAuditChainEntry(
     placeholder(idx++),
     placeholder(idx++),
   );
-  args.push(nextSeq, prevHash, entryHash, tsStr);
+  args.push(seq, prevHash, entryHash, formatUtcMicros(createdAtMicros));
 
   await tx.query(`INSERT INTO ${tableQ} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`, args);
+  return { id, scopeId, seq, prevHash, entryHash, createdAtMicros };
+}
+
+/** Normalize SQL and decoded repository values to the same audit wire format. */
+export function storedAuditEntry(scopeId: string, seq: unknown, prevHash: unknown, entryHash: unknown, createdAt: unknown, payload: unknown): ChainEntry {
   return {
-    id,
     scopeId,
-    seq: nextSeq,
-    prevHash,
-    entryHash,
-    createdAtMicros: micros,
+    seq: Number(seq),
+    prevHash: String(prevHash).trim(),
+    entryHash: String(entryHash).trim(),
+    createdAtMicros: createdAt instanceof Date ? toStoragePrecision(createdAt) : parseUtcMicros(String(createdAt)),
+    payload,
   };
 }
 
@@ -198,11 +202,6 @@ export async function readAuditChainEntries(
     : await exec.query(`SELECT ${cols.join(', ')} FROM ${tableQ} ORDER BY "seq" ASC`);
 
   return res.rows.map(row => {
-    const createdRaw = row.created_at;
-    const createdAtMicros =
-      createdRaw instanceof Date
-        ? toStoragePrecision(createdRaw)
-        : parseUtcMicros(String(createdRaw));
     const rowScope = spec.scopeColumn ? String(row.__audit_scope) : GLOBAL_SCOPE_ID;
     let payload: unknown;
     if (spec.payloadColumn) {
@@ -223,15 +222,16 @@ export async function readAuditChainEntries(
       }
       payload = obj;
     }
-    return {
-      scopeId: rowScope,
-      seq: Number(row.seq),
-      prevHash: String(row.prev_hash).trim(),
-      entryHash: String(row.entry_hash).trim(),
-      createdAtMicros,
-      payload,
-    };
+    return storedAuditEntry(rowScope, row.seq, row.prev_hash, row.entry_hash, row.created_at, payload);
   });
+}
+
+type ReadEntries = (scopeId: string) => Promise<ChainEntry[]>;
+
+/** Keep reads scoped by their owner: direct SQL or a caller-bound ORM repository. */
+export async function verifyStoredChain(read: ReadEntries, scope: string | undefined, opts: VerifyChainOptions): Promise<ChainVerificationResult> {
+  const scopeId = scope || GLOBAL_SCOPE_ID;
+  return verifyChain(await read(scopeId), { ...opts, expectedScopeId: opts.expectedScopeId ?? scopeId });
 }
 
 /** Verify the stored audit chain for scopeId, throwing AuditTamperError on any mismatch. */
@@ -241,12 +241,7 @@ export async function verifyAuditChain(
   scopeId?: string,
   opts: VerifyChainOptions = {},
 ): Promise<ChainVerificationResult> {
-  const effectiveScope = scopeId && scopeId.length > 0 ? scopeId : GLOBAL_SCOPE_ID;
-  const entries = await readAuditChainEntries(exec, spec, effectiveScope);
-  return verifyChain(entries, {
-    ...opts,
-    expectedScopeId: opts.expectedScopeId ?? effectiveScope,
-  });
+  return verifyStoredChain(scope => readAuditChainEntries(exec, spec, scope), scopeId, opts);
 }
 
 /** Verify and export a scope's audit chain as a signed offline-verifiable JSON bundle. */
@@ -256,13 +251,22 @@ export async function exportAuditChain(
   scopeId?: string,
   opts: { signer?: AuditSigner; now?: Date } = {},
 ): Promise<ChainExportBundle> {
-  const effectiveScope = scopeId && scopeId.length > 0 ? scopeId : GLOBAL_SCOPE_ID;
-  const entries = await readAuditChainEntries(exec, spec, effectiveScope);
-  const verified = verifyChain(entries, { expectedScopeId: effectiveScope });
+  return exportStoredChain(spec.table, scope => readAuditChainEntries(exec, spec, scope), scopeId, opts);
+}
+
+export async function exportStoredChain(
+  table: string,
+  read: ReadEntries,
+  scope: string | undefined,
+  opts: { signer?: AuditSigner; now?: Date },
+): Promise<ChainExportBundle> {
+  const scopeId = scope || GLOBAL_SCOPE_ID;
+  const entries = await read(scopeId);
+  const verified = verifyChain(entries, { expectedScopeId: scopeId });
   const exportedAtMicros = toStoragePrecision(opts.now ?? new Date());
   const cpBody = {
-    table: spec.table,
-    scopeId: effectiveScope,
+    table,
+    scopeId,
     headSeq: verified.headSeq,
     headHash: verified.headHash,
     entryCount: verified.entryCount,
@@ -280,8 +284,8 @@ export async function exportAuditChain(
   return {
     kind: 'auditChainExport',
     version: AUDIT_HASH_VERSION,
-    table: spec.table,
-    scopeId: effectiveScope,
+    table,
+    scopeId,
     entries,
     checkpoint,
   };

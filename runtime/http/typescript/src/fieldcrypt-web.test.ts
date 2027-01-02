@@ -5,6 +5,7 @@ import { FieldKeyring } from './fieldcrypt';
 import {
   FieldEncryptionError,
   WebFieldKeyring,
+  canonicalJson,
   fieldKeyId,
   isFieldKeyring,
   newRowKey,
@@ -54,6 +55,7 @@ interface Vectors {
     table: string;
     field: string;
     typeTag?: string;
+    input?: string;
     value: string;
     current: string;
     all: string[];
@@ -138,6 +140,7 @@ describe('WebFieldKeyring envelopes match Go and node:crypto byte for byte (D85,
   for (const b of vectors.blindIndexes) {
     test(`blind index: ${b.name}`, () => {
       const ring = WebFieldKeyring.parse(b.keyring);
+      if (b.input !== undefined) expect(canonicalJson(JSON.parse(b.input))).toBe(b.value);
       const current = b.typeTag ? ring.blindIndexValue(b.table, b.field, b.typeTag, b.value) : ring.blindIndex(b.table, b.field, b.value);
       const all = b.typeTag ? ring.blindIndexValueAll(b.table, b.field, b.typeTag, b.value) : ring.blindIndexAll(b.table, b.field, b.value);
       expect(current).toBe(b.current);
@@ -189,6 +192,31 @@ describe('WebFieldKeyring interoperability and helpers', () => {
     expect(ring.isCurrent(a)).toBe(true);
     expect(a.startsWith(ring.currentPrefix.slice(0, -1))).toBe(true);
     expect(await ring.open(cell, b)).toBe('secret');
+  });
+
+  test('keeps sync errors and promise rejections distinct for malformed inputs', async () => {
+    const cell = { table: 'Note', field: 'code', row: '1' };
+    const node = FieldKeyring.parse(key1);
+    const web = WebFieldKeyring.parse(key1);
+    expect(() => node.open(cell, 'invalid')).toThrow(FieldEncryptionError);
+    expect(() => node.seal(cell, 'x', new Uint8Array(11))).toThrow(FieldEncryptionError);
+    await expect(web.open(cell, 'invalid')).rejects.toMatchObject({ reason: 'malformed' });
+    await expect(web.seal(cell, 'x', new Uint8Array(11))).rejects.toMatchObject({ reason: 'malformed' });
+    await expect(web.sealValue(cell, '', '42')).rejects.toMatchObject({ reason: 'malformed' });
+    // A missing tag from a JavaScript caller must never select the v1 path.
+    await expect(web.sealValue(cell, undefined!, '42')).rejects.toMatchObject({ reason: 'malformed' });
+    const typed = node.sealValue(cell, 'number', '42');
+    await expect(web.openValue(cell, 'other', typed)).rejects.toMatchObject({ reason: 'type-mismatch' });
+    await expect(web.open(cell, typed)).rejects.toMatchObject({ reason: 'malformed' });
+  });
+
+  test('preserves field bytes including a leading U+FEFF in both directions', async () => {
+    const cell = { table: 'Note', field: 'code', row: '1' };
+    const node = FieldKeyring.parse(key1);
+    const web = WebFieldKeyring.parse(key1);
+    const text = '\ufeffcode';
+    expect(await web.openAny(cell, node.seal(cell, text))).toEqual({ payload: text, typeTag: '' });
+    expect(node.open(cell, await web.seal(cell, text))).toBe(text);
   });
 
   test('names the cell, never the value or the key, in its errors', async () => {
