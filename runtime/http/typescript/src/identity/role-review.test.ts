@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
+import { at, databaseKinds, postgresDDL } from './fixture.testing';
 import {
   IdentityDescriptorError,
   IdentityService,
@@ -72,6 +73,45 @@ function openReviewDb(): { db: Database; store: IdentityStore } {
   db.exec(roleProposalDDL);
   const store = sqliteIdentityStore(bunSqlite(db), descriptorWithRoleProposal());
   return { db, store };
+}
+
+for (const kind of databaseKinds) {
+  test(`racing reviewers decide one proposal and preserve permission order on ${kind.name}`, async () => {
+    const ddl = kind.name === 'postgres'
+      ? postgresDDL + `
+        CREATE TABLE user_role_proposal (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(), kind TEXT NOT NULL, status TEXT NOT NULL,
+          role_id UUID NOT NULL REFERENCES role(id), user_id UUID REFERENCES "user"(id),
+          role_name TEXT, permissions TEXT[], proposed_by_id UUID NOT NULL REFERENCES "user"(id),
+          proposed_at TIMESTAMPTZ NOT NULL, decided_by_id UUID REFERENCES "user"(id), decided_at TIMESTAMPTZ
+        );`
+      : baseSqliteDDL + roleProposalDDL;
+    const db = await kind.open(ddl);
+    try {
+      const store = db.store(JSON.stringify(descriptorWithRoleProposal()));
+      const proposer = await store.createUser({ login: 'ada@example.com', name: 'Ada', passwordHash: 'h', at: at() });
+      const reviewer = await store.createUser({ login: 'bob@example.com', name: 'Bob', passwordHash: 'h', at: at() });
+      const role = await store.createRole('reader', ['read']);
+      const permissions = ['write', 'read'];
+      const proposal = await store.createRoleProposal({
+        kind: 'updateRole', roleId: role.id, roleName: 'writer', permissions, proposedBy: proposer.id, proposedAt: at(),
+      });
+      const approve = () => store.approveRoleProposal(proposal.id, reviewer.id, at(1000));
+      const results = await Promise.allSettled([approve(), approve()]);
+      expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+      for (const result of results) {
+        if (result.status === 'rejected') expect(isStoreError(result.reason, 'not_pending')).toBe(true);
+      }
+      expect(await store.getRole(role.id)).toEqual({ id: role.id, name: 'writer', permissions });
+      const grant = await store.createRoleProposal({
+        kind: 'grantRole', roleId: role.id, userId: reviewer.id, proposedBy: proposer.id, proposedAt: at(),
+      });
+      await store.approveRoleProposal(grant.id, reviewer.id, at(1000));
+      expect((await store.userRoles(reviewer.id)).map(r => r.id)).toEqual([role.id]);
+    } finally {
+      await db.close();
+    }
+  });
 }
 
 describe('reviewed role edits (#625)', () => {

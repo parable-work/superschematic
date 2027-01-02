@@ -3,7 +3,7 @@ import type { ShareTargetDefinition } from '../share.js';
 import { currentTenant, restoreWorkerTenantContext, withSystemBypass, withTenant } from '../tenancy.js';
 import { isHyphenatedUUID } from '../uuid.js';
 import type { IdentityDescriptor } from './descriptor.js';
-import { KeyCodec, exec, loginAddress, rows, textOf, timeParam, type SqlParam, type SqlRunner, type SqlStatement, type SqlWork } from './sqlstore.js';
+import { KeyCodec, change, loginAddress, rows, textOf, timeParam, type SqlParam, type SqlRunner, type SqlStatement, type SqlWork } from './sqlstore.js';
 
 /*
 The invitations of an address (#1360), as a sign-in claims them. An
@@ -142,24 +142,17 @@ export class SqlInvitationStore implements InvitationStore {
     return scoped ? withTenant(restoreWorkerTenantContext(invitation.tenant!), run) : run();
   }
 
-  private async claimed(invitation: OpenInvitation, user: string, email: string, at: Date): Promise<boolean> {
+  private claimed(invitation: OpenInvitation, user: string, email: string, at: Date): Promise<boolean> {
     const store = this;
-    const { batch } = this.runner;
-    if (batch) {
-      // D1 has no transaction to read in, so each statement of its batch
-      // asks again what the reads before it found.
-      const found = await this.runner.run(() => this.find(invitation, user, email, at), false);
-      if (found === undefined) return false;
-      const results = await batch.call(this.runner, this.statements(invitation, found, user, email, at));
-      return results.at(-1)!.changes > 0;
-    }
-    return this.runner.run(function* () {
+    return change(this.runner, function* () {
       const found = yield* store.find(invitation, user, email, at);
-      if (found === undefined) return false;
-      let changed = 0;
-      for (const statement of store.statements(invitation, found, user, email, at)) changed = yield* exec(statement.sql, statement.params);
-      return changed > 0;
-    }, true);
+      return {
+        writes: found ? store.statements(invitation, found, user, email, at) : [],
+        *answer(results) {
+          return (results.at(-1)?.changes ?? 0) > 0;
+        },
+      };
+    });
   }
 
   /**

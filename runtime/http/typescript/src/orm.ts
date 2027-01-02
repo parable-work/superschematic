@@ -25,6 +25,7 @@ import { FieldEncryptionError } from './fieldcrypt-error.js';
 import { canonicalJson as fieldCanonicalJson, isFieldKeyring, parseWebFieldKeys, type FieldCell, type FieldKeyringLike, type FieldKeys } from './fieldcrypt-web.js';
 import { columnKey, decodeRow, decodeValue, decodeVector, encodeParam, vectorDistance, type RowField } from './pgcodec.js';
 import { queriesOf, type QueryDefinition, type QueryTenantScope } from './queries.js';
+import { JSON_TEXT, type JsonText } from './orm-json.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
 import { FORMULAS_CALLER, type FormulaRunner, type FormulaSettling } from './rules-formulas.js';
 import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runRestore, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type ExecuteOptions, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions, type RulesStore } from './rules.js';
@@ -3102,6 +3103,7 @@ function recordConformanceFencesAndStates(
 }
 
 class TableRepository implements PlainRepository<Values> {
+  readonly [JSON_TEXT] = true;
   private readonly encrypted: readonly TableColumn[];
   /** The table's layout in the behaviors' layout document, when it composes behaviors (D103). */
   private readonly behaviors: RulesTable | undefined;
@@ -4178,6 +4180,23 @@ class TableRepository implements PlainRepository<Values> {
     for (const column of ordered) {
       const ops = filterOps(column);
       const member = filter[column.name] as Values | null | undefined;
+      // Match an internal JSON string path alongside the normal column,
+      // audience and tenant conditions. Bind both the path and the value.
+      const text = (member as Record<symbol, JsonText> | undefined)?.[JSON_TEXT];
+      if (text) {
+        if ((!column.json && !column.jsonText) || column.encrypted || !text.path.length || text.path.some(part => !/^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(part))) {
+          throw new Error(`orm: invalid JSON string filter for ${this.def.name}.${column.name}`);
+        }
+        const path = fill(c.placeholder, ++n);
+        const value = fill(c.placeholder, ++n);
+        if (this.orm.dialect === 'sqlite') {
+          conditions.push(`json_extract(${column.qualified}, ${path}) = ${value}`);
+          args.push(`$.${text.path.join('.')}`, text.value);
+        } else {
+          conditions.push(`(${column.qualified} #> ${path}::text[]) = to_jsonb(${value}::text)`);
+          args.push(`{${text.path.join(',')}}`, text.value);
+        }
+      }
       // A row rule's list of ids (#735): the rows whose list holds the
       // caller's id, a condition the rule alone writes (HOLDS).
       const holds = member === undefined || member === null ? undefined : (member as Record<symbol, unknown>)[HOLDS];

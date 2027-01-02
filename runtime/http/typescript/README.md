@@ -878,6 +878,32 @@ Postgres `SUPERSCHEMATIC_IDENTITY_TEST_DATABASE_URL` names when it is set.
 `bun run test` ends by building the package and running
 `scripts/identity-node-check.mjs` under Node.
 
+## Agent transcripts
+
+With `AgentsOptions.transcripts` configured, the TypeScript dispatcher keeps
+short transcripts on the run row. At `liveTranscriptThreshold` (20 by default)
+it stores immutable segments under `agent-runs/<encoded run ID>/live/`. The
+run's `transcriptObject` points at the latest segment. Each segment has
+`version: 1`, `previous` (the preceding object key or null), and `entries`.
+A segment with `post: true` completes the last running call with the same tool
+and optional reference. A finished run points at a redacted array under
+`archive/`. Old standalone arrays remain readable.
+
+Upgrade every reader before enabling the new writer on a shared bucket.
+Use the runtime transcript API to read the chain. Go and Rust expose
+structured content blocks as JSON text in their existing string fields.
+Keep one dispatcher responsible for writing each live run. Give the runtime
+read, write and delete access to its private bucket and keep the same bucket
+available across restarts. Live objects can include provider state that the
+model needs intact. Only the public transcript and finished array redact it.
+
+Generated repositories conditionally update the head and counters in one
+transaction. A custom adapter without `updateMany` must serialize concurrent
+transactions for a run across processes. An upload whose commit outcome is
+unknown can leave an unreferenced object. When reclaiming storage, follow
+all live heads through their previous keys and allow for in-flight uploads
+before removing unreferenced objects.
+
 ## A server in a stack
 
 A stack derives config fields for each API a server serves (section 3.4

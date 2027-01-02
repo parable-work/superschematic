@@ -870,20 +870,114 @@ export class MemoryActionStore implements ActionStore {
   }
 }
 
-interface SealedRecord {
-  readonly ref: string;
+type SealInput = Parameters<EphemeralSecretStore['seal']>[0];
+type SealEntry = SealInput & { readonly field?: string };
+type BundleInput = Parameters<NonNullable<EphemeralSecretStore['putBundle']>>[0];
+type KeyProvider = () => Promise<CryptoKey>;
+
+interface SealedRecord extends EphemeralCredentialRef {
   readonly runId: string;
-  readonly actionId: string;
-  readonly blockId: string;
-  readonly field?: string;
-  readonly kind: SealedActionBlock['kind'];
-  readonly site?: string;
-  readonly selector?: string;
-  readonly header?: string;
   readonly expiresAtMs: number;
-  readonly expiresAt: string;
-  iv: Uint8Array;
-  ciphertext: Uint8Array;
+  readonly iv: Uint8Array;
+  readonly ciphertext: Uint8Array;
+}
+
+function aesKeyProvider(rawKey?: Uint8Array): KeyProvider {
+  let key: Promise<CryptoKey> | undefined;
+  return () => key ??= rawKey
+    ? globalThis.crypto.subtle.importKey('raw', rawKey as BufferSource, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+    : globalThis.crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+
+// Keep this allowlist explicit. Neither the seal input nor a stored record is safe to expose.
+function credentialMetadata(rec: EphemeralCredentialRef): EphemeralCredentialRef {
+  return {
+    ref: rec.ref,
+    actionId: rec.actionId,
+    blockId: rec.blockId,
+    ...(rec.field ? { field: rec.field } : {}),
+    kind: rec.kind,
+    ...(rec.site ? { site: rec.site } : {}),
+    ...(rec.selector ? { selector: rec.selector } : {}),
+    ...(rec.header ? { header: rec.header } : {}),
+    expiresAt: rec.expiresAt,
+  };
+}
+
+async function encryptEntry(getKey: KeyProvider, input: SealEntry): Promise<SealedRecord> {
+  const base = `${EPHEMERAL_CREDENTIAL_PREFIX}${encodeURIComponent(input.actionId)}/${encodeURIComponent(input.blockId)}`;
+  const ref = input.field ? `${base}#${encodeURIComponent(input.field)}` : base;
+  const metadata = credentialMetadata({ ...input, ref, expiresAt: input.expiresAt.toISOString() });
+  const expiresAtMs = input.expiresAt.getTime();
+  const key = await getKey();
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(input.value);
+  try {
+    const encrypted = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+    return { ...metadata, runId: input.runId, expiresAtMs, iv, ciphertext: new Uint8Array(encrypted) };
+  } catch (err) {
+    iv.fill(0);
+    throw err;
+  } finally {
+    encoded.fill(0);
+  }
+}
+
+async function sealBundle({ fields, ...common }: BundleInput, seal: (input: SealEntry) => Promise<EphemeralCredentialRef>) {
+  const refs: EphemeralCredentialRef[] = [];
+  for (const [name, raw] of Object.entries(fields)) {
+    const field = name.trim();
+    if (field) refs.push(await seal({ ...common, field, value: typeof raw === 'string' ? raw : raw.reveal() }));
+  }
+  return refs;
+}
+
+function requireCredential<T>(record: T | null | undefined, ref: string): T {
+  if (!record) throw new InjectionError(`ephemeral credential ${ref} is missing, expired, or already consumed`);
+  return record;
+}
+
+// Synchronous up to the store's claim. A rejected pin must leave the entry available.
+function checkCredential(
+  rec: EphemeralCredentialRef & { readonly runId: string },
+  ref: string, runId: string, target: InjectionTarget, now: Date
+): number | null {
+  if (rec.runId !== runId) throw new InjectionError(`ephemeral credential ${ref} does not belong to run ${runId}`);
+  const expires = Date.parse(rec.expiresAt);
+  if (!Number.isFinite(expires) || expires <= now.getTime()) return null;
+  if (rec.site && !ephemeralSiteMatches(target.site, rec.site)) {
+    throw new InjectionError(`ephemeral credential ${ref} cannot be injected on ${target.site} (pinned to ${rec.site})`);
+  }
+  if (target.kind === 'fill' && rec.selector && rec.selector !== target.selector) {
+    throw new InjectionError(`ephemeral credential ${ref} is pinned to selector ${rec.selector}`);
+  }
+  if (target.kind === 'header' && rec.header && rec.header.toLowerCase() !== target.name.toLowerCase()) {
+    throw new InjectionError(`ephemeral credential ${ref} is pinned to header ${rec.header}`);
+  }
+  return expires;
+}
+
+function clearCiphertext(rec: Pick<SealedRecord, 'iv' | 'ciphertext'>): void {
+  rec.iv.fill(0);
+  rec.ciphertext.fill(0);
+}
+
+async function decryptInjection(
+  getKey: KeyProvider, rec: Pick<SealedRecord, 'ref' | 'iv' | 'ciphertext'>, target: InjectionTarget
+): Promise<Injection> {
+  let plaintext: Uint8Array | undefined;
+  try {
+    const key = await getKey();
+    const algorithm = { name: 'AES-GCM', iv: rec.iv as BufferSource };
+    plaintext = new Uint8Array(await globalThis.crypto.subtle.decrypt(algorithm, key, rec.ciphertext as BufferSource));
+    const secret = new SecretValue(new TextDecoder().decode(plaintext));
+    return target.kind === 'fill'
+      ? Injection.fill(rec.ref, target, secret)
+      : Injection.header(rec.ref, { site: target.site, name: target.name }, secret);
+  } finally {
+    plaintext?.fill(0);
+    clearCiphertext(rec);
+  }
 }
 
 /**
@@ -892,182 +986,45 @@ interface SealedRecord {
  */
 export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
   private readonly entries = new Map<string, SealedRecord>();
-  private keyPromise: Promise<CryptoKey> | null = null;
-  private readonly rawKeyBytes?: Uint8Array;
+  private readonly getKey: KeyProvider;
 
   constructor(options?: { readonly key?: Uint8Array }) {
-    if (options?.key) {
-      if (options.key.byteLength !== 32) {
-        throw new Error('MemoryEphemeralSecretStore: encryption key must be exactly 32 bytes (AES-256-GCM)');
-      }
-      this.rawKeyBytes = new Uint8Array(options.key);
+    if (options?.key && options.key.byteLength !== 32) {
+      throw new Error('MemoryEphemeralSecretStore: encryption key must be exactly 32 bytes (AES-256-GCM)');
     }
-  }
-
-  private async getKey(): Promise<CryptoKey> {
-    if (!this.keyPromise) {
-      const subtle = globalThis.crypto.subtle;
-      if (this.rawKeyBytes) {
-        this.keyPromise = subtle.importKey('raw', this.rawKeyBytes as BufferSource, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-      } else {
-        this.keyPromise = subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-      }
-    }
-    return this.keyPromise;
+    this.getKey = aesKeyProvider(options?.key && new Uint8Array(options.key));
   }
 
   private wipeRecord(rec: SealedRecord): void {
-    rec.ciphertext.fill(0);
-    rec.iv.fill(0);
+    clearCiphertext(rec);
     this.entries.delete(rec.ref);
   }
 
-  private async sealEntry(input: {
-    readonly runId: string;
-    readonly actionId: string;
-    readonly blockId: string;
-    readonly field?: string;
-    readonly kind: SealedActionBlock['kind'];
-    readonly value: string;
-    readonly expiresAt: Date;
-    readonly site?: string;
-    readonly selector?: string;
-    readonly header?: string;
-  }): Promise<EphemeralCredentialRef> {
-    const key = await this.getKey();
-    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-    const encoded = new TextEncoder().encode(input.value);
-    let encrypted: ArrayBuffer;
-    try {
-      encrypted = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
-    } finally {
-      encoded.fill(0);
-    }
-    const baseRef = `${EPHEMERAL_CREDENTIAL_PREFIX}${encodeURIComponent(input.actionId)}/${encodeURIComponent(input.blockId)}`;
-    const ref = input.field ? `${baseRef}#${encodeURIComponent(input.field)}` : baseRef;
-    const existing = this.entries.get(ref);
+  async seal(input: SealInput): Promise<EphemeralCredentialRef> {
+    const rec = await encryptEntry(this.getKey, input);
+    const existing = this.entries.get(rec.ref);
     if (existing) this.wipeRecord(existing);
-    const expiresAt = input.expiresAt.toISOString();
-    const rec: SealedRecord = {
-      ref,
-      runId: input.runId,
-      actionId: input.actionId,
-      blockId: input.blockId,
-      ...(input.field ? { field: input.field } : {}),
-      kind: input.kind,
-      ...(input.site ? { site: input.site } : {}),
-      ...(input.selector ? { selector: input.selector } : {}),
-      ...(input.header ? { header: input.header } : {}),
-      expiresAtMs: input.expiresAt.getTime(),
-      expiresAt,
-      iv,
-      ciphertext: new Uint8Array(encrypted),
-    };
-    this.entries.set(ref, rec);
-    return {
-      ref,
-      actionId: rec.actionId,
-      blockId: rec.blockId,
-      ...(rec.field ? { field: rec.field } : {}),
-      kind: rec.kind,
-      ...(rec.site ? { site: rec.site } : {}),
-      ...(rec.selector ? { selector: rec.selector } : {}),
-      ...(rec.header ? { header: rec.header } : {}),
-      expiresAt: rec.expiresAt,
-    };
+    this.entries.set(rec.ref, rec);
+    return credentialMetadata(rec);
   }
 
-  async seal(input: {
-    readonly runId: string;
-    readonly actionId: string;
-    readonly blockId: string;
-    readonly kind: SealedActionBlock['kind'];
-    readonly value: string;
-    readonly expiresAt: Date;
-    readonly site?: string;
-    readonly selector?: string;
-    readonly header?: string;
-  }): Promise<EphemeralCredentialRef> {
-    return this.sealEntry(input);
-  }
-
-  async putBundle(input: {
-    readonly runId: string;
-    readonly actionId: string;
-    readonly blockId: string;
-    readonly kind: SealedActionBlock['kind'];
-    readonly fields: Readonly<Record<string, Revealable<string> | string>>;
-    readonly expiresAt: Date;
-    readonly site?: string;
-    readonly selector?: string;
-    readonly header?: string;
-  }): Promise<readonly EphemeralCredentialRef[]> {
-    const out: EphemeralCredentialRef[] = [];
-    for (const [fieldName, rawVal] of Object.entries(input.fields)) {
-      const cleanField = fieldName.trim();
-      if (!cleanField) continue;
-      const plain = typeof rawVal === 'string' ? rawVal : rawVal.reveal();
-      out.push(
-        await this.sealEntry({
-          runId: input.runId,
-          actionId: input.actionId,
-          blockId: input.blockId,
-          field: cleanField,
-          kind: input.kind,
-          value: plain,
-          expiresAt: input.expiresAt,
-          ...(input.site ? { site: input.site } : {}),
-          ...(input.selector ? { selector: input.selector } : {}),
-          ...(input.header ? { header: input.header } : {}),
-        })
-      );
-    }
-    return out;
+  putBundle(input: BundleInput): Promise<readonly EphemeralCredentialRef[]> {
+    return sealBundle(input, entry => this.seal(entry));
   }
 
   async consume(ref: string, runId: string, target: InjectionTarget, now: Date = new Date()): Promise<Injection> {
-    let lookupRef = ref;
-    let rec = this.entries.get(lookupRef);
-    if (!rec && target.kind === 'fill' && target.field && !ref.includes('#')) {
-      lookupRef = `${ref}#${encodeURIComponent(target.field)}`;
-      rec = this.entries.get(lookupRef);
+    let entry = this.entries.get(ref);
+    if (!entry && target.kind === 'fill' && target.field && !ref.includes('#')) {
+      entry = this.entries.get(`${ref}#${encodeURIComponent(target.field)}`);
     }
-    if (!rec) {
-      throw new InjectionError(`ephemeral credential ${ref} is missing, expired, or already consumed`);
-    }
-    if (rec.runId !== runId) {
-      throw new InjectionError(`ephemeral credential ${ref} does not belong to run ${runId}`);
-    }
-    if (rec.expiresAtMs <= now.getTime()) {
+    const rec = requireCredential(entry, ref);
+    if (checkCredential(rec, ref, runId, target, now) === null) {
       this.wipeRecord(rec);
       throw new InjectionError(`ephemeral credential ${ref} has expired`);
     }
-    if (rec.site && !ephemeralSiteMatches(target.site, rec.site)) {
-      throw new InjectionError(`ephemeral credential ${ref} cannot be injected on ${target.site} (pinned to ${rec.site})`);
-    }
-    if (target.kind === 'fill' && rec.selector && rec.selector !== target.selector) {
-      throw new InjectionError(`ephemeral credential ${ref} is pinned to selector ${rec.selector}`);
-    }
-    if (target.kind === 'header' && rec.header && rec.header.toLowerCase() !== target.name.toLowerCase()) {
-      throw new InjectionError(`ephemeral credential ${ref} is pinned to header ${rec.header}`);
-    }
-    // Atomically remove from map BEFORE async decrypt so concurrent reads cannot consume twice.
+    // No await before deletion. Two consumers must never decrypt the same entry.
     this.entries.delete(rec.ref);
-    const key = await this.getKey();
-    let plainBuf: ArrayBuffer;
-    try {
-      plainBuf = await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv as BufferSource }, key, rec.ciphertext as BufferSource);
-    } finally {
-      rec.ciphertext.fill(0);
-      rec.iv.fill(0);
-    }
-    const plainBytes = new Uint8Array(plainBuf);
-    const plainText = new TextDecoder().decode(plainBytes);
-    plainBytes.fill(0);
-    const secret = new SecretValue(plainText);
-    return target.kind === 'fill'
-      ? Injection.fill(rec.ref, target, secret)
-      : Injection.header(rec.ref, { site: target.site, name: target.name }, secret);
+    return decryptInjection(this.getKey, rec, target);
   }
 
   async listForRun(runId: string, now: Date = new Date()): Promise<readonly EphemeralCredentialRef[]> {
@@ -1075,17 +1032,7 @@ export class MemoryEphemeralSecretStore implements EphemeralSecretStore {
     const out: EphemeralCredentialRef[] = [];
     for (const rec of this.entries.values()) {
       if (rec.runId !== runId) continue;
-      out.push({
-        ref: rec.ref,
-        actionId: rec.actionId,
-        blockId: rec.blockId,
-        ...(rec.field ? { field: rec.field } : {}),
-        kind: rec.kind,
-        ...(rec.site ? { site: rec.site } : {}),
-        ...(rec.selector ? { selector: rec.selector } : {}),
-        ...(rec.header ? { header: rec.header } : {}),
-        expiresAt: rec.expiresAt,
-      });
+      out.push(credentialMetadata(rec));
     }
     return out;
   }
@@ -1292,18 +1239,9 @@ export function createBucketCiphertextBackend(bucket: Pick<Bucket, 'put' | 'get'
   };
 }
 
-interface SharedSealedEnvelope {
+interface SharedSealedEnvelope extends EphemeralCredentialRef {
   readonly v: 1;
-  readonly ref: string;
   readonly runId: string;
-  readonly actionId: string;
-  readonly blockId: string;
-  readonly field?: string;
-  readonly kind: SealedActionBlock['kind'];
-  readonly site?: string;
-  readonly selector?: string;
-  readonly header?: string;
-  readonly expiresAt: string;
   readonly iv: string;
   readonly ct: string;
 }
@@ -1341,15 +1279,7 @@ export interface Aes256GcmJsonBox {
 /** Creates a Workers-safe Web Crypto AES-256-GCM JSON box using a supplied 32-byte key or fresh in-memory 256-bit key. */
 export function createAes256GcmJsonBox(keyInput?: Uint8Array | string | Revealable<string>): Aes256GcmJsonBox {
   const rawKey = keyInput !== undefined ? parseAes256Key(keyInput) : undefined;
-  let keyPromise: Promise<CryptoKey> | null = null;
-  const getKey = (): Promise<CryptoKey> => {
-    if (!keyPromise) {
-      keyPromise = rawKey
-        ? globalThis.crypto.subtle.importKey('raw', rawKey as BufferSource, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
-        : globalThis.crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-    }
-    return keyPromise;
-  };
+  const getKey = aesKeyProvider(rawKey);
   return {
     async encrypt(payload: unknown): Promise<string> {
       const key = await getKey();
@@ -1410,14 +1340,7 @@ export interface EncryptedEphemeralSecretStoreOptions {
  * and hard-deletes ciphertext immediately on consumption, cancellation, or expiry.
  */
 export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralSecretStoreOptions): EphemeralSecretStore {
-  const keyBytes = parseAes256Key(options.key);
-  let keyPromise: Promise<CryptoKey> | null = null;
-  const getKey = (): Promise<CryptoKey> => {
-    if (!keyPromise) {
-      keyPromise = globalThis.crypto.subtle.importKey('raw', keyBytes as BufferSource, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-    }
-    return keyPromise;
-  };
+  const getKey = aesKeyProvider(parseAes256Key(options.key));
   const inFlight = new Set<string>();
 
   const loadEnvelope = async (key: string): Promise<SharedSealedEnvelope | null> => {
@@ -1431,91 +1354,26 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
     }
   };
 
-  const sealEntry = async (input: {
-    readonly runId: string;
-    readonly actionId: string;
-    readonly blockId: string;
-    readonly field?: string;
-    readonly kind: SealedActionBlock['kind'];
-    readonly value: string;
-    readonly expiresAt: Date;
-    readonly site?: string;
-    readonly selector?: string;
-    readonly header?: string;
-  }): Promise<EphemeralCredentialRef> => {
-    const key = await getKey();
-    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-    const encoded = new TextEncoder().encode(input.value);
-    let encrypted: ArrayBuffer;
+  const sealEntry = async (input: SealEntry): Promise<EphemeralCredentialRef> => {
+    const rec = await encryptEntry(getKey, input);
+    const metadata = credentialMetadata(rec);
+    let serialized: string;
     try {
-      encrypted = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+      const envelope: SharedSealedEnvelope = {
+        v: 1, ...metadata, runId: rec.runId, iv: bytesToBase64(rec.iv), ct: bytesToBase64(rec.ciphertext),
+      };
+      serialized = JSON.stringify(envelope);
     } finally {
-      encoded.fill(0);
+      clearCiphertext(rec);
     }
-    const baseRef = `${EPHEMERAL_CREDENTIAL_PREFIX}${encodeURIComponent(input.actionId)}/${encodeURIComponent(input.blockId)}`;
-    const ref = input.field ? `${baseRef}#${encodeURIComponent(input.field)}` : baseRef;
-    const expiresAt = input.expiresAt.toISOString();
-    const ctBytes = new Uint8Array(encrypted);
-    const envelope: SharedSealedEnvelope = {
-      v: 1,
-      ref,
-      runId: input.runId,
-      actionId: input.actionId,
-      blockId: input.blockId,
-      ...(input.field ? { field: input.field } : {}),
-      kind: input.kind,
-      ...(input.site ? { site: input.site } : {}),
-      ...(input.selector ? { selector: input.selector } : {}),
-      ...(input.header ? { header: input.header } : {}),
-      expiresAt,
-      iv: bytesToBase64(iv),
-      ct: bytesToBase64(ctBytes),
-    };
-    iv.fill(0);
-    ctBytes.fill(0);
-    const ttlSeconds = Math.max(1, Math.ceil((input.expiresAt.getTime() - Date.now()) / 1000));
-    await options.backend.put(envelopeKey(input.runId, input.actionId, input.blockId, input.field), JSON.stringify(envelope), { ttlSeconds });
-    return {
-      ref,
-      actionId: input.actionId,
-      blockId: input.blockId,
-      ...(input.field ? { field: input.field } : {}),
-      kind: input.kind,
-      ...(input.site ? { site: input.site } : {}),
-      ...(input.selector ? { selector: input.selector } : {}),
-      ...(input.header ? { header: input.header } : {}),
-      expiresAt,
-    };
+    const ttlSeconds = Math.max(1, Math.ceil((rec.expiresAtMs - Date.now()) / 1000));
+    await options.backend.put(envelopeKey(rec.runId, rec.actionId, rec.blockId, rec.field), serialized, { ttlSeconds });
+    return metadata;
   };
 
   return {
-    async seal(input) {
-      return sealEntry(input);
-    },
-
-    async putBundle(input) {
-      const out: EphemeralCredentialRef[] = [];
-      for (const [fieldName, rawVal] of Object.entries(input.fields)) {
-        const cleanField = fieldName.trim();
-        if (!cleanField) continue;
-        const plain = typeof rawVal === 'string' ? rawVal : rawVal.reveal();
-        out.push(
-          await sealEntry({
-            runId: input.runId,
-            actionId: input.actionId,
-            blockId: input.blockId,
-            field: cleanField,
-            kind: input.kind,
-            value: plain,
-            expiresAt: input.expiresAt,
-            ...(input.site ? { site: input.site } : {}),
-            ...(input.selector ? { selector: input.selector } : {}),
-            ...(input.header ? { header: input.header } : {}),
-          })
-        );
-      }
-      return out;
-    },
+    seal: sealEntry,
+    putBundle: input => sealBundle(input, sealEntry),
 
     async consume(ref, runId, target, now = new Date()) {
       const parts = parseEphemeralRef(ref);
@@ -1527,26 +1385,11 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
       }
       inFlight.add(objKey);
       try {
-        const envelope = await loadEnvelope(objKey);
-        if (!envelope) {
-          throw new InjectionError(`ephemeral credential ${ref} is missing, expired, or already consumed`);
-        }
-        if (envelope.runId !== runId) {
-          throw new InjectionError(`ephemeral credential ${ref} does not belong to run ${runId}`);
-        }
-        const expMs = new Date(envelope.expiresAt).getTime();
-        if (expMs <= now.getTime()) {
+        const envelope = requireCredential(await loadEnvelope(objKey), ref);
+        const expMs = checkCredential(envelope, ref, runId, target, now);
+        if (expMs === null) {
           await options.backend.delete(objKey).catch(() => undefined);
           throw new InjectionError(`ephemeral credential ${ref} has expired`);
-        }
-        if (envelope.site && !ephemeralSiteMatches(target.site, envelope.site)) {
-          throw new InjectionError(`ephemeral credential ${ref} cannot be injected on ${target.site} (pinned to ${envelope.site})`);
-        }
-        if (target.kind === 'fill' && envelope.selector && envelope.selector !== target.selector) {
-          throw new InjectionError(`ephemeral credential ${ref} is pinned to selector ${envelope.selector}`);
-        }
-        if (target.kind === 'header' && envelope.header && envelope.header.toLowerCase() !== target.name.toLowerCase()) {
-          throw new InjectionError(`ephemeral credential ${ref} is pinned to header ${envelope.header}`);
         }
         if (options.claimStore?.available()) {
           const ttlMs = Math.max(60_000, expMs - now.getTime() + 60_000);
@@ -1558,23 +1401,9 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
         }
         // Delete ciphertext BEFORE decrypting so a retry or replay cannot read it again.
         await options.backend.delete(objKey);
-        const iv = base64ToBytes(envelope.iv);
-        const ct = base64ToBytes(envelope.ct);
-        const key = await getKey();
-        let plainBuf: ArrayBuffer;
-        try {
-          plainBuf = await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv as BufferSource }, key, ct as BufferSource);
-        } finally {
-          iv.fill(0);
-          ct.fill(0);
-        }
-        const plainBytes = new Uint8Array(plainBuf);
-        const plainText = new TextDecoder().decode(plainBytes);
-        plainBytes.fill(0);
-        const secret = new SecretValue(plainText);
-        return target.kind === 'fill'
-          ? Injection.fill(envelope.ref, target, secret)
-          : Injection.header(envelope.ref, { site: target.site, name: target.name }, secret);
+        return await decryptInjection(getKey, {
+          ref: envelope.ref, iv: base64ToBytes(envelope.iv), ciphertext: base64ToBytes(envelope.ct),
+        }, target);
       } finally {
         inFlight.delete(objKey);
       }
@@ -1591,17 +1420,7 @@ export function createEncryptedEphemeralSecretStore(options: EncryptedEphemeralS
           await options.backend.delete(k).catch(() => undefined);
           continue;
         }
-        out.push({
-          ref: env.ref,
-          actionId: env.actionId,
-          blockId: env.blockId,
-          ...(env.field ? { field: env.field } : {}),
-          kind: env.kind,
-          ...(env.site ? { site: env.site } : {}),
-          ...(env.selector ? { selector: env.selector } : {}),
-          ...(env.header ? { header: env.header } : {}),
-          expiresAt: env.expiresAt,
-        });
+        out.push(credentialMetadata(env));
       }
       return out;
     },

@@ -401,7 +401,7 @@ pub struct TranscriptEntry {
     pub r#ref: Option<String>,
 }
 
-/// Where a run's transcript is kept once it ends: a bucket's objects.
+/// Bucket objects holding an archived transcript or its live segments.
 #[async_trait]
 pub trait TranscriptStore: Send + Sync {
     async fn put(&self, name: &str, body: String) -> Result<(), BoxError>;
@@ -5110,20 +5110,42 @@ impl Agents {
         out
     }
 
-    /// A run's redacted transcript: the bucket's once the run ended, else
-    /// the run row's, its completions' provider state redacted with the
-    /// rest.
+    /// A run's redacted transcript. Reads both inline and bucket-backed
+    /// runs, including a live run written by the TypeScript dispatcher.
     pub async fn transcript(&self, run_id: &str) -> Result<Vec<TranscriptEntry>> {
-        let Some(run) = self.run_row(run_id).await? else {
+        let Some(mut run) = self.run_row(run_id).await? else {
             return Ok(Vec::new());
         };
-        let entries = match (&self.inner.transcripts, opt(&run, "transcriptObject")) {
-            (Some(store), Some(object)) if opt(&run, "transcriptPrunedAt").is_none() => {
-                let text = store.get(&object).await?.unwrap_or_else(|| "[]".to_owned());
-                serde_json::from_str(&text).unwrap_or(json!([]))
+        let mut retried = false;
+        let entries = loop {
+            let (Some(store), Some(object)) =
+                (&self.inner.transcripts, opt(&run, "transcriptObject"))
+            else {
+                break run.remove("transcript").unwrap_or(json!([]));
+            };
+            if opt(&run, "transcriptPrunedAt").is_some() {
+                return Ok(Vec::new());
             }
-            _ => self.redact(&run.get("transcript").cloned().unwrap_or(json!([]))),
+            match super::transcript::read(store.as_ref(), run_id, &object).await {
+                Ok(entries) => break entries,
+                Err(err) if !retried => {
+                    // A finish or prune may have retired this snapshot while we read it.
+                    let Some(latest) = self.run_row(run_id).await? else {
+                        return Ok(Vec::new());
+                    };
+                    if opt(&latest, "transcriptPrunedAt").is_none()
+                        && opt(&latest, "transcriptObject").as_deref() == Some(object.as_str())
+                    {
+                        return Err(err);
+                    }
+                    retried = true;
+                    run = latest;
+                }
+                Err(err) => return Err(err),
+            }
         };
+        let mut entries = self.redact(&entries);
+        super::transcript::text_blocks(&mut entries);
         Ok(serde_json::from_value(entries).unwrap_or_default())
     }
 

@@ -298,3 +298,34 @@ describe('WS5: payment_card block validation, Luhn/expiry/CVV checks, and multi-
     await expect(box.decrypt(tampered)).rejects.toThrow();
   });
 });
+
+describe('ephemeral store contract', () => {
+  for (const kind of ['memory', 'shared']) {
+    test(`${kind} checks pins before a one-shot claim and expires at the boundary`, async () => {
+      const backend = createMemoryCiphertextBackend();
+      const store = kind === 'memory'
+        ? new MemoryEphemeralSecretStore()
+        : createEncryptedEphemeralSecretStore({ key: new Uint8Array(32), backend });
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 30_000);
+      const pins = { actionId: 'a/b', blockId: 'b#c', kind: 'secret', site: 'example.org', header: 'X-Test', selector: '#field' } as const;
+      const input = { ...pins, runId: 'r', value: 'test-only-value', expiresAt };
+      const ref = await store.seal(input);
+      expect(ref).toEqual({ ...pins, expiresAt: expiresAt.toISOString(), ref: 'ephemeral://a%2Fb/b%23c' });
+      expect([...backend.store.values()].join('')).not.toContain(input.value);
+      const target = { kind: 'header', site: 'https://example.org', name: 'x-test' } as const;
+      await expect(store.consume(ref.ref, 'other', target, now)).rejects.toThrow(InjectionError);
+      await expect(store.consume(ref.ref, 'r', { ...target, name: 'x-other' }, now)).rejects.toThrow(/header/);
+      await expect(store.consume(ref.ref, 'r', { kind: 'fill', site: target.site, selector: '#other' }, now)).rejects.toThrow(/selector/);
+      expect(await store.listForRun('r', now)).toEqual([ref]);
+      const consume = () => store.consume(ref.ref, 'r', target, now);
+      const results = await Promise.allSettled([consume(), consume()]);
+      expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+      expect(await store.listForRun('r', now)).toEqual([]);
+      await store.seal(input);
+      await expect(store.consume(ref.ref, 'r', target, expiresAt)).rejects.toThrow(/expired/);
+      expect(await store.hasActiveForRun('r', now)).toBe(false);
+      expect(backend.store.size).toBe(0);
+    });
+  }
+});

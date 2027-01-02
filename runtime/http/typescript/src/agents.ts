@@ -50,6 +50,16 @@ import {
   type ValidatedPaymentCard,
 } from './agent-actions.js';
 import { principalCaller } from './behavior-routes.js';
+import {
+  AGENT_TOOL_SURFACES, type AgentToolSurface, agentLimitsOf, validatedIntegerLimits,
+  enableInternetOf, enableNodeScriptOf, profileOf, sizeOf, toolSurfaceOf, vfsConfigOf,
+} from './agents-limits.js';
+import { awaitedChildrenSettled, wakeTransition, type ChildSettlement, type WakeOptions } from './agents-run-state.js';
+import { createAgentBudget } from './agents-budget.js';
+import {
+  LOCAL_TOOL_POLICY, hasBashCapability, hasScriptCapability, hybridDirectToolsOf,
+  isVfsBashToolForDefinition, isVfsCodeToolForDefinition, localToolAllowed, resolveLocalToolPolicy, urlMatchesSite,
+} from './agents-tool-policy.js';
 import type { BucketBody } from './bucket.js';
 import { withCaller } from './caller.js';
 import { currentHyperdriveScope, keepHyperdriveAlive, runInHyperdriveScope } from './hyperdrive-scope.js';
@@ -57,9 +67,6 @@ import { createLogger, type Logger } from './logger.js';
 import { SUBSCRIPTION_KEEPALIVE_MS } from './subscribe.js';
 import { serveMcp, isHiddenLifecycleHookName, type McpCallGate, type McpCallOutcome, type McpTool, type McpToolSet } from './mcp.js';
 import {
-  DEFAULT_MAX_CONTEXT_RECOVERIES_PER_TURN,
-  DEFAULT_MAX_TOKEN_RECOVERIES_PER_TURN,
-  DEFAULT_MIN_COMPACTION_BUDGET_BYTES,
   ERROR_REFLECTION_HINT,
   MAX_TOKENS_RECOVERY_MESSAGE,
   escapeSemanticText,
@@ -67,9 +74,6 @@ import {
   semanticSection,
 } from './agents-recovery.js';
 import {
-  DEFAULT_MAX_REPLY_REMINDERS,
-  DEFAULT_REPLY_TOOL_NAMES,
-  DEFAULT_STOP_MAX_REJECTIONS,
   buildReplyGuardReminder,
   callLifecycleHooks,
   combineStopFeedback,
@@ -85,10 +89,8 @@ import {
   type TriStateCount,
   type UsageIntegrity,
 } from './agents-lifecycle.js';
+import { createToolGuard, toolProblem as problem } from './agents-tool-guard.js';
 import {
-  DEFAULT_COLD_MAX_BYTES,
-  DEFAULT_CORE_MAX_BYTES,
-  MemoryError,
   createMemoryTools,
   createOrmAgentMemoryStore,
   formatCoreMemoryMessage,
@@ -102,7 +104,6 @@ import {
   createMemoryScriptStore,
   createScriptTools,
   DEFAULT_SCRIPT_MAX_BYTES,
-  VfsScriptError,
   type VfsScriptStore,
 } from './agents-scripts.js';
 import {
@@ -113,12 +114,14 @@ import {
   type ActivitySchemaDisplay,
   type ProjectRunActivityResult,
 } from './agents-activity.js';
+import { createTranscriptLog } from './agents-transcript.js';
 import type { VfsSessionMetrics } from './vfs/index.js';
 import type { VfsTmpSnapshotFile } from './vfs/spill.js';
 import { canonicalJson } from './mcpconfirm.js';
 import type { Inbound, SendDecision, SendInput } from './inbound.js';
 import type { Notifier, ReplyAction } from './notify.js';
 import type { PlainRepository } from './orm.js';
+import { JSON_TEXT } from './orm-json.js';
 import { partyPrincipal } from './parties.js';
 import {
   AGENT_PLANES,
@@ -144,10 +147,8 @@ import {
   modelContentText,
   stripBinaryContentBlocks,
   stripUnsupportedImages,
-  type AgentPacing,
   type ModelCompletion,
   type ModelContentBlock,
-  type ModelEffort,
   type ModelMessage,
   type ModelResourceSignals,
   type ModelStreamEvent,
@@ -160,7 +161,6 @@ import type { Providers } from './providers/registry.js';
 import { readCapped } from './read-capped.js';
 import {
   CAPABILITY_PROFILES,
-  defaultInternetForProfile,
   REMOTE_AGENT_PROTOCOL_VERSION,
   SANDBOX_SIZE_LIMITS,
   SANDBOX_SIZES,
@@ -663,18 +663,9 @@ export interface RunConversationState {
   readonly verifiedReplies: number;
 }
 
-export type AgentToolSurface = 'mcp' | 'vfs' | 'hybrid';
-
-export const AGENT_TOOL_SURFACES: readonly AgentToolSurface[] = ['mcp', 'vfs', 'hybrid'] as const;
-
-export const DEFAULT_HYBRID_DIRECT_TOOLS = [
-  'propose_approval',
-  'request_action',
-  'message_user',
-  'report_to_coordinator',
-  'browser',
-  'await_subagents',
-] as const;
+export { AGENT_TOOL_SURFACES, type AgentToolSurface, isToolAllowed, matchesToolPattern };
+export { DEFAULT_HYBRID_DIRECT_TOOLS } from './agents-tool-policy.js';
+export { budgetCrossing } from './agents-budget.js';
 
 export interface AgentVfsCodeModeConfig {
   readonly enabled?: boolean;
@@ -1390,18 +1381,6 @@ export function bestPolicy<T extends PolicyRowShape>(rows: readonly T[], operati
 }
 
 /**
- * What a use that took a budget's meter from before to after crossed of a
- * budget of limit (undefined for none) that warns at warnAt percent (D158):
- * a warning as it crosses the threshold, once, and the cap at the limit.
- */
-export function budgetCrossing(before: number, after: number, limit: number | undefined, warnAt: number): { readonly warns: boolean; readonly capped: boolean } {
-  return {
-    warns: limit !== undefined && limit > 0 && before * 100 < warnAt * limit && after * 100 >= warnAt * limit,
-    capped: limit !== undefined && after >= limit,
-  };
-}
-
-/**
  * text redacted as a transcript entry is (D158): each of secrets taken out
  * where it appears, then every grant's token and every bearer credential,
  * then each of extra's patterns, each replaced by [redacted].
@@ -1734,314 +1713,6 @@ export function untrustedResultsCounted(
   return counted;
 }
 
-const NETWORK_LOCAL_TOOLS = new Set(['fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request', 'browser', 'playwright']);
-const CODING_LOCAL_TOOLS = new Set(['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']);
-const BROWSER_PROFILE_TOOLS = new Set(['read', 'ls', 'browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request']);
-const CREDENTIALED_PROFILE_TOOLS = new Set(['browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request']);
-
-const VFS_CODE_TOOL_NAMES = new Set([
-  'read_file',
-  'write_file',
-  'edit_file',
-  'run_ts',
-  'save_script',
-  'delete_script',
-  'vfs_read_file',
-  'vfs_write_file',
-  'vfs_edit_file',
-  'vfs_run_ts',
-  'vfs_save_script',
-  'vfs_delete_script',
-]);
-
-const LOCAL_TOOL_POLICY: Readonly<Record<string, { readonly class: OperationClass; readonly untrusted: boolean }>> = {
-  read: { class: 'read', untrusted: false },
-  read_file: { class: 'read', untrusted: false },
-  vfs_read_file: { class: 'read', untrusted: false },
-  grep: { class: 'read', untrusted: false },
-  find: { class: 'read', untrusted: false },
-  ls: { class: 'read', untrusted: false },
-  vfs_bash: { class: 'read', untrusted: false },
-  run_script: { class: 'read', untrusted: false },
-  run_ts: { class: 'read', untrusted: false },
-  vfs_run_ts: { class: 'read', untrusted: false },
-  vfs_write_file: { class: 'read', untrusted: false },
-  vfs_edit_file: { class: 'read', untrusted: false },
-  save_script: { class: 'read', untrusted: false },
-  delete_script: { class: 'read', untrusted: false },
-  vfs_save_script: { class: 'read', untrusted: false },
-  vfs_delete_script: { class: 'read', untrusted: false },
-  fetch: { class: 'read', untrusted: true },
-  web_fetch: { class: 'read', untrusted: true },
-  web_search: { class: 'read', untrusted: true },
-  places_search: { class: 'read', untrusted: true },
-  http_fetch: { class: 'read', untrusted: true },
-  http_request: { class: 'internalWrite', untrusted: true },
-  browser: { class: 'internalWrite', untrusted: true },
-  playwright: { class: 'internalWrite', untrusted: true },
-  bash: { class: 'internalWrite', untrusted: false },
-  write: { class: 'internalWrite', untrusted: false },
-  write_file: { class: 'internalWrite', untrusted: false },
-  edit: { class: 'internalWrite', untrusted: false },
-  edit_file: { class: 'internalWrite', untrusted: false },
-};
-
-function toolSurfaceOf(definition: Values | null | undefined, options?: Pick<AgentsOptions, 'toolSurface'>): AgentToolSurface {
-  const limits = (definition?.limits as Values | null | undefined) ?? {};
-  const raw = definition?.toolSurface ?? limits.toolSurface ?? options?.toolSurface ?? 'mcp';
-  if (typeof raw !== 'string') return 'mcp';
-  const normalized = raw.trim().toLowerCase() as AgentToolSurface;
-  return AGENT_TOOL_SURFACES.includes(normalized) ? normalized : 'mcp';
-}
-
-function vfsConfigOf(definition: Values | null | undefined): AgentVfsConfig | undefined {
-  const limits = (definition?.limits as Values | null | undefined) ?? {};
-  const raw = definition?.vfs ?? limits.vfs;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const rec = raw as Values;
-  const out: Record<string, unknown> = {};
-  if (rec.mode === 'thin' || rec.mode === 'full') out.mode = rec.mode;
-  if (typeof rec.maxInlineChars === 'number' && Number.isFinite(rec.maxInlineChars) && rec.maxInlineChars >= 1) {
-    out.maxInlineChars = Math.floor(rec.maxInlineChars);
-  }
-  if (typeof rec.maxTmpBytes === 'number' && Number.isFinite(rec.maxTmpBytes) && rec.maxTmpBytes >= 1) {
-    out.maxTmpBytes = Math.floor(rec.maxTmpBytes);
-  }
-  if (typeof rec.maxOutputChars === 'number' && Number.isFinite(rec.maxOutputChars) && rec.maxOutputChars >= 1) {
-    out.maxOutputChars = Math.floor(rec.maxOutputChars);
-  }
-  if (Array.isArray(rec.hybridDirectTools)) {
-    out.hybridDirectTools = (rec.hybridDirectTools as unknown[])
-      .map(v => (typeof v === 'string' ? v.trim() : ''))
-      .filter(Boolean);
-  }
-  if (typeof rec.checklist === 'boolean') out.checklist = rec.checklist;
-  if (typeof rec.enableFetchText === 'boolean') out.enableFetchText = rec.enableFetchText;
-  if (typeof rec.codeMode === 'boolean') {
-    out.codeMode = rec.codeMode;
-  } else if (rec.codeMode && typeof rec.codeMode === 'object' && !Array.isArray(rec.codeMode)) {
-    const cm = rec.codeMode as Values;
-    const cmOut: Record<string, unknown> = {};
-    if (typeof cm.enabled === 'boolean') cmOut.enabled = cm.enabled;
-    if (typeof cm.maxApiCalls === 'number' && Number.isFinite(cm.maxApiCalls) && cm.maxApiCalls >= 1) {
-      cmOut.maxApiCalls = Math.floor(cm.maxApiCalls);
-    }
-    if (typeof cm.maxWriteCalls === 'number' && Number.isFinite(cm.maxWriteCalls) && cm.maxWriteCalls >= 0) {
-      cmOut.maxWriteCalls = Math.floor(cm.maxWriteCalls);
-    }
-    if (typeof cm.maxConcurrentApiCalls === 'number' && Number.isFinite(cm.maxConcurrentApiCalls) && cm.maxConcurrentApiCalls >= 1) {
-      cmOut.maxConcurrentApiCalls = Math.floor(cm.maxConcurrentApiCalls);
-    }
-    if (typeof cm.timeoutMs === 'number' && Number.isFinite(cm.timeoutMs) && cm.timeoutMs >= 250) {
-      cmOut.timeoutMs = Math.floor(cm.timeoutMs);
-    }
-    if (typeof cm.memoryLimitMb === 'number' && Number.isFinite(cm.memoryLimitMb) && cm.memoryLimitMb >= 4) {
-      cmOut.memoryLimitMb = Math.floor(cm.memoryLimitMb);
-    }
-    if (typeof cm.enableScripts === 'boolean') cmOut.enableScripts = cm.enableScripts;
-    if (Object.keys(cmOut).length > 0) out.codeMode = cmOut;
-  }
-  return Object.keys(out).length > 0 ? (out as AgentVfsConfig) : undefined;
-}
-
-function isVfsCodeModeEnabled(definition: Values | null | undefined, options?: Pick<AgentsOptions, 'toolSurface'>): boolean {
-  if (toolSurfaceOf(definition, options) === 'mcp') return false;
-  const cm = vfsConfigOf(definition)?.codeMode;
-  if (cm === true) return true;
-  if (cm && typeof cm === 'object') return cm.enabled !== false;
-  return false;
-}
-
-function isVfsCodeToolForDefinition(
-  definition: Values,
-  name: string,
-  options?: Pick<AgentsOptions, 'toolSurface'>
-): boolean {
-  if (!isVfsCodeModeEnabled(definition, options)) return false;
-  return VFS_CODE_TOOL_NAMES.has(name);
-}
-
-function hybridDirectToolsOf(definition: Values | null | undefined): readonly string[] {
-  const cfg = vfsConfigOf(definition);
-  if (cfg && Array.isArray(cfg.hybridDirectTools)) return cfg.hybridDirectTools;
-  return DEFAULT_HYBRID_DIRECT_TOOLS;
-}
-
-function isToolExplicitlyDenied(allowlist: readonly string[] | null | undefined, name: string): boolean {
-  if (!allowlist) return false;
-  for (const raw of allowlist) {
-    const entry = String(raw).trim();
-    if (entry.startsWith('!') && matchesToolPattern(entry.slice(1), name)) return true;
-  }
-  return false;
-}
-
-function isVfsBashToolForDefinition(
-  definition: Values,
-  name: string,
-  options?: Pick<AgentsOptions, 'toolSurface'>
-): boolean {
-  if (toolSurfaceOf(definition, options) === 'mcp') return false;
-  if (name === 'vfs_bash') return true;
-  if (name === 'bash' && !hasBashCapability(definition)) return true;
-  return false;
-}
-
-function profileOf(definition: Values): CapabilityProfile | null {
-  const limits = (definition.limits as Values | null) ?? {};
-  const raw = definition.capabilityProfile ?? limits.capabilityProfile;
-  if (typeof raw !== 'string' || !raw.trim()) return null;
-  const normalized = raw.trim().toLowerCase() as CapabilityProfile;
-  return CAPABILITY_PROFILES.includes(normalized) ? normalized : null;
-}
-
-function sizeOf(definition: Values): SandboxSize | null {
-  const limits = (definition.limits as Values | null) ?? {};
-  const raw = definition.size ?? limits.size;
-  if (typeof raw !== 'string' || !raw.trim()) return null;
-  const normalized = raw.trim().toLowerCase() as SandboxSize;
-  return SANDBOX_SIZES.includes(normalized) ? normalized : null;
-}
-
-function enableInternetOf(definition: Values): boolean {
-  const limits = (definition.limits as Values | null) ?? {};
-  const raw = definition.enableInternet ?? limits.enableInternet;
-  if (typeof raw === 'boolean') return raw;
-  const profile = profileOf(definition);
-  // Explicit profile defaults apply; legacy definitions with no profile preserve unrestricted sandbox tool behavior unless opted out.
-  return profile ? defaultInternetForProfile(profile) : true;
-}
-
-export { isToolAllowed, matchesToolPattern };
-
-function enableNodeScriptOf(definition: Values | null | undefined, options?: Pick<AgentsOptions, 'enableNodeScript'>): boolean {
-  const limits = (definition?.limits as Values | null | undefined) ?? {};
-  const raw = definition?.enableNodeScript ?? limits.enableNodeScript ?? options?.enableNodeScript;
-  return raw === true;
-}
-
-function hasBashCapability(definition: Values): boolean {
-  const toolsList = Array.isArray(definition.tools) ? (definition.tools as unknown[]).map(String) : null;
-  if (profileOf(definition) === 'coding') return isToolAllowed(toolsList, 'bash');
-  // Never let a broad wildcard like `*` implicitly enable bash outside the `coding` profile.
-  return Boolean(toolsList && toolsList.includes('bash') && isToolAllowed(toolsList, 'bash'));
-}
-
-function hasScriptCapability(definition: Values, options?: Pick<AgentsOptions, 'enableNodeScript'>): boolean {
-  if (enableNodeScriptOf(definition, options)) return true;
-  const toolsList = Array.isArray(definition.tools) ? (definition.tools as unknown[]).map(String) : null;
-  // Never let a broad wildcard like `*` implicitly enable isolated script execution.
-  return Boolean(toolsList && toolsList.includes('run_script') && isToolAllowed(toolsList, 'run_script'));
-}
-
-function urlMatchesSite(url: URL, site: string): boolean {
-  const trimmed = site.trim();
-  if (!trimmed) return false;
-  if (/^https?:\/\//iu.test(trimmed)) {
-    try {
-      return url.origin === new URL(trimmed).origin;
-    } catch {
-      return false;
-    }
-  }
-  return url.hostname.toLowerCase() === trimmed.toLowerCase();
-}
-
-function localToolAllowed(
-  definition: Values,
-  name: string,
-  options?: Pick<AgentsOptions, 'toolSurface' | 'enableNodeScript'>
-): boolean {
-  const list = definition.tools as string[] | null | undefined;
-  const surface = toolSurfaceOf(definition, options);
-  if (name === 'run_script') {
-    if (isToolExplicitlyDenied(list, 'run_script')) return false;
-    const profile = profileOf(definition);
-    return Boolean((profile === 'readonly' || profile === 'coding') && enableNodeScriptOf(definition, options));
-  }
-  if (name === 'vfs_bash') {
-    return surface !== 'mcp' && !isToolExplicitlyDenied(list, 'vfs_bash');
-  }
-  if (name === 'bash' && surface !== 'mcp' && !hasBashCapability(definition)) {
-    return !isToolExplicitlyDenied(list, 'bash');
-  }
-  if (isVfsCodeToolForDefinition(definition, name, options)) {
-    return !isToolExplicitlyDenied(list, name);
-  }
-  if (!isToolAllowed(list, name)) return false;
-  if (NETWORK_LOCAL_TOOLS.has(name) && !enableInternetOf(definition)) return false;
-  const profile = profileOf(definition);
-  if (profile === 'mcp-only') return false;
-  if (profile === 'readonly') {
-    const known = LOCAL_TOOL_POLICY[name];
-    return Boolean(known && known.class === 'read' && !known.untrusted);
-  }
-  if (profile === 'coding') {
-    if (CODING_LOCAL_TOOLS.has(name)) return true;
-    return NETWORK_LOCAL_TOOLS.has(name) && enableInternetOf(definition);
-  }
-  if (profile === 'browser') return BROWSER_PROFILE_TOOLS.has(name);
-  if (profile === 'credentialed') return CREDENTIALED_PROFILE_TOOLS.has(name);
-  return true;
-}
-
-function resolveLocalToolPolicy(
-  name: string,
-  args: Readonly<Record<string, unknown>>,
-  sandboxTool?: AgentSandboxTool,
-  clientUntrusted?: boolean
-): { readonly class: OperationClass; readonly mode?: Autonomy; readonly untrusted: boolean } {
-  const lower = name.trim().toLowerCase();
-  const known = LOCAL_TOOL_POLICY[lower];
-  let cls: OperationClass = sandboxTool?.class ?? known?.class ?? 'internalWrite';
-  let untrusted = Boolean(sandboxTool?.untrusted || known?.untrusted || clientUntrusted);
-  const rawRef = String(args.ref ?? args.credentialRef ?? args.credential ?? '').trim();
-  const usesEphemeral = isEphemeralCredentialRef(rawRef);
-
-  // HTTP fetches with non-idempotent methods remain writes; ephemeral secret requests classify as moneyMovement.
-  if (lower === 'fetch' || lower === 'web_fetch' || lower === 'http_fetch' || lower === 'http_request' || lower === 'credential_fetch') {
-    untrusted = true;
-    if (usesEphemeral) {
-      cls = 'moneyMovement';
-    } else if (typeof args.method === 'string') {
-      const method = args.method.trim().toUpperCase();
-      if (method && method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') cls = 'internalWrite';
-    }
-  } else if (lower === 'browser' || lower === 'playwright' || lower.startsWith('browser_') || lower.startsWith('playwright_')) {
-    untrusted = true;
-    const action = (
-      typeof args.action === 'string' && args.action.trim()
-        ? args.action.trim().toLowerCase()
-        : lower.includes('_')
-          ? lower.slice(lower.indexOf('_') + 1)
-          : ''
-    );
-    if (action === 'submit' || action === 'checkout' || action === 'fill_card') {
-      cls = 'moneyMovement';
-    } else if (
-      action === 'navigate' ||
-      action === 'extract_text' ||
-      action === 'read' ||
-      action === 'snapshot' ||
-      action === 'screenshot' ||
-      action === 'get_text' ||
-      action === 'wait_for' ||
-      action === 'scroll' ||
-      action === 'get_url' ||
-      action === 'list_frames'
-    ) {
-      cls = 'read';
-    } else {
-      cls = 'internalWrite';
-    }
-  }
-  return {
-    class: cls,
-    ...(sandboxTool?.mode ? { mode: sandboxTool.mode } : {}),
-    untrusted,
-  };
-}
-
 function extractThinking(completion: ModelCompletion): string | undefined {
   if (typeof completion.thinking === 'string' && completion.thinking.length > 0) return completion.thinking;
   const state = completion.providerState as Record<string, unknown> | undefined;
@@ -2165,12 +1836,8 @@ export function createAgents(options: AgentsOptions): Agents {
   const maxBrowserStateBytes = Math.max(1024, Math.floor(options.maxBrowserStateBytes ?? 2 * 1024 * 1024));
   const browserStateBox = createAes256GcmJsonBox(options.browserStateKey);
 
-  const warmHoldSecondsOf = (definition: Values | null | undefined): number => {
-    const limits = (definition?.limits as Values | null) ?? {};
-    const raw = limits.warmHoldSeconds;
-    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
-    return Math.min(Math.floor(raw), maxWarmHoldSeconds);
-  };
+  const warmHoldSecondsOf = (definition: Values | null | undefined): number =>
+    Math.min(agentLimitsOf(definition).warmHoldSeconds, maxWarmHoldSeconds);
 
   // Workers-safe AES-256-GCM encrypted browser storageState store (Bucket when full CRUD exists, else memory).
   const memoryBrowserStateMap = new Map<string, string>();
@@ -2396,30 +2063,8 @@ export function createAgents(options: AgentsOptions): Agents {
     }
   };
 
-  /** Loads the run's live transcript entries from bucket storage (when spilled) or the run row. */
-  const loadTranscript = async (row: Values | null | undefined): Promise<TranscriptEntry[]> => {
-    if (!row) return [];
-    const inline = (row.transcript as TranscriptEntry[] | null) ?? [];
-    if (row.transcriptObject && options.transcripts && !row.transcriptPrunedAt) {
-      const stored = await readBucketJson<TranscriptEntry[]>(String(row.transcriptObject));
-      if (Array.isArray(stored)) return inline.length > 0 ? [...stored, ...inline] : stored;
-    }
-    return inline;
-  };
-
-  /** Persists live transcript entries to bucket storage once past liveTranscriptThreshold, avoiding repeated JSONB rewrites. */
-  const persistLiveTranscript = async (
-    runId: string,
-    row: Values,
-    entries: readonly TranscriptEntry[]
-  ): Promise<{ readonly transcript: TranscriptEntry[] | null; readonly transcriptObject?: string }> => {
-    if (options.transcripts && (Boolean(row.transcriptObject) || entries.length >= liveTranscriptThreshold)) {
-      const objectKey = String(row.transcriptObject ?? `agent-runs/${runId}.live.json`);
-      await options.transcripts.put(objectKey, JSON.stringify(entries), { contentType: 'application/json' });
-      return { transcript: null, transcriptObject: objectKey };
-    }
-    return { transcript: [...entries] };
-  };
+  const transcripts = createTranscriptLog(options.transcripts, liveTranscriptThreshold, runs, redact);
+  const loadTranscript = transcripts.load;
 
   const conversationOf = (row: Values | null | undefined): RunConversationState | null => {
     const raw = (row?.input as Values | null)?._conversation as RunConversationState | undefined;
@@ -2758,24 +2403,14 @@ export function createAgents(options: AgentsOptions): Agents {
         return { entry, providerState, strippedContent };
       })
     );
-    await db.transaction(async (tx: any) => {
-      const row = await runs(tx).findOne({ id: { eq: runId } });
-      if (!row) return;
-      const at = now().toISOString();
-      const existing = await loadTranscript(row);
-      // Every member is redacted as it is written (and binary base64 blocks are persisted
-      // to bucket storage as compact document_ref placeholders) except a completion's
-      // providerState, which the turns after it pass back as it was.
-      const next = [
-        ...existing,
-        ...prepared.map(({ providerState, strippedContent, entry }) => ({
-          ...redact({ at, ...entry, ...(strippedContent !== undefined ? { content: strippedContent } : {}) }),
-          ...(providerState !== undefined ? { providerState } : {}),
-        })),
-      ];
-      const stored = await persistLiveTranscript(runId, row, next);
-      await runs(tx).updateOne(runId, stored);
-    });
+    // Binary blocks now have compact document_ref placeholders. Only a
+    // completion's providerState needs to survive unredacted for the next turn.
+    const at = now().toISOString();
+    const next = prepared.map(({ providerState, strippedContent, entry }) => ({
+      ...redact({ at, ...entry, ...(strippedContent !== undefined ? { content: strippedContent } : {}) }),
+      ...(providerState !== undefined ? { providerState } : {}),
+    }));
+    await transcripts.write(db, runId, { change: { entries: next } });
   };
 
   /** Records a tool call (deduplicating repeated 428 approval polls) and increments run counters in one transaction. */
@@ -2786,38 +2421,24 @@ export function createAgents(options: AgentsOptions): Agents {
     outcome: string,
     counts: Values,
     ref?: string,
-    untrustedCallId?: string
+    untrustedCallId?: string,
+    post = false
   ): Promise<void> => {
-    await orm.transaction(async (tx: any) => {
-      const current = await runs(tx).findOne({ id: { eq: runId } });
-      if (!current) return;
-      const update: Values = {};
-      for (const [field, by] of Object.entries(counts)) update[field] = Number(current[field] ?? 0) + Number(by);
-      if (untrustedCallId) {
-        const existing = new Set<string>(((current.untrustedCalls as string[] | null) ?? []).map(String));
-        if (!existing.has(untrustedCallId)) {
-          existing.add(untrustedCallId);
-          update.untrustedCalls = [...existing];
+    const entry = redact({ at: now().toISOString(), kind: 'call' as const, tool: name, args, outcome, ...(ref ? { ref } : {}) });
+    await transcripts.write(orm, runId, {
+      change: { entries: [entry], ...(post ? { post: true } : {}) },
+      update(current) {
+        const update: Values = {};
+        for (const [field, by] of Object.entries(counts)) update[field] = Number(current[field] ?? 0) + Number(by);
+        if (untrustedCallId) {
+          const existing = new Set<string>(((current.untrustedCalls as string[] | null) ?? []).map(String));
+          if (!existing.has(untrustedCallId)) {
+            existing.add(untrustedCallId);
+            update.untrustedCalls = [...existing];
+          }
         }
-      }
-      const existingTranscript = await loadTranscript(current);
-      let shouldAppend = true;
-      if (outcome === 'approval_required') {
-        const redactedArgs = ref ? undefined : canonicalJson(redact(args));
-        shouldAppend = !existingTranscript.some(
-          e =>
-            e.kind === 'call' &&
-            e.tool === name &&
-            e.outcome === 'approval_required' &&
-            (ref ? e.ref === ref : !e.ref && canonicalJson(e.args) === redactedArgs)
-        );
-      }
-      if (shouldAppend) {
-        const at = now().toISOString();
-        const next = [...existingTranscript, redact({ at, kind: 'call' as const, tool: name, args, outcome, ...(ref ? { ref } : {}) })];
-        Object.assign(update, await persistLiveTranscript(runId, current, next));
-      }
-      if (Object.keys(update).length > 0) await runs(tx).updateOne(runId, update);
+        return update;
+      },
     });
   };
 
@@ -2933,66 +2554,11 @@ export function createAgents(options: AgentsOptions): Agents {
     }
   };
 
-  const controlOf = async (db: any, agent: string | null): Promise<Values> => {
-    const controls = repo(self(db), parts.controls);
-    const found = await controls.findOne(agent === null ? { agent: { isNull: true } } : { agent: { eq: agent } });
-    if (found) return found;
-    const every = agent === null ? null : await controlOf(db, null);
-    return controls.createOne({
-      agent,
-      ...(totalRelation && every && every[totalRelation.column] !== undefined ? { [totalRelation.column]: every[totalRelation.column] } : {}),
-    });
-  };
-
-  /** Whether a Budget repository's meter fits one more unit; true for one with no Budget. */
-  const fits = async (repository: RepositoryShape | undefined, key: unknown): Promise<boolean> => {
-    if (!repository?.budget?.checkReserve || key === null || key === undefined) return true;
-    const answer = await repository.budget.checkReserve(key, { meter, amount: 1 }, { caller: dispatcher });
-    return Boolean(answer?.fits);
-  };
-
-  const totalOf = (db: any, control: Values): { repository?: RepositoryShape; key?: unknown } => {
-    if (!totalRelation) return {};
-    return { repository: repo(self(db), totalRelation.target), key: control[totalRelation.column] };
-  };
-
-  /** Where the agent stands: paused (itself or every agent), and whether it or every agent is over its cap. */
-  const standing = async (db: any, agent: string): Promise<{ paused: boolean; reason?: string; agentCapped: boolean; totalCapped: boolean }> => {
-    const every = await controlOf(db, null);
-    const own = await controlOf(db, agent);
-    const controls = repo(self(db), parts.controls);
-    const total = totalOf(db, totalRelation && own[totalRelation.column] ? own : every);
-    const totalCapped = !(await fits(total.repository, total.key));
-    // The agent's own meter answers for every scope it spends within: past every agent's cap it fits nowhere, which is not its own cap.
-    const agentCapped = !totalCapped && !(await fits(controls, own.id));
-    if (every.paused) return { paused: true, reason: String(every.pausedReason ?? 'stopped'), agentCapped, totalCapped };
-    if (own.paused) return { paused: true, reason: String(own.pausedReason ?? 'stopped'), agentCapped, totalCapped };
-    return { paused: false, agentCapped, totalCapped };
-  };
-
   const raise = async (tx: any, table: string, key: string, kind: string, payload?: Values, urgency?: 'urgent' | 'normal'): Promise<void> => {
     if (!options.notifier) return;
     const declared = (definitionOf(table) as { events?: readonly { kind: string }[] } | undefined)?.events?.some(e => e.kind === kind);
     if (!declared) return;
     await options.notifier.raise(tx, { table, key, kind, ...(payload ? { payload } : {}), ...(urgency ? { urgency } : {}) });
-  };
-
-  /** Reads opt-in sub-agent delegation policy from an agent definition (disabled by default). */
-  const delegationConfigOf = (definition: Values | null | undefined): {
-    readonly canDelegateTo: readonly string[];
-    readonly maxSubagentDepth: number;
-    readonly maxSubagentsPerRun: number;
-  } => {
-    const limits = (definition?.limits as Values | null) ?? {};
-    const rawAllow = definition?.canDelegateTo ?? limits.canDelegateTo;
-    const canDelegateTo = Array.isArray(rawAllow)
-      ? [...new Set(rawAllow.map(v => String(v ?? '').trim()).filter(Boolean))]
-      : [];
-    const rawDepth = definition?.maxSubagentDepth ?? limits.maxSubagentDepth ?? 0;
-    const rawMax = definition?.maxSubagentsPerRun ?? limits.maxSubagentsPerRun ?? 0;
-    const maxSubagentDepth = Number.isFinite(Number(rawDepth)) && Number(rawDepth) > 0 ? Math.floor(Number(rawDepth)) : 0;
-    const maxSubagentsPerRun = Number.isFinite(Number(rawMax)) && Number(rawMax) > 0 ? Math.floor(Number(rawMax)) : 0;
-    return { canDelegateTo, maxSubagentDepth, maxSubagentsPerRun };
   };
 
   /** Extracts sub-agent lineage metadata from a run row (`input._lineage` and/or columns). */
@@ -3034,37 +2600,8 @@ export function createAgents(options: AgentsOptions): Agents {
     };
   };
 
-  const effortOf = (definition: Values | null | undefined): ModelEffort | undefined => {
-    const limits = (definition?.limits as Values | null | undefined) ?? {};
-    const raw = definition?.effort ?? limits.effort;
-    if (typeof raw !== 'string') return undefined;
-    const norm = raw.trim().toLowerCase();
-    return isModelEffort(norm) ? norm : undefined;
-  };
-
-  const pacingOf = (definition: Values | null | undefined): AgentPacing | undefined => {
-    const limits = (definition?.limits as Values | null | undefined) ?? {};
-    const raw = definition?.pacing ?? limits.pacing;
-    if (typeof raw !== 'string') return undefined;
-    const norm = raw.trim().toLowerCase();
-    return isAgentPacing(norm) ? norm : undefined;
-  };
-
-  const maxTokensOf = (definition: Values | null | undefined): number | undefined => {
-    const limits = (definition?.limits as Values | null | undefined) ?? {};
-    const raw = limits.maxTokens;
-    if (raw === undefined || raw === null) return undefined;
-    const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
-  };
-
   const effectiveMaxSecondsOf = (run: Values | null | undefined, definition: Values | null | undefined): number | undefined => {
-    const limits = (definition?.limits as Values | null | undefined) ?? {};
-    const rawMax = limits.maxSeconds ?? limits.wallSeconds;
-    let maxSeconds: number | undefined =
-      rawMax !== undefined && rawMax !== null && Number.isFinite(Number(rawMax)) && Number(rawMax) > 0
-        ? Math.floor(Number(rawMax))
-        : undefined;
+    let maxSeconds = agentLimitsOf(definition).signalSeconds;
     const lineage = lineageOf(run);
     if (lineage?.parentDeadlineMs !== undefined) {
       const startMs = parseDateMs(run?.startedAt) ?? parseDateMs(run?.createdAt) ?? now().getTime();
@@ -3088,22 +2625,18 @@ export function createAgents(options: AgentsOptions): Agents {
   };
 
   const resourceSignalsOf = (run: Values, definition: Values): ModelResourceSignals => {
-    const limits = (definition.limits as Values | null | undefined) ?? {};
+    const limits = agentLimitsOf(definition);
     const startMs = parseDateMs(run.startedAt) ?? parseDateMs(run.createdAt);
     const elapsedSeconds = startMs !== undefined ? Math.max(0, Math.floor((now().getTime() - startMs) / 1000)) : undefined;
     const maxSeconds = effectiveMaxSecondsOf(run, definition);
     const remainingSeconds =
       elapsedSeconds !== undefined && maxSeconds !== undefined ? Math.max(0, maxSeconds - elapsedSeconds) : undefined;
     const turnsUsed = Math.max(0, Math.floor(Number(run.turns ?? 0)));
-    const rawMaxTurns = limits.maxTurns;
-    const maxTurns =
-      rawMaxTurns !== undefined && rawMaxTurns !== null && Number.isFinite(Number(rawMaxTurns)) && Number(rawMaxTurns) >= 0
-        ? Math.floor(Number(rawMaxTurns))
-        : undefined;
+    const maxTurns = limits.signalTurns;
     const remainingTurns = maxTurns !== undefined ? Math.max(0, maxTurns - turnsUsed) : undefined;
     const inputTokens = Math.max(0, Math.floor(Number(run.inputTokens ?? 0)));
     const outputTokens = Math.max(0, Math.floor(Number(run.outputTokens ?? 0)));
-    const pacing = pacingOf(definition);
+    const pacing = limits.pacing;
     return {
       ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}),
       ...(maxSeconds !== undefined ? { maxSeconds } : {}),
@@ -3126,7 +2659,7 @@ export function createAgents(options: AgentsOptions): Agents {
 
   const runsDeclaredFields: Set<string> | null = (() => {
     const rawFields = (runsDef as { fields?: Record<string, unknown> | readonly { name?: string }[] }).fields;
-    if (!rawFields) return null;
+    if (!rawFields) return runColumnFields.size ? runColumnFields : null;
     if (Array.isArray(rawFields)) {
       const names = rawFields.map(f => (f && typeof f === 'object' ? String((f as { name?: string }).name ?? '') : '')).filter(Boolean);
       return names.length > 0 ? new Set(names) : null;
@@ -3137,53 +2670,51 @@ export function createAgents(options: AgentsOptions): Agents {
 
   const supportsRunColumn = (name: string): boolean => runsDeclaredFields === null || runsDeclaredFields.has(name);
 
+  const inputText = (value: string, ...path: string[]) => ({ input: { [JSON_TEXT]: { path, value } } });
+
+  // Give each page a stable order. A legacy adapter may return all rows
+  // without honoring limit/offset, so never replay the same page.
+  async function* pages(
+    repository: RepositoryShape,
+    filter: Values,
+    orderBy = [{ field: 'id' }],
+    select?: string[]
+  ): AsyncGenerator<Values[]> {
+    const limit = 128;
+    let last: unknown;
+    for (let offset = 0; ; offset += limit) {
+      const { rows } = await repository.findMany(filter, { count: false, limit, offset, orderBy, ...(select ? { select } : {}) });
+      if (!rows.length || (offset && rows.at(-1)!.id === last)) return;
+      yield rows;
+      if (rows.length !== limit) return;
+      last = rows.at(-1)!.id;
+    }
+  }
+
   /** Lists direct active or all child runs spawned by `parentRunId`. */
   const listChildRuns = async (db: any, parentRunId: string, activeOnly = false): Promise<Values[]> => {
     const filter: Values = activeOnly ? { status: { in: ['queued', 'running', 'waiting'] } } : {};
-    if (supportsRunColumn('parentRunId')) {
-      try {
-        const direct = (await runs(db).findMany({ ...filter, parentRunId: { eq: parentRunId } }, { limit: 500, count: false })).rows;
-        if (direct.length > 0) return direct;
-      } catch {
-        // Fall through to input._lineage scan for older schemas without parentRunId column.
-      }
+    const repository = runs(db);
+    const direct = supportsRunColumn('parentRunId');
+    if (direct) filter.parentRunId = { eq: parentRunId };
+    else if (JSON_TEXT in repository) Object.assign(filter, inputText(parentRunId, '_lineage', 'parentRunId'));
+    const children: Values[] = [];
+    for await (const rows of pages(repository, filter)) {
+      children.push(...(direct ? rows : rows.filter(r => lineageOf(r)?.parentRunId === parentRunId)));
     }
-    const all = (await runs(db).findMany(filter, { limit: 1000, count: false })).rows;
-    return all.filter(r => lineageOf(r)?.parentRunId === parentRunId);
+    return children;
   };
 
-  /** Determines whether a child run is settled for `await_subagents` (terminal or waiting on human approval/action). */
-  const isChildSettledForAwait = async (db: any, childRun: Values): Promise<{
-    readonly settled: boolean;
-    readonly waitingFor?: 'approval' | 'action' | 'reply' | 'subagents';
-    readonly approvalId?: string;
-    readonly actionId?: string;
-  }> => {
-    const status = String(childRun.status ?? '');
-    if (['done', 'failed', 'cancelled'].includes(status)) return { settled: true };
-    if (status === 'waiting') {
-      const cp = checkpointOf(childRun);
-      if (cp?.waitingFor === 'approval' || cp?.waitingFor === 'action') {
-        return {
-          settled: true,
-          waitingFor: cp.waitingFor,
-          ...(cp.approvalId ? { approvalId: cp.approvalId } : {}),
-          ...(cp.actionId ? { actionId: cp.actionId } : {}),
-        };
-      }
-      const pendingApprovals = (
-        await repo(self(db), parts.approvals).findMany({ run: { eq: childRun.id }, state: { eq: 'pending' } }, { limit: 1, count: false })
-      ).rows;
-      if (pendingApprovals.length > 0) {
-        return { settled: true, waitingFor: 'approval', approvalId: String(pendingApprovals[0]!.id) };
-      }
-    }
-    return { settled: false };
-  };
+  const readAwaitedChildren = (db: any, ids: readonly string[], parent?: Values) =>
+    awaitedChildrenSettled({
+      runs: runs(db),
+      approvals: repo(self(db), parts.approvals),
+      checkpointOf,
+      parentIdOf: row => lineageOf(row)?.parentRunId,
+    }, ids, parent);
 
   /** Builds a redacted, bounded outcome summary for one child run. */
-  const summarizeChildRun = async (db: any, childRun: Values): Promise<SubagentOutcomeSummary> => {
-    const settledInfo = await isChildSettledForAwait(db, childRun);
+  const summarizeChildRun = async (childRun: Values, settledInfo: ChildSettlement): Promise<SubagentOutcomeSummary> => {
     let rawSummary = typeof childRun.detail === 'string' && childRun.detail.trim() ? childRun.detail.trim() : '';
     if (!rawSummary) {
       const entries = await loadTranscript(childRun).catch(() => [] as TranscriptEntry[]);
@@ -3226,90 +2757,18 @@ export function createAgents(options: AgentsOptions): Agents {
       const cp = checkpointOf(parent);
       if (!cp || cp.waitingFor !== 'subagents' || !cp.subagentRunIds || cp.subagentRunIds.length === 0) return;
       if (!cp.subagentRunIds.includes(childRunId)) return;
-      for (const awaitedId of cp.subagentRunIds) {
-        const sub = await runs(tx).findOne({ id: { eq: awaitedId } });
-        if (!sub) continue;
-        const info = await isChildSettledForAwait(tx, sub);
-        if (!info.settled) return;
-      }
-      await wakeWaitingRun(tx, parent);
+      if ((await readAwaitedChildren(tx, cp.subagentRunIds)).settled) await wakeWaitingRun(tx, parent);
     });
   };
 
-  /** Records usage on the agent's control row and rolls up child run costs into ancestor runs and budgets (D158 / #792). */
-  const meterUsage = async (agent: string, amount: number, runId?: string): Promise<void> => {
-    if (amount <= 0) return;
-    const controls = repo(self(orm), parts.controls);
-    const own = controls.budget?.recordUsage ? await controlOf(orm, agent) : null;
-    if (controls.budget?.recordUsage && own) {
-      const used = await controls.budget.recordUsage(own.id, { meter, amount }, { caller: dispatcher });
-      const limit = own.budgetLimit === null || own.budgetLimit === undefined ? undefined : Number(own.budgetLimit);
-      const after = Number(used?.used ?? 0);
-      const before = after - amount;
-      const warnAt = Number(own.warnAt ?? 80);
-      const crossing = budgetCrossing(before, after, limit, warnAt);
-      if (crossing.warns) {
-        await orm.transaction((tx: any) => raise(tx, controlsDef.name, String(own.id), 'agent.budgetWarning', { used: after, limit, warnAt }));
-      }
-      const overruns = (used?.overruns as { schema: string; id: string }[] | undefined) ?? [];
-      if (overruns.some(o => o.schema === controlsDef.name && String(o.id) === String(own.id)) || crossing.capped) {
-        await setPaused(agent, true, 'budget', 'budget');
-      }
-    }
-
-    // Roll up child run spend into ancestor runs and ancestor agent controls.
-    if (!runId) return;
-    const childRow = await runs().findOne({ id: { eq: runId } });
-    let nextParentId = lineageOf(childRow)?.parentRunId;
-    const visitedRuns = new Set<string>([runId]);
-    const meteredAgents = new Set<string>([agent]);
-    const childTotalKey = totalRelation && own ? own[totalRelation.column] : undefined;
-    while (nextParentId && !visitedRuns.has(nextParentId)) {
-      visitedRuns.add(nextParentId);
-      const ancestor = await runs().findOne({ id: { eq: nextParentId } });
-      if (!ancestor) break;
-      const ancestorId = String(ancestor.id);
-      const ancestorCostBefore = Number(ancestor.cost ?? 0);
-      const ancestorCostAfter = ancestorCostBefore + amount;
-      await runs().updateOne(ancestorId, { cost: ancestorCostAfter });
-      const ancestorAgent = String(ancestor.agent ?? '');
-      if (ancestorAgent && !meteredAgents.has(ancestorAgent)) {
-        meteredAgents.add(ancestorAgent);
-        const ancestorControl = await controlOf(orm, ancestorAgent);
-        const ancestorTotalKey = totalRelation ? ancestorControl[totalRelation.column] : undefined;
-        const sharesTotalScope = Boolean(
-          totalRelation && childTotalKey !== null && childTotalKey !== undefined && idKey(childTotalKey) === idKey(ancestorTotalKey)
-        );
-        if (controls.budget?.recordUsage && !sharesTotalScope) {
-          const used = await controls.budget.recordUsage(ancestorControl.id, { meter, amount }, { caller: dispatcher });
-          const limit = ancestorControl.budgetLimit === null || ancestorControl.budgetLimit === undefined ? undefined : Number(ancestorControl.budgetLimit);
-          const after = Number(used?.used ?? 0);
-          const before = after - amount;
-          const warnAt = Number(ancestorControl.warnAt ?? 80);
-          const crossing = budgetCrossing(before, after, limit, warnAt);
-          if (crossing.warns) {
-            await orm.transaction((tx: any) => raise(tx, controlsDef.name, String(ancestorControl.id), 'agent.budgetWarning', { used: after, limit, warnAt }));
-          }
-          const overruns = (used?.overruns as { schema: string; id: string }[] | undefined) ?? [];
-          if (overruns.some(o => o.schema === controlsDef.name && String(o.id) === String(ancestorControl.id)) || crossing.capped) {
-            await setPaused(ancestorAgent, true, 'budget', 'budget');
-          }
-        } else {
-          // Shared total scope was already metered via the child control; enforce the ancestor agent's own cap without double-charging total.
-          const limit = ancestorControl.budgetLimit === null || ancestorControl.budgetLimit === undefined ? undefined : Number(ancestorControl.budgetLimit);
-          const warnAt = Number(ancestorControl.warnAt ?? 80);
-          const crossing = budgetCrossing(ancestorCostBefore, ancestorCostAfter, limit, warnAt);
-          if (crossing.warns) {
-            await orm.transaction((tx: any) => raise(tx, controlsDef.name, String(ancestorControl.id), 'agent.budgetWarning', { used: ancestorCostAfter, limit, warnAt }));
-          }
-          if (crossing.capped) {
-            await setPaused(ancestorAgent, true, 'budget', 'budget');
-          }
-        }
-      }
-      nextParentId = lineageOf(ancestor)?.parentRunId;
-    }
-  };
+  const { controlOf, standing, meterUsage } = createAgentBudget({
+    orm, dispatcher, meter, schema: controlsDef.name, totalRelation, runs,
+    controlsOf: db => repo(self(db), parts.controls),
+    repository: (db, member) => repo(self(db), member),
+    parentOf: row => lineageOf(row)?.parentRunId,
+    warn: (id, payload) => orm.transaction((tx: any) => raise(tx, controlsDef.name, id, 'agent.budgetWarning', payload)),
+    pause: agent => setPaused(agent, true, 'budget', 'budget'),
+  });
 
   // ---- runs ----
 
@@ -3340,10 +2799,9 @@ export function createAgents(options: AgentsOptions): Agents {
   const searchProviderOf = async (definition: Values): Promise<{ slot: string; provider: SearchProvider } | null> => {
     if (!options.providers) return null;
     try {
-      const limits = (definition.limits as Values | null) ?? {};
+      const limits = agentLimitsOf(definition);
       const slot =
-        (definition.searchSlot as string | null) ??
-        (limits.searchSlot as string | null) ??
+        limits.searchSlot ??
         options.searchSlot ??
         options.providers.configured?.('search')?.[0]?.slot;
       if (!slot || typeof options.providers.search !== 'function') return null;
@@ -3470,7 +2928,7 @@ export function createAgents(options: AgentsOptions): Agents {
     return true;
   };
 
-  const finish = async (runId: string, outcome: string, detail?: string): Promise<void> => {
+  const finish = async (runId: string, outcome: string, detail?: string, visited?: Set<string>): Promise<void> => {
     const run = await runs().findOne({ id: { eq: runId } });
     if (!run || ['done', 'failed', 'cancelled'].includes(String(run.status))) return;
     for (const grant of await activeGrants(orm, { holder: runId, now: now() })) await revokeGrant(orm, String(grant.id), now());
@@ -3486,20 +2944,6 @@ export function createAgents(options: AgentsOptions): Agents {
         log.warn('a sandbox cost was not read', { run: runId, detail: err instanceof Error ? err.message : String(err) });
       }
     }
-    // The transcript a run leaves is redacted whole, its completions'
-    // providerState with the rest, since no later turn passes it back.
-    const previousObject = (run.transcriptObject as string | null) ?? null;
-    const entries = redact(await loadTranscript(run));
-    let transcriptObject: string | null = previousObject;
-    let transcript: TranscriptEntry[] | null = entries;
-    if (options.transcripts) {
-      transcriptObject = `agent-runs/${runId}.json`;
-      await options.transcripts.put(transcriptObject, JSON.stringify(entries), { contentType: 'application/json' });
-      if (previousObject && previousObject !== transcriptObject) {
-        await options.transcripts.delete(previousObject).catch(() => undefined);
-      }
-      transcript = null;
-    }
     await clearCheckpoint(runId, run);
     // Hard-wipe any remaining one-shot ephemeral secrets, encrypted browser state, and cancel open action links for the finished run.
     await deleteAllBrowserStatesForRun(runId).catch(() => undefined);
@@ -3512,26 +2956,32 @@ export function createAgents(options: AgentsOptions): Agents {
     }
     const status = outcome === 'done' ? 'done' : outcome === 'failed' ? 'failed' : 'cancelled';
     const finalDetail = detail !== undefined ? detail : typeof run.detail === 'string' && run.detail ? run.detail : null;
-    // A run that asked and then ended runs again on its way to done or failed.
-    if (run.status === 'waiting' && status !== 'cancelled') await moveRun(orm, runId, 'running');
-    await orm.transaction(async (tx: any) => {
-      await moveRun(tx, runId, status, { outcome, detail: finalDetail, cost, transcript, transcriptObject, endedAt: now() });
-      const summary = finalDetail ?? `${String(run.agentName ?? 'agent')} ${outcome}`;
-      if (outcome === 'done') {
-        await emitCoordinatorEvent(tx, run, { kind: 'completed', summary, outcome: 'done' });
-      } else if (outcome === 'blocked') {
-        await emitCoordinatorEvent(tx, run, { kind: 'blocked', summary, outcome, ...(finalDetail ? { reason: finalDetail } : {}) });
-      } else {
-        await emitCoordinatorEvent(tx, run, { kind: 'failed', summary, outcome, ...(finalDetail ? { reason: finalDetail } : {}) });
-      }
+    // Fold the transcript once and redact providerState before publishing
+    // the archive, outcome and coordinator event together.
+    const finished = await transcripts.write(orm, runId, {
+      async finish(tx, snapshot) {
+        // Only the winner can move a waiting run back through running on its
+        // way to done or failed. A competing finish cannot reopen it.
+        if (snapshot.status === 'waiting' && status !== 'cancelled') await moveRun(tx, runId, 'running');
+        await moveRun(tx, runId, status, { outcome, detail: finalDetail, cost, endedAt: now() });
+        const summary = finalDetail ?? `${String(run.agentName ?? 'agent')} ${outcome}`;
+        if (outcome === 'done') {
+          await emitCoordinatorEvent(tx, run, { kind: 'completed', summary, outcome: 'done' });
+        } else if (outcome === 'blocked') {
+          await emitCoordinatorEvent(tx, run, { kind: 'blocked', summary, outcome, ...(finalDetail ? { reason: finalDetail } : {}) });
+        } else {
+          await emitCoordinatorEvent(tx, run, { kind: 'failed', summary, outcome, ...(finalDetail ? { reason: finalDetail } : {}) });
+        }
+      },
     });
+    if (!finished) return;
     // The lease is given back once the run has ended, so its end moves no state of a run in flight.
     await leaseCall(runId, 'release');
     // The instance's cost counts once the run has ended, so a cap it reaches pauses the agent without ending this run again.
     await meterUsage(String(run.agent), spent, runId);
     // Cascade-cancel active descendant sub-agents whenever a parent run terminates non-successfully.
     if (outcome !== 'done') {
-      await cascadeCancelChildren(runId, outcome === 'budget' || outcome === 'paused' ? outcome : 'cancelled', `parent run ${runId} ended (${outcome})`);
+      await cascadeCancelChildren(runId, outcome === 'budget' || outcome === 'paused' ? outcome : 'cancelled', `parent run ${runId} ended (${outcome})`, visited);
     }
     // If this was a bounded sub-agent awaited by its parent, wake the parent once all awaited siblings settle.
     await maybeWakeAwaitingParent(runId).catch(() => undefined);
@@ -3590,10 +3040,7 @@ export function createAgents(options: AgentsOptions): Agents {
         log.warn('an instance was not cancelled', { run: runId, detail: err instanceof Error ? err.message : String(err) });
       }
     }
-    await finish(runId, outcome, detail);
-    if (outcome !== 'done') {
-      await cascadeCancelChildren(runId, outcome, detail ?? `parent run ${runId} ended (${outcome})`, visited);
-    }
+    await finish(runId, outcome, detail, visited);
   };
 
   const refuseRun = async (request: AgentRunRequest, definition: Values | null, outcome: string, detail: string): Promise<void> => {
@@ -3764,8 +3211,8 @@ export function createAgents(options: AgentsOptions): Agents {
     // The lease, the token and the instance.
     if (run.status === 'waiting' || run.status === 'queued') await moveRun(orm, runId, 'running');
     await leaseCall(runId, 'acquire');
-    const limits = (definition.limits as Values | null) ?? {};
-    let maxSeconds = Number(limits.maxSeconds ?? 3600);
+    const limits = agentLimitsOf(definition);
+    let maxSeconds = limits.launchSeconds;
     const runLineage = lineageOf(run);
     if (runLineage?.parentDeadlineMs !== undefined) {
       const remainingParentSeconds = Math.max(1, Math.floor((runLineage.parentDeadlineMs - now().getTime()) / 1000));
@@ -3782,8 +3229,7 @@ export function createAgents(options: AgentsOptions): Agents {
       if (!token) token = issued.token;
     }
     // The task is the transcript's first entry before the instance can ask for its first turn.
-    const existingTranscript = await loadTranscript(run);
-    if (existingTranscript.length === 0) {
+    if (!run.transcriptObject && !run.transcript?.length) {
       await append(orm, runId, [{ kind: 'task', role: 'user', content: taskOf(run, definition), ...(run.trigger === 'inbound' ? { untrusted: true } : {}) }]);
     }
     let sandbox: { slot: string; provider: SandboxProvider };
@@ -3855,8 +3301,8 @@ export function createAgents(options: AgentsOptions): Agents {
         }
       }
       const sizePreset = size ? SANDBOX_SIZE_LIMITS[size] : undefined;
-      const resolvedCpu = limits.cpuSeconds !== undefined ? Number(limits.cpuSeconds) : sizePreset?.cpuSeconds;
-      const resolvedMemory = limits.memoryMb !== undefined ? Number(limits.memoryMb) : sizePreset?.memoryMb;
+      const resolvedCpu = limits.cpuSeconds ?? sizePreset?.cpuSeconds;
+      const resolvedMemory = limits.memoryMb ?? sizePreset?.memoryMb;
       const commonEnv: Record<string, string> = {
         ...sandboxEnv,
         AGENT_RUN_ID: runId,
@@ -3870,7 +3316,7 @@ export function createAgents(options: AgentsOptions): Agents {
         ...(enableNodeScriptOf(definition, options) && (profile === 'readonly' || profile === 'coding')
           ? { AGENT_ENABLE_NODE_SCRIPT: '1' }
           : {}),
-        ...(limits.maxTurns !== undefined ? { AGENT_MAX_TURNS: String(limits.maxTurns) } : {}),
+        ...(limits.turnsEnv !== undefined ? { AGENT_MAX_TURNS: limits.turnsEnv } : {}),
         ...(profile ? { AGENT_CAPABILITY_PROFILE: profile } : {}),
         ...(toolSurfaceOf(definition, options) !== 'mcp' ? { AGENT_TOOL_SURFACE: toolSurfaceOf(definition, options) } : {}),
         ...(size ? { AGENT_SANDBOX_SIZE: size } : {}),
@@ -3925,7 +3371,7 @@ export function createAgents(options: AgentsOptions): Agents {
         env: commonEnv,
         secrets: { ...sandboxSecrets, AGENT_RUN_TOKEN: new SecretValue(token) },
         limits: {
-          ...(limits.wallSeconds !== undefined ? { wallSeconds: Number(limits.wallSeconds) } : { wallSeconds: maxSeconds }),
+          wallSeconds: limits.wallSeconds ?? maxSeconds,
           ...(resolvedCpu !== undefined ? { cpuSeconds: resolvedCpu } : {}),
           ...(resolvedMemory !== undefined ? { memoryMb: resolvedMemory } : {}),
         },
@@ -4012,25 +3458,7 @@ export function createAgents(options: AgentsOptions): Agents {
       }
       await orm.transaction(async (tx: any) => {
         const current = await runs(tx).findOne({ id: { eq: runId } });
-        if (!current || String(current.status) !== 'waiting') return;
-        const cp = checkpointOf(current);
-        if (!cp?.warm) return;
-        const curInput = (current.input as Values | null) ?? {};
-        const shouldWakeNow = Boolean(cp.wakePending);
-        const { warmUntil: _dropWarmUntil, ...cpRest } = cp;
-        const nextCp: RunCheckpoint = {
-          ...cpRest,
-          warm: false,
-          suspended: !shouldWakeNow,
-          wakePending: false,
-        };
-        await runs(tx).updateOne(runId, {
-          instance: null,
-          input: { ...curInput, _checkpoint: nextCp },
-        });
-        if (shouldWakeNow) {
-          await enqueue(tx, options.requests, { step: 'start', run: runId });
-        }
+        if (current) await wakeWaitingRun(tx, current, { instanceExited: true });
       });
       await leaseCall(runId, 'release');
       return;
@@ -4053,12 +3481,7 @@ export function createAgents(options: AgentsOptions): Agents {
       await orm.transaction(async (tx: any) => {
         const current = await runs(tx).findOne({ id: { eq: request.run } });
         if (!current || String(current.status) !== 'waiting') return;
-        const curInput = (current.input as Values | null) ?? {};
-        await runs(tx).updateOne(request.run, {
-          input: { ...curInput, _subagentTimedOutAt: now().toISOString() },
-        });
-        const refreshed = (await runs(tx).findOne({ id: { eq: request.run } })) ?? current;
-        await wakeWaitingRun(tx, refreshed);
+        await wakeWaitingRun(tx, current, { input: { _subagentTimedOutAt: now().toISOString() } });
       });
       return;
     }
@@ -4497,33 +3920,12 @@ export function createAgents(options: AgentsOptions): Agents {
     return authorization;
   };
 
-  /** Shared wake helper for waiting runs: marks wakePending on live warm-held runs, or enqueues cold resume once. */
-  const wakeWaitingRun = async (
-    db: any,
-    waitingRun: Values,
-    match?: { readonly approvalId?: string; readonly actionId?: string }
-  ): Promise<'woken_warm' | 'enqueued_cold' | 'noop'> => {
-    if (String(waitingRun.status) !== 'waiting') return 'noop';
-    const cp = checkpointOf(waitingRun);
-    if (!cp) return 'noop';
-    if (match?.approvalId && cp.approvalId && cp.approvalId !== match.approvalId) return 'noop';
-    if (match?.actionId && cp.actionId && cp.actionId !== match.actionId) return 'noop';
-    const curInput = (waitingRun.input as Values | null) ?? {};
-    const warmActive = Boolean(cp.warm && waitingRun.instance && (!cp.warmUntil || new Date(cp.warmUntil).getTime() > now().getTime()));
-    if (warmActive) {
-      await runs(db).updateOne(waitingRun.id, {
-        input: { ...curInput, _checkpoint: { ...cp, wakePending: true } },
-      });
-      return 'woken_warm';
-    }
-    if (cp.suspended || cp.warm) {
-      await runs(db).updateOne(waitingRun.id, {
-        input: { ...curInput, _checkpoint: { ...cp, warm: false, suspended: false, wakePending: false } },
-      });
-      await enqueue(db, options.requests, { step: 'start', run: String(waitingRun.id) });
-      return 'enqueued_cold';
-    }
-    return 'noop';
+  /** Persist the event and its wake transition together in the caller's transaction. */
+  const wakeWaitingRun = async (db: any, run: Values, wake: WakeOptions = {}) => {
+    const { mode, update } = wakeTransition(run, checkpointOf(run), now, wake);
+    if (update) await runs(db).updateOne(run.id, update);
+    if (mode === 'enqueued_cold') await enqueue(db, options.requests, { step: 'start', run: String(run.id) });
+    return mode;
   };
 
   const askApproval = async (
@@ -4640,6 +4042,26 @@ export function createAgents(options: AgentsOptions): Agents {
     );
   };
 
+  /** Ordinary and IFC approvals use separate operation names and the same exact parameter binding. */
+  const consumeApproval = async (run: Values, operation: string, hash: string): Promise<{
+    used?: string; pending?: Values; denied?: Values;
+  }> => {
+    const approvals = repo(self(orm), parts.approvals);
+    const scope = { run: { eq: run.id }, operation: { eq: operation } };
+    const open = await approvals.findMany({ ...scope, state: { in: ['pending', 'approved'] } }, { limit: 100, count: false });
+    const live = open.rows.filter(a => !a.expiresAt || new Date(a.expiresAt).getTime() > now().getTime());
+    for (const other of live) {
+      if (other.paramsHash !== hash) await approvals.updateOne(other.id, { state: 'superseded' });
+    }
+    const same = live.find(a => a.paramsHash === hash);
+    if (same?.state === 'approved') {
+      await approvals.updateOne(same.id, { state: 'used', usedAt: now() });
+      return { used: String(same.id) };
+    }
+    const denied = await approvals.findMany({ ...scope, paramsHash: { eq: hash }, state: { eq: 'denied' } }, { limit: 1, count: false });
+    return { pending: same, denied: denied.rows[0] };
+  };
+
   const gate = async (
     principal: Principal,
     operation: string,
@@ -4659,26 +4081,19 @@ export function createAgents(options: AgentsOptions): Agents {
         let optedIn = Boolean(options.allowConfirmedInThreadWrites);
         if (!optedIn) {
           const def = await defs().findOne({ id: { eq: run.agent } });
-          optedIn = Boolean(((def?.limits as Values | null) ?? {}).allowConfirmedWrites);
+          optedIn = agentLimitsOf(def).allowConfirmedWrites;
         }
         if (optedIn) mode = 'tell';
       }
     }
     if (gateOptions.forceAsk) mode = 'ask';
     if (mode !== 'ask') return { run: true, mode };
-    const approvals = repo(self(orm), parts.approvals);
     const hash = paramsHash(operation, args);
-    const open = (await approvals.findMany({ run: { eq: run.id }, operation: { eq: operation }, state: { in: ['pending', 'approved'] } }, { limit: 100, count: false })).rows;
-    const live = open.filter(a => !a.expiresAt || new Date(a.expiresAt).getTime() > now().getTime());
-    // A changed parameter: every open approval of another hash no longer holds.
-    for (const other of live.filter(a => a.paramsHash !== hash)) await approvals.updateOne(other.id, { state: 'superseded' });
-    const same = live.find(a => a.paramsHash === hash);
-    if (same?.state === 'approved') {
-      await approvals.updateOne(same.id, { state: 'used', usedAt: now() });
+    const { used, denied, pending: same } = await consumeApproval(run, operation, hash);
+    if (used !== undefined) {
       if (run.status === 'waiting') await moveRun(orm, String(run.id), 'running');
-      return { run: true, mode, approval: String(same.id) };
+      return { run: true, mode, approval: used };
     }
-    const denied = (await approvals.findMany({ run: { eq: run.id }, operation: { eq: operation }, paramsHash: { eq: hash }, state: { eq: 'denied' } }, { limit: 1, count: false })).rows[0];
     if (denied) return { run: false, status: 403, code: 'approval_denied', detail: `${operation} was denied`, approval: String(denied.id) };
     const sender = trust === 'entered' ? ", for a sender entered by hand and not verified" : '';
     const gateConfirmationMode: 'conversational' | 'ephemeral_link' =
@@ -4753,34 +4168,16 @@ export function createAgents(options: AgentsOptions): Agents {
 
     // ask-declassify: hold exact payload behind a SHA-256 parameter-bound AgentApproval
     // routed strictly to principals inside the observed ReaderSet AND holding required clearances.
-    const approvals = repo(self(orm), parts.approvals);
     const opName = `ifc.declassify:${input.operation}`;
     const cls: OperationClass = input.operationClass ?? 'externalEgress';
     const hash = paramsHash(opName, input.params);
-    const open = (
-      await approvals.findMany(
-        { run: { eq: runId }, operation: { eq: opName }, state: { in: ['pending', 'approved'] } },
-        { limit: 100, count: false },
-      )
-    ).rows;
-    const live = open.filter(a => !a.expiresAt || new Date(a.expiresAt).getTime() > now().getTime());
-    for (const other of live.filter(a => a.paramsHash !== hash)) {
-      await approvals.updateOne(other.id, { state: 'superseded' });
-    }
-    const same = live.find(a => a.paramsHash === hash);
-    if (same?.state === 'approved') {
-      await approvals.updateOne(same.id, { state: 'used', usedAt: now() });
+    const { used, denied, pending: same } = await consumeApproval(run, opName, hash);
+    if (used !== undefined) {
       await runs().updateOne(runId, { ifcDeclassifications: Number(run.ifcDeclassifications ?? 0) + 1 });
       if (run.status === 'waiting') await moveRun(orm, runId, 'running');
       await logIfcAccess('ifcDeclassify', run, input.operation, input.destinationRow?.table);
-      return { allowed: true, mode, approval: String(same.id) };
+      return { allowed: true, mode, approval: used };
     }
-    const denied = (
-      await approvals.findMany(
-        { run: { eq: runId }, operation: { eq: opName }, paramsHash: { eq: hash }, state: { eq: 'denied' } },
-        { limit: 1, count: false },
-      )
-    ).rows[0];
     if (denied) {
       return {
         allowed: false,
@@ -5023,34 +4420,35 @@ export function createAgents(options: AgentsOptions): Agents {
       }
 
       // 5. Server-side unambiguity invariant.
-      const allPending = (await approvals.findMany({ state: { eq: 'pending' } }, { limit: 200, count: false })).rows.filter(
-        a => !a.expiresAt || new Date(a.expiresAt).getTime() > currentNow.getTime()
-      );
       const targetCoord = coordinatorOf(approvalRun);
       const targetConv = conversationOf(approvalRun);
-      const runCache = new Map<string, Values | null>();
-      if (approvalRun) runCache.set(String(approvalRun.id), approvalRun);
-      const loadRunCached = async (id: unknown): Promise<Values | null> => {
-        if (!id) return null;
-        const key = String(id);
-        if (!runCache.has(key)) runCache.set(key, await runs(db).findOne({ id: { eq: id } }));
-        return runCache.get(key) ?? null;
-      };
-
-      const scopedPending: Values[] = [];
-      for (const candidate of allPending) {
-        if (String(candidate.id) === String(approval.id)) {
-          scopedPending.push(candidate);
-          continue;
-        }
-        const candRun = await loadRunCached(candidate.run);
-        if (targetCoord) {
-          if (coordinatorOf(candRun)?.sessionId === targetCoord.sessionId) scopedPending.push(candidate);
-        } else if (approvalRun && candRun) {
-          const sameThread = Boolean(targetConv?.threadId && conversationOf(candRun)?.threadId === targetConv.threadId);
-          const sameRequester = Boolean(approvalRun.requestedBy && candRun.requestedBy && idKey(approvalRun.requestedBy) === idKey(candRun.requestedBy));
-          const sameActor = Boolean(approvalRun.actingFor && candRun.actingFor && idKey(approvalRun.actingFor) === idKey(candRun.actingFor));
-          if (sameThread || sameRequester || sameActor) scopedPending.push(candidate);
+      const scopedPending: Values[] = [approval];
+      if (approvalRun) {
+        const pending = {
+          state: { eq: 'pending' },
+          anyOf: [{ expiresAt: { isNull: true } }, { expiresAt: { gt: currentNow } }],
+        };
+        const live = (a: Values) => !a.expiresAt || new Date(a.expiresAt).getTime() > currentNow.getTime();
+        // Project just the open approval keys, then look up their runs in
+        // batches. Compare principals with idKey so both UUID spellings
+        // participate in the same disambiguation.
+        for await (const keys of pages(approvals, pending, undefined, ['id', 'run', 'expiresAt'])) {
+          const other = keys.filter(a => a.run && a.id !== approval.id && live(a));
+          if (!other.length) continue;
+          const runIds = [...new Set(other.map(a => a.run))];
+          const candidates = (await runs(db).findMany({ id: { in: runIds } }, {
+            select: ['id', 'input', 'requestedBy', 'actingFor'], limit: runIds.length, count: false,
+          })).rows;
+          const matching = new Set(candidates.filter(candidate => {
+            if (targetCoord) return coordinatorOf(candidate)?.sessionId === targetCoord.sessionId;
+            return (targetConv?.threadId && conversationOf(candidate)?.threadId === targetConv.threadId) ||
+              (approvalRun.requestedBy && candidate.requestedBy && idKey(approvalRun.requestedBy) === idKey(candidate.requestedBy)) ||
+              (approvalRun.actingFor && candidate.actingFor && idKey(approvalRun.actingFor) === idKey(candidate.actingFor));
+          }).map(candidate => candidate.id));
+          const ids = other.filter(a => matching.has(a.run)).map(a => a.id);
+          if (!ids.length) continue;
+          const scoped = await approvals.findMany({ ...pending, id: { in: ids } }, { count: false, limit: ids.length });
+          scopedPending.push(...scoped.rows.filter(live));
         }
       }
 
@@ -5269,7 +4667,6 @@ export function createAgents(options: AgentsOptions): Agents {
 
       // Reload run so any _authorizedPayments minted by confirmApprovalInTx are preserved.
       const current = (await runs(tx).findOne({ id: { eq: runId } }))!;
-      const curInput = (current.input as Values | null) ?? {};
       const existingSteering = steeringOf(current);
       const nextSeq = (existingSteering.at(-1)?.seq ?? 0) + 1;
       createdDirective = {
@@ -5289,37 +4686,13 @@ export function createAgents(options: AgentsOptions): Agents {
         ? { ...prevConv, verifiedReplies: (prevConv.verifiedReplies ?? 0) + 1 }
         : undefined;
 
-      const cp = checkpointOf(current);
-      let nextCheckpoint: RunCheckpoint | undefined = cp ?? undefined;
-      let shouldEnqueueCold = false;
-
-      if (String(current.status) === 'running' || String(current.status) === 'queued') {
-        mode = 'steered_live';
-      } else if (String(current.status) === 'waiting') {
-        const warmActive = Boolean(cp?.warm && current.instance && (!cp.warmUntil || new Date(cp.warmUntil).getTime() > now().getTime()));
-        if (warmActive && cp) {
-          nextCheckpoint = { ...cp, wakePending: true };
-          mode = 'woken_warm';
-        } else if (cp && (cp.suspended || cp.warm)) {
-          nextCheckpoint = { ...cp, warm: false, suspended: false, wakePending: false };
-          shouldEnqueueCold = true;
-          mode = 'enqueued_cold';
-        } else {
-          mode = 'steered_live';
-        }
-      }
-
-      await runs(tx).updateOne(runId, {
+      const wake = await wakeWaitingRun(tx, current, {
         input: {
-          ...curInput,
           _steering: [...existingSteering, createdDirective],
           ...(nextConv ? { _conversation: nextConv } : {}),
-          ...(nextCheckpoint ? { _checkpoint: nextCheckpoint } : {}),
         },
       });
-      if (shouldEnqueueCold) {
-        await enqueue(tx, options.requests, { step: 'start', run: runId });
-      }
+      mode = wake === 'noop' ? 'steered_live' : wake;
     });
 
     await append(orm, runId, [
@@ -5336,17 +4709,39 @@ export function createAgents(options: AgentsOptions): Agents {
     };
   };
 
+  const threadFilters = (key: string) => [
+    inputText(key, 'threadId'),
+    inputText(key, '_conversation', 'threadId'),
+    inputText(key, '_checkpoint', 'replyThreadId'),
+  ];
+
+  const matchesThread = (r: Values, keys: ReadonlySet<string>) => {
+    const input = (r.input as Values | null) ?? {};
+    const conversation = conversationOf(r);
+    const checkpoint = checkpointOf(r);
+    return keys.has(input.threadId) ||
+      (conversation?.threadId !== undefined && keys.has(conversation.threadId)) ||
+      (checkpoint?.replyThreadId !== undefined && keys.has(checkpoint.replyThreadId));
+  };
+
+  const activeRunFilter = { status: { in: ['running', 'waiting'] } };
+  const runOrder = [{ field: 'createdAt' }, { field: 'id' }];
+
   const findActiveRunByThread: Agents['findActiveRunByThread'] = async threadId => {
     const trimmed = threadId.trim();
     if (!trimmed) return null;
-    const active = (await runs().findMany({ status: { in: ['running', 'waiting'] } }, { limit: 100, count: false })).rows;
-    const matches = active.filter(r => {
-      const inp = (r.input as Values | null) ?? {};
-      const conv = conversationOf(r);
-      const cp = checkpointOf(r);
-      return inp.threadId === trimmed || conv?.threadId === trimmed || cp?.replyThreadId === trimmed;
-    });
-    return matches.at(-1) ?? null;
+    const repository = runs();
+    if (JSON_TEXT in repository) {
+      return repository.findOne({ ...activeRunFilter, anyOf: threadFilters(trimmed) }, {
+        orderBy: runOrder.map(order => ({ ...order, desc: true })),
+      });
+    }
+    let latest: Values | null = null;
+    const keys = new Set([trimmed]);
+    for await (const rows of pages(repository, activeRunFilter, runOrder)) {
+      for (const candidate of rows) if (matchesThread(candidate, keys)) latest = candidate;
+    }
+    return latest;
   };
 
   /** Picks one candidate run when multiple suspended/active runs share the same threadId. */
@@ -5391,8 +4786,15 @@ export function createAgents(options: AgentsOptions): Agents {
   };
 
   const steerFromInbound: Agents['steerFromInbound'] = async input => {
-    const active = (await runs().findMany({ status: { in: ['running', 'waiting'] } }, { limit: 100, count: false })).rows;
-    if (active.length === 0) return null;
+    const keys = new Set<string>();
+    if (input.threadId?.trim()) keys.add(input.threadId.trim());
+    if (!input.isGroup && input.from?.trim()) keys.add(input.from.trim());
+    const replyId = input.inReplyTo?.trim();
+    const paths = [...keys].flatMap(threadFilters);
+    if (replyId) paths.push(inputText(replyId, '_conversation', 'lastProviderMessageId'), inputText(replyId, '_checkpoint', 'replyMessageId'));
+    if (!paths.length) return null;
+    const repository = runs();
+    const filter = JSON_TEXT in repository ? { ...activeRunFilter, anyOf: paths } : activeRunFilter;
     const perms = await permissionsOf({
       kind: input.sender.kind,
       subject: input.sender.subject,
@@ -5412,35 +4814,21 @@ export function createAgents(options: AgentsOptions): Agents {
       return Boolean(allowedByPerm || allowedByOwner);
     };
 
-    const authorized = active.filter(canSteerRun);
-    if (authorized.length === 0) return null;
-
+    // An authorized exact reply takes precedence over a thread match.
+    const matched: Values[] = [];
     let target: Values | null = null;
-    // 1. Exact inline reply correlation (e.g., chat reply-to message id or email In-Reply-To).
-    if (input.inReplyTo) {
-      const replyId = input.inReplyTo.trim();
-      target =
-        authorized.find(r => conversationOf(r)?.lastProviderMessageId === replyId || checkpointOf(r)?.replyMessageId === replyId) ?? null;
-    }
-    // 2. Thread / 1:1 DM match (disambiguated when > 1 run is waiting on the same thread).
-    if (!target) {
-      const keys = new Set<string>();
-      if (input.threadId?.trim()) keys.add(input.threadId.trim());
-      if (!input.isGroup && input.from?.trim()) keys.add(input.from.trim());
-      if (keys.size > 0) {
-        const matched = authorized.filter(r => {
-          const inp = (r.input as Values | null) ?? {};
-          const conv = conversationOf(r);
-          const cp = checkpointOf(r);
-          return (
-            (typeof inp.threadId === 'string' && keys.has(inp.threadId)) ||
-            (conv?.threadId !== undefined && keys.has(conv.threadId)) ||
-            (cp?.replyThreadId !== undefined && keys.has(cp.replyThreadId))
-          );
-        });
-        target = await chooseCandidateRun(input.body, matched);
+    for await (const rows of pages(repository, filter, runOrder)) {
+      for (const row of rows) {
+        if (!canSteerRun(row)) continue;
+        if (replyId && (conversationOf(row)?.lastProviderMessageId === replyId || checkpointOf(row)?.replyMessageId === replyId)) {
+          target = row;
+          break;
+        }
+        if (matchesThread(row, keys)) matched.push(row);
       }
+      if (target) break;
     }
+    target ??= await chooseCandidateRun(input.body, matched);
     if (!target) return null;
 
     const runId = String(target.id);
@@ -5475,11 +4863,11 @@ export function createAgents(options: AgentsOptions): Agents {
       }
       const cp = checkpointOf(current);
       const waitingReply = String(current.status) === 'waiting' && cp?.waitingFor === 'reply';
-      await runs(tx).updateOne(runId, { input: curInput });
       if (waitingReply) {
-        const refreshed = (await runs(tx).findOne({ id: { eq: runId } })) ?? current;
-        const wakeOutcome = await wakeWaitingRun(tx, refreshed);
-        if (wakeOutcome !== 'noop') resumed = true;
+        const wake = await wakeWaitingRun(tx, current, { input: curInput });
+        if (wake !== 'noop') resumed = true;
+      } else {
+        await runs(tx).updateOne(runId, { input: curInput });
       }
     });
     return { steered: true, runId, ...(resumed ? { resumed: true } : {}) };
@@ -5585,76 +4973,54 @@ export function createAgents(options: AgentsOptions): Agents {
       },
     };
 
-  const mcpTools = async (principal: Principal, request?: Request): Promise<McpToolSet> => {
+  const toolGuard = createToolGuard({
+    gate, checkEgress, recordCall, redactText,
+    acted: (runId, tool, extra) => orm.transaction((tx: any) =>
+      raise(tx, runsDef.name, runId, 'agent.acted', { tool, ...extra })),
+  });
+
+  const mcpTools: Agents['mcpTools'] = (principal, request) => buildMcpTools(principal, request);
+
+  // Reuse the turn's rows and the request's bridge. Never cache tools across callers or turns.
+  const buildMcpTools = async (
+    principal: Principal,
+    request?: Request,
+    context?: { run: Values; definition: Values }
+  ): Promise<McpToolSet> => {
     if (plane === 'platform') {
       requirePlane2Caller(principal, PLATFORM_PERMISSIONS.develop);
     }
-    const run = await runOf(principal);
-    const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
+    const run = context?.run ?? await runOf(principal);
+    const definition = context?.definition ?? (await defs().findOne({ id: { eq: run.agent } }))!;
     const runInput = run.input as Values | null | undefined;
     const runChannel = typeof runInput?.channel === 'string' && runInput.channel.length > 0 ? runInput.channel : undefined;
     const caller = runChannel ? { ...callerOf(principal), channel: runChannel } : callerOf(principal);
-    const offered: { tool: McpTool; eager: boolean; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }[] = [];
-    const offeredNames = new Set<string>();
-    const hiddenHooks = new Map<string, { tool: McpTool; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }>();
-    const addOffered = (entry: { tool: McpTool; eager: boolean; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> }) => {
+    type Offered = { tool: McpTool; eager: boolean; call: (args: Readonly<Record<string, unknown>>) => Promise<McpCallOutcome> };
+    const offered = new Map<string, Offered>();
+    const hiddenHooks = new Map<string, Offered>();
+    const addOffered = (entry: Offered) => {
       if (plane === 'product' && isPlatformToolName(entry.tool.name)) return;
       if (isHiddenLifecycleHookName(entry.tool.name)) {
-        if (!hiddenHooks.has(entry.tool.name)) {
-          hiddenHooks.set(entry.tool.name, { tool: entry.tool, call: entry.call });
-        }
+        if (!hiddenHooks.has(entry.tool.name)) hiddenHooks.set(entry.tool.name, entry);
         return;
       }
-      if (offeredNames.has(entry.tool.name)) return;
-      offeredNames.add(entry.tool.name);
-      offered.push(entry);
+      if (!offered.has(entry.tool.name)) offered.set(entry.tool.name, entry);
     };
-    const problem = (status: number, code: string, detail: string, extra: Values = {}): McpCallOutcome => ({
-      problem: { type: 'about:blank', title: code, status, detail, code, ...extra },
-    });
-    const record = (name: string, args: unknown, outcome: string, counts: Values, ref?: string): Promise<void> =>
-      recordCall(String(run.id), name, args, outcome, counts, ref);
-    const counter = (cls: OperationClass): string => (cls === 'read' ? 'reads' : cls === 'messageParty' ? 'messagesSent' : 'writes');
+    const { record, guard, guarded, acted } = toolGuard.forTools(principal, String(run.id));
     for (const [name, tool] of Object.entries(tools)) {
       if (!allowed(definition, name)) continue;
       if (tool.permission && !principal.permissions.some(p => covers(p, tool.permission!))) continue;
       addOffered({
         eager: true,
         tool: { name, description: tool.description, inputSchema: tool.inputSchema, ...(tool.untrusted ? { _meta: { untrusted: true } } : {}) },
-        call: async args => {
-          if (tool.class === 'externalEgress' || tool.class === 'messageParty') {
-            const egress = await checkEgress(principal, {
-              operation: name,
-              operationClass: tool.class,
-              params: args,
-            });
-            if (!egress.allowed) {
-              await record(name, args, egress.code, {}, egress.approval);
-              return problem(egress.status, egress.code, egress.detail, {
-                ...(egress.approval ? { approval: egress.approval } : {}),
-                ...(egress.declassification ? { declassification: egress.declassification } : {}),
-              });
-            }
-          }
-          const gated = await gate(principal, name, args, { class: tool.class, ...(tool.mode ? { mode: tool.mode } : {}) });
-          if (!gated.run) {
-            await record(name, args, gated.code, {}, gated.approval);
-            return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-          }
-          try {
-            const result = await withCaller(principal, () =>
-              orm.as(principal).withBehaviorCaller(caller).transaction((tx: any) => tool.run({ tx, principal, run, args, caller }))
-            );
-            await record(name, args, 'done', { [counter(tool.class)]: 1, ...(tool.untrusted ? { untrusted: 1 } : {}) });
-            if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: name }));
-            return { result: tool.untrusted ? { untrusted: true, content: result } : result };
-          } catch (err) {
-            const status = typeof (err as { status?: unknown }).status === 'number' ? Number((err as { status: number }).status) : err instanceof Error && err.name === 'AccessRefusedError' ? 403 : err instanceof Error && err.name === 'NotFoundError' ? 404 : 500;
-            const detail = err instanceof Error ? err.message : String(err);
-            await record(name, args, `failed ${status}`, {});
-            return problem(status, status === 404 ? 'not_found' : status === 403 ? 'forbidden' : 'failed', redactText(detail));
-          }
-        },
+        call: args => guarded(name, args, {
+          source: 'custom', class: tool.class, mode: tool.mode, untrusted: tool.untrusted,
+          egress: tool.class === 'externalEgress' || tool.class === 'messageParty',
+        }, async () => ({
+          result: await withCaller(principal, () =>
+            orm.as(principal).withBehaviorCaller(caller).transaction((tx: any) => tool.run({ tx, principal, run, args, caller }))
+          ),
+        })),
       });
     }
     const searchProviderInfo = await searchProviderOf(definition);
@@ -5687,11 +5053,8 @@ export function createAgents(options: AgentsOptions): Agents {
             }
             const queryText = typeof args.query === 'string' ? args.query.trim() : '';
             if (!queryText) return problem(400, 'invalid_request', 'web_search requires a non-empty query');
-            const gated = await gate(principal, 'web_search', args, { class: 'read', mode: 'auto' });
-            if (!gated.run) {
-              await record('web_search', args, gated.code, {}, gated.approval);
-              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-            }
+            const gated = await guard('web_search', args, { class: 'read', mode: 'auto' });
+            if ('problem' in gated) return gated;
             try {
               const results = await searchProvider.search({
                 query: queryText,
@@ -5737,11 +5100,8 @@ export function createAgents(options: AgentsOptions): Agents {
             }
             const queryText = typeof args.query === 'string' ? args.query.trim() : '';
             if (!queryText) return problem(400, 'invalid_request', 'places_search requires a non-empty query');
-            const gated = await gate(principal, 'places_search', args, { class: 'read', mode: 'auto' });
-            if (!gated.run) {
-              await record('places_search', args, gated.code, {}, gated.approval);
-              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-            }
+            const gated = await guard('places_search', args, { class: 'read', mode: 'auto' });
+            if ('problem' in gated) return gated;
             try {
               const places = await placesFn({
                 query: queryText,
@@ -5802,18 +5162,12 @@ export function createAgents(options: AgentsOptions): Agents {
           const isGroup = typeof args.isGroup === 'boolean' ? args.isGroup : Boolean(runInput.isGroup);
           // The send's own approval hook is this run's policy (sendApproval), so the call is not gated twice.
           const subject = typeof args.subject === 'string' ? { subject: args.subject } : {};
-          const ifcEgress = await checkEgress(principal, {
-            operation: 'message_party',
-            operationClass: 'messageParty',
-            params: { party, channel: String(args.channel), ...subject, body: String(args.body) },
+          const gated = await guard('message_party', args, {
+            class: 'messageParty',
+            egress: { params: { party, channel: String(args.channel), ...subject, body: String(args.body) } },
+            egressOnly: true,
           });
-          if (!ifcEgress.allowed) {
-            await record('message_party', args, ifcEgress.code, {}, ifcEgress.approval);
-            return problem(ifcEgress.status, ifcEgress.code, ifcEgress.detail, {
-              ...(ifcEgress.approval ? { approval: ifcEgress.approval } : {}),
-              ...(ifcEgress.declassification ? { declassification: ifcEgress.declassification } : {}),
-            });
-          }
+          if ('problem' in gated) return gated;
           const sent = await withCaller(principal, () =>
             inbound.send({
               as: principal,
@@ -5952,11 +5306,8 @@ export function createAgents(options: AgentsOptions): Agents {
           if (!kind || !messageText) {
             return problem(400, 'invalid_request', 'report_to_coordinator requires kind ("progress" | "needs_input" | "blocked") and a non-empty message');
           }
-          const gated = await gate(principal, 'report_to_coordinator', args, { class: 'internalWrite', mode: 'auto' });
-          if (!gated.run) {
-            await record('report_to_coordinator', args, gated.code, {}, gated.approval);
-            return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-          }
+          const gated = await guard('report_to_coordinator', args, { class: 'internalWrite', mode: 'auto' });
+          if ('problem' in gated) return gated;
           const optsList = Array.isArray(args.options)
             ? (args.options as unknown[]).map(v => String(v).trim()).filter(Boolean)
             : undefined;
@@ -6076,11 +5427,8 @@ export function createAgents(options: AgentsOptions): Agents {
           // Messaging the user this run acts for is the human-in-the-loop channel:
           // never deadlock on wildcard internalWrite: 'ask' policies, while still honoring any
           // explicit operation-specific policy targeting 'message_user'.
-          const gated = await gate(principal, 'message_user', args, { class: 'read', mode: 'auto' });
-          if (!gated.run) {
-            await record('message_user', args, gated.code, {}, gated.approval);
-            return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-          }
+          const gated = await guard('message_user', args, { class: 'read', mode: 'auto' });
+          if ('problem' in gated) return gated;
           let bodyText = String(args.body ?? '').trim();
           if (!bodyText) return problem(400, 'invalid_request', 'message_user requires a non-empty body');
 
@@ -6305,24 +5653,14 @@ export function createAgents(options: AgentsOptions): Agents {
           // Posting in a thread is an internal write: an entered sender's run asks first (D183).
           const member = tableMember(row.table);
           const targetRow = member ? await (sys(orm)[member] as RepositoryShape | undefined)?.findOne({ id: { eq: row.key } }).catch(() => null) : null;
-          const ifcEgress = await checkEgress(principal, {
-            operation: 'ask_principal',
-            operationClass: 'internalWrite',
-            params: { table: row.table, key: row.key, question: String(args.question), ...(typeof args.principal === 'string' ? { principal: args.principal } : {}) },
-            ...(targetRow ? { destinationRow: { table: row.table, row: targetRow } } : {}),
+          const gated = await guard('ask_principal', args, {
+            class: 'internalWrite',
+            egress: {
+              params: { table: row.table, key: row.key, question: String(args.question), ...(typeof args.principal === 'string' ? { principal: args.principal } : {}) },
+              ...(targetRow ? { destinationRow: { table: row.table, row: targetRow } } : {}),
+            },
           });
-          if (!ifcEgress.allowed) {
-            await record('ask_principal', args, ifcEgress.code, {}, ifcEgress.approval);
-            return problem(ifcEgress.status, ifcEgress.code, ifcEgress.detail, {
-              ...(ifcEgress.approval ? { approval: ifcEgress.approval } : {}),
-              ...(ifcEgress.declassification ? { declassification: ifcEgress.declassification } : {}),
-            });
-          }
-          const gated = await gate(principal, 'ask_principal', args, { class: 'internalWrite' });
-          if (!gated.run) {
-            await record('ask_principal', args, gated.code, {}, gated.approval);
-            return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-          }
+          if ('problem' in gated) return gated;
           const question = String(args.question);
           const message = await withCaller(principal, () =>
             orm.as(principal).withBehaviorCaller(caller).transaction((tx: any) => threadOf().post(tx, { row, question, ...(typeof args.principal === 'string' ? { principal: args.principal } : {}), caller }))
@@ -6386,11 +5724,11 @@ export function createAgents(options: AgentsOptions): Agents {
               }
             }
           }
-          const gated = await gate(principal, 'request_action', { reason: spec.context.reason, blocks: spec.blocks.map(b => ({ id: b.id, type: b.type })) }, { class: 'internalWrite' });
-          if (!gated.run) {
-            await record('request_action', args, gated.code, {}, gated.approval);
-            return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-          }
+          const gated = await guard('request_action', args, {
+            class: 'internalWrite',
+            params: { reason: spec.context.reason, blocks: spec.blocks.map(b => ({ id: b.id, type: b.type })) },
+          });
+          if ('problem' in gated) return gated;
           const ttlSeconds = typeof args.ttlSeconds === 'number' && args.ttlSeconds >= 30 ? Math.min(Math.floor(args.ttlSeconds), 86_400) : actionDefaultTtl;
           const id = shortActionId();
           const createdAt = now();
@@ -6430,7 +5768,7 @@ export function createAgents(options: AgentsOptions): Agents {
             });
           }
           await record('request_action', { actionId: id, url, blocks: spec.blocks.map(b => b.type) }, 'done', { writes: 1 }, id);
-          if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: 'request_action', actionId: id }));
+          if (gated.mode === 'tell') await acted('request_action', { actionId: id });
           return {
             result: {
               actionId: id,
@@ -6556,9 +5894,7 @@ export function createAgents(options: AgentsOptions): Agents {
       });
     }
 
-    const handoffTargets = Array.isArray(((definition.limits as Values | null) ?? {}).handoffTargets)
-      ? (((definition.limits as Values).handoffTargets as unknown[]).map(v => String(v).trim()).filter(Boolean))
-      : [];
+    const handoffTargets = agentLimitsOf(definition).handoffTargets;
     if (allowed(definition, 'handoff_run') && handoffTargets.length > 0) {
       addOffered({
         eager: true,
@@ -6600,11 +5936,11 @@ export function createAgents(options: AgentsOptions): Agents {
           const hasVerifiedReply = (conv?.verifiedReplies ?? 0) >= 1;
           if (!hasVerifiedReply) {
             // Untrusted intake runs cannot hand off to browser/credentialed specialists without a verified user reply or explicit approval.
-            const gated = await gate(principal, 'handoff_run', { agent: targetAgent, task: taskText }, { class: 'internalWrite', mode: 'ask' });
-            if (!gated.run) {
-              await record('handoff_run', args, gated.code, {}, gated.approval);
-              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-            }
+            const gated = await guard('handoff_run', args, {
+              class: 'internalWrite', mode: 'ask',
+              params: { agent: targetAgent, task: taskText },
+            });
+            if ('problem' in gated) return gated;
           }
           const targetDef = await findDefinition(targetAgent);
           if (!targetDef) {
@@ -6807,11 +6143,11 @@ export function createAgents(options: AgentsOptions): Agents {
             const table = String(args.table ?? '').trim();
             const key = String(args.key ?? '').trim();
             if (!table || !key) return problem(400, 'invalid_request', 'list_attachments requires table and key');
-            const gated = await gate(principal, 'list_attachments', { table, key }, { class: 'read', mode: 'auto' });
-            if (!gated.run) {
-              await record('list_attachments', args, gated.code, {}, gated.approval);
-              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-            }
+            const gated = await guard('list_attachments', args, {
+              class: 'read', mode: 'auto',
+              params: { table, key },
+            });
+            if ('problem' in gated) return gated;
             try {
               const files = (await withCaller(principal, () => orm.as(principal).attachments.list({ table, key }))) as Attachment[];
               await record('list_attachments', { table, key }, 'done', { reads: 1 });
@@ -6870,11 +6206,11 @@ export function createAgents(options: AgentsOptions): Agents {
             const mode = args.mode === 'vision' ? 'vision' : 'text';
             const maxChars = typeof args.maxChars === 'number' && args.maxChars >= 200 ? Math.min(Math.floor(args.maxChars), 200_000) : 24_000;
             if (!fileId) return problem(400, 'invalid_request', 'read_attachment requires fileId');
-            const gated = await gate(principal, 'read_attachment', { fileId, ...(tableHint ? { table: tableHint } : {}), mode }, { class: 'read', mode: 'auto' });
-            if (!gated.run) {
-              await record('read_attachment', args, gated.code, {}, gated.approval);
-              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-            }
+            const gated = await guard('read_attachment', args, {
+              class: 'read', mode: 'auto',
+              params: { fileId, ...(tableHint ? { table: tableHint } : {}), mode },
+            });
+            if ('problem' in gated) return gated;
             const file = await resolveAttachment(fileId, tableHint);
             if (!file) {
               await record('read_attachment', { fileId, ...(tableHint ? { table: tableHint } : {}) }, 'not_found', {});
@@ -7030,11 +6366,11 @@ export function createAgents(options: AgentsOptions): Agents {
             if (!fileId || !targetTable || !targetKey) {
               return problem(400, 'invalid_request', 'file_attachment requires fileId, targetTable, and targetKey');
             }
-            const gated = await gate(principal, 'file_attachment', { fileId, targetTable, targetKey, ...(move ? { move: true } : {}), ...(role ? { role } : {}) }, { class: 'internalWrite' });
-            if (!gated.run) {
-              await record('file_attachment', args, gated.code, {}, gated.approval);
-              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-            }
+            const gated = await guard('file_attachment', args, {
+              class: 'internalWrite',
+              params: { fileId, targetTable, targetKey, ...(move ? { move: true } : {}), ...(role ? { role } : {}) },
+            });
+            if ('problem' in gated) return gated;
             const source = await resolveAttachment(fileId, fromTableHint);
             if (!source) {
               await record('file_attachment', args, 'not_found', {});
@@ -7051,7 +6387,7 @@ export function createAgents(options: AgentsOptions): Agents {
                 })
               )) as Attachment;
               await record('file_attachment', { fileId: source.id, fromTable: source.table, targetTable, targetKey, move }, 'done', { writes: 1 }, filed.id);
-              if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: 'file_attachment', targetTable, targetKey }));
+              if (gated.mode === 'tell') await acted('file_attachment', { targetTable, targetKey });
               return {
                 result: {
                   filed: true,
@@ -7110,11 +6446,11 @@ export function createAgents(options: AgentsOptions): Agents {
           if (!fromTable || !fromKey || !toTable || !toKey) {
             return problem(400, 'invalid_request', 'link_reference requires fromTable, fromKey, toTable, and toKey');
           }
-          const gated = await gate(principal, 'link_reference', { fromTable, fromKey, toTable, toKey, ...(role ? { role } : {}) }, { class: 'internalWrite' });
-          if (!gated.run) {
-            await record('link_reference', args, gated.code, {}, gated.approval);
-            return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-          }
+          const gated = await guard('link_reference', args, {
+            class: 'internalWrite',
+            params: { fromTable, fromKey, toTable, toKey, ...(role ? { role } : {}) },
+          });
+          if ('problem' in gated) return gated;
           try {
             const ref = await withCaller(principal, () =>
               orm.as(principal).references.add({
@@ -7124,7 +6460,7 @@ export function createAgents(options: AgentsOptions): Agents {
               })
             );
             await record('link_reference', { fromTable, fromKey, toTable, toKey, ...(role ? { role } : {}) }, 'done', { writes: 1 }, String(ref?.id ?? ''));
-            if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: 'link_reference', fromTable, toTable }));
+            if (gated.mode === 'tell') await acted('link_reference', { fromTable, toTable });
             return { result: { linked: true, reference: ref } };
           } catch (err) {
             const status = err instanceof Error && err.name === 'NotFoundError' ? 404 : err instanceof Error && err.name === 'AccessRefusedError' ? 403 : 400;
@@ -7136,7 +6472,7 @@ export function createAgents(options: AgentsOptions): Agents {
     }
 
     // Bounded sub-agent delegation tools (D158 / #792): offered only when opt-in delegation policy allows it.
-    const delegationCfg = delegationConfigOf(definition);
+    const delegationCfg = agentLimitsOf(definition);
     const currentDepth = depthOf(run);
     const currentLineage = lineageOf(run);
     const effectiveMaxDepth = Math.min(
@@ -7383,23 +6719,14 @@ export function createAgents(options: AgentsOptions): Agents {
               : undefined;
           const latestParent = (await runs().findOne({ id: { eq: run.id } })) ?? run;
           const latestInput = (latestParent.input as Values | null) ?? {};
-          const trackedSet = new Set<string>(
-            Array.isArray(latestInput._spawnedSubagents) ? (latestInput._spawnedSubagents as unknown[]).map(String) : []
-          );
+          const { children, error } = await readAwaitedChildren(orm, rawIds, latestParent);
+          if (error?.kind === 'missing') return problem(404, 'not_found', `sub-agent run ${error.id} not found`);
+          if (error) return problem(403, 'not_child_run', `run ${error.id} is not a child of run ${String(run.id)}`);
           const summaries: SubagentOutcomeSummary[] = [];
           const pendingRunIds: string[] = [];
-          for (const childId of rawIds) {
-            const childRow = await runs().findOne({ id: { eq: childId } });
-            if (!childRow) {
-              return problem(404, 'not_found', `sub-agent run ${childId} not found`);
-            }
-            const childLin = lineageOf(childRow);
-            if (childLin?.parentRunId !== String(run.id) && !trackedSet.has(childId)) {
-              return problem(403, 'not_child_run', `run ${childId} is not a child of run ${String(run.id)}`);
-            }
-            const settledInfo = await isChildSettledForAwait(orm, childRow);
-            summaries.push(await summarizeChildRun(orm, childRow));
-            if (!settledInfo.settled) pendingRunIds.push(childId);
+          for (const { row, info } of children) {
+            summaries.push(await summarizeChildRun(row, info));
+            if (!info.settled) pendingRunIds.push(String(row.id));
           }
           const timedOutAt = typeof latestInput._subagentTimedOutAt === 'string' ? latestInput._subagentTimedOutAt : undefined;
           if (pendingRunIds.length === 0 || timedOutAt) {
@@ -7447,12 +6774,12 @@ export function createAgents(options: AgentsOptions): Agents {
     }
 
     // Platform-wide generated API MCP CRUD delegation (schemas/dist/api/<service>/mcp.ts).
-    if (attachedMcp) {
-      const bridgedSet = typeof attachedMcp === 'function' ? await attachedMcp({ principal, run, ...(request ? { request } : {}) }) : attachedMcp;
+    const bridgedSet = typeof attachedMcp === 'function' ? await attachedMcp({ principal, run, ...(request ? { request } : {}) }) : attachedMcp;
+    if (bridgedSet) {
       const bridgedList = await bridgedSet.list();
       for (const tool of bridgedList) {
         if (!allowed(definition, tool.name)) continue;
-        if (offeredNames.has(tool.name)) continue;
+        if (offered.has(tool.name)) continue;
         const meta = (tool._meta ?? {}) as Values;
         const metaAutonomy = meta.autonomy as { class?: OperationClass; mode?: Autonomy } | undefined;
         const metaMethod = typeof meta.method === 'string' ? meta.method.toUpperCase() : undefined;
@@ -7464,29 +6791,8 @@ export function createAgents(options: AgentsOptions): Agents {
         addOffered({
           eager: false,
           tool,
-          call: async args => {
-            const gated = await gate(principal, tool.name, args, { class: cls, ...(mode ? { mode } : {}) });
-            if (!gated.run) {
-              await record(tool.name, args, gated.code, {}, gated.approval);
-              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-            }
-            try {
-              const outcome = await withCaller(principal, () => bridgedSet.call(tool.name, args));
-              if ('problem' in outcome) {
-                await record(tool.name, args, `failed ${outcome.problem.status}`, {});
-                return outcome;
-              }
-              await record(tool.name, args, 'done', { [counter(cls)]: 1, ...(untrusted ? { untrusted: 1 } : {}) });
-              if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: tool.name }));
-              if (untrusted && 'result' in outcome) return { result: { untrusted: true, content: outcome.result } };
-              return outcome;
-            } catch (err) {
-              const status = typeof (err as { status?: unknown }).status === 'number' ? Number((err as { status: number }).status) : 500;
-              const detail = err instanceof Error ? err.message : String(err);
-              await record(tool.name, args, `failed ${status}`, {});
-              return problem(status, status === 404 ? 'not_found' : status === 403 ? 'forbidden' : 'failed', redactText(detail));
-            }
-          },
+          call: args => guarded(tool.name, args, { source: 'bridge', class: cls, mode, untrusted },
+            () => withCaller(principal, () => bridgedSet.call(tool.name, args))),
         });
       }
     }
@@ -7499,7 +6805,7 @@ export function createAgents(options: AgentsOptions): Agents {
     const alwaysInclude = discoveryCfg?.alwaysInclude ?? [];
     const maxDiscoveryResults = discoveryCfg?.maxResults ?? 10;
     const discoveryToolName = discoveryCfg?.toolName ?? 'search_tools';
-    const lazyActive = surface === 'mcp' && discoveryCfg !== null && offered.length > discoveryThreshold;
+    const lazyActive = surface === 'mcp' && discoveryCfg !== null && offered.size > discoveryThreshold;
     const runInputNow = (run.input as Values | null) ?? {};
     const discoveredNames = new Set<string>(Array.isArray(runInputNow._discoveredTools) ? (runInputNow._discoveredTools as unknown[]).map(String) : []);
 
@@ -7509,7 +6815,7 @@ export function createAgents(options: AgentsOptions): Agents {
         tool: {
           name: discoveryToolName,
           description:
-            `Searches and activates additional platform API tools (${offered.length} available) by keyword, area prefix (e.g. "tasks", "calendar"), or exact tool names so their schemas are loaded for subsequent calls.`,
+            `Searches and activates additional platform API tools (${offered.size} available) by keyword, area prefix (e.g. "tasks", "calendar"), or exact tool names so their schemas are loaded for subsequent calls.`,
           inputSchema: {
             type: 'object',
             additionalProperties: false,
@@ -7527,7 +6833,7 @@ export function createAgents(options: AgentsOptions): Agents {
           const activateList = Array.isArray(args.activate) ? args.activate.map(v => String(v).trim()).filter(Boolean) : [];
           const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.min(Math.floor(args.limit), 50) : maxDiscoveryResults;
           const terms = query ? query.split(/\s+/u).filter(Boolean) : [];
-          const catalog = offered.filter(o => o.tool.name !== 'search_tools' && o.tool.name !== 'discover_tools');
+          const catalog = [...offered.values()].filter(o => o.tool.name !== 'search_tools' && o.tool.name !== 'discover_tools');
           let matched: typeof catalog;
           if (activateList.length > 0) {
             const wanted = new Set(activateList);
@@ -7603,29 +6909,9 @@ export function createAgents(options: AgentsOptions): Agents {
             const effectiveUntrusted = Number(latestRun?.untrusted ?? run.untrusted ?? 0);
             const effectiveTrust = String(latestRun?.trust ?? run.trust ?? 'verified');
             const taintedMutation = st.class !== 'read' && (effectiveUntrusted > 0 || effectiveTrust === 'entered');
-            const gated = await gate(principal, st.name, args, {
-              class: st.class,
-              ...(st.defaultMode ? { mode: st.defaultMode } : {}),
-              ...(taintedMutation ? { forceAsk: true } : {}),
-            });
-            if (!gated.run) {
-              await record(st.name, args, gated.code, {}, gated.approval);
-              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-            }
-            try {
-              const result = await st.execute(args);
-              await record(st.name, args, 'done', { [counter(st.class)]: 1 });
-              if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: st.name }));
-              return { result };
-            } catch (err) {
-              if (err instanceof VfsScriptError) {
-                await record(st.name, args, `failed ${err.status}`, {});
-                return problem(err.status, err.code, redactText(err.message));
-              }
-              const detail = err instanceof Error ? err.message : String(err);
-              await record(st.name, args, 'failed 500', {});
-              return problem(500, 'script_error', redactText(detail));
-            }
+            return guarded(st.name, args, {
+              source: 'script', class: st.class, mode: st.defaultMode, forceAsk: taintedMutation,
+            }, async () => ({ result: await st.execute(args) }));
           },
         });
       }
@@ -7633,11 +6919,7 @@ export function createAgents(options: AgentsOptions): Agents {
 
     // Register built-in durable memory tools when @agents("memory") or options.memory.store is configured (#942).
     if (memoryStore) {
-      const limits = (definition.limits as Values | null) ?? {};
-      const memLimits = {
-        coreMaxBytes: typeof limits.coreMaxBytes === 'number' ? limits.coreMaxBytes : (options.memory?.coreMaxBytes ?? DEFAULT_CORE_MAX_BYTES),
-        coldMaxBytes: typeof limits.coldMaxBytes === 'number' ? limits.coldMaxBytes : (options.memory?.coldMaxBytes ?? DEFAULT_COLD_MAX_BYTES),
-      };
+      const memLimits = agentLimitsOf(definition).memory(options.memory);
       const memTools = createMemoryTools({
         store: memoryStore,
         scope: memoryScopeOf(run, principal),
@@ -7658,70 +6940,35 @@ export function createAgents(options: AgentsOptions): Agents {
             inputSchema: mt.inputSchema,
             ...(mt.class === 'read' ? { annotations: { readOnlyHint: true } } : {}),
           },
-          call: async args => {
-            const gated = await gate(principal, mt.name, args, {
-              class: mt.class,
-              ...(mt.defaultMode ? { mode: mt.defaultMode } : {}),
-            });
-            if (!gated.run) {
-              await record(mt.name, args, gated.code, {}, gated.approval);
-              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-            }
-            try {
-              // Refresh write fence from latest persisted run row in case hydration happened during turn().
-              const latestRun = await runs().findOne({ id: { eq: run.id } });
-              if (latestRun?.input && typeof latestRun.input === 'object') {
-                (run as Record<string, unknown>).input = latestRun.input;
-              }
-              const result = await mt.execute(args);
-              await record(mt.name, args, 'done', { [counter(mt.class)]: 1 });
-              if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: mt.name }));
-              return { result };
-            } catch (err) {
-              if (err instanceof MemoryError) {
-                await record(mt.name, args, `failed ${err.status}`, {});
-                return problem(err.status, err.code, redactText(err.message));
-              }
-              const detail = err instanceof Error ? err.message : String(err);
-              await record(mt.name, args, 'failed 500', {});
-              return problem(500, 'memory_error', redactText(detail));
-            }
-          },
+          call: args => guarded(mt.name, args, { source: 'memory', class: mt.class, mode: mt.defaultMode }, async () => {
+            // Hydration may have changed the write fence during turn().
+            const latestRun = await runs().findOne({ id: { eq: run.id } });
+            if (latestRun?.input && typeof latestRun.input === 'object') run.input = latestRun.input;
+            return { result: await mt.execute(args) };
+          }),
         });
       }
     }
 
-    const isListed = (entry: (typeof offered)[number]): boolean => {
+    const isListed = (entry: Offered): boolean => {
       if (!lazyActive) return true;
       if (entry.eager) return true;
       if (discoveredNames.has(entry.tool.name)) return true;
       return alwaysInclude.some(pattern => matchesToolPattern(pattern, entry.tool.name));
     };
 
-    const replyToolNamesForRun = (): Set<string> => {
-      const defLimits = (definition.limits as Values | null) ?? {};
-      const custom = Array.isArray(defLimits.replyToolNames)
-        ? (defLimits.replyToolNames as unknown[]).map(v => String(v).trim()).filter(Boolean)
-        : [];
-      return new Set(custom.length > 0 ? custom : DEFAULT_REPLY_TOOL_NAMES);
-    };
+    const replyToolNamesForRun = (): Set<string> => new Set(agentLimitsOf(definition).replyToolNames);
 
     return {
-      list: () => offered.filter(isListed).map(o => o.tool),
+      list: () => [...offered.values()].filter(isListed).map(o => o.tool),
       hooks: async () => {
         const out = [...hiddenHooks.values()].map(h => h.tool);
-        if (attachedMcp) {
-          const bridgeSet =
-            typeof attachedMcp === 'function'
-              ? await attachedMcp({ principal, run, ...(request ? { request } : {}) })
-              : attachedMcp;
-          if (typeof bridgeSet.hooks === 'function') {
-            const seen = new Set(out.map(t => t.name));
-            for (const t of await bridgeSet.hooks()) {
-              if (!seen.has(t.name)) {
-                seen.add(t.name);
-                out.push(t);
-              }
+        if (bridgedSet?.hooks) {
+          const seen = new Set(out.map(t => t.name));
+          for (const t of await bridgedSet.hooks()) {
+            if (!seen.has(t.name)) {
+              seen.add(t.name);
+              out.push(t);
             }
           }
         }
@@ -7731,16 +6978,7 @@ export function createAgents(options: AgentsOptions): Agents {
         if (!isHiddenLifecycleHookName(name)) return undefined;
         const hook = hiddenHooks.get(name);
         if (hook) return hook.call(args);
-        if (attachedMcp) {
-          const bridgeSet =
-            typeof attachedMcp === 'function'
-              ? await attachedMcp({ principal, run, ...(request ? { request } : {}) })
-              : attachedMcp;
-          if (typeof bridgeSet.callHook === 'function') {
-            return bridgeSet.callHook(name, args);
-          }
-        }
-        return undefined;
+        return bridgedSet?.callHook?.(name, args);
       },
       call: async (name, args) => {
         if (isHiddenLifecycleHookName(name)) {
@@ -7749,9 +6987,9 @@ export function createAgents(options: AgentsOptions): Agents {
         if (plane === 'product' && isPlatformToolName(name)) {
           return problem(403, 'plane_escalation_forbidden', `Plane 1 product agent cannot invoke Plane 2 tool ${name}`);
         }
-        let entry = offered.find(o => o.tool.name === name);
+        let entry = offered.get(name);
         if (!entry && lazyActive && (name === 'discover_tools' || name === 'search_tools')) {
-          entry = offered.find(o => o.tool.name === discoveryToolName);
+          entry = offered.get(discoveryToolName);
         }
         if (!entry) return problem(404, 'not_found', `no tool ${name}`);
         const outcome = await entry.call(args);
@@ -7774,10 +7012,11 @@ export function createAgents(options: AgentsOptions): Agents {
   /** The tools offered to the model: the run's MCP tools (partitioned by toolSurface) and the sandbox's own (never `_`-prefixed hooks). */
   const modelTools = async (
     principal: Principal,
+    run: Values,
     definition: Values,
     request?: Request
   ): Promise<{ list: ModelTool[]; untrusted: Set<string>; toolSet: McpToolSet }> => {
-    const set = await mcpTools(principal, request);
+    const set = await buildMcpTools(principal, request, { run, definition });
     const listed = await set.list();
     const surface = toolSurfaceOf(definition, options);
     const hybridDirectSet = surface === 'hybrid' ? new Set(hybridDirectToolsOf(definition)) : null;
@@ -7805,23 +7044,45 @@ export function createAgents(options: AgentsOptions): Agents {
   const refusal = (status: number, code: string, detail: string, extra: Values = {}): Response =>
     json(status, { type: 'about:blank', title: code, status, code, detail, ...extra });
 
-  const turn = async (principal: Principal, body: Values, streamRequested = false, request?: Request): Promise<Response> => {
-    const run = await runOf(principal);
-    if (!['running', 'waiting'].includes(String(run.status))) return refusal(409, 'run_ended', 'the run has ended');
+  /** Check the live run before any turn, local operation, credential use or warm resume.
+   * The shared budget is checked on start, when a principal can approve an overage.
+   * Defer reading the definition until the route has validated its input.
+   */
+  const loadRunContext = async (principal: Principal, request: { run?: Values; warm?: boolean } = {}) => {
+    const run = request.run ?? await runOf(principal);
+    const runId = String(run.id);
+    if (request.warm) {
+      if (String(run.status) !== 'waiting') {
+        return refusal(409, 'not_warm_waiting', `run ${runId} is not in warm-waiting state (status=${String(run.status)})`);
+      }
+      if (!checkpointOf(run)?.warm) {
+        return refusal(409, 'not_warm_waiting', `run ${runId} does not hold an active warm checkpoint`);
+      }
+    } else if (!['running', 'waiting'].includes(String(run.status))) {
+      return refusal(409, 'run_ended', 'the run has ended');
+    }
     const agent = String(run.agent);
     const stand = await standing(orm, agent);
     if (stand.paused) {
-      await cancel(String(run.id), 'paused', `the agent is paused (${stand.reason})`);
+      await cancel(runId, 'paused', `the agent is paused (${stand.reason})`);
       return refusal(409, 'agent_paused', 'the agent is paused');
     }
     if (stand.agentCapped) {
       await setPaused(agent, true, 'budget', 'budget');
       return refusal(409, 'agent_paused', "the agent reached its budget's cap");
     }
-    const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
-    const limits = (definition.limits as Values | null) ?? {};
-    if (limits.maxTurns !== undefined && Number(run.turns ?? 0) >= Number(limits.maxTurns)) return refusal(409, 'max_turns', 'the run took its turns');
-    const { list: serverTools, untrusted: serverUntrusted, toolSet: runMcpToolSet } = await modelTools(principal, definition, request);
+    const definition = async () => (await defs().findOne({ id: { eq: run.agent } }))!;
+    return { run, runId, agent, definition };
+  };
+
+  const turn = async (principal: Principal, body: Values, streamRequested = false, request?: Request): Promise<Response> => {
+    const context = await loadRunContext(principal);
+    if (context instanceof Response) return context;
+    const { run, agent } = context;
+    const definition = await context.definition();
+    const limits = agentLimitsOf(definition);
+    if (limits.maxTurns !== undefined && Number(run.turns ?? 0) >= limits.maxTurns) return refusal(409, 'max_turns', 'the run took its turns');
+    const { list: serverTools, untrusted: serverUntrusted, toolSet: runMcpToolSet } = await modelTools(principal, run, definition, request);
     const list: ModelTool[] = [...serverTools];
     const untrusted = new Set<string>(serverUntrusted);
     const existingToolNames = new Set(list.map(t => t.name));
@@ -7869,10 +7130,8 @@ export function createAgents(options: AgentsOptions): Agents {
       });
     };
 
-    const replyToolNamesList = Array.isArray(limits.replyToolNames)
-      ? (limits.replyToolNames as unknown[]).map(v => String(v).trim()).filter(Boolean)
-      : [...DEFAULT_REPLY_TOOL_NAMES];
-    const replyToolNamesSet = new Set<string>(replyToolNamesList.length > 0 ? replyToolNamesList : DEFAULT_REPLY_TOOL_NAMES);
+    const replyToolNamesList = limits.replyToolNames;
+    const replyToolNamesSet = new Set(replyToolNamesList);
     const registeredNonHookToolNames = new Set<string>(list.map(t => t.name).filter(n => !isHiddenLifecycleHookName(n)));
     let incomingDisarmedReply = false;
     let incomingHasToolError = false;
@@ -8101,8 +7360,8 @@ export function createAgents(options: AgentsOptions): Agents {
       messages.push({ role: 'user', content: ERROR_REFLECTION_HINT });
     }
 
-    const turnEffort = effortOf(definition);
-    const turnMaxTokens = maxTokensOf(definition);
+    const turnEffort = limits.effort;
+    const turnMaxTokens = limits.maxTokens;
     const turnResources = resourceSignalsOf(run, definition);
     const shouldInjectResources =
       limits.resourceSignalPrompt === true ||
@@ -8123,27 +7382,11 @@ export function createAgents(options: AgentsOptions): Agents {
     });
 
     const { provider, slot } = await modelOf(definition);
-    const maxContextRecoveries =
-      typeof limits.maxContextRecoveriesPerTurn === 'number' && Number.isFinite(limits.maxContextRecoveriesPerTurn)
-        ? Math.max(0, Math.floor(limits.maxContextRecoveriesPerTurn))
-        : DEFAULT_MAX_CONTEXT_RECOVERIES_PER_TURN;
-    const maxTokenRecoveries =
-      typeof limits.maxTokenRecoveriesPerTurn === 'number' && Number.isFinite(limits.maxTokenRecoveriesPerTurn)
-        ? Math.max(0, Math.floor(limits.maxTokenRecoveriesPerTurn))
-        : DEFAULT_MAX_TOKEN_RECOVERIES_PER_TURN;
-    const minCompactionBudgetBytes =
-      typeof limits.minCompactionBudgetBytes === 'number' && Number.isFinite(limits.minCompactionBudgetBytes)
-        ? Math.max(1, Math.floor(limits.minCompactionBudgetBytes))
-        : DEFAULT_MIN_COMPACTION_BUDGET_BYTES;
-    const stopMaxRejections =
-      typeof limits.stopMaxRejections === 'number' && Number.isFinite(limits.stopMaxRejections)
-        ? Math.max(0, Math.floor(limits.stopMaxRejections))
-        : DEFAULT_STOP_MAX_REJECTIONS;
-    const maxReplyReminders =
-      typeof limits.maxReplyReminders === 'number' && Number.isFinite(limits.maxReplyReminders)
-        ? Math.max(0, Math.floor(limits.maxReplyReminders))
-        : DEFAULT_MAX_REPLY_REMINDERS;
-    const requireReply = limits.requireReply === true;
+    const {
+      maxContextRecoveriesPerTurn: maxContextRecoveries,
+      maxTokenRecoveriesPerTurn: maxTokenRecoveries,
+      minCompactionBudgetBytes, stopMaxRejections, maxReplyReminders, requireReply,
+    } = limits;
 
     const recordFailure = async (rawMessage: string): Promise<string> => {
       const message = redactText(rawMessage);
@@ -8538,21 +7781,12 @@ export function createAgents(options: AgentsOptions): Agents {
 
   /** Gates local/sandbox tools (bash, write, edit, browser, fetch, etc.) through the run's autonomy policy. */
   const gateLocal = async (principal: Principal, body: Values): Promise<Response> => {
-    const run = await runOf(principal);
-    if (!['running', 'waiting'].includes(String(run.status))) return refusal(409, 'run_ended', 'the run has ended');
-    const agent = String(run.agent);
-    const stand = await standing(orm, agent);
-    if (stand.paused) {
-      await cancel(String(run.id), 'paused', `the agent is paused (${stand.reason})`);
-      return refusal(409, 'agent_paused', 'the agent is paused');
-    }
-    if (stand.agentCapped) {
-      await setPaused(agent, true, 'budget', 'budget');
-      return refusal(409, 'agent_paused', "the agent reached its budget's cap");
-    }
+    const context = await loadRunContext(principal);
+    if (context instanceof Response) return context;
+    const { run, runId } = context;
     const toolName = typeof body.tool === 'string' ? body.tool.trim() : '';
     if (!toolName) return refusal(400, 'invalid_request', 'gate requires a tool name');
-    const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
+    const definition = await context.definition();
     const inputArgs = (body.input && typeof body.input === 'object' ? body.input : {}) as Values;
     const isVfsBash = isVfsBashToolForDefinition(definition, toolName, options);
     const isVfsCodeTool = isVfsCodeToolForDefinition(definition, toolName, options);
@@ -8591,34 +7825,8 @@ export function createAgents(options: AgentsOptions): Agents {
     if (phase === 'post') {
       const outcome = typeof body.outcome === 'string' && body.outcome ? body.outcome : 'done';
       const ok = outcome === 'done' || outcome === 'ok';
-      await orm.transaction(async (tx: any) => {
-        const current = await runs(tx).findOne({ id: { eq: run.id } });
-        if (!current) return;
-        const update: Values = {};
-        if (ok) {
-          update[counterField] = Number(current[counterField] ?? 0) + 1;
-          if (spec.untrusted) update.untrusted = Number(current.untrusted ?? 0) + 1;
-        }
-        if (spec.untrusted && toolCallId) {
-          const existing = new Set<string>(((current.untrustedCalls as string[] | null) ?? []).map(String));
-          if (!existing.has(toolCallId)) {
-            existing.add(toolCallId);
-            update.untrustedCalls = [...existing];
-          }
-        }
-        const transcriptList = [...(await loadTranscript(current))];
-        const matchIdx = findLastIndex(
-          transcriptList,
-          e => e.kind === 'call' && e.tool === toolName && e.outcome === 'running' && (toolCallId ? e.ref === toolCallId : true)
-        );
-        if (matchIdx >= 0) {
-          transcriptList[matchIdx] = { ...transcriptList[matchIdx]!, outcome };
-        } else {
-          transcriptList.push(redact({ at: now().toISOString(), kind: 'call' as const, tool: toolName, args: inputArgs, outcome, ...(toolCallId ? { ref: toolCallId } : {}) }));
-        }
-        Object.assign(update, await persistLiveTranscript(String(run.id), current, transcriptList));
-        await runs(tx).updateOne(run.id, update);
-      });
+      const counts = ok ? { [counterField]: 1, ...(spec.untrusted ? { untrusted: 1 } : {}) } : {};
+      await recordCall(String(run.id), toolName, inputArgs, outcome, counts, toolCallId, spec.untrusted ? toolCallId : undefined, true);
       return json(200, { recorded: true, untrusted: spec.untrusted });
     }
 
@@ -8665,54 +7873,26 @@ export function createAgents(options: AgentsOptions): Agents {
       }
     }
 
-    if (preAuthorized) {
-      const auditArgs = { ...inputArgs, authorizedByApprovalId: preAuthorized.approvalId };
-      if (phase === 'pre') {
-        await recordCall(String(run.id), toolName, auditArgs, 'running', {}, toolCallId, spec.untrusted ? toolCallId : undefined);
-      } else {
-        await recordCall(
-          String(run.id),
-          toolName,
-          auditArgs,
-          'allowed',
-          { [counterField]: 1, ...(spec.untrusted ? { untrusted: 1 } : {}) },
-          toolCallId,
-          spec.untrusted ? toolCallId : undefined
-        );
-      }
-      return json(200, {
-        allowed: true,
-        mode: 'auto',
-        class: spec.class,
-        untrusted: spec.untrusted,
-        authorizedByApprovalId: preAuthorized.approvalId,
-      });
-    }
-
-    const gated = await gate(principal, toolName, inputArgs, { class: spec.class, ...(spec.mode ? { mode: spec.mode } : {}) });
-    if (!gated.run) {
-      await recordCall(String(run.id), toolName, inputArgs, gated.code, {}, gated.approval);
-      return refusal(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-    }
-    if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: toolName }));
-    if (phase === 'pre') {
-      await recordCall(String(run.id), toolName, inputArgs, 'running', {}, toolCallId, spec.untrusted ? toolCallId : undefined);
-    } else {
-      await recordCall(
-        String(run.id),
-        toolName,
-        inputArgs,
-        'allowed',
-        { [counterField]: 1, ...(spec.untrusted ? { untrusted: 1 } : {}) },
-        toolCallId,
-        spec.untrusted ? toolCallId : undefined
-      );
-    }
+    const gated = preAuthorized
+      ? { mode: 'auto' as const, approval: undefined }
+      : await toolGuard.route(principal, runId, toolName, inputArgs, { class: spec.class, mode: spec.mode });
+    if (gated instanceof Response) return gated;
+    const auditArgs = preAuthorized ? { ...inputArgs, authorizedByApprovalId: preAuthorized.approvalId } : inputArgs;
+    await recordCall(
+      runId,
+      toolName,
+      auditArgs,
+      phase === 'pre' ? 'running' : 'allowed',
+      phase === 'pre' ? {} : { [counterField]: 1, ...(spec.untrusted ? { untrusted: 1 } : {}) },
+      toolCallId,
+      spec.untrusted ? toolCallId : undefined
+    );
     return json(200, {
       allowed: true,
       mode: gated.mode,
       class: spec.class,
       untrusted: spec.untrusted,
+      ...(preAuthorized ? { authorizedByApprovalId: preAuthorized.approvalId } : {}),
       ...(gated.approval ? { approval: gated.approval } : {}),
     });
   };
@@ -8742,23 +7922,11 @@ export function createAgents(options: AgentsOptions): Agents {
       if (requestedIds.length === 0) {
         return refusal(400, 'invalid_request', 'suspend waitingFor subagents requires non-empty subagentRunIds');
       }
-      const trackedSet = new Set<string>(
-        Array.isArray(((run.input as Values | null) ?? {})._spawnedSubagents)
-          ? (((run.input as Values)._spawnedSubagents as unknown[]).map(String))
-          : []
-      );
-      let allSettled = true;
-      for (const cid of requestedIds) {
-        const child = await runs().findOne({ id: { eq: cid } });
-        if (!child) return refusal(400, 'invalid_request', `sub-agent run ${cid} does not exist`);
-        if (lineageOf(child)?.parentRunId !== runId && !trackedSet.has(cid)) {
-          return refusal(403, 'not_child_run', `run ${cid} is not a child of run ${runId}`);
-        }
-        const info = await isChildSettledForAwait(orm, child);
-        if (!info.settled) allSettled = false;
-      }
+      const { error, settled } = await readAwaitedChildren(orm, requestedIds, run);
+      if (error?.kind === 'missing') return refusal(400, 'invalid_request', `sub-agent run ${error.id} does not exist`);
+      if (error) return refusal(403, 'not_child_run', `run ${error.id} is not a child of run ${runId}`);
       subagentRunIds = requestedIds;
-      alreadyDecided = allSettled || Boolean(((run.input as Values | null) ?? {})._subagentTimedOutAt);
+      alreadyDecided = settled || Boolean(((run.input as Values | null) ?? {})._subagentTimedOutAt);
     } else if (body.waitingFor === 'reply') {
       waitingFor = 'reply';
       const conv = conversationOf(run);
@@ -8796,8 +7964,10 @@ export function createAgents(options: AgentsOptions): Agents {
           return refusal(400, 'invalid_request', 'suspend requires an approval belonging to this run');
         }
       } else {
-        const list = (await approvalsRepo.findMany({ run: { eq: runId }, state: { in: ['pending', 'approved', 'denied'] } }, { limit: 100, count: false })).rows;
-        approval = list.at(-1) ?? null;
+        approval = await approvalsRepo.findOne(
+          { run: { eq: runId }, state: { in: ['pending', 'approved', 'denied'] } },
+          { orderBy: [{ field: 'requestedAt', desc: true }, { field: 'id', desc: true }] }
+        );
         if (!approval) return refusal(400, 'invalid_request', 'suspend requires a pending or decided approval, actionId, or waitingFor: "reply" for this run');
       }
       approvalId = String(approval.id);
@@ -8954,26 +8124,12 @@ export function createAgents(options: AgentsOptions): Agents {
         if (act && act.state !== 'open') settledNow = true;
       }
       if (!settledNow && waitingFor === 'subagents' && subagentRunIds && subagentRunIds.length > 0) {
-        let allSettledNow = true;
-        for (const cid of subagentRunIds) {
-          const child = await runs(tx).findOne({ id: { eq: cid } });
-          if (!child) continue;
-          if (!(await isChildSettledForAwait(tx, child)).settled) {
-            allSettledNow = false;
-            break;
-          }
-        }
-        if (allSettledNow || Boolean(((current.input as Values | null) ?? {})._subagentTimedOutAt)) settledNow = true;
+        const { settled } = await readAwaitedChildren(tx, subagentRunIds);
+        settledNow = settled || Boolean(((current.input as Values | null) ?? {})._subagentTimedOutAt);
       }
       if (settledNow || prevCp?.wakePending || currentCp?.wakePending || newSteeringArrived) {
         shouldResumeImmediately = true;
-        if (currentCp) {
-          const curInput = (current.input as Values | null) ?? {};
-          await runs(tx).updateOne(runId, {
-            input: { ...curInput, _checkpoint: { ...currentCp, warm: false, suspended: false, wakePending: false } },
-          });
-        }
-        await enqueue(tx, options.requests, { step: 'start', run: runId });
+        await wakeWaitingRun(tx, current, { resumeImmediately: true });
       }
     });
 
@@ -9064,20 +8220,9 @@ export function createAgents(options: AgentsOptions): Agents {
 
   /** Transitions a warm-held waiting run back to running inside its live sandbox process and returns refreshed directives/credentials/approvals. */
   const resumeWarmRun = async (principal: Principal, body: Values): Promise<Response> => {
-    const run = await runOf(principal);
-    const runId = String(run.id);
-    if (String(run.status) !== 'waiting') {
-      return refusal(409, 'not_warm_waiting', `run ${runId} is not in warm-waiting state (status=${String(run.status)})`);
-    }
-    const cp = checkpointOf(run);
-    if (!cp?.warm) {
-      return refusal(409, 'not_warm_waiting', `run ${runId} does not hold an active warm checkpoint`);
-    }
-    const stand = await standing(orm, String(run.agent));
-    if (stand.paused) {
-      await cancel(runId, 'paused', `the agent is paused (${stand.reason})`);
-      return refusal(409, 'agent_paused', 'the agent is paused');
-    }
+    const context = await loadRunContext(principal, { warm: true });
+    if (context instanceof Response) return context;
+    const { run, runId } = context;
     await orm.transaction(async (tx: any) => {
       const current = await runs(tx).findOne({ id: { eq: runId } });
       if (!current) return;
@@ -9098,10 +8243,10 @@ export function createAgents(options: AgentsOptions): Agents {
     const latestSteeringSeq = allDirectives.at(-1)?.seq ?? 0;
     const ephemeralCredentials = await ephemeralSecrets.listForRun(runId, now());
     const authorizedPayments = activeAuthorizedPaymentsOf(refreshed, now());
-    const approvalsRows = (await repo(self(orm), parts.approvals).findMany({ run: { eq: runId } }, { limit: 200, count: false })).rows;
     const approvalDecisions: Record<string, string> = {};
-    for (const a of approvalsRows) {
-      if (a.state && a.state !== 'pending') approvalDecisions[String(a.id)] = String(a.state);
+    const decided = { run: { eq: runId }, state: { ne: 'pending' } };
+    for await (const rows of pages(repo(self(orm), parts.approvals), decided, undefined, ['id', 'state'])) {
+      for (const a of rows) if (a.state && a.state !== 'pending') approvalDecisions[String(a.id)] = String(a.state);
     }
     const actionsList = await actionStore.listByRun(runId).catch(() => [] as readonly AgentAction[]);
     const actionSubmissions = actionsList
@@ -9207,17 +8352,8 @@ export function createAgents(options: AgentsOptions): Agents {
     const runId = String(run.id);
     const broker = await resolveBroker(runId);
     if (!broker) return refusal(501, 'broker_not_configured', 'no out-of-process credential broker is configured');
-    if (!['running', 'waiting'].includes(String(run.status))) return refusal(409, 'run_ended', 'the run has ended');
-    const agent = String(run.agent);
-    const stand = await standing(orm, agent);
-    if (stand.paused) {
-      await cancel(runId, 'paused', `the agent is paused (${stand.reason})`);
-      return refusal(409, 'agent_paused', 'the agent is paused');
-    }
-    if (stand.agentCapped) {
-      await setPaused(agent, true, 'budget', 'budget');
-      return refusal(409, 'agent_paused', "the agent reached its budget's cap");
-    }
+    const context = await loadRunContext(principal, { run });
+    if (context instanceof Response) return context;
     const ref = typeof body.ref === 'string' ? body.ref.trim() : '';
     const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
     if (!ref || !rawUrl) return refusal(400, 'invalid_request', 'credential-fetch requires ref and url');
@@ -9230,7 +8366,7 @@ export function createAgents(options: AgentsOptions): Agents {
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
       return refusal(400, 'invalid_url', 'credential-fetch permits only http and https URLs');
     }
-    const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
+    const definition = await context.definition();
     const runInput = (run.input as Values | null) ?? {};
     const defEntries = ((definition.credentials as unknown[] | null) ?? []).map(c =>
       typeof c === 'string' ? ({ ref: c } as { ref: string; site?: string; header?: string }) : (c as { ref: string; site?: string; header?: string })
@@ -9275,12 +8411,8 @@ export function createAgents(options: AgentsOptions): Agents {
     const cls: OperationClass = method === 'GET' || method === 'HEAD' || method === 'OPTIONS' ? 'read' : 'internalWrite';
     const toolCallId = typeof body.toolCallId === 'string' && body.toolCallId ? body.toolCallId : undefined;
     const gateArgs = { ref, url: parsedUrl.toString(), method, headerName };
-    const gated = await gate(principal, 'credential_fetch', gateArgs, { class: cls });
-    if (!gated.run) {
-      await recordCall(runId, 'credential_fetch', gateArgs, gated.code, {}, gated.approval);
-      return refusal(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-    }
-    if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, runId, 'agent.acted', { tool: 'credential_fetch' }));
+    const gated = await toolGuard.route(principal, runId, 'credential_fetch', gateArgs, { class: cls });
+    if (gated instanceof Response) return gated;
 
     const reqHeaders = new Headers();
     if (body.headers && typeof body.headers === 'object') {
@@ -9356,20 +8488,10 @@ export function createAgents(options: AgentsOptions): Agents {
    * ephemeral secrets are hard-wiped immediately on first consume, and responses carry `Cache-Control: no-store`.
    */
   const brokerCredentialFill = async (principal: Principal, body: Values): Promise<Response> => {
-    const run = await runOf(principal);
-    const runId = String(run.id);
-    if (!['running', 'waiting'].includes(String(run.status))) return refusal(409, 'run_ended', 'the run has ended');
-    const agent = String(run.agent);
-    const stand = await standing(orm, agent);
-    if (stand.paused) {
-      await cancel(runId, 'paused', `the agent is paused (${stand.reason})`);
-      return refusal(409, 'agent_paused', 'the agent is paused');
-    }
-    if (stand.agentCapped) {
-      await setPaused(agent, true, 'budget', 'budget');
-      return refusal(409, 'agent_paused', "the agent reached its budget's cap");
-    }
-    const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
+    const context = await loadRunContext(principal);
+    if (context instanceof Response) return context;
+    const { run, runId } = context;
+    const definition = await context.definition();
     const ref = typeof body.ref === 'string' ? body.ref.trim() : '';
     const rawSite = typeof body.site === 'string' ? body.site.trim() : '';
     const selector = typeof body.selector === 'string' ? body.selector.trim() : '';
@@ -9466,12 +8588,8 @@ export function createAgents(options: AgentsOptions): Agents {
       ...(paymentAuth ? { authorizedByApprovalId: paymentAuth.approvalId } : {}),
     };
     if (!paymentAuth) {
-      const gated = await gate(principal, 'credential_fill', gateArgs, { class: 'internalWrite' });
-      if (!gated.run) {
-        await recordCall(runId, 'credential_fill', gateArgs, gated.code, {}, gated.approval);
-        return refusal(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
-      }
-      if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, runId, 'agent.acted', { tool: 'credential_fill' }));
+      const gated = await toolGuard.route(principal, runId, 'credential_fill', gateArgs, { class: 'internalWrite' });
+      if (gated instanceof Response) return gated;
     }
 
     let filledValue: string | undefined;
@@ -10162,16 +9280,8 @@ export function createAgents(options: AgentsOptions): Agents {
           const act = await actionStore.get(cp.actionId);
           if (act && act.state !== 'open') wake = true;
         } else if (cp.waitingFor === 'subagents' && cp.subagentRunIds && cp.subagentRunIds.length > 0) {
-          let allSettled = true;
-          for (const cid of cp.subagentRunIds) {
-            const child = await runs().findOne({ id: { eq: cid } });
-            if (!child) continue;
-            if (!(await isChildSettledForAwait(orm, child)).settled) {
-              allSettled = false;
-              break;
-            }
-          }
-          if (allSettled || Boolean(((run.input as Values | null) ?? {})._subagentTimedOutAt)) wake = true;
+          const { settled } = await readAwaitedChildren(orm, cp.subagentRunIds);
+          wake = settled || Boolean(((run.input as Values | null) ?? {})._subagentTimedOutAt);
         }
       }
       const accept = (req.headers.get('accept') ?? '').toLowerCase();
@@ -10214,7 +9324,7 @@ export function createAgents(options: AgentsOptions): Agents {
       if (!principal) return refusal(401, 'unauthorized', 'no running run holds this token');
       const run = await runOf(principal);
       const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
-      const limits = (definition.limits as Values | null) ?? {};
+      const limits = agentLimitsOf(definition);
       const warmHoldSeconds = warmHoldSecondsOf(definition);
       const recorded = await loadTranscript(run);
       const taskEntry = recorded.find(e => e.kind === 'task');
@@ -10240,12 +9350,7 @@ export function createAgents(options: AgentsOptions): Agents {
           : typeof runInput.channel === 'string' && runInput.channel.trim()
             ? runInput.channel.trim()
             : undefined;
-      const runTimezone =
-        typeof limits.timezone === 'string' && limits.timezone.trim()
-          ? limits.timezone.trim()
-          : typeof runInput.timezone === 'string' && runInput.timezone.trim()
-            ? runInput.timezone.trim()
-            : undefined;
+      const runTimezone = limits.timezone ?? (typeof runInput.timezone === 'string' ? runInput.timezone.trim() || undefined : undefined);
       const taskTargets: { readonly table: string; readonly key: string; readonly title?: string }[] = [];
       for (const t of targetsOf(run)) {
         if (!t?.table || !t?.key) continue;
@@ -10293,14 +9398,14 @@ export function createAgents(options: AgentsOptions): Agents {
         ...(vfsCfg ? { vfs: vfsCfg } : {}),
         turnsUsed: Number(run.turns ?? 0),
         recordedToolCallIds,
-        ...(limits.maxTurns !== undefined ? { maxTurns: Number(limits.maxTurns) } : {}),
-        ...(limits.maxSeconds !== undefined ? { maxSeconds: Number(limits.maxSeconds) } : {}),
+        ...(limits.maxTurns !== undefined ? { maxTurns: limits.maxTurns } : {}),
+        ...(limits.maxSeconds !== undefined ? { maxSeconds: limits.maxSeconds } : {}),
         warmHoldSeconds,
         hasBrowserState,
         limits: {
           warmHoldSeconds,
-          ...(limits.maxTurns !== undefined ? { maxTurns: Number(limits.maxTurns) } : {}),
-          ...(limits.maxSeconds !== undefined ? { maxSeconds: Number(limits.maxSeconds) } : {}),
+          ...(limits.maxTurns !== undefined ? { maxTurns: limits.maxTurns } : {}),
+          ...(limits.maxSeconds !== undefined ? { maxSeconds: limits.maxSeconds } : {}),
         },
         allowedTools: Array.isArray(definition.tools) ? definition.tools.map(String) : null,
         ...(profile ? { capabilityProfile: profile } : {}),
@@ -10377,12 +9482,36 @@ export function createAgents(options: AgentsOptions): Agents {
 
   const setPaused = async (agent: string | null, paused: boolean, reason: string | null, by: string | null): Promise<void> => {
     const control = await controlOf(orm, agent);
-    await repo(self(orm), parts.controls).updateOne(control.id, { paused, pausedReason: paused ? reason : null, pausedBy: paused ? by : null, pausedAt: paused ? now() : null });
+    if (paused && control.paused && control.pausedReason === reason) return;
+    const controls = repo(self(orm), parts.controls);
+    const patch = { paused, pausedReason: paused ? reason : null, pausedBy: paused ? by : null, pausedAt: paused ? now() : null };
+    if (paused && controls.updateMany) {
+      // Elect one sweep when several runs cross the budget cap together.
+      const changed = await controls.updateMany({
+        id: { eq: control.id },
+        anyOf: [{ paused: { eq: false } }, { pausedReason: { ne: reason } }],
+      }, patch);
+      if (!changed) return;
+    } else {
+      await controls.updateOne(control.id, patch);
+    }
     if (!paused) return;
     const filter: Values = { status: { in: ['queued', 'running', 'waiting'] } };
     if (agent !== null) filter.agent = { eq: agent };
-    for (const run of (await runs().findMany(filter, { limit: 10000, count: false })).rows) {
-      await cancel(String(run.id), reason === 'budget' ? 'budget' : 'paused', reason === 'budget' ? "the agent reached its budget's cap" : `the ${agent === null ? 'agents are' : 'agent is'} paused`);
+    const why = reason === 'budget' ? "the agent reached its budget's cap" : `the ${agent === null ? 'agents are' : 'agent is'} paused`;
+    const visited = new Set<string>();
+    // Cancel parents first. The active set shrinks as each batch finishes,
+    // so repeatedly take its first page rather than advancing an offset.
+    const depth = supportsRunColumn('depth');
+    const orderBy = [...(depth ? [{ field: 'depth' }] : []), { field: 'id' }];
+    for (;;) {
+      const { rows } = await runs().findMany(filter, { limit: 64, count: false, orderBy, select: depth ? ['id', 'depth'] : ['id'] });
+      const pending = rows.filter(r => !visited.has(String(r.id)));
+      if (!pending.length) break;
+      const peers = pending.filter(r => r.depth === pending[0]!.depth);
+      for (let i = 0; i < peers.length; i += 4) {
+        await Promise.all(peers.slice(i, i + 4).map(r => cancel(String(r.id), reason === 'budget' ? 'budget' : 'paused', why, visited)));
+      }
     }
   };
 
@@ -10455,7 +9584,8 @@ export function createAgents(options: AgentsOptions): Agents {
 
   const define: Agents['define'] = async (principal, input) => {
     need(principal, AGENT_PERMISSIONS.define);
-    const requestedPlane = (input as Values).plane ?? ((input as Values).limits as Values | null)?.plane;
+    const requested = agentLimitsOf(input as Values);
+    const requestedPlane = requested.column('plane');
     if (plane === 'product') {
       if (requestedPlane !== undefined && requestedPlane !== null && String(requestedPlane).trim().toLowerCase() !== 'product') {
         throw new AgentsError(403, 'plane_escalation_forbidden', 'Plane 1 product dispatcher cannot define Plane 2 platform agents');
@@ -10479,16 +9609,16 @@ export function createAgents(options: AgentsOptions): Agents {
       if (typeof text !== 'string' || text.length === 0) throw new AgentsError(400, 'invalid_credentials', 'a credential is named by its reference alone');
     }
     const merged: Values = { ...(existing ?? {}), ...(input as Values) };
-    const mergedLimits = (merged.limits as Values | null) ?? {};
-    const rawProfile = merged.capabilityProfile ?? mergedLimits.capabilityProfile;
+    const mergedLimits = agentLimitsOf(merged);
+    const rawProfile = mergedLimits.column('capabilityProfile');
     if (rawProfile !== undefined && rawProfile !== null && !CAPABILITY_PROFILES.includes(String(rawProfile).trim().toLowerCase() as CapabilityProfile)) {
       throw new AgentsError(400, 'invalid_profile', `capabilityProfile ${String(rawProfile)} must be one of ${CAPABILITY_PROFILES.join(', ')}`);
     }
-    const rawSize = merged.size ?? mergedLimits.size;
+    const rawSize = mergedLimits.column('size');
     if (rawSize !== undefined && rawSize !== null && !SANDBOX_SIZES.includes(String(rawSize).trim().toLowerCase() as SandboxSize)) {
       throw new AgentsError(400, 'invalid_size', `size ${String(rawSize)} must be one of ${SANDBOX_SIZES.join(', ')}`);
     }
-    const rawToolSurface = merged.toolSurface ?? mergedLimits.toolSurface;
+    const rawToolSurface = mergedLimits.column('toolSurface');
     if (
       rawToolSurface !== undefined &&
       rawToolSurface !== null &&
@@ -10496,11 +9626,11 @@ export function createAgents(options: AgentsOptions): Agents {
     ) {
       throw new AgentsError(400, 'invalid_tool_surface', `toolSurface ${String(rawToolSurface)} must be one of ${AGENT_TOOL_SURFACES.join(', ')}`);
     }
-    const rawEffort = merged.effort ?? mergedLimits.effort;
+    const rawEffort = mergedLimits.column('effort');
     if (rawEffort !== undefined && rawEffort !== null && (typeof rawEffort !== 'string' || !isModelEffort(rawEffort.trim().toLowerCase()))) {
       throw new AgentsError(400, 'invalid_effort', `effort ${String(rawEffort)} must be one of ${MODEL_EFFORTS.join(', ')}`);
     }
-    const rawPacing = merged.pacing ?? mergedLimits.pacing;
+    const rawPacing = mergedLimits.column('pacing');
     if (rawPacing !== undefined && rawPacing !== null && (typeof rawPacing !== 'string' || !isAgentPacing(rawPacing.trim().toLowerCase()))) {
       throw new AgentsError(400, 'invalid_pacing', `pacing ${String(rawPacing)} must be one of ${AGENT_PACINGS.join(', ')}`);
     }
@@ -10523,15 +9653,15 @@ export function createAgents(options: AgentsOptions): Agents {
         'an agent with bash or script execution capability may not hold raw credentials without an out-of-process credentialBroker'
       );
     }
-    const rawDelegateTo = (input as Values).canDelegateTo ?? ((input as Values).limits as Values | null)?.canDelegateTo;
+    const rawDelegateTo = requested.column('canDelegateTo');
     if (rawDelegateTo !== undefined && rawDelegateTo !== null) {
       if (!Array.isArray(rawDelegateTo) || rawDelegateTo.some(v => typeof v !== 'string' || !v.trim())) {
         throw new AgentsError(400, 'invalid_delegation', 'canDelegateTo must be an array of non-empty agent names');
       }
     }
     for (const [k, rawVal] of [
-      ['maxSubagentDepth', (input as Values).maxSubagentDepth ?? ((input as Values).limits as Values | null)?.maxSubagentDepth],
-      ['maxSubagentsPerRun', (input as Values).maxSubagentsPerRun ?? ((input as Values).limits as Values | null)?.maxSubagentsPerRun],
+      ['maxSubagentDepth', requested.column('maxSubagentDepth')],
+      ['maxSubagentsPerRun', requested.column('maxSubagentsPerRun')],
     ] as const) {
       if (rawVal !== undefined && rawVal !== null) {
         const n = Number(rawVal);
@@ -10540,15 +9670,8 @@ export function createAgents(options: AgentsOptions): Agents {
         }
       }
     }
-    for (const [k, rawVal] of [
-      ['maxContextRecoveriesPerTurn', mergedLimits.maxContextRecoveriesPerTurn],
-      ['maxTokenRecoveriesPerTurn', mergedLimits.maxTokenRecoveriesPerTurn],
-      ['minCompactionBudgetBytes', mergedLimits.minCompactionBudgetBytes],
-      ['stopMaxRejections', mergedLimits.stopMaxRejections],
-      ['maxReplyReminders', mergedLimits.maxReplyReminders],
-      ['coreMaxBytes', mergedLimits.coreMaxBytes],
-      ['coldMaxBytes', mergedLimits.coldMaxBytes],
-    ] as const) {
+    for (const k of validatedIntegerLimits) {
+      const rawVal = mergedLimits.raw[k];
       if (rawVal !== undefined && rawVal !== null) {
         const n = Number(rawVal);
         if (!Number.isInteger(n) || n < 0) {
@@ -10562,7 +9685,7 @@ export function createAgents(options: AgentsOptions): Agents {
   };
 
   const shouldOfferHarnessIssueTool = (run: Values | null | undefined, definition: Values | null | undefined): boolean => {
-    const limits = (definition?.limits as Values | null | undefined) ?? {};
+    const limits = agentLimitsOf(definition);
     if (typeof limits.reportHarnessIssues === 'boolean') return limits.reportHarnessIssues;
     const trigger = String(run?.trigger ?? '').trim().toLowerCase();
     if (UNATTENDED_AGENT_TRIGGERS.includes(trigger)) return true;
@@ -10638,9 +9761,10 @@ export function createAgents(options: AgentsOptions): Agents {
     }
 
     const entries = redact(await loadTranscript(run)) as TranscriptEntry[];
-    const apprRows = (
-      await repo(self(orm), parts.approvals).findMany({ run: { eq: runId } }, { limit: 200, count: false })
-    ).rows as unknown as ActivityApprovalRow[];
+    const apprRows: ActivityApprovalRow[] = [];
+    for await (const rows of pages(repo(self(orm), parts.approvals), { run: { eq: runId } }, [{ field: 'requestedAt' }, { field: 'id' }])) {
+      apprRows.push(...rows as ActivityApprovalRow[]);
+    }
     const vfsMetrics =
       (options.activity?.vfsMetricsOf ? await options.activity.vfsMetricsOf(runId) : undefined) ?? storedVfsMetricsOf(run);
     const cp = checkpointOf(run);
@@ -10706,7 +9830,7 @@ export function createAgents(options: AgentsOptions): Agents {
     const before = new Date(now().getTime() - retentionDays * 86_400_000);
     const old = (await runs().findMany({ endedAt: { lt: before }, transcriptObject: { isNull: false }, transcriptPrunedAt: { isNull: true } }, { limit, count: false })).rows;
     for (const run of old) {
-      await options.transcripts.delete(String(run.transcriptObject));
+      await transcripts.prune(run);
       await runs().updateOne(run.id, { transcriptPrunedAt: now() });
     }
     return old.length;
@@ -10735,26 +9859,12 @@ export function createAgents(options: AgentsOptions): Agents {
       };
     }
     const toolClass = tool.autonomy?.class ?? 'internalWrite';
-    if (toolClass === 'externalEgress' || toolClass === 'messageParty') {
-      const egress = await checkEgress(principal, {
-        operation: tool.name,
-        operationClass: toolClass,
-        params: args,
-      });
-      if (!egress.allowed) {
-        return {
-          type: 'about:blank',
-          title: egress.code,
-          status: egress.status,
-          detail: egress.detail,
-          code: egress.code,
-          ...(egress.approval ? { approval: egress.approval } : {}),
-        };
-      }
-    }
-    const gated = await gate(principal, tool.name, args, { class: toolClass, ...(tool.autonomy?.mode ? { mode: tool.autonomy.mode } : {}) });
-    if (gated.run) return undefined;
-    return { type: 'about:blank', title: gated.code, status: gated.status, detail: gated.detail, code: gated.code, ...(gated.approval ? { approval: gated.approval } : {}) };
+    const gated = await toolGuard.check(principal, tool.name, args, {
+      class: toolClass,
+      mode: tool.autonomy?.mode,
+      egress: toolClass === 'externalEgress' || toolClass === 'messageParty',
+    });
+    return 'problem' in gated ? gated.problem : undefined;
   };
 
   return {

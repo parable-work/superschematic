@@ -1231,6 +1231,104 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     };
   }
 
+  test('a warm resume checks the per-agent cap before clearing its checkpoint', async () => {
+    const h = makeHarness();
+    const run = await h.seedRun({
+      status: 'waiting',
+      input: { _checkpoint: { warm: true, waitingFor: 'reply', suspended: false, wakePending: true } },
+    });
+    Object.assign(h.controls, { budget: { checkReserve: async () => ({ fits: false }) } });
+    const response = await h.postRoute('resume-warm', run.token, {});
+    expect(response?.status).toBe(409);
+    expect(await response?.json()).toMatchObject({ code: 'agent_paused', detail: "the agent reached its budget's cap" });
+    expect(h.controls.rows.find(row => row.agent === 'agent-assistant')).toMatchObject({ paused: true, pausedReason: 'budget' });
+    expect(run.row.outcome).toBe('budget');
+  });
+
+  test('await_subagents batches discovery and pending approvals, preserves order and checks every requested child', async () => {
+    const h = makeHarness({ definitionOverrides: { tools: ['await_subagents'] } });
+    const parent = await h.seedRun({ input: { _spawnedSubagents: ['first', 'second'] } });
+    await h.seedRun({ id: 'first', status: 'waiting' });
+    await h.seedRun({ id: 'second', status: 'waiting' });
+    await h.seedRun({ id: 'third', parentRunId: parent.id, status: 'waiting', input: { _checkpoint: { waitingFor: 'action', actionId: 'act' } } });
+    await h.seedRun({ id: 'foreign', status: 'done' });
+    await h.approvals.createOne({ id: 'p1', run: 'first', state: 'pending' });
+    await h.approvals.createOne({ id: 'p2', run: 'second', state: 'pending' });
+    const tools = await h.agents.mcpTools(parent.principal);
+    const calls: string[] = [];
+    for (const [name, repo] of [['runs', h.runs], ['approvals', h.approvals]] as const) {
+      const find = repo.findMany.bind(repo);
+      repo.findMany = async (filter, ...opts) => {
+        calls.push(name);
+        return find(filter, ...opts);
+      };
+    }
+    const response = await tools.call('await_subagents', { runIds: ['second', 'third', 'first', 'second'] });
+    expect(response).toMatchObject({
+      result: { completed: true, results: [
+        { runId: 'second', approvalId: 'p2' },
+        { runId: 'third', actionId: 'act' },
+        { runId: 'first', approvalId: 'p1' },
+      ] },
+    });
+    expect(calls).toEqual(['runs', 'approvals']);
+    for (const [ids, status] of [[['first', 'foreign', 'missing'], 403], [['missing', 'foreign'], 404]] as const) {
+      expect(await tools.call('await_subagents', { runIds: ids })).toMatchObject({ problem: { status } });
+    }
+    expect(calls).toEqual(['runs', 'approvals', 'runs', 'runs']);
+    const bad = await h.postRoute('suspend', parent.token, { waitingFor: 'subagents', subagentRunIds: ['missing'] });
+    expect(bad?.status).toBe(400);
+  });
+
+  test('MCP tools and lifecycle hooks share one bridge per run context without sharing callers', async () => {
+    const h = makeHarness({ definitionOverrides: { tools: ['read_row'] } });
+    const builtFor: string[] = [];
+    h.agents.attachMcp(({ principal }) => {
+      const subject = principal.subject;
+      builtFor.push(subject);
+      return {
+        list: () => [{ name: 'read_row', inputSchema: { type: 'object' }, _meta: { method: 'GET', untrusted: true } }],
+        hooks: () => [{ name: '_Stop', inputSchema: { type: 'object' } }],
+        call: async () => ({ result: subject }),
+        callHook: async () => ({ result: subject }),
+      };
+    });
+    for (const id of ['one', 'two']) {
+      const run = await h.seedRun({ id });
+      const tools = await h.agents.mcpTools(run.principal);
+      expect((await tools.hooks?.())?.map(t => t.name)).toEqual(['_Stop']);
+      expect(await tools.callHook?.('_Stop', {})).toEqual({ result: id });
+      expect(await tools.call('_Stop', {})).toMatchObject({ problem: { status: 404 } });
+      expect(await tools.call('read_row', {})).toEqual({ result: { untrusted: true, content: id } });
+      expect(run.row).toMatchObject({ reads: 1, untrusted: 1 });
+    }
+    expect(builtFor).toEqual(['one', 'two']);
+  });
+
+  test('the tool guard reuses live requests, supersedes changes, spends one approval and records refusals', async () => {
+    const h = makeHarness({ policies: [{
+      id: 'ask', agent: 'agent-assistant', operation: 'create_record', mode: 'ask',
+    }] });
+    const run = await h.seedRun();
+    const tools = await h.agents.mcpTools(run.principal);
+    const create = (name: string) => tools.call('create_record', { name });
+    expect(await create('alpha')).toMatchObject({ problem: { status: 428 } });
+    expect(await create('alpha')).toMatchObject({ problem: { status: 428, approval: h.approvals.rows[0]!.id } });
+    expect(h.approvals.rows).toHaveLength(1);
+    expect(await create('beta')).toMatchObject({ problem: { status: 428 } });
+    expect(h.approvals.rows[0]!.state).toBe('superseded');
+    const next = h.approvals.rows[1]!;
+    await h.approvals.updateOne(next.id, { state: 'approved' });
+    expect(await create('beta')).toEqual({ result: { created: 'beta' } });
+    expect(next.state).toBe('used');
+    expect(run.row.status).toBe('running');
+    expect(await create('beta')).toMatchObject({ problem: { status: 428 } });
+    await h.approvals.updateOne(h.approvals.rows[2]!.id, { state: 'denied' });
+    expect(await create('beta')).toMatchObject({ problem: { status: 403, code: 'approval_denied' } });
+    expect(run.row.writes).toBe(1);
+    expect((await h.agents.transcript(run.id)).at(-1)).toMatchObject({ tool: 'create_record', outcome: 'approval_denied' });
+  });
+
   test('message_user delivers over configured user channel, suspends waitingFor reply, preserves dynamic grants, and resumes on inbound reply + race guard', async () => {
     const h = makeHarness();
     const run = await h.seedRun();
@@ -1314,6 +1412,71 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     });
     const raceSusp = await h.postRoute('suspend', raceRun.token, { waitingFor: 'reply' });
     expect(await raceSusp!.json()).toMatchObject({ suspended: true, waitingFor: 'reply', resumedImmediately: true });
+  });
+
+  /** Simulate an older repository without JSON path predicates, honoring page bounds. */
+  function pageQueries(table: ReturnType<typeof makeHarness>['runs']) {
+    const find = table.findMany;
+    const seen: Record<string, any>[] = [];
+    table.findMany = async (filter, { offset = 0, limit = 100 } = {}) => {
+      seen.push(filter ?? {});
+      const result = await find(filter);
+      return { ...result, rows: result.rows.slice(offset, offset + limit) };
+    };
+    return seen;
+  }
+
+  test('thread and exact-reply lookups reach later pages and check the sender', async () => {
+    const h = makeHarness();
+    pageQueries(h.runs);
+    for (let i = 0; i < 135; i++) await h.runs.createOne({ status: 'running', input: { threadId: 'elsewhere' } });
+    await h.seedRun({ requestedBy: 'other', actingFor: 'other', input: { _conversation: { lastProviderMessageId: 'message' } } });
+    const exact = await h.seedRun({ input: { _checkpoint: { replyThreadId: 'subject', replyMessageId: 'message' } } });
+    const newer = await h.seedRun({ input: { _conversation: { threadId: 'subject' } } });
+    expect((await h.agents.findActiveRunByThread('subject'))?.id).toBe(newer.id);
+    const reply = await h.agents.steerFromInbound({
+      sender: { kind: 'user', subject: 'user-alice' },
+      channel: 'chat', from: 'sender', body: 'yes', threadId: 'subject', inReplyTo: 'message',
+    });
+    expect(reply?.runId).toBe(exact.id);
+  });
+
+  test('approval disambiguation sees a competitor past 200 unrelated pending approvals', async () => {
+    const h = makeHarness();
+    const calls = pageQueries(h.approvals);
+    const input = { _coordinator: { sessionId: 'same-session' } };
+    const target = await h.seedRun({ input });
+    const other = await h.seedRun({ input });
+    const unrelated = await h.seedRun();
+    const pending = {
+      state: 'pending', permission: 'agents.approve', operation: 'charge', operationClass: 'internalWrite',
+      agent: 'agent-assistant', params: { confirmationMode: 'conversational' },
+    };
+    await h.approvals.createOne({ id: 'mine', run: target.id, ...pending });
+    for (let i = 0; i < 220; i++) await h.approvals.createOne({ run: unrelated.id, ...pending });
+    await h.approvals.createOne({ id: 'expired', run: other.id, ...pending, expiresAt: new Date(0) });
+    await h.approvals.createOne({ id: 'another', run: other.id, ...pending });
+    const sender = { kind: 'user' as const, subject: 'user-alice', permissions: ['agents.approve'] };
+    await expect(h.agents.confirmApproval(sender, 'mine', {
+      channel: 'chat', decision: 'approved', channelTrust: 'high',
+    })).rejects.toMatchObject({ code: 'ambiguous_confirmation', details: { candidates: [{ approvalId: 'mine' }, { approvalId: 'another' }] } });
+    expect(calls.some(filter => filter.id?.in?.includes('another'))).toBe(true);
+  });
+
+  test('pause drains active pages once and a childless cancellation uses just the indexed lookup', async () => {
+    const h = makeHarness();
+    const calls = pageQueries(h.runs);
+    for (let i = 0; i < 65; i++) await h.seedRun();
+    const admin = { subject: 'ops', permissions: ['agents.pause'] };
+    await h.agents.pause(admin, 'agent-assistant', 'budget');
+    expect(h.runs.rows.every(row => row.status === 'cancelled')).toBe(true);
+    expect(calls.filter(filter => filter.parentRunId)).toHaveLength(65);
+    expect(calls.every(filter => filter.parentRunId || filter.status)).toBe(true);
+    const before = calls.length;
+    await h.agents.pause(admin, 'agent-assistant', 'budget');
+    expect(calls).toHaveLength(before);
+    await h.agents.pause(admin, 'agent-assistant', 'maintenance');
+    expect(calls.length).toBeGreaterThan(before);
   });
 
   test('resumeFromInbound disambiguates when multiple suspended runs share the same 1:1 thread', async () => {

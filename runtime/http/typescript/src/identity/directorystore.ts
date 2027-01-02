@@ -3,7 +3,22 @@ import { VALID_SCALARS } from 'superscalar/scalars';
 import { quoteIdentifier as quote } from '../sql-text.js';
 import type { IdentityDescriptor } from './descriptor.js';
 import { IdentityStoreError, type ExternalSubject, type LoginIdentityTrust } from './store.js';
-import { KeyCodec, SESSION_KEY_SCALAR, rows, textOf, timeOf, timeParam, type SqlParam, type SqlRow, type SqlRunner, type SqlStatement, type SqlWork } from './sqlstore.js';
+import {
+  KeyCodec,
+  SESSION_KEY_SCALAR,
+  change,
+  rows,
+  textOf,
+  timeOf,
+  timeParam,
+  write,
+  type Plan,
+  type SqlParam,
+  type SqlRow,
+  type SqlRunner,
+  type SqlStatement,
+  type SqlWork,
+} from './sqlstore.js';
 
 /*
 The users and teams an issuer's directory keeps (#1323), in the tables the
@@ -156,16 +171,10 @@ export interface DirectoryHost {
   parseNewLogin(login: string): string;
   parseName(name: string): string;
   /** The statements that make a login's email identity the user's in place of the old login's (#815). */
-  loginChangeStatements(key: string, oldLogin: string, login: string, trust: LoginIdentityTrust, at: Date): SqlWork<SqlStatement[]>;
+  loginChangeStatements(key: string, oldLogin: string, login: string, trust: LoginIdentityTrust, at: Date): SqlStatement[];
   loginIdentityStatement(key: string, login: string, trust: LoginIdentityTrust, at: Date): SqlStatement | undefined;
   /** The statements that revoke a disabled user's sessions, API keys and OAuth grants. */
   revokeStatements(key: string, at: Date): SqlStatement[];
-}
-
-/** What a change writes, and the read of what it answers. */
-interface Plan<T> {
-  readonly writes: readonly SqlStatement[];
-  readonly answer: () => SqlWork<T>;
 }
 
 /** The quoted names the statements use. */
@@ -202,8 +211,6 @@ interface Names {
   syncId: string;
   syncStartedAt: string;
 }
-
-const write = (sql: string, params: readonly SqlParam[]): SqlStatement => ({ kind: 'exec', sql, params });
 
 /** The directory store over a SqlRunner, which SqlIdentityStore.directory builds. */
 export class SqlDirectoryStore implements DirectoryStore {
@@ -277,27 +284,14 @@ export class SqlDirectoryStore implements DirectoryStore {
       : '(SELECT value AS id FROM json_each(?))';
   }
 
-  /** Runs a change: its reads and writes in one transaction, or on D1 its writes in one batch. */
+  /** Retry a directory race once so the plan's reads name the conflict. */
   private async change<T>(plan: () => SqlWork<Plan<T>>): Promise<T> {
-    const once = async (): Promise<T> => {
-      const { runner } = this;
-      if (runner.batch) {
-        const { writes, answer } = await runner.run(plan, false);
-        if (writes.length > 0) await runner.batch(writes);
-        return runner.run(answer, false);
-      }
-      return runner.run(function* () {
-        const { writes, answer } = yield* plan();
-        for (const statement of writes) yield statement;
-        return yield* answer();
-      }, true);
-    };
     try {
-      return await once();
+      return await change(this.runner, plan);
     } catch (error) {
       if (refusalOf(error) !== 'unique') throw error;
     }
-    return once();
+    return change(this.runner, plan);
   }
 
   private notFound(what: string): IdentityStoreError {
@@ -445,7 +439,7 @@ export class SqlDirectoryStore implements DirectoryStore {
         const taken = yield* rows(`SELECT 1 AS "one" FROM ${n.user} WHERE ${n.userLogin} = ? AND ${n.userKey} <> ?`, [parsed, key]);
         if (taken.length > 0) throw this.loginTaken();
         writes.push(write(`UPDATE ${n.user} SET ${n.userLogin} = ? WHERE ${n.userKey} = ?`, [parsed, key]));
-        writes.push(...(yield* this.host.loginChangeStatements(key, held.login, parsed, how.identityTrust, how.at)));
+        writes.push(...this.host.loginChangeStatements(key, held.login, parsed, how.identityTrust, how.at));
         login = parsed;
       }
     }

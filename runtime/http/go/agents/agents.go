@@ -267,7 +267,7 @@ type SandboxTool struct {
 	Untrusted   bool
 }
 
-// TranscriptStore is where a run's transcript is kept once it ends.
+// TranscriptStore holds archived transcripts and any live segments written by TypeScript.
 type TranscriptStore interface {
 	Put(ctx context.Context, name string, body []byte) error
 	Get(ctx context.Context, name string) ([]byte, error)
@@ -2720,20 +2720,27 @@ func (a *Agents) Transcript(ctx context.Context, runID string) ([]TranscriptEntr
 	if err != nil || run == nil {
 		return nil, err
 	}
-	if object := run.Str("transcriptObject"); object != "" && a.opts.Transcripts != nil && run.IsNull("transcriptPrunedAt") {
-		body, err := a.opts.Transcripts.Get(ctx, object)
+	read := func(run orchestration.Row) ([]TranscriptEntry, error) {
+		if object := run.Str("transcriptObject"); object != "" && a.opts.Transcripts != nil && run.IsNull("transcriptPrunedAt") {
+			return readTranscriptObject(ctx, a.opts.Transcripts, run.Str("id"), object)
+		}
+		return entriesOf(run["transcript"]), nil
+	}
+	entries, err := read(run)
+	if err != nil {
+		// A concurrent finish or prune may have retired the original head.
+		latest, readErr := a.run(ctx, a.host, runID)
+		if readErr != nil || latest == nil || (latest.IsNull("transcriptPrunedAt") && latest.Str("transcriptObject") == run.Str("transcriptObject")) {
+			return nil, err
+		}
+		entries, err = read(latest)
 		if err != nil {
 			return nil, err
 		}
-		var out []TranscriptEntry
-		if err := json.Unmarshal(body, &out); err != nil {
-			return nil, err
-		}
-		return out, nil
 	}
-	// A live run's completions keep their providerState unredacted for the
-	// turns after them; a reader gets it redacted, as the rest.
-	return a.redactEntries(entriesOf(run["transcript"])), nil
+	// A live completion's providerState is preserved for subsequent turns.
+	// Public readers never receive its unredacted value.
+	return a.redactEntries(entries), nil
 }
 
 // Prune deletes up to limit transcripts past their retention and stamps
