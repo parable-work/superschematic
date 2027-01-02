@@ -39,7 +39,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 # The version is the release's, which scripts/bump_version.py sets with the
 # crate's own: cargo publish needs one beside the path.
-superschematic-schema-runtime = { version = "0.0.0", path = "../../schema/rust" }
+superschematic-schema-runtime = { version = "0.0.0", path = "../../schema/rust", features = ["audit", "ifc"] }
 # rt, signal and macros for server middleware and Shutdown::on_signals, which
 # spawns the task that waits for SIGTERM or SIGINT. Optional so a hostless
 # build (--no-default-features) links neither axum nor tokio.
@@ -82,14 +82,9 @@ rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 # binary (tzdb-bundle-always), as the engine's calendar bundles it, and
 # neither the host's zone files nor its system zone.
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-always"], optional = true }
-# The postgres feature's pool (D57), over the tokio-postgres above, with the
-# TLS of the http-client feature (rustls) for a connection string: the
-# system's roots, which verify-ca and verify-full check a certificate
-# against, and the MakeTlsConnect over a rustls client config, with the
-# channel binding SCRAM-SHA-256-PLUS asks for.
+# The postgres feature uses the pool below and the shared PostgreSQL
+# connector from superschematic-schema-runtime.
 deadpool-postgres = { version = "0.14.2", default-features = false, features = ["rt_tokio_1"], optional = true }
-rustls-native-certs = { version = "0.8.5", optional = true }
-tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["aws-lc-rs"], optional = true }
 # The gcs feature's upload body, a stream of http-body frames over
 # reqwest. Already in reqwest's tree.
 http-body = { version = "1.0.1", optional = true }
@@ -156,7 +151,7 @@ identity-sqlite = ["identity", "dep:rusqlite"]
 # With it, the queue client and the worker loop (D65): enqueue in a
 # caller's transaction, the claims of a queue its descriptor describes, and
 # the loop that claims and handles a worker's messages.
-postgres = ["http-client", "dep:deadpool-postgres", "dep:tokio-postgres", "dep:rustls-native-certs", "dep:tokio-postgres-rustls", "dep:jiff", "tokio/rt", "tokio/sync", "tokio/time", "tokio-util/rt"]
+postgres = ["http-client", "dep:deadpool-postgres", "dep:tokio-postgres", "superschematic-schema-runtime/postgres-tls", "dep:jiff", "tokio/rt", "tokio/sync", "tokio/time", "tokio-util/rt"]
 # A queue's claims on a SQLite file (D53, amended): enqueue_sqlite in a
 # caller's rusqlite transaction, SqliteQueue's claims of a queue whose
 # descriptor carries its statements on SQLite, and the worker loop over

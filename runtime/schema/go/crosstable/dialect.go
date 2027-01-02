@@ -1,16 +1,14 @@
 package crosstable
 
 import (
-	"time"
-
-	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
-// The dialects a Host's statements run in (D186, #615), rowrefs' own: a
+// The dialects a Host's statements run in (D186, #615): a
 // Host runs Postgres's unless it is a DialectHost that says otherwise.
 const (
-	DialectPostgres = rowrefs.DialectPostgres
-	DialectSQLite   = rowrefs.DialectSQLite
+	DialectPostgres = sqldialect.PostgresName
+	DialectSQLite   = sqldialect.SQLiteName
 )
 
 // DialectHost is a Host that names the dialect its statements run in: the
@@ -26,21 +24,14 @@ const (
 // place in args.
 type DialectHost interface {
 	Host
-	Dialect() string
+	sqldialect.Host
 }
 
 // onSQLite reports whether h's statements are SQLite's.
 func onSQLite(h Host) bool {
-	d, ok := h.(DialectHost)
-	return ok && d.Dialect() == DialectSQLite
-}
-
-// sqliteTime is a time as SQLite holds it, RFC 3339 in UTC to the
-// millisecond, which orders as text (D182).
-func sqliteTime(t time.Time) string {
-	return iso(t)
+	return sqldialect.Of(h) == sqldialect.SQLite
 }
 
 // sqliteNow is the database's clock on SQLite, as its schema's defaults
 // write it.
-const sqliteNow = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+const sqliteNow = sqldialect.SQLiteNow

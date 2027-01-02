@@ -1,9 +1,8 @@
-//! The Postgres pool's TLS (the `postgres` feature), honouring a
-//! connection string's `sslmode` as [`crate::postgres`] reads it: rustls on
-//! aws-lc-rs, checking as much of the server's certificate as [`Verify`] says,
-//! against the system's roots. The rules engine's Postgres layer
-//! (`runtime/engine/rust/pg/src/tls.rs`) connects the same way.
+//! The TLS a connection opens with, honouring its `sslmode`: rustls on
+//! aws-lc-rs, checking as much of the server's certificate as [`Verify`]
+//! says, against the system's roots.
 
+use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -14,18 +13,38 @@ use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
 };
 
-use crate::postgres::Verify;
+use super::{read_ssl_mode, Verify};
 
-/// What a connection's TLS connects with: the `MakeTlsConnect` a pool's
-/// manager and a `LISTEN` connection take.
-pub(crate) type Tls = tokio_postgres_rustls::MakeRustlsConnect;
+/// What a connection's TLS connects with: a `MakeTlsConnect` the
+/// synchronous `postgres` crate's `Config::connect` and tokio-postgres's
+/// both take.
+pub type Tls = tokio_postgres_rustls::MakeRustlsConnect;
+
+/// Why a connection's TLS could not be made: the system has no roots to
+/// verify a certificate with, or rustls refused the configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TlsError(String);
+
+impl fmt::Display for TlsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the database's TLS: {}", self.0)
+    }
+}
+
+impl std::error::Error for TlsError {}
+
+/// The connection string as tokio-postgres reads it ([`read_ssl_mode`])
+/// and the TLS that verifies what its `sslmode` asks. Connect with both:
+/// `string.parse::<postgres::Config>()?.connect(tls)`.
+pub fn tls_for(url: &str) -> Result<(String, Tls), TlsError> {
+    let (url, verify) = read_ssl_mode(url);
+    Ok((url, tls(verify)?))
+}
 
 /// The TLS that checks as much of the server's certificate as `verify`
-/// says, or why it could not be made: the system holds no root to verify
-/// with, or rustls refused the configuration. Whether a connection uses it
-/// at all is its `sslmode`'s to say: `disable` never does, `prefer` when
-/// the server offers TLS.
-pub(crate) fn tls(verify: Verify) -> Result<Tls, String> {
+/// says. Whether a connection uses it at all is its `sslmode`'s to say:
+/// `disable` never does, `prefer` when the server offers TLS.
+pub fn tls(verify: Verify) -> Result<Tls, TlsError> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier: Arc<dyn ServerCertVerifier> = match verify {
         Verify::Nothing => Arc::new(Unchecked(Arc::clone(&provider))),
@@ -34,7 +53,7 @@ pub(crate) fn tls(verify: Verify) -> Result<Tls, String> {
     };
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(|error| error.to_string())?
+        .map_err(|error| TlsError(error.to_string()))?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
@@ -43,16 +62,16 @@ pub(crate) fn tls(verify: Verify) -> Result<Tls, String> {
 
 /// The verifier of a certificate's chain and host against the system's
 /// roots.
-fn web_pki(provider: &Arc<CryptoProvider>) -> Result<Arc<WebPkiServerVerifier>, String> {
+fn web_pki(provider: &Arc<CryptoProvider>) -> Result<Arc<WebPkiServerVerifier>, TlsError> {
     WebPkiServerVerifier::builder_with_provider(system_roots()?, Arc::clone(provider))
         .build()
-        .map_err(|error| error.to_string())
+        .map_err(|error| TlsError(error.to_string()))
 }
 
 /// The system's roots, read once for the process: the first connection
 /// that verifies reads them.
-fn system_roots() -> Result<Arc<RootCertStore>, String> {
-    static ROOTS: OnceLock<Result<Arc<RootCertStore>, String>> = OnceLock::new();
+fn system_roots() -> Result<Arc<RootCertStore>, TlsError> {
+    static ROOTS: OnceLock<Result<Arc<RootCertStore>, TlsError>> = OnceLock::new();
     ROOTS
         .get_or_init(|| {
             let found = rustls_native_certs::load_native_certs();
@@ -63,9 +82,9 @@ fn system_roots() -> Result<Arc<RootCertStore>, String> {
                     .errors
                     .first()
                     .map_or_else(String::new, |error| format!(" ({error})"));
-                return Err(format!(
+                return Err(TlsError(format!(
                     "the system holds no root certificate to verify the server's with{why}"
-                ));
+                )));
             }
             Ok(Arc::new(roots))
         })
@@ -178,5 +197,13 @@ mod tests {
     #[test]
     fn a_connector_that_verifies_nothing_needs_no_roots() {
         assert!(tls(Verify::Nothing).is_ok());
+    }
+
+    #[test]
+    fn a_string_keeps_its_text_and_takes_the_tls_its_sslmode_asks() {
+        let (url, _) = tls_for("postgres://u@h/d?sslmode=disable").expect("the TLS");
+        assert_eq!(url, "postgres://u@h/d?sslmode=disable");
+        let (url, _) = tls_for("host=h sslmode=prefer").expect("the TLS");
+        assert_eq!(url, "host=h sslmode=prefer");
     }
 }

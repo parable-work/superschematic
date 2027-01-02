@@ -13,6 +13,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // The statements over the orchestration's own tables. Their fields are
@@ -330,7 +331,7 @@ func TextOf(v any) string {
 	case bool:
 		return strconv.FormatBool(value)
 	case time.Time:
-		return value.UTC().Format("2006-01-02T15:04:05.000Z")
+		return sqldialect.TimeText(value)
 	case fmt.Stringer:
 		return value.String()
 	}

@@ -43,10 +43,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // RowRef is a row of a table, by its type's name and its key in its wire
@@ -67,21 +67,11 @@ type RowTable struct {
 	TenantColumn string `json:"tenantColumn,omitempty"`
 }
 
-func quoteTenantColumn(col string) string {
-	if col == "" {
-		return `"tenant_id"`
-	}
-	if strings.HasPrefix(col, `"`) && strings.HasSuffix(col, `"`) && len(col) >= 2 {
-		return col
-	}
-	return `"` + strings.ReplaceAll(col, `"`, `""`) + `"`
-}
-
 func (rt RowTable) tenantCol() string {
 	if !rt.TenantScoped {
 		return ""
 	}
-	return quoteTenantColumn(rt.TenantColumn)
+	return sqldialect.TenantColumn(rt.TenantColumn)
 }
 
 // ReferencesHolder is a @references table's sub-table, the tables it may
@@ -114,7 +104,7 @@ func (t ReferenceTarget) tenantCol() string {
 	if !t.TenantScoped {
 		return ""
 	}
-	return quoteTenantColumn(t.TenantColumn)
+	return sqldialect.TenantColumn(t.TenantColumn)
 }
 
 // CommentsSource is a table's Comments messages sub-table, whose ref
@@ -190,10 +180,7 @@ type TenantHost interface {
 }
 
 func tenantOf(ctx context.Context, h Host) (string, bool, bool) {
-	if sh, ok := h.(sqliteHost); ok {
-		h = sh.Host
-	}
-	if th, ok := h.(TenantHost); ok {
+	if th, ok := underlying(h).(TenantHost); ok {
 		if id, has := th.TenantID(ctx); has && id != "" {
 			return id, true, false
 		}
@@ -227,7 +214,7 @@ func wakeSearch(host Host, queue string) {
 	if queue == "" {
 		return
 	}
-	if w, ok := host.(WakeHost); ok {
+	if w, ok := underlying(host).(WakeHost); ok {
 		w.Wake(queue)
 	}
 }

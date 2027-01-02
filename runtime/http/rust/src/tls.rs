@@ -12,9 +12,6 @@
 
 use std::sync::Once;
 
-#[cfg(feature = "postgres")]
-pub(crate) mod postgres;
-
 /// Makes aws-lc-rs the process's rustls crypto provider, unless the
 /// process installed one first. reqwest falls back to aws-lc-rs on its
 /// own; the redis crate takes the process's provider, and rustls finds

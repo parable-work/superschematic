@@ -1037,7 +1037,7 @@ func (s *WebhookEndpoints) RedeliverWebhookDelivery(ctx context.Context, endpoin
 // holds, as its columns' defaults write it.
 func databaseNow(d Dialect) string {
 	if d == SQLite {
-		return "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+		return d.Now()
 	}
 	return "CURRENT_TIMESTAMP"
 }

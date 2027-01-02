@@ -12,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/share"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // DocumentRole is the role of the references a row's RichText documents hold
@@ -124,7 +125,7 @@ func (r *References) targetOf(table string) (ReferenceTarget, error) {
 // referenceColumns are the columns a read of a reference lists, in w's
 // words.
 func referenceColumns(w sqlWords) string {
-	return w.text("id") + ` AS id, "target_table", "target_key", "role", ` + w.text("added_by") + ` AS added_by, "added_at"`
+	return w.AsText("id") + ` AS id, "target_table", "target_key", "role", ` + w.AsText("added_by") + ` AS added_by, "added_at"`
 }
 
 func (r *References) reference(from RowRef, row Row) Reference {
@@ -149,7 +150,7 @@ func keyText(ctx context.Context, h Host, target ReferenceTarget, key string, ro
 	if err != nil {
 		return "", err
 	}
-	sql := fmt.Sprintf(`SELECT %s AS key FROM %s WHERE %s = $1`, wordsOf(h).text(target.Key), target.Table, target.Key)
+	sql := fmt.Sprintf(`SELECT %s AS key FROM %s WHERE %s = $1`, wordsOf(h).AsText(target.Key), target.Table, target.Key)
 	args := []any{key}
 	if filterTenant {
 		sql += fmt.Sprintf(` AND %s = $2`, target.tenantCol())
@@ -323,7 +324,7 @@ func (r *References) Remove(ctx context.Context, in RemoveInput) (int64, error) 
 			args = append(args, tenantID)
 			extra += fmt.Sprintf(` AND %s = $%d`, holder.tenantCol(), len(args))
 		}
-		removed, err = h.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE %s = $1 AND "target_table" = $2 AND "target_key" = %s%s`, holder.Table, holder.Row, wordsOf(h).text("$3"), extra), args...)
+		removed, err = h.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE %s = $1 AND "target_table" = $2 AND "target_key" = %s%s`, holder.Table, holder.Row, wordsOf(h).AsText("$3"), extra), args...)
 		return err
 	})
 	return removed, err
@@ -449,7 +450,7 @@ func (r *References) ReferencedBy(ctx context.Context, row RowRef, opts Referenc
 		if err != nil {
 			return Backlinks{}, err
 		}
-		q := fmt.Sprintf(`SELECT %s AS holder, "role", "added_at" FROM %s WHERE "target_table" = $1 AND "target_key" = $2`, w.text(holder.Row), holder.Table)
+		q := fmt.Sprintf(`SELECT %s AS holder, "role", "added_at" FROM %s WHERE "target_table" = $1 AND "target_key" = $2`, w.AsText(holder.Row), holder.Table)
 		qArgs := []any{row.Table, keyText}
 		if filterTenant {
 			q += fmt.Sprintf(` AND %s = $3`, holder.tenantCol())
@@ -477,7 +478,7 @@ func (r *References) ReferencedBy(ctx context.Context, row RowRef, opts Referenc
 		}
 		var probes []any
 		var conditions []string
-		if w.sqlite {
+		if w.Dialect == sqldialect.SQLite {
 			// SQLite holds the blocks as JSON text, whose ref block
 			// json_each finds, as the TypeScript runtime's does.
 			probes = append(probes, row.Table)
@@ -499,7 +500,7 @@ func (r *References) ReferencedBy(ctx context.Context, row RowRef, opts Referenc
 			probes = append(probes, tenantID)
 			tenantClause = fmt.Sprintf(` AND %s = $%d`, source.tenantCol(), len(probes))
 		}
-		rows, err := r.host.Query(ctx, fmt.Sprintf(`SELECT %s AS holder, %s AS message FROM %s WHERE (%s) AND %s IN ('posted', 'interrupted')%s ORDER BY %s DESC LIMIT %d`, w.text(source.Row), w.bigint(source.ID), source.Table, strings.Join(conditions, " OR "), source.State, tenantClause, source.ID, maxScan), probes...)
+		rows, err := r.host.Query(ctx, fmt.Sprintf(`SELECT %s AS holder, %s AS message FROM %s WHERE (%s) AND %s IN ('posted', 'interrupted')%s ORDER BY %s DESC LIMIT %d`, w.AsText(source.Row), w.bigint(source.ID), source.Table, strings.Join(conditions, " OR "), source.State, tenantClause, source.ID, maxScan), probes...)
 		if err != nil {
 			return Backlinks{}, err
 		}
@@ -548,7 +549,7 @@ func (r *References) ReferencedBy(ctx context.Context, row RowRef, opts Referenc
 		if err != nil {
 			return Backlinks{}, err
 		}
-		ownSQL := fmt.Sprintf(`SELECT %s AS owner, %s AS restricted FROM %s WHERE %s = $1`, w.text(target.Owner), restrictedFor(target, caller, w), target.Table, target.Key)
+		ownSQL := fmt.Sprintf(`SELECT %s AS owner, %s AS restricted FROM %s WHERE %s = $1`, w.AsText(target.Owner), restrictedFor(target, caller, w), target.Table, target.Key)
 		ownArgs := []any{key}
 		if filterTenant {
 			ownSQL += fmt.Sprintf(` AND %s = $2`, target.tenantCol())

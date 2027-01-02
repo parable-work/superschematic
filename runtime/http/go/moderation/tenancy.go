@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // tenantColumn holds a row's tenant in a @tenantScoped table (#923).
@@ -27,7 +28,7 @@ type querier interface {
 
 func mark(postgres bool, n int) string {
 	if postgres {
-		return fmt.Sprintf("$%d", n)
+		return sqldialect.Postgres.Placeholder(n)
 	}
 	return "?"
 }
@@ -99,7 +100,7 @@ func (s *scopes) of(ctx context.Context, q querier, postgres bool, table string)
 	}
 	query, name := `SELECT name FROM pragma_table_info(?)`, table
 	if postgres {
-		query, name = postgresColumnsSQL, quoteIdent(table)
+		query, name = postgresColumnsSQL, sqldialect.QuoteIdent(table)
 	}
 	rows, err := q.QueryContext(ctx, query, name)
 	if err != nil {
@@ -129,7 +130,7 @@ func andTenant(postgres bool, tenant string, args *[]any) string {
 		return ""
 	}
 	*args = append(*args, tenant)
-	return fmt.Sprintf(" AND %s = %s", quoteIdent(tenantColumn), mark(postgres, len(*args)))
+	return fmt.Sprintf(" AND %s = %s", sqldialect.QuoteIdent(tenantColumn), mark(postgres, len(*args)))
 }
 
 // tenantOver is the tenant a statement of the service over table names, ""
@@ -165,9 +166,9 @@ func (s *Service) insert(ctx context.Context, q querier, table string, row []cel
 	}
 	columns, marks, args := make([]string, len(row)), make([]string, len(row)), make([]any, len(row))
 	for i, c := range row {
-		columns[i], marks[i], args[i] = quoteIdent(c.column), s.ph(i+1), c.value
+		columns[i], marks[i], args[i] = sqldialect.QuoteIdent(c.column), s.ph(i+1), c.value
 	}
-	_, err = q.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", quoteIdent(table), strings.Join(columns, ", "), strings.Join(marks, ", ")), args...)
+	_, err = q.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", sqldialect.QuoteIdent(table), strings.Join(columns, ", "), strings.Join(marks, ", ")), args...)
 	return err
 }
 
@@ -195,7 +196,7 @@ func (r *pgxRestrictionReader) scoped(ctx context.Context) (bool, error) {
 	if scoped, ok := r.scopes.known(r.table); ok {
 		return scoped, nil
 	}
-	rows, err := r.db.Query(ctx, postgresColumnsSQL, quoteIdent(r.table))
+	rows, err := r.db.Query(ctx, postgresColumnsSQL, sqldialect.QuoteIdent(r.table))
 	if err != nil {
 		return false, err
 	}

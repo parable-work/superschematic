@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // Bucket is what attachments sign URLs for, read back and delete objects
@@ -341,10 +343,10 @@ func columnsOf(w sqlWords, holder AttachmentsHolder) string {
 	for i, c := range cols {
 		switch {
 		case c == "row_key":
-			c = w.text(holder.Row) + " AS row_key"
+			c = w.AsText(holder.Row) + " AS row_key"
 		case strings.HasSuffix(c, "::text"):
 			column := strings.TrimSuffix(c, "::text")
-			c = w.text(column) + " AS " + strings.Trim(column, `"`)
+			c = w.AsText(column) + " AS " + strings.Trim(column, `"`)
 		}
 		out[i] = c
 	}
@@ -572,7 +574,7 @@ func (a *Attachments) admit(ctx context.Context, h Host, holder AttachmentsHolde
 		return err
 	}
 	w := wordsOf(h)
-	heldSQL := fmt.Sprintf(`SELECT %s AS files, %s AS bytes FROM %s WHERE %s = $1 AND ("state" IN ('ready', 'processing') OR "expires_at" > %s)`, w.int("count(*)"), w.text(`COALESCE(sum("size"), 0)`), holder.Table, holder.Row, w.now())
+	heldSQL := fmt.Sprintf(`SELECT %s AS files, %s AS bytes FROM %s WHERE %s = $1 AND ("state" IN ('ready', 'processing') OR "expires_at" > %s)`, w.int("count(*)"), w.AsText(`COALESCE(sum("size"), 0)`), holder.Table, holder.Row, w.Now())
 	heldArgs := []any{key}
 	if filterTenant {
 		heldSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
@@ -733,7 +735,7 @@ func (a *Attachments) beginUnwrapped(ctx context.Context, in BeginInput, bucket 
 					return err
 				}
 			}
-			if _, err := h.Exec(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "object_key", "content_hash", "reason", "due_at") VALUES ($1, $2, $3, 'expired', $4)`, holder.Released, quoteTenantColumn(holder.TenantColumn)), relTenantID, objectKey, in.SHA256, expiresAt.Add(releaseGraceSeconds*time.Second)); err != nil {
+			if _, err := h.Exec(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "object_key", "content_hash", "reason", "due_at") VALUES ($1, $2, $3, 'expired', $4)`, holder.Released, sqldialect.TenantColumn(holder.TenantColumn)), relTenantID, objectKey, in.SHA256, expiresAt.Add(releaseGraceSeconds*time.Second)); err != nil {
 				return err
 			}
 		} else {
@@ -1087,10 +1089,10 @@ func (a *Attachments) completeUnwrapped(ctx context.Context, ref FileRef, bucket
 				if sniffed != nil {
 					sniffArg = *sniffed
 				}
-				updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = %s, "sniffed_media_type" = $2, "width" = $3, "height" = $4 WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.now()), []any{id, sniffArg, widthArg, heightArg})
+				updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = %s, "sniffed_media_type" = $2, "width" = $3, "height" = $4 WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.Now()), []any{id, sniffArg, widthArg, heightArg})
 				rows, err = a.host.Query(ctx, updSQL+fmt.Sprintf(` RETURNING %s`, columnsOf(w, holder)), updArgs...)
 			} else {
-				updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = %s WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.now()), []any{id})
+				updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = %s WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.Now()), []any{id})
 				rows, err = a.host.Query(ctx, updSQL+fmt.Sprintf(` RETURNING %s`, columnsOf(w, holder)), updArgs...)
 			}
 			if err != nil {
@@ -1116,18 +1118,18 @@ func (a *Attachments) completeUnwrapped(ctx context.Context, ref FileRef, bucket
 			sniffArg = *sniffed
 		}
 		var sanArg any = sanitized
-		if wordsOf(a.host).sqlite {
+		if w.Dialect == sqldialect.SQLite {
 			if sanitized {
 				sanArg = 1
 			} else {
 				sanArg = 0
 			}
 		}
-		updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = %s, "extraction" = 'pending', "object_key" = $2, "media_type" = $3, "size" = $4, "content_hash" = $5, "sniffed_media_type" = $6, "width" = $7, "height" = $8, "blurhash" = $9, "sanitized" = $10, "derivatives" = $11 WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.now()),
+		updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = %s, "extraction" = 'pending', "object_key" = $2, "media_type" = $3, "size" = $4, "content_hash" = $5, "sniffed_media_type" = $6, "width" = $7, "height" = $8, "blurhash" = $9, "sanitized" = $10, "derivatives" = $11 WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.Now()),
 			[]any{id, finalObjectKey, finalMediaType, finalSize, finalHash, sniffArg, widthArg, heightArg, blurhashArg, sanArg, derivativesArg})
 		rows, err = a.host.Query(ctx, updSQL+fmt.Sprintf(` RETURNING %s`, columnsOf(w, holder)), updArgs...)
 	} else {
-		updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = %s, "extraction" = 'pending' WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.now()), []any{id})
+		updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = %s, "extraction" = 'pending' WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.Now()), []any{id})
 		rows, err = a.host.Query(ctx, updSQL+fmt.Sprintf(` RETURNING %s`, columnsOf(w, holder)), updArgs...)
 	}
 	if err != nil {
@@ -1160,6 +1162,7 @@ func (a *Attachments) FinishProcessing(ctx context.Context, in FinishProcessingI
 	if id == "" {
 		return Attachment{}, a.host.NotFound(fmt.Sprintf("%s holds no processing file %s", in.Table, in.ID))
 	}
+	w := wordsOf(a.host)
 	sets := []string{`"state" = $2`}
 	args := []any{id, in.State}
 	if in.State == StateReady {
@@ -1196,7 +1199,7 @@ func (a *Attachments) FinishProcessing(ctx context.Context, in FinishProcessingI
 		}
 		if in.Sanitized != nil {
 			var v any = *in.Sanitized
-			if wordsOf(a.host).sqlite {
+			if w.Dialect == sqldialect.SQLite {
 				if *in.Sanitized {
 					v = 1
 				} else {
@@ -1210,7 +1213,6 @@ func (a *Attachments) FinishProcessing(ctx context.Context, in FinishProcessingI
 			push(`"derivatives"`, string(rawJSON))
 		}
 	}
-	w := wordsOf(a.host)
 	rows, err := a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE id = $1 AND "state" = 'processing' RETURNING %s`, holder.Table, strings.Join(sets, ", "), columnsOf(w, holder)), args...)
 	if err != nil {
 		return Attachment{}, err
@@ -1520,7 +1522,7 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 				if err != nil {
 					return err
 				}
-				keySQL := fmt.Sprintf(`SELECT %s AS key FROM %s WHERE %s = $1`, w.text(target.Key), target.Table, target.Key)
+				keySQL := fmt.Sprintf(`SELECT %s AS key FROM %s WHERE %s = $1`, w.AsText(target.Key), target.Table, target.Key)
 				keyArgs := []any{targetKey}
 				if targetFilter {
 					keySQL += fmt.Sprintf(` AND %s = $2`, target.tenantCol())
@@ -1613,7 +1615,7 @@ func (a *Attachments) Release(ctx context.Context, objectKey string, bucket Buck
 			}
 			// An upload never completed goes once its URL has expired.
 			w := wordsOf(h)
-			delSQL := fmt.Sprintf(`DELETE FROM %s WHERE "object_key" = $1 AND "state" = 'pending' AND "expires_at" <= %s`, holder.Table, w.now())
+			delSQL := fmt.Sprintf(`DELETE FROM %s WHERE "object_key" = $1 AND "state" = 'pending' AND "expires_at" <= %s`, holder.Table, w.Now())
 			delArgs := []any{objectKey}
 			if filterTenant {
 				delSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())

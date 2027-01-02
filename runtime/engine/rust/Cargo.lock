@@ -2822,11 +2822,8 @@ dependencies = [
 name = "superschematic-audit"
 version = "0.0.0"
 dependencies = [
- "aws-lc-rs",
- "base64",
- "serde",
  "serde_json",
- "sha2 0.11.1",
+ "superschematic-schema-runtime",
 ]
 
 [[package]]
@@ -2851,10 +2848,8 @@ name = "superschematic-engine-pg"
 version = "0.0.0"
 dependencies = [
  "postgres",
- "rustls",
- "rustls-native-certs",
+ "superschematic-schema-runtime",
  "tokio-postgres",
- "tokio-postgres-rustls",
 ]
 
 [[package]]
@@ -2901,8 +2896,8 @@ dependencies = [
 name = "superschematic-ifc"
 version = "0.0.0"
 dependencies = [
- "serde",
  "serde_json",
+ "superschematic-schema-runtime",
 ]
 
 [[package]]
@@ -3080,9 +3075,15 @@ dependencies = [
 name = "superschematic-schema-runtime"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64",
  "regex",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
+ "tokio-postgres-rustls",
 ]
 
 [[package]]

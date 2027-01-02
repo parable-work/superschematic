@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/parable-work/superschematic/runtime/http/go/internal/sqldialect"
 	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
 // The append to the @mcpEvents("log") table, which SQLEventStore.Publish
@@ -192,25 +192,15 @@ type hostRunner struct {
 }
 
 func (r hostRunner) dialectOf() Dialect {
-	if notifications.OnSQLite(r.h) {
-		return SQLite
-	}
-	return Postgres
-}
-
-func (r hostRunner) bind(query string) string {
-	if r.dialectOf() == Postgres {
-		return sqldialect.NumberPlaceholders(query)
-	}
-	return query
+	return sqldialect.Of(r.h)
 }
 
 func (r hostRunner) exec(ctx context.Context, query string, args ...any) (int64, error) {
-	return r.h.Exec(ctx, r.bind(query), args...)
+	return r.h.Exec(ctx, r.dialectOf().Bind(query), args...)
 }
 
 func (r hostRunner) rows(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
-	rows, err := r.h.Query(ctx, r.bind(query), args...)
+	rows, err := r.h.Query(ctx, r.dialectOf().Bind(query), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -224,11 +214,7 @@ func (r hostRunner) rows(ctx context.Context, query string, args ...any) ([]map[
 // atIn is t as a statement's parameter in d: a time on Postgres, RFC 3339
 // text to the millisecond on SQLite.
 func atIn(d Dialect, t time.Time) any {
-	t = t.UTC().Truncate(time.Millisecond)
-	if d == SQLite {
-		return t.Format("2006-01-02T15:04:05.000Z")
-	}
-	return t
+	return d.TimeArg(t.UTC().Truncate(time.Millisecond))
 }
 
 // castIn is expr as the Postgres type typ where nothing else types it (a

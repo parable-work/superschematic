@@ -256,7 +256,7 @@ func (s *Store) mentioned(ctx context.Context, h Host, typeName, key string) ([]
 	if tenant := h.Tenant(ctx); c.Tenant != "" && tenant != "" {
 		where += " AND " + quoted(c.Tenant) + " = " + q.arg(tenant) + w.uuid()
 	}
-	rows, err := h.Query(h.System(ctx), "SELECT "+w.text(quoted(c.Person))+" AS person FROM "+quoted(m.Table)+" WHERE "+where+" ORDER BY "+quoted(c.MentionedAt)+", "+quoted(c.Person), q.args...)
+	rows, err := h.Query(h.System(ctx), "SELECT "+w.AsText(quoted(c.Person))+" AS person FROM "+quoted(m.Table)+" WHERE "+where+" ORDER BY "+quoted(c.MentionedAt)+", "+quoted(c.Person), q.args...)
 	if err != nil {
 		return nil, err
 	}

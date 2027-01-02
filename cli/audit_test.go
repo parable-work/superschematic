@@ -87,6 +87,35 @@ func TestAuditVerifySharedVectorsAndTamperDetection(t *testing.T) {
 		}
 	})
 
+	t.Run("custom_key_id_reports_verified_thumbprint", func(t *testing.T) {
+		// Signer's keyId override is a label outside the signed body.
+		receipt := vectors.Receipt
+		receipt.KeyID = "ops-2026"
+		raw, err := json.Marshal(receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(tmp, "custom-label.json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		other := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)).Public().(ed25519.PublicKey)
+		var out bytes.Buffer
+		cmd := New(Config{})
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"audit", "verify", path, "--pubkey", base64.RawURLEncoding.EncodeToString(other), "--pubkey", pubFile, "--json"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		var summary auditVerifyOutput
+		if err := json.Unmarshal(out.Bytes(), &summary); err != nil {
+			t.Fatal(err)
+		}
+		if !summary.OK || !summary.Signed || summary.KeyID != vectors.Signing.KeyID {
+			t.Fatalf("verified with the wrong key: %+v", summary)
+		}
+	})
+
 	// 3. Tamper: modify payload at seq=2 -> pinpoints (scope_id, seq=2).
 	t.Run("tamper_payload", func(t *testing.T) {
 		tampered := vectors.ExportBundle

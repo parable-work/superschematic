@@ -9,15 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-base64 = "0.22.1"
-serde = { version = "1.0.228", features = ["derive"] }
+superschematic-schema-runtime = { path = "../../../schema/rust", features = ["audit"] }
+# Keep the engine's JSON representation local to the engine dependency graph.
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
-sha2 = "0.11.1"
-
-# Ed25519 signing and verification off wasm, on the crypto library of the
-# HTTP runtime and rustls; the hashing above stays pure Rust for wasm.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 
 [lints]
 workspace = true

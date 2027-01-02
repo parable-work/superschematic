@@ -7,15 +7,12 @@
 //! (`superschematic-rules-dev`) and the behaviors' adapter
 //! (`superschematic-rules-adapter`) each map an error to their own type
 //! from the class here, so a SQLSTATE means one thing in every crate. The
-//! HTTP runtime (`runtime/http/rust/src/postgres.rs`), a published crate
-//! that cannot depend on this one, reads `sslmode` the same way.
+//! HTTP runtime and the engine use the same connection settings and TLS
+//! connector from `superschematic-schema-runtime`.
 
 mod classify;
-mod sslmode;
-#[cfg(feature = "tls")]
-mod tls;
 
 pub use classify::{class_of, classify, Class};
-pub use sslmode::{read_ssl_mode, Verify};
+pub use superschematic_schema_runtime::postgres::{read_ssl_mode, Verify};
 #[cfg(feature = "tls")]
-pub use tls::{tls, tls_for, Tls, TlsError};
+pub use superschematic_schema_runtime::postgres::{tls, tls_for, Tls, TlsError};

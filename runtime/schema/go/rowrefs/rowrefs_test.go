@@ -65,9 +65,10 @@ func TestMediaTypesAndNames(t *testing.T) {
 }
 
 type wakeTestHost struct {
-	query func(sql string, args ...any) ([]Row, error)
-	exec  func(sql string, args ...any) (int64, error)
-	woken []string
+	dialect string
+	query   func(sql string, args ...any) ([]Row, error)
+	exec    func(sql string, args ...any) (int64, error)
+	woken   []string
 }
 
 func (h *wakeTestHost) Query(_ context.Context, sql string, args ...any) ([]Row, error) {
@@ -97,6 +98,7 @@ func (h *wakeTestHost) Caller(context.Context) (access.Principal, bool) {
 	return access.Principal{}, false
 }
 func (h *wakeTestHost) NotFound(msg string) error { return refuse(CodeInvalid, nil, "%s", msg) }
+func (h *wakeTestHost) Dialect() string           { return h.dialect }
 func (h *wakeTestHost) Wake(queue string)         { h.woken = append(h.woken, queue) }
 
 type wakeTestBucket struct{ data []byte }
@@ -110,6 +112,14 @@ func (b wakeTestBucket) Open(context.Context, string) (io.ReadCloser, error) {
 func (wakeTestBucket) Delete(context.Context, string) error { return nil }
 
 func TestAttachmentsWakesSearchQueueOnMutations(t *testing.T) {
+	for _, dialect := range []string{DialectPostgres, DialectSQLite} {
+		t.Run(dialect, func(t *testing.T) {
+			checkAttachmentWakes(t, &wakeTestHost{dialect: dialect})
+		})
+	}
+}
+
+func checkAttachmentWakes(t *testing.T, host *wakeTestHost) {
 	const (
 		fileUUID = "00000000-0000-4000-8000-000000000010"
 		rowUUID  = "00000000-0000-4000-8000-000000000020"
@@ -149,7 +159,6 @@ func TestAttachmentsWakesSearchQueueOnMutations(t *testing.T) {
 		},
 	}
 
-	host := &wakeTestHost{}
 	att := NewAttachments(host, def, nil)
 	ctx := context.Background()
 
@@ -167,6 +176,34 @@ func TestAttachmentsWakesSearchQueueOnMutations(t *testing.T) {
 	if !slices.Equal(host.woken, []string{"SearchIndexWork"}) {
 		t.Fatalf("Complete woke %v, want [SearchIndexWork]", host.woken)
 	}
+
+	// A queued derivative wakes its own worker first, search only once ready.
+	host.woken = nil
+	doc := def.Holders["Document"]
+	doc.Derivatives = &AttachmentsDerivatives{Queue: `"derivatives"`, QueueName: "ProcessMedia", Blurhash: true}
+	def.Holders["Document"] = doc
+	host.query = func(sql string, _ ...any) ([]Row, error) {
+		if strings.HasPrefix(sql, "UPDATE") {
+			return []Row{makeRow(StateProcessing)}, nil
+		}
+		return []Row{makeRow(StatePending)}, nil
+	}
+	ref := FileRef{Table: "Document", ID: UUIDFromDB(fileUUID)}
+	if _, err := att.Complete(ctx, ref, wakeTestBucket{data: payload}); err != nil {
+		t.Fatalf("Complete (queued): %v", err)
+	}
+	if !slices.Equal(host.woken, []string{"ProcessMedia"}) {
+		t.Fatalf("Complete (queued) woke %v, want [ProcessMedia]", host.woken)
+	}
+	host.query = func(string, ...any) ([]Row, error) { return []Row{makeRow(StateReady)}, nil }
+	if _, err := att.FinishProcessing(ctx, FinishProcessingInput{Table: ref.Table, ID: ref.ID, State: StateReady}); err != nil {
+		t.Fatalf("FinishProcessing: %v", err)
+	}
+	if !slices.Equal(host.woken, []string{"ProcessMedia", "SearchIndexWork"}) {
+		t.Fatalf("FinishProcessing woke %v, want [ProcessMedia SearchIndexWork]", host.woken)
+	}
+	doc.Derivatives = nil
+	def.Holders["Document"] = doc
 
 	// Detach wakes only when a row was removed.
 	host.woken = nil

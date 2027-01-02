@@ -9,14 +9,28 @@
 //! the structural checks on nested objects and lists, and what a
 //! `parse_<type>` needs. The type-specific checks themselves are generated.
 //! Unlike the Go, TypeScript and Python schema runtimes it reads no IR.
+//!
+//! The optional `audit` and `ifc` features provide the pure audit and
+//! information-flow cores shared by the HTTP runtime and the rules engine.
+//! Their PostgreSQL clients also share the optional `postgres` mode parser
+//! and the `postgres-tls` connector.
 
+#[cfg(feature = "audit")]
+pub mod audit;
 mod checks;
+#[cfg(feature = "audit")]
+#[doc(hidden)]
+pub mod civil;
 mod errors;
+#[cfg(feature = "ifc")]
+pub mod ifc;
 mod json;
 mod nested;
 mod parse;
 mod path;
 mod pattern;
+#[cfg(feature = "postgres")]
+pub mod postgres;
 pub mod richtext;
 pub mod richtext_core;
 mod rules;

@@ -4,18 +4,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
-	"regexp"
 	"strconv"
 	"time"
 
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
+	"github.com/parable-work/superschematic/runtime/schema/go/sqldialect"
 )
 
-// The dialects a Host's statements run in (#618, as D189), rowrefs' own: a
+// The dialects a Host's statements run in (#618, as D189): a
 // Host runs Postgres's unless it is a DialectHost that says otherwise.
 const (
-	DialectPostgres = rowrefs.DialectPostgres
-	DialectSQLite   = rowrefs.DialectSQLite
+	DialectPostgres = sqldialect.PostgresName
+	DialectSQLite   = sqldialect.SQLiteName
 )
 
 // DialectHost is a Host that names the dialect its statements run in: the
@@ -28,15 +28,12 @@ const (
 // schema's defaults write, a boolean 1 or 0, and a JSON value its text;
 // each cell read back as the Postgres driver reads its column
 // (SQLiteCell), by how its Column says SQLite holds it.
-type DialectHost interface {
-	Dialect() string
-}
+type DialectHost = sqldialect.Host
 
 // OnSQLite reports whether h, a Host or a host's statements, runs on
 // SQLite.
 func OnSQLite(h any) bool {
-	d, ok := h.(DialectHost)
-	return ok && d.Dialect() == DialectSQLite
+	return sqldialect.Of(h) == sqldialect.SQLite
 }
 
 // How a SQLite column holds a column's value (Column.SQLite): a JSON value
@@ -54,8 +51,6 @@ const (
 	SQLiteUUID  = "uuid"
 )
 
-var postgresParameter = regexp.MustCompile(`\$(\d+)`)
-
 // Statement is sql and args as h runs them: as written on Postgres, and on
 // SQLite with each $n numbered ?n and each value bound as SQLiteValue
 // writes it.
@@ -67,23 +62,20 @@ func Statement(h any, sql string, args []any) (string, []any) {
 	for i, arg := range args {
 		out[i] = SQLiteValue(arg)
 	}
-	return postgresParameter.ReplaceAllString(sql, "?$1"), out
+	return sqldialect.SQLite.Bind(sql), out
 }
 
 // InList is the condition that column is one of the list bound as the
 // parameter placeholder: = ANY on Postgres, and on SQLite one of the
 // elements of the JSON text the list binds as (SQLiteValue).
 func InList(sqlite bool, column, placeholder string) string {
-	if sqlite {
-		return column + " IN (SELECT value FROM json_each(" + placeholder + "))"
-	}
-	return column + " = ANY(" + placeholder + ")"
+	return sqldialect.FromSQLite(sqlite).InList(column, placeholder)
 }
 
 // SQLiteTimeText is a time as SQLite holds it, RFC 3339 in UTC to the
 // millisecond, the form its schema's defaults write, which orders as text.
 func SQLiteTimeText(t time.Time) string {
-	return t.UTC().Format("2006-01-02T15:04:05.000Z")
+	return sqldialect.TimeText(t)
 }
 
 // SQLiteValue is v as a parameter of a statement on SQLite: a time its
@@ -96,11 +88,6 @@ func SQLiteValue(v any) any {
 		return v
 	case time.Time:
 		return SQLiteTimeText(value)
-	case *time.Time:
-		if value == nil {
-			return nil
-		}
-		return SQLiteTimeText(*value)
 	case bool:
 		if value {
 			return int64(1)
