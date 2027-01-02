@@ -7,6 +7,7 @@ require (
 	github.com/jackc/pgx/v5 v5.11.0
 	example.com/acme/scalars v1.0.0
 	example.com/acme/schema-ir v0.0.0-00010101000000-000000000000
+	example.com/acme/schema-runtime v0.0.0-00010101000000-000000000000
 )
 
 require (
