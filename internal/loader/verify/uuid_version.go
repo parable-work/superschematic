@@ -24,7 +24,7 @@ func checkUUIDVersions(schema *ir.Schema, r *Result) {
 				continue
 			}
 			refuse := func(problem string) {
-				r.errorf(td.Owner, "%s.%s: AutoGenerate<T, { version: %d }> %s", td.Name, fd.Name, fd.UUIDVersion, problem)
+				r.fieldError(td, fd.Name, "%s.%s: AutoGenerate<T, { version: %d }> %s", td.Name, fd.Name, fd.UUIDVersion, problem)
 			}
 			switch {
 			case fd.UUIDVersion != 7:

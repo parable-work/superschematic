@@ -20,7 +20,7 @@ const eventIDType = "string"
 // CheckEventSinks runs the checks of the API's event sinks alone
 // (checkEventSinks), which Run runs among the rest.
 func CheckEventSinks(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkEventSinks(schema, in, r)
 	return r
 }
@@ -84,7 +84,7 @@ func checkEventSinks(schema *ir.Schema, in Input, r *Result) {
 			events = behaviorops.WorkerEvents(worker.Name, td, reg)
 		}
 		if len(events) == 0 {
-			r.errorf("", "%s declares sinks, and %s's behaviors emit no events: a sink takes an event of the table's event queue (#1096)", at, td.Name)
+			r.errorOn(worker.Name, "", "%s declares sinks, and %s's behaviors emit no events: a sink takes an event of the table's event queue (#1096)", at, td.Name)
 			continue
 		}
 		notifier := in.Database.UsesNotifications() && in.Database.NotifierTable(ir.NotifierDispatch) != nil
@@ -108,14 +108,14 @@ func checkEventSinks(schema *ir.Schema, in Input, r *Result) {
 			}
 			switch {
 			case !useEmits:
-				r.errorf("", "%s names the use %s, which emits no events on %s; its events are %s (#1096)", where, sink.Use, td.Name, strings.Join(emitted, ", "))
+				r.errorOn(worker.Name, "", "%s names the use %s, which emits no events on %s; its events are %s (#1096)", where, sink.Use, td.Name, strings.Join(emitted, ", "))
 				continue
 			case event == nil:
-				r.errorf("", "%s names the event kind %s, which %s's %s does not emit; its events are %s (#1096)", where, sink.Kind, td.Name, sink.Use, strings.Join(emitted, ", "))
+				r.errorOn(worker.Name, "", "%s names the event kind %s, which %s's %s does not emit; its events are %s (#1096)", where, sink.Kind, td.Name, sink.Use, strings.Join(emitted, ", "))
 				continue
 			}
 			if notifier && apigen.NotifierBehaviorEvent(event.Behavior) {
-				r.errorf("", "%s takes an event of %s, which %s's notifier takes (D153): an event has one way out of its queue, so drop the sink or raise it through the notifier (#1096)", where, event.Behavior, in.Database.Name)
+				r.errorOn(worker.Name, "", "%s takes an event of %s, which %s's notifier takes (D153): an event has one way out of its queue, so drop the sink or raise it through the notifier (#1096)", where, event.Behavior, in.Database.Name)
 				continue
 			}
 			target := "operation " + sink.Operation
@@ -124,7 +124,7 @@ func checkEventSinks(schema *ir.Schema, in Input, r *Result) {
 			}
 			key := sink.Use + "\x00" + sink.Kind + "\x00" + target
 			if first, taken := targets[key]; taken {
-				r.errorf("", "%s binds the event to %s, as sinks[%d] does: the event would reach it twice; declare it once (#1096)", where, target, first)
+				r.errorOn(worker.Name, "", "%s binds the event to %s, as sinks[%d] does: the event would reach it twice; declare it once (#1096)", where, target, first)
 				continue
 			}
 			targets[key] = i
@@ -137,7 +137,7 @@ func checkEventSinks(schema *ir.Schema, in Input, r *Result) {
 				checkOperationSink(schema, in, worker, sink, sources, where, r)
 				continue
 			}
-			checkHostSink(schema, in, sink, sources, hosts, where, r)
+			checkHostSink(schema, in, worker, sink, sources, hosts, where, r)
 		}
 	}
 }
@@ -219,10 +219,10 @@ func checkOperationSink(schema *ir.Schema, in Input, worker *ir.Worker, sink *ir
 	}
 	if set == nil {
 		if from := importedFromService(schema, setName, ""); from != "" {
-			r.errorf("", "%s names the operation %s, and %s imports %s from %s: a sink runs an operation of its own schema, not another's (#1096)", where, sink.Operation, schema.Name, setName, from)
+			r.errorOn(worker.Name, "", "%s names the operation %s, and %s imports %s from %s: a sink runs an operation of its own schema, not another's (#1096)", where, sink.Operation, schema.Name, setName, from)
 			return
 		}
-		r.errorf("", "%s names the operation %s, and %s declares no operation set %s; its sets are %s (#1096)", where, sink.Operation, schema.Name, setName, listOrNone(sets))
+		r.errorOn(worker.Name, "", "%s names the operation %s, and %s declares no operation set %s; its sets are %s (#1096)", where, sink.Operation, schema.Name, setName, listOrNone(sets))
 		return
 	}
 	var op *ir.FieldDef
@@ -239,29 +239,29 @@ func checkOperationSink(schema *ir.Schema, in Input, worker *ir.Worker, sink *ir
 		}
 	}
 	if op == nil {
-		r.errorf("", "%s names the operation %s, and %s has no operation %s; the operations of it a sink may run are %s (#1096)", where, sink.Operation, setName, opName, listOrNone(writing))
+		r.errorOn(worker.Name, "", "%s names the operation %s, and %s has no operation %s; the operations of it a sink may run are %s (#1096)", where, sink.Operation, setName, opName, listOrNone(writing))
 		return
 	}
 	bo := op.BehaviorOperation
 	switch {
 	case bo == nil && op.TableOperation != nil:
-		r.errorf("", "%s names %s, a @tableOperation: its handler runs a route's request, as the caller a row's rule and audit fields name, and a worker is no such caller; a sink runs an operation a @behaviorOperations set serves (#1096)", where, sink.Operation)
+		r.errorOn(worker.Name, "", "%s names %s, a @tableOperation: its handler runs a route's request, as the caller a row's rule and audit fields name, and a worker is no such caller; a sink runs an operation a @behaviorOperations set serves (#1096)", where, sink.Operation)
 		return
 	case bo == nil:
-		r.errorf("", "%s names %s, which the project's implementation runs: a sink runs no code of the project's; it runs an operation a @behaviorOperations set serves, through the behaviors' core (#1096)", where, sink.Operation)
+		r.errorOn(worker.Name, "", "%s names %s, which the project's implementation runs: a sink runs no code of the project's; it runs an operation a @behaviorOperations set serves, through the behaviors' core (#1096)", where, sink.Operation)
 		return
 	case bo.View || !bo.Writes:
-		r.errorf("", "%s names %s, which reads and writes nothing: a sink runs an operation that writes (#1096)", where, sink.Operation)
+		r.errorOn(worker.Name, "", "%s names %s, which reads and writes nothing: a sink runs an operation that writes (#1096)", where, sink.Operation)
 		return
 	}
 	// Who the worker is to the route: itself, holding its permissions.
 	held := worker.BehaviorWorker.Permissions
 	if callers := ir.EffectiveServiceCallers(set, op); callers != nil && callers.Mode == ir.ServiceCallersRequire {
-		r.errorf("", "%s names %s, which admits only a calling service (@requireService): the worker calls it as itself, %s, and is none (#1096)", where, sink.Operation, ir.BehaviorWorkerSubject(schema.Name, worker.Name))
+		r.errorOn(worker.Name, "", "%s names %s, which admits only a calling service (@requireService): the worker calls it as itself, %s, and is none (#1096)", where, sink.Operation, ir.BehaviorWorkerSubject(schema.Name, worker.Name))
 		return
 	}
 	if op.RequireOwnership {
-		r.errorf("", "%s names %s, which requires ownership: the worker owns no row (#1096)", where, sink.Operation)
+		r.errorOn(worker.Name, "", "%s names %s, which requires ownership: the worker owns no row (#1096)", where, sink.Operation)
 		return
 	}
 	required := op.Permissions
@@ -269,12 +269,12 @@ func checkOperationSink(schema *ir.Schema, in Input, worker *ir.Worker, sink *ir
 		required = set.Permissions
 	}
 	if len(required) > 0 && !slices.ContainsFunc(required, func(permission string) bool { return coveredBy(permission, held) }) {
-		r.errorf("", "%s names %s, which requires %s, and the worker holds %s: the worker runs it as itself, so list one in @behaviorWorker's permissions (#1096)", where, sink.Operation, strings.Join(required, " or "), listOrNone(held))
+		r.errorOn(worker.Name, "", "%s names %s, which requires %s, and the worker holds %s: the worker runs it as itself, so list one in @behaviorWorker's permissions (#1096)", where, sink.Operation, strings.Join(required, " or "), listOrNone(held))
 		return
 	}
 	for _, permission := range bo.Permissions {
 		if !coveredBy(permission, held) {
-			r.warnf("", "%s runs %s, whose behavior's config names the permission %s, and the worker holds %s: where the behaviors' core checks it, it refuses the worker and the event fails; list it in @behaviorWorker's permissions (#1096)", where, sink.Operation, permission, listOrNone(held))
+			r.warnOn(where, "", "%s runs %s, whose behavior's config names the permission %s, and the worker holds %s: where the behaviors' core checks it, it refuses the worker and the event fails; list it in @behaviorWorker's permissions (#1096)", where, sink.Operation, permission, listOrNone(held))
 		}
 	}
 
@@ -301,29 +301,29 @@ func checkOperationSink(schema *ir.Schema, in Input, worker *ir.Worker, sink *ir
 				continue
 			}
 			if _, taken := targets[fd.Name]; taken {
-				r.errorf("", "%s names %s, whose key and whose parameter are both %s: a sink's map could not tell them apart (#1096)", where, sink.Operation, fd.Name)
+				r.errorOn(worker.Name, "", "%s names %s, whose key and whose parameter are both %s: a sink's map could not tell them apart (#1096)", where, sink.Operation, fd.Name)
 				return
 			}
 			targets[fd.Name] = sinkTarget{ref: fd.TypeRef, required: fd.Required}
 		}
 	}
-	checkSinkMapping(schema, in, sink, sources, targets, where, "the operation "+sink.Operation, "parameter", r)
+	checkSinkMapping(schema, in, worker, sink, sources, targets, where, "the operation "+sink.Operation, "parameter", r)
 }
 
 // checkHostSink holds a host sink to its payload's type: a type the schema
 // declares, one per name, whose fields the mapping fits.
-func checkHostSink(schema *ir.Schema, in Input, sink *ir.EventSink, sources *sinkSources, hosts map[string]string, where string, r *Result) {
+func checkHostSink(schema *ir.Schema, in Input, worker *ir.Worker, sink *ir.EventSink, sources *sinkSources, hosts map[string]string, where string, r *Result) {
 	payload := schema.Types[sink.Payload]
 	if payload == nil {
 		if from := importedFromService(schema, sink.Payload, ""); from != "" {
-			r.errorf("", "%s hands the host sink %s the type %s, which %s imports from %s: a host sink's payload is a type the schema declares (#1096)", where, sink.Host, sink.Payload, schema.Name, from)
+			r.errorOn(worker.Name, "", "%s hands the host sink %s the type %s, which %s imports from %s: a host sink's payload is a type the schema declares (#1096)", where, sink.Host, sink.Payload, schema.Name, from)
 			return
 		}
-		r.errorf("", "%s hands the host sink %s the type %s, which %s does not declare (#1096)", where, sink.Host, sink.Payload, schema.Name)
+		r.errorOn(worker.Name, "", "%s hands the host sink %s the type %s, which %s does not declare (#1096)", where, sink.Host, sink.Payload, schema.Name)
 		return
 	}
 	if other, named := hosts[sink.Host]; named && other != sink.Payload {
-		r.errorf("", "%s hands the host sink %s the type %s, and another sink hands it %s: a host registers one handler for a name, of one payload type (#1096)", where, sink.Host, sink.Payload, other)
+		r.errorOn(worker.Name, "", "%s hands the host sink %s the type %s, and another sink hands it %s: a host registers one handler for a name, of one payload type (#1096)", where, sink.Host, sink.Payload, other)
 		return
 	}
 	hosts[sink.Host] = sink.Payload
@@ -333,44 +333,44 @@ func checkHostSink(schema *ir.Schema, in Input, sink *ir.EventSink, sources *sin
 			targets[fd.Name] = sinkTarget{ref: fd.TypeRef, required: fd.Required}
 		}
 	}
-	checkSinkMapping(schema, in, sink, sources, targets, where, "the payload type "+sink.Payload, "field", r)
+	checkSinkMapping(schema, in, worker, sink, sources, targets, where, "the payload type "+sink.Payload, "field", r)
 }
 
 // checkSinkMapping holds a sink's map and constants to its target's
 // parameters: each name is one of them, each required one is set, each
 // source is in the event and always there for a required one, and each
 // value fits.
-func checkSinkMapping(schema *ir.Schema, in Input, sink *ir.EventSink, sources *sinkSources, targets map[string]sinkTarget, where, target, noun string, r *Result) {
+func checkSinkMapping(schema *ir.Schema, in Input, worker *ir.Worker, sink *ir.EventSink, sources *sinkSources, targets map[string]sinkTarget, where, target, noun string, r *Result) {
 	names := slices.Sorted(maps.Keys(targets))
 	for _, name := range slices.Sorted(maps.Keys(sink.Map)) {
 		t, ok := targets[name]
 		if !ok {
-			r.errorf("", "%s maps %s, and %s has no %s %s; it has %s (#1096)", where, name, target, noun, name, listOrNone(names))
+			r.errorOn(worker.Name, "", "%s maps %s, and %s has no %s %s; it has %s (#1096)", where, name, target, noun, name, listOrNone(names))
 			continue
 		}
 		source := sink.Map[name]
 		ref, always, ok := sources.of(source)
 		if !ok {
 			field, _ := ir.EventSinkPayloadField(source)
-			r.errorf("", "%s maps %s from %s, and the payload of %s.%s has no field %s; it has %s (#1096)", where, name, source, sink.Use, sink.Kind, field, listOrNone(sources.names))
+			r.errorOn(worker.Name, "", "%s maps %s from %s, and the payload of %s.%s has no field %s; it has %s (#1096)", where, name, source, sink.Use, sink.Kind, field, listOrNone(sources.names))
 			continue
 		}
 		if t.required && !always {
-			r.errorf("", "%s maps %s from %s, which the event may leave out, and %s requires %s: map it from a field the event always has, or give it a constant (#1096)", where, name, source, target, name)
+			r.errorOn(worker.Name, "", "%s maps %s from %s, which the event may leave out, and %s requires %s: map it from a field the event always has, or give it a constant (#1096)", where, name, source, target, name)
 			continue
 		}
 		if !sinkAssignable(schema, in, t.ref, ref) {
-			r.errorf("", "%s maps %s from %s: %s is %s, and %s is %s, which is not assignable to it (#1096)", where, name, source, name, typeRefString(t.ref), source, typeRefString(ref))
+			r.errorOn(worker.Name, "", "%s maps %s from %s: %s is %s, and %s is %s, which is not assignable to it (#1096)", where, name, source, name, typeRefString(t.ref), source, typeRefString(ref))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(sink.Constants)) {
 		t, ok := targets[name]
 		if !ok {
-			r.errorf("", "%s sets the constant %s, and %s has no %s %s; it has %s (#1096)", where, name, target, noun, name, listOrNone(names))
+			r.errorOn(worker.Name, "", "%s sets the constant %s, and %s has no %s %s; it has %s (#1096)", where, name, target, noun, name, listOrNone(names))
 			continue
 		}
 		if why := constantMisfit(schema, in, t.ref, sink.Constants[name]); why != "" {
-			r.errorf("", "%s sets the constant %s to %v: %s is %s, and %s (#1096)", where, name, sink.Constants[name], name, typeRefString(t.ref), why)
+			r.errorOn(worker.Name, "", "%s sets the constant %s to %v: %s is %s, and %s (#1096)", where, name, sink.Constants[name], name, typeRefString(t.ref), why)
 		}
 	}
 	for _, name := range names {
@@ -380,7 +380,7 @@ func checkSinkMapping(schema *ir.Schema, in Input, sink *ir.EventSink, sources *
 		_, mapped := sink.Map[name]
 		_, constant := sink.Constants[name]
 		if !mapped && !constant {
-			r.errorf("", "%s sets no %s, which %s requires: map it from the event, or give it a constant (#1096)", where, name, target)
+			r.errorOn(worker.Name, "", "%s sets no %s, which %s requires: map it from the event, or give it a constant (#1096)", where, name, target)
 		}
 	}
 }

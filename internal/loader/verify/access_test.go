@@ -177,11 +177,11 @@ func TestAudienceLevelsExpansion(t *testing.T) {
 	for _, table := range []string{"Folder", "Document"} {
 		td := schema.Types[table]
 		for _, name := range []string{"audienceEveryone", "audienceComment", "effectiveComment", "audienceEdit", "effectiveEdit"} {
-			if fd := fieldNamed(td, name); fd == nil || fd.Origin != ir.OriginAccess {
+			if fd := td.Field(name); fd == nil || fd.Origin != ir.OriginAccess {
 				t.Errorf("%s has no %s of the expansion's: %+v", table, name, fd)
 			}
 		}
-		if fd := fieldNamed(td, ir.AudienceEveryoneField); fd == nil || fd.Default == nil || *fd.Default != ir.LevelRead {
+		if fd := td.Field(ir.AudienceEveryoneField); fd == nil || fd.Default == nil || *fd.Default != ir.LevelRead {
 			t.Errorf("%s.audienceEveryone does not default to read: %+v", table, fd)
 		}
 		for _, name := range []string{"effective_comment", "effective_edit"} {
@@ -221,7 +221,7 @@ func TestAudienceExpansionAddsItsColumns(t *testing.T) {
 	for table, want := range defaults {
 		td := schema.Types[table]
 		for _, name := range ir.AudienceFields {
-			fd := fieldNamed(td, name)
+			fd := td.Field(name)
 			if fd == nil || fd.Origin != ir.OriginAccess {
 				t.Fatalf("%s has no %s of the expansion's: %+v", table, name, fd)
 			}
@@ -231,12 +231,12 @@ func TestAudienceExpansionAddsItsColumns(t *testing.T) {
 		}
 	}
 	for _, name := range []string{ir.AccessGrantHolderField, ir.AccessGrantRoleField, ir.AccessGrantTargetIDField, ir.AccessGrantEndsAtField, ir.AccessGrantTokenHashField} {
-		if fieldNamed(schema.Types["Grant"], name) == nil {
+		if schema.Types["Grant"].Field(name) == nil {
 			t.Errorf("Grant has no %s", name)
 		}
 	}
 	for _, name := range []string{ir.AccessLogKindField, ir.AccessLogPrincipalField, ir.AccessLogActingForField, ir.AccessLogFieldField} {
-		if fieldNamed(schema.Types["Log"], name) == nil {
+		if schema.Types["Log"].Field(name) == nil {
 			t.Errorf("Log has no %s", name)
 		}
 	}
@@ -325,7 +325,7 @@ func TestTeamMembersRelationExpansion(t *testing.T) {
 	if got := checked(schema, in); len(got) != 0 {
 		t.Fatalf("a sound @team/@teamMembers schema has findings: %v", got)
 	}
-	teamField := fieldNamed(schema.Types["TeamMember"], ir.TeamMemberTeamField)
+	teamField := schema.Types["TeamMember"].Field(ir.TeamMemberTeamField)
 	if teamField == nil || teamField.Relation == nil {
 		t.Fatalf("TeamMember.team is not a relation: %+v", teamField)
 	}
@@ -339,7 +339,7 @@ func TestTeamMembersRelationExpansion(t *testing.T) {
 		"docs-db.TeamMember": {Name: "TeamMember", TeamMembers: &ir.TeamMembersDef{}},
 	}
 	access.ExpandExternal(externals, schema)
-	extTeam := fieldNamed(externals["docs-db.TeamMember"], ir.TeamMemberTeamField)
+	extTeam := externals["docs-db.TeamMember"].Field(ir.TeamMemberTeamField)
 	if extTeam == nil || extTeam.Relation == nil || extTeam.Relation.Type != "Team" || extTeam.SQLName != "team" {
 		t.Fatalf("external TeamMember.team = %+v, want relation to Team", extTeam)
 	}

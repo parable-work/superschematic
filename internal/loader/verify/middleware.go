@@ -44,10 +44,10 @@ func checkMiddlewareValues(owner string, mw *ir.MiddlewareConfig, r *Result) {
 		{"timeout", "seconds", mw.Timeout},
 	} {
 		if v.value != nil && *v.value < 1 {
-			r.errorf("", "%s: @%s %s must be at least 1, not %d", owner, v.decorator, v.key, *v.value)
+			r.errorOn(owner, "", "%s: @%s %s must be at least 1, not %d", owner, v.decorator, v.key, *v.value)
 		}
 	}
 	if mw.Timeout != nil && *mw.Timeout > maxTimeoutSeconds {
-		r.errorf("", "%s: @timeout seconds must be at most %d, which is 24 days, not %d", owner, maxTimeoutSeconds, *mw.Timeout)
+		r.errorOn(owner, "", "%s: @timeout seconds must be at most %d, which is 24 days, not %d", owner, maxTimeoutSeconds, *mw.Timeout)
 	}
 }

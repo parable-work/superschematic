@@ -27,7 +27,7 @@ func checkVariants(schema *ir.Schema, in Input, r *Result) {
 		}
 		for _, member := range u.Types {
 			if td := schema.Types[member]; td == nil || isTable(td) {
-				r.errorf("", "union %s's member %s is an object type of this schema stored in its field, not a table (D149)", u.Name, member)
+				r.errorOn(u.Name, "", "union %s's member %s is an object type of this schema stored in its field, not a table (D149)", u.Name, member)
 			}
 		}
 	}
@@ -70,7 +70,7 @@ func checkVariants(schema *ir.Schema, in Input, r *Result) {
 			td := defs[name]
 			for _, field := range td.Fields {
 				if _, err := codegen.ResolveVariant(td, field, union, enum); err != nil {
-					r.errorf(td.Owner, "%v", err)
+					r.typeError(td, "%v", err)
 				}
 			}
 		}
@@ -84,14 +84,14 @@ func checkVariants(schema *ir.Schema, in Input, r *Result) {
 				continue
 			}
 			if u := union(op.TypeRef.Name); u.IsVariant() {
-				r.errorf("", "%s.%s: answers the variant union %s, whose member a sibling field names; answer a type that holds it beside %s (D149)", set.Name, op.Name, u.Name, u.By)
+				r.errorOn(set.Name+"."+op.Name, "", "%s.%s: answers the variant union %s, whose member a sibling field names; answer a type that holds it beside %s (D149)", set.Name, op.Name, u.Name, u.By)
 			}
 			for _, arg := range op.Arguments {
 				if arg == nil {
 					continue
 				}
 				if u := union(arg.TypeRef.Name); u.IsVariant() {
-					r.errorf("", "%s.%s: argument %s is of the variant union %s, whose member a sibling field names; take an input type that holds it beside %s (D149)", set.Name, op.Name, arg.Name, u.Name, u.By)
+					r.errorOn(set.Name+"."+op.Name, "", "%s.%s: argument %s is of the variant union %s, whose member a sibling field names; take an input type that holds it beside %s (D149)", set.Name, op.Name, arg.Name, u.Name, u.By)
 				}
 			}
 		}

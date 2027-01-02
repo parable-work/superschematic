@@ -106,7 +106,7 @@ func refuseTypeBehaviors(td *ir.TypeDef, reg *registry.Registry, r *Result) bool
 		if behavior, ok := reg.Behavior(ref.Name); ok && behavior.Value != "" {
 			form = fmt.Sprintf("%s: %s<{ ... }>", behavior.Value, ref.Name)
 		}
-		r.errorf(td.Owner, "type %s composes behavior %s with @behavior, which a DB type does not take: a DB type is a table, which composes it as %s (D103)", td.Name, ref.Name, form)
+		r.typeError(td, "type %s composes behavior %s with @behavior, which a DB type does not take: a DB type is a table, which composes it as %s (D103)", td.Name, ref.Name, form)
 	}
 	return len(uses) > 0
 }
@@ -115,17 +115,17 @@ func (checks *behaviorChecks) checkTypeBehaviors(td *ir.TypeDef, bases map[strin
 	schema := checks.schema
 	if onType := td.TypeBehaviors(); len(onType) > 0 {
 		if implemented := td.ImplementsBehaviors(); len(implemented) > 0 {
-			r.errorf(td.Owner, "type %s composes behavior %s on the type (@behavior) and behavior %s by implements: a type composes its behaviors with @behavior, a General schema's (D16), or on a table, by implements and field types (D103), never both", td.Name, onType[0].Name, implemented[0].Name)
+			r.typeError(td, "type %s composes behavior %s on the type (@behavior) and behavior %s by implements: a type composes its behaviors with @behavior, a General schema's (D16), or on a table, by implements and field types (D103), never both", td.Name, onType[0].Name, implemented[0].Name)
 			return
 		}
 		if onFields := td.FieldBehaviors(); len(onFields) > 0 {
-			r.errorf(td.Owner, "type %s composes behavior %s on the type (@behavior) and behavior %s on its field %s: a type composes its behaviors on the type or on fields, never both (D103)", td.Name, onType[0].Name, onFields[0].Name, onFields[0].Field)
+			r.typeError(td, "type %s composes behavior %s on the type (@behavior) and behavior %s on its field %s: a type composes its behaviors on the type or on fields, never both (D103)", td.Name, onType[0].Name, onFields[0].Name, onFields[0].Field)
 			return
 		}
 	}
 	for _, ref := range td.Behaviors {
 		if ref.Implements && ref.Field != "" {
-			r.errorf(td.Owner, "type %s: behavior %s is anchored on field %s and implemented by the type: a use is one or the other (D103)", td.Name, ref.Name, ref.Field)
+			r.typeError(td, "type %s: behavior %s is anchored on field %s and implemented by the type: a use is one or the other (D103)", td.Name, ref.Name, ref.Field)
 			return
 		}
 	}
@@ -137,9 +137,9 @@ func (checks *behaviorChecks) checkTypeBehaviors(td *ir.TypeDef, bases map[strin
 		id := ref.UseID()
 		if slices.Contains(ids, id) {
 			if ref.FieldAnchored() {
-				r.errorf(td.Owner, "type %s anchors two behaviors on its field %s", td.Name, ref.Field)
+				r.typeError(td, "type %s anchors two behaviors on its field %s", td.Name, ref.Field)
 			} else {
-				r.errorf(td.Owner, "type %s lists behavior %s twice", td.Name, ref.Name)
+				r.typeError(td, "type %s lists behavior %s twice", td.Name, ref.Name)
 			}
 			continue
 		}
@@ -150,7 +150,7 @@ func (checks *behaviorChecks) checkTypeBehaviors(td *ir.TypeDef, bases map[strin
 			if names := reg.BehaviorNames(); len(names) > 0 {
 				known = "registered: " + strings.Join(names, ", ")
 			}
-			r.errorf(td.Owner, "type %s: behavior %q is not a registered behavior (%s)", td.Name, ref.Name, known)
+			r.typeError(td, "type %s: behavior %q is not a registered behavior (%s)", td.Name, ref.Name, known)
 			continue
 		}
 		if ref.Implements && !implementable(behavior, reg, td, r) {
@@ -158,9 +158,9 @@ func (checks *behaviorChecks) checkTypeBehaviors(td *ir.TypeDef, bases map[strin
 		}
 		if err := behavior.ValidateUse(&ref); err != nil {
 			if ref.FieldAnchored() {
-				r.errorf(td.Owner, "type %s: field %s: %s", td.Name, ref.Field, err)
+				r.typeError(td, "type %s: field %s: %s", td.Name, ref.Field, err)
 			} else {
-				r.errorf(td.Owner, "type %s: %s", td.Name, err)
+				r.typeError(td, "type %s: %s", td.Name, err)
 			}
 		} else if ref.Name == "Derived" && !ref.FieldAnchored() && !ref.Implements {
 			checkDerivedInputs(schema, td, ref, r)
@@ -193,12 +193,12 @@ func (checks *behaviorChecks) checkTypeBehaviors(td *ir.TypeDef, bases map[strin
 		}
 		for _, required := range behavior.Requires {
 			if !slices.Contains(listed, required) {
-				r.errorf(td.Owner, "type %s: behavior %s requires behavior %s, which the type does not list", td.Name, behavior.Name, required)
+				r.typeError(td, "type %s: behavior %s requires behavior %s, which the type does not list", td.Name, behavior.Name, required)
 			}
 		}
 		for _, conflict := range behavior.Conflicts {
 			if slices.Contains(listed, conflict) {
-				r.errorf(td.Owner, "type %s: behavior %s conflicts with behavior %s, which the type also lists", td.Name, behavior.Name, conflict)
+				r.typeError(td, "type %s: behavior %s conflicts with behavior %s, which the type also lists", td.Name, behavior.Name, conflict)
 			}
 		}
 		// A table's use's operations sit under its member, the field's
@@ -216,7 +216,7 @@ func (checks *behaviorChecks) checkTypeBehaviors(td *ir.TypeDef, bases map[strin
 				continue
 			}
 			if prev, taken := opOwner[op.Name]; taken {
-				r.errorf(td.Owner, "type %s: behaviors %s and %s both add operation %s", td.Name, prev, behavior.Name, op.Name)
+				r.typeError(td, "type %s: behaviors %s and %s both add operation %s", td.Name, prev, behavior.Name, op.Name)
 				continue
 			}
 			opOwner[op.Name] = behavior.Name
@@ -238,11 +238,11 @@ func implementable(behavior registry.Behavior, reg *registry.Registry, td *ir.Ty
 				names = append(names, name)
 			}
 		}
-		r.errorf(td.Owner, "type %s implements %s, which the behaviors' core does not run: a table implements one of %s (D103)", td.Name, behavior.Name, strings.Join(names, ", "))
+		r.typeError(td, "type %s implements %s, which the behaviors' core does not run: a table implements one of %s (D103)", td.Name, behavior.Name, strings.Join(names, ", "))
 		return false
 	}
 	if behavior.Value != "" {
-		r.errorf(td.Owner, "type %s implements %s, whose declaration names its value field %s, so it is anchored on a field: write %s: %s<{ ... }> (D103)", td.Name, behavior.Name, behavior.Value, behavior.Value, behavior.Name)
+		r.typeError(td, "type %s implements %s, whose declaration names its value field %s, so it is anchored on a field: write %s: %s<{ ... }> (D103)", td.Name, behavior.Name, behavior.Value, behavior.Value, behavior.Name)
 		return false
 	}
 	return true
@@ -292,11 +292,11 @@ func (checks *behaviorChecks) checkTableUses(td *ir.TypeDef, bases map[string]bo
 	schema := checks.schema
 	if schema.Kind != ir.SchemaKindDB || !hasTable(td, bases) {
 		if implemented := td.ImplementsBehaviors(); len(implemented) > 0 {
-			r.errorf(td.Owner, "type %s implements %s, and a type implements a behavior on a DB table, which %s is not (D103)", td.Name, implemented[0].Name, td.Name)
+			r.typeError(td, "type %s implements %s, and a type implements a behavior on a DB table, which %s is not (D103)", td.Name, implemented[0].Name, td.Name)
 			return
 		}
 		ref := td.FieldBehaviors()[0]
-		r.errorf(td.Owner, "type %s: field %s is a %s, and a behavior is anchored on a field of a DB table, which %s is not (D103)", td.Name, ref.Field, ref.Name, td.Name)
+		r.typeError(td, "type %s: field %s is a %s, and a behavior is anchored on a field of a DB table, which %s is not (D103)", td.Name, ref.Field, ref.Name, td.Name)
 		return
 	}
 	ownFields := map[string]bool{}
@@ -315,7 +315,7 @@ func (checks *behaviorChecks) checkTableUses(td *ir.TypeDef, bases map[string]bo
 	}
 	if !td.Versioned && !td.Optimistic {
 		if field, taken := ownColumns[sqlutil.VersionColumn]; taken {
-			r.errorf(td.Owner, "%s.%s: its column is %s, the column a table that composes behaviors keeps its version in (D103); give it another name with @column", td.Name, field, sqlutil.VersionColumn)
+			r.typeError(td, "%s.%s: its column is %s, the column a table that composes behaviors keeps its version in (D103); give it another name with @column", td.Name, field, sqlutil.VersionColumn)
 		}
 	}
 	// The member each use's operations sit under: an implements use's is
@@ -333,9 +333,9 @@ func (checks *behaviorChecks) checkTableUses(td *ir.TypeDef, bases map[string]bo
 		}
 		switch {
 		case !other.FieldAnchored() && ref.FieldAnchored():
-			r.errorf(td.Owner, "type %s: implements %s, whose operations sit under %s, and its field %s is a %s: rename the field (D103)", td.Name, other.Name, member, ref.Field, ref.Name)
+			r.typeError(td, "type %s: implements %s, whose operations sit under %s, and its field %s is a %s: rename the field (D103)", td.Name, other.Name, member, ref.Field, ref.Name)
 		case !other.FieldAnchored():
-			r.errorf(td.Owner, "type %s: implements %s and %s, whose operations both sit under %s (D103)", td.Name, other.Name, ref.Name, member)
+			r.typeError(td, "type %s: implements %s and %s, whose operations both sit under %s (D103)", td.Name, other.Name, ref.Name, member)
 		}
 	}
 	// added holds each field and column a use adds, by what adds it.
@@ -351,15 +351,15 @@ func (checks *behaviorChecks) checkTableUses(td *ir.TypeDef, bases map[string]bo
 		adder := "field " + ref.Field + "'s " + ref.Name
 		if ref.FieldAnchored() {
 			if !fieldName.MatchString(ref.Field) {
-				r.errorf(td.Owner, "type %s: behavior %s is anchored on field %q, which is not a field name: a letter or _ and then letters, digits and _", td.Name, ref.Name, ref.Field)
+				r.typeError(td, "type %s: behavior %s is anchored on field %q, which is not a field name: a letter or _ and then letters, digits and _", td.Name, ref.Name, ref.Field)
 				continue
 			}
 			if ownFields[ref.Field] {
-				r.errorf(td.Owner, "%s is anchored on %s, which the type also declares as a field of its own: the anchor field is the behavior's value field, which the behavior adds (D103)", where, ref.Field)
+				r.typeError(td, "%s is anchored on %s, which the type also declares as a field of its own: the anchor field is the behavior's value field, which the behavior adds (D103)", where, ref.Field)
 				continue
 			}
 			if behavior.Value == "" {
-				r.errorf(td.Owner, "%s names no value field in its declaration, so it is not anchored on a field; compose it on the type (D103)", where)
+				r.typeError(td, "%s names no value field in its declaration, so it is not anchored on a field; compose it on the type (D103)", where)
 				continue
 			}
 			if check := fieldChecks[ref.Name]; check != nil && behaviorconfig.Valid(ref) {
@@ -373,7 +373,7 @@ func (checks *behaviorChecks) checkTableUses(td *ir.TypeDef, bases map[string]bo
 			if !valid || checks.configReferencesHold(td, ref, behavior, r) {
 				if ref.Name == aliasedBehavior {
 					// A create gives a field's value, which a type anchor has none of (D147).
-					r.errorf(td.Owner, "type %s implements %s, which a field carries, its name the field's value a create gives: write name: %s<string> (D147)", td.Name, ref.Name, ref.Name)
+					r.typeError(td, "type %s implements %s, which a field carries, its name the field's value a create gives: write name: %s<string> (D147)", td.Name, ref.Name, ref.Name)
 					continue
 				}
 				// Timers has always checked readable deadlines even if
@@ -392,7 +392,7 @@ func (checks *behaviorChecks) checkTableUses(td *ir.TypeDef, bases map[string]bo
 				// behavior computes (Timers' deadlines), which takes no
 				// column.
 				if ref.FieldAnchored() {
-					r.errorf(td.Owner, "%s declares field %s with no type, so it takes no column of a table; compose it on the type (D103)", where, field.Name)
+					r.fieldError(td, field.Name, "%s declares field %s with no type, so it takes no column of a table; compose it on the type (D103)", where, field.Name)
 				}
 				continue
 			}
@@ -402,13 +402,13 @@ func (checks *behaviorChecks) checkTableUses(td *ir.TypeDef, bases map[string]bo
 			adds := fmt.Sprintf("%s %s", adder, field.Name)
 			switch {
 			case ownFields[name] && !value:
-				r.errorf(td.Owner, "%s adds field %s for its %s, which the type also declares; rename one of them (D103)", where, name, field.Name)
+				r.fieldError(td, field.Name, "%s adds field %s for its %s, which the type also declares; rename one of them (D103)", where, name, field.Name)
 			case ownColumns[column] != "":
-				r.errorf(td.Owner, "%s adds column %s for its %s, the column of %s.%s; rename one of them (D103)", where, column, field.Name, td.Name, ownColumns[column])
+				r.fieldError(td, field.Name, "%s adds column %s for its %s, the column of %s.%s; rename one of them (D103)", where, column, field.Name, td.Name, ownColumns[column])
 			case addedFields[name] != "":
-				r.errorf(td.Owner, "type %s: %s and %s both add field %s; rename one of the fields (D103)", td.Name, addedFields[name], adds, name)
+				r.typeError(td, "type %s: %s and %s both add field %s; rename one of the fields (D103)", td.Name, addedFields[name], adds, name)
 			case addedColumns[column] != "":
-				r.errorf(td.Owner, "type %s: %s and %s both add column %s; rename one of the fields (D103)", td.Name, addedColumns[column], adds, column)
+				r.typeError(td, "type %s: %s and %s both add column %s; rename one of the fields (D103)", td.Name, addedColumns[column], adds, column)
 			}
 			addedFields[name] = adds
 			addedColumns[column] = adds
@@ -462,14 +462,14 @@ func checkTableStorage(schema *ir.Schema, td *ir.TypeDef, uses map[string]regist
 			names = arming
 		}
 		if len(names) == 0 && len(emitting) > 0 {
-			r.errorf(td.Owner, "type %s: its behaviors emit events (%s), and %s's key is %d fields (%s): a table whose behaviors emit events has one @key field, which its event queue's messages name (D104)", td.Name, strings.Join(emitting, ", "), td.Name, len(keys), strings.Join(keys, ", "))
+			r.typeError(td, "type %s: its behaviors emit events (%s), and %s's key is %d fields (%s): a table whose behaviors emit events has one @key field, which its event queue's messages name (D104)", td.Name, strings.Join(emitting, ", "), td.Name, len(keys), strings.Join(keys, ", "))
 			return
 		}
 		if len(names) == 0 {
-			r.errorf(td.Owner, "type %s: its writes are heard (%s), and %s's key is %d fields (%s): a table whose writes are heard has one @key field, which its change queue's messages name (D103)", td.Name, strings.Join(hearing, ", "), td.Name, len(keys), strings.Join(keys, ", "))
+			r.typeError(td, "type %s: its writes are heard (%s), and %s's key is %d fields (%s): a table whose writes are heard has one @key field, which its change queue's messages name (D103)", td.Name, strings.Join(hearing, ", "), td.Name, len(keys), strings.Join(keys, ", "))
 			return
 		}
-		r.errorf(td.Owner, "type %s: behavior %s keeps rows of its own per row, and %s's key is %d fields (%s): a table whose behaviors keep sub-tables or arm deadlines has one @key field (D103)", td.Name, names[0], td.Name, len(keys), strings.Join(keys, ", "))
+		r.typeError(td, "type %s: behavior %s keeps rows of its own per row, and %s's key is %d fields (%s): a table whose behaviors keep sub-tables or arm deadlines has one @key field (D103)", td.Name, names[0], td.Name, len(keys), strings.Join(keys, ", "))
 		return
 	}
 	tables := map[string]string{}
@@ -495,7 +495,7 @@ func checkTableStorage(schema *ir.Schema, td *ir.TypeDef, uses map[string]regist
 				continue
 			}
 			if schema.Types[name] != nil || schema.Inputs[name] != nil || tables[sql] != "" {
-				r.errorf(td.Owner, "type %s: behavior %s adds the table %s (%s) for its %s, which the schema also declares; rename that type (D103)", td.Name, ref.Name, name, sql, table.Name)
+				r.typeError(td, "type %s: behavior %s adds the table %s (%s) for its %s, which the schema also declares; rename that type (D103)", td.Name, ref.Name, name, sql, table.Name)
 			}
 		}
 	}
@@ -511,19 +511,19 @@ func checkTableStorage(schema *ir.Schema, td *ir.TypeDef, uses map[string]regist
 	if len(arming) > 0 {
 		name := behaviorlayout.DeadlineQueueTypeName(td.Name)
 		if sql, taken := queueTaken(name); taken {
-			r.errorf(td.Owner, "type %s: its behaviors arm deadlines (%s), whose queue the build adds as %s (%s), which the schema also declares; rename that type (D103)", td.Name, strings.Join(arming, ", "), name, sql)
+			r.typeError(td, "type %s: its behaviors arm deadlines (%s), whose queue the build adds as %s (%s), which the schema also declares; rename that type (D103)", td.Name, strings.Join(arming, ", "), name, sql)
 		}
 	}
 	if len(emitting) > 0 {
 		name := behaviorlayout.EventQueueTypeName(td.Name)
 		if sql, taken := queueTaken(name); taken {
-			r.errorf(td.Owner, "type %s: its behaviors emit events (%s), whose queue the build adds as %s (%s), which the schema also declares; rename that type (D104)", td.Name, strings.Join(emitting, ", "), name, sql)
+			r.typeError(td, "type %s: its behaviors emit events (%s), whose queue the build adds as %s (%s), which the schema also declares; rename that type (D104)", td.Name, strings.Join(emitting, ", "), name, sql)
 		}
 	}
 	if len(hearing) > 0 {
 		name := behaviorlayout.ChangeQueueTypeName(td.Name)
 		if sql, taken := queueTaken(name); taken {
-			r.errorf(td.Owner, "type %s: its writes are heard (%s), whose queue the build adds as %s (%s), which the schema also declares; rename that type (D103)", td.Name, strings.Join(hearing, ", "), name, sql)
+			r.typeError(td, "type %s: its writes are heard (%s), whose queue the build adds as %s (%s), which the schema also declares; rename that type (D103)", td.Name, strings.Join(hearing, ", "), name, sql)
 		}
 	}
 }
@@ -573,7 +573,7 @@ func checkDerivedInputs(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r
 	for _, name := range names {
 		for _, input := range parsed.Fields[name].From {
 			if isSecretInput(input) {
-				r.errorf(td.Owner, "type %s: Derived field %s is derived from %s, which is secret: a secret never goes to a model", td.Name, name, input)
+				r.typeError(td, "type %s: Derived field %s is derived from %s, which is secret: a secret never goes to a model", td.Name, name, input)
 			}
 		}
 	}

@@ -28,7 +28,7 @@ func WebhookEndpointOperationsMessage(set *ir.OperationSet, problem OperationsPr
 // loader runs it before it fills the set (webhookops.Expand), so the
 // operations it adds meet every check an authored operation meets.
 func CheckWebhookEndpointOperations(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkWebhookEndpointOperations(schema, in, r)
 	return r
 }
@@ -51,14 +51,14 @@ func checkWebhookEndpointOperations(schema *ir.Schema, in Input, r *Result) {
 	}
 	if schema.Kind != ir.SchemaKindAPI {
 		for _, set := range sets {
-			r.errorf("", "%s: %s is only allowed in an API schema (this schema has kind %s)", set.Name, webhookEndpointDecorator, schema.Kind)
+			r.errorOn(set.Name, "", "%s: %s is only allowed in an API schema (this schema has kind %s)", set.Name, webhookEndpointDecorator, schema.Kind)
 		}
 		return
 	}
 	failed := len(r.Errors)
 	set := sets[0]
 	for _, other := range sets[1:] {
-		r.errorf("", "%s: %s appears on %s too: an API serves its webhook endpoints from one set, at /api/%s; remove one", other.Name, webhookEndpointDecorator, set.Name, ir.WebhookEndpointsPath)
+		r.errorOn(set.Name, "", "%s: %s appears on %s too: an API serves its webhook endpoints from one set, at /api/%s; remove one", other.Name, webhookEndpointDecorator, set.Name, ir.WebhookEndpointsPath)
 	}
 	checkWebhookEndpointForm(set, r)
 	checkWebhookEndpointEvents(schema, set, r)
@@ -68,7 +68,7 @@ func checkWebhookEndpointOperations(schema *ir.Schema, in Input, r *Result) {
 	table := set.WebhookEndpointOperations.Table
 	db, _, ok := schema.Database()
 	if !ok {
-		r.errorf("", "%s: %s(%s) keeps the endpoints in the API's database, and %s connects to none, or to several and names no authDb: set its authDb to the DB service that declares %s", set.Name, webhookEndpointDecorator, table, schema.Name, table)
+		r.errorOn(set.Name, "", "%s: %s(%s) keeps the endpoints in the API's database, and %s connects to none, or to several and names no authDb: set its authDb to the DB service that declares %s", set.Name, webhookEndpointDecorator, table, schema.Name, table)
 		return
 	}
 	if !importedFromDatabase(schema, db, set.Name, webhookEndpointDecorator, table, shareImport, r) || in.Database == nil {
@@ -79,13 +79,13 @@ func checkWebhookEndpointOperations(schema *ir.Schema, in Input, r *Result) {
 	declaration := fmt.Sprintf("@mcpEvents(%q, { endpoints: true })", ir.MCPEventsPartSubscriptions)
 	switch td := in.Database.Types[table]; {
 	case td == nil:
-		r.errorf("", "%s: %s names %s, which %s does not declare; name its %s class", set.Name, webhookEndpointDecorator, table, in.Database.Name, declaration)
+		r.errorOn(set.Name, "", "%s: %s names %s, which %s does not declare; name its %s class", set.Name, webhookEndpointDecorator, table, in.Database.Name, declaration)
 		return
 	case td.MCPEvents == nil || td.MCPEvents.Part != ir.MCPEventsPartSubscriptions:
-		r.errorf("", "%s: %s names %s, which keeps no webhook subscriptions; name the %s class of %s", set.Name, webhookEndpointDecorator, table, declaration, in.Database.Name)
+		r.errorOn(set.Name, "", "%s: %s names %s, which keeps no webhook subscriptions; name the %s class of %s", set.Name, webhookEndpointDecorator, table, declaration, in.Database.Name)
 		return
 	case !td.KeepsWebhookEndpoints():
-		r.errorf("", "%s: %s names %s, whose table has no column for an endpoint: declare it %s in %s", set.Name, webhookEndpointDecorator, table, declaration, in.Database.Name)
+		r.errorOn(set.Name, "", "%s: %s names %s, whose table has no column for an endpoint: declare it %s in %s", set.Name, webhookEndpointDecorator, table, declaration, in.Database.Name)
 		return
 	}
 	plan := webhookops.PlanSet(set, in.Database)
@@ -100,10 +100,10 @@ func checkWebhookEndpointForm(set *ir.OperationSet, r *Result) {
 		return op.WebhookEndpointOperation != nil
 	}, r)
 	if set.Public {
-		r.errorf("", "%s: @publicRoute on a %s class would register an endpoint for no one: an endpoint is its caller's, and receives what the caller may read; write @auth or @requirePermission", set.Name, webhookEndpointDecorator)
+		r.errorOn(set.Name, "", "%s: @publicRoute on a %s class would register an endpoint for no one: an endpoint is its caller's, and receives what the caller may read; write @auth or @requirePermission", set.Name, webhookEndpointDecorator)
 	}
 	if permission := set.WebhookEndpointOperations.ManagePermission; permission != "" && !identityPermission.MatchString(permission) {
-		r.errorf("", "%s: %s names the managePermission %q, which is no permission name: dotted words of letters, digits, _ and -, as webhooks.manage is", set.Name, webhookEndpointDecorator, permission)
+		r.errorOn(set.Name, "", "%s: %s names the managePermission %q, which is no permission name: dotted words of letters, digits, _ and -, as webhooks.manage is", set.Name, webhookEndpointDecorator, permission)
 	}
 }
 
@@ -111,7 +111,7 @@ func checkWebhookEndpointForm(set *ir.OperationSet, r *Result) {
 // could receive, and an event that takes the name a test delivery has.
 func checkWebhookEndpointEvents(schema *ir.Schema, set *ir.OperationSet, r *Result) {
 	if !schema.HasMCPEventWebhookOperations() {
-		r.errorf("", "%s: %s serves endpoints for the API's events, and %s declares none an endpoint can receive: list %q in the modes of an @mcpEvent", set.Name, webhookEndpointDecorator, schema.Name, ir.MCPEventModeWebhook)
+		r.errorOn(set.Name, "", "%s: %s serves endpoints for the API's events, and %s declares none an endpoint can receive: list %q in the modes of an @mcpEvent", set.Name, webhookEndpointDecorator, schema.Name, ir.MCPEventModeWebhook)
 	}
 	for _, other := range schema.OperationSets {
 		if other == nil {
@@ -119,7 +119,7 @@ func checkWebhookEndpointEvents(schema *ir.Schema, set *ir.OperationSet, r *Resu
 		}
 		for _, op := range other.Operations {
 			if op != nil && op.MCPEvent != nil && op.MCPEvent.Name == ir.WebhookTestEvent {
-				r.errorf("", "%s.%s: @mcpEvent takes the name %q, which is the event %s sends to test an endpoint; rename it", other.Name, op.Name, ir.WebhookTestEvent, set.Name)
+				r.errorOn(set.Name+"."+op.Name, "", "%s.%s: @mcpEvent takes the name %q, which is the event %s sends to test an endpoint; rename it", other.Name, op.Name, ir.WebhookTestEvent, set.Name)
 			}
 		}
 	}

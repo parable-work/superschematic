@@ -99,7 +99,7 @@ func (checks *behaviorChecks) checkSeatsConfig(td *ir.TypeDef, ref ir.BehaviorRe
 	for _, name := range slices.Sorted(maps.Keys(config.Seats)) {
 		seat := config.Seats[name]
 		if behaviorconfig.OrZero(seat.OnFull) != "" && seat.Max == nil {
-			r.errorf(td.Owner, "type %s: behavior %s config: seats.%s.onFull names what a full seat does, and %s has no max to fill", td.Name, ref.Name, name, name)
+			r.typeError(td, "type %s: behavior %s config: seats.%s.onFull names what a full seat does, and %s has no max to fill", td.Name, ref.Name, name, name)
 			return
 		}
 		if behaviorconfig.OrZero(seat.FromField) == "" {
@@ -109,7 +109,7 @@ func (checks *behaviorChecks) checkSeatsConfig(td *ir.TypeDef, ref ir.BehaviorRe
 			fields = checks.tableFieldsOf(td, uses)
 		}
 		if why := fromFieldProblem(fields, name, *seat.FromField); why != "" {
-			r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+			r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 			return
 		}
 	}

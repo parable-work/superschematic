@@ -174,11 +174,11 @@ func ownerOf(td *ir.TypeDef) (ir.AccessGrantOwner, bool) {
 	name := auditCreatedBy
 	if td.Audience != nil && td.Audience.Owner != "" {
 		name = td.Audience.Owner
-		if fd := fieldNamed(td, strings.TrimSuffix(name, "Id")); fd != nil && fd.IsRelation() && !fd.TypeRef.IsArray {
+		if fd := td.Field(strings.TrimSuffix(name, "Id")); fd != nil && fd.IsRelation() && !fd.TypeRef.IsArray {
 			return ir.AccessGrantOwner{Type: td.Name, Field: fd.Name, Relation: true}, true
 		}
 	}
-	fd := fieldNamed(td, name)
+	fd := td.Field(name)
 	switch {
 	case fd == nil || fd.TypeRef.IsArray:
 		return ir.AccessGrantOwner{}, false
@@ -188,15 +188,6 @@ func ownerOf(td *ir.TypeDef) (ir.AccessGrantOwner, bool) {
 		return ir.AccessGrantOwner{Type: td.Name, Field: fd.Name}, true
 	}
 	return ir.AccessGrantOwner{}, false
-}
-
-func fieldNamed(td *ir.TypeDef, name string) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Name == name {
-			return fd
-		}
-	}
-	return nil
 }
 
 // Expand fills the @accessGrantsOperations set of api with the route of

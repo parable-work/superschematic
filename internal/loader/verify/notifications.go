@@ -40,7 +40,7 @@ func checkNotifications(schema *ir.Schema, in Input, r *Result) {
 		checkEvents(schema, td, r)
 	}
 	if schema.Kind != ir.SchemaKindDB {
-		r.errorf(first.Owner, "%s: events, the notifier's tables and channel identities are a DB service's, and %s is a %s service (D153)", first.Name, schema.Name, schema.Kind)
+		r.typeError(first, "%s: events, the notifier's tables and channel identities are a DB service's, and %s is a %s service (D153)", first.Name, schema.Name, schema.Kind)
 		return
 	}
 	parts := map[string]*ir.TypeDef{}
@@ -54,13 +54,13 @@ func checkNotifications(schema *ir.Schema, in Input, r *Result) {
 		if td.Notifier != nil {
 			decorator = `@notifier("` + td.Notifier.Part + `")`
 			if other := parts[td.Notifier.Part]; other != nil {
-				r.errorf(td.Owner, "%s marks %s and %s; a schema has one", decorator, other.Name, td.Name)
+				r.typeError(td, "%s marks %s and %s; a schema has one", decorator, other.Name, td.Name)
 				continue
 			}
 			parts[td.Notifier.Part] = td
 		} else {
 			if identities != nil {
-				r.errorf(td.Owner, "%s marks %s and %s; a schema has one", decorator, identities.Name, td.Name)
+				r.typeError(td, "%s marks %s and %s; a schema has one", decorator, identities.Name, td.Name)
 				continue
 			}
 			identities = td
@@ -68,15 +68,15 @@ func checkNotifications(schema *ir.Schema, in Input, r *Result) {
 		queue := td.Notifier != nil && td.Notifier.Part == ir.NotifierDispatch
 		switch {
 		case queue && td.Queue == nil:
-			r.errorf(td.Owner, "%s on %s: the dispatch part is the notifier's queue; mark the class @queue() too", decorator, td.Name)
+			r.typeError(td, "%s on %s: the dispatch part is the notifier's queue; mark the class @queue() too", decorator, td.Name)
 		case !queue && (td.Role != ir.RoleDBTable || td.Queue != nil):
-			r.errorf(td.Owner, "%s on %s: the class is a table of the database, and no queue", decorator, td.Name)
+			r.typeError(td, "%s on %s: the class is a table of the database, and no queue", decorator, td.Name)
 		case td.Audience != nil || td.RowReferences != nil || td.Attachments != nil || len(td.TableBehaviors()) > 0:
-			r.errorf(td.Owner, "%s on %s: the class is the notifier's own, and takes no @audience, @references, @attachments or behavior", decorator, td.Name)
+			r.typeError(td, "%s on %s: the class is the notifier's own, and takes no @audience, @references, @attachments or behavior", decorator, td.Name)
 		}
 		for _, fd := range td.Fields {
 			if fd != nil && fd.Origin != ir.OriginNotifications {
-				r.errorf(td.Owner, "%s on %s: the class declares %s, and the build fills its fields; leave the class empty", decorator, td.Name, fd.Name)
+				r.fieldError(td, fd.Name, "%s on %s: the class declares %s, and the build fills its fields; leave the class empty", decorator, td.Name, fd.Name)
 				break
 			}
 		}
@@ -88,7 +88,7 @@ func checkNotifications(schema *ir.Schema, in Input, r *Result) {
 		}
 	}
 	if len(missing) > 0 {
-		r.errorf(first.Owner, "%s uses the notifier (D153), and declares no %s: routing and sending an event write each; declare an empty class for each", schema.Name, strings.Join(missing, ", "))
+		r.typeError(first, "%s uses the notifier (D153), and declares no %s: routing and sending an event write each; declare an empty class for each", schema.Name, strings.Join(missing, ", "))
 	}
 	if routes := parts[ir.NotifierRoutes]; routes != nil && routes.SeedRows != nil {
 		checkNotificationRouteSeeds(schema, in, routes, r)
@@ -134,7 +134,7 @@ func checkNotificationRouteSeeds(schema *ir.Schema, in Input, routes *ir.TypeDef
 					if len(kindList) > 0 {
 						listed = strings.Join(kindList, ", ")
 					}
-					r.errorf(routes.Owner, "%s: eventKind %q is no declared event kind of %s; name \"*\" or a declared event kind (%s)", owner, s, schema.Name, listed)
+					r.typeError(routes, "%s: eventKind %q is no declared event kind of %s; name \"*\" or a declared event kind (%s)", owner, s, schema.Name, listed)
 				}
 			}
 		}
@@ -145,7 +145,7 @@ func checkNotificationRouteSeeds(schema *ir.Schema, in Input, routes *ir.TypeDef
 			if subject, ok := raw.(string); ok && subject != "" {
 				subjectSource = schema.Types[subject]
 				if subjectSource == nil || subjectSource.Role != ir.RoleDBTable || subjectSource.Queue != nil || subjectSource.Projection != nil || subjectSource.JsonField {
-					r.errorf(routes.Owner, "%s: subjectTable %q is no table of %s", owner, subject, schema.Name)
+					r.typeError(routes, "%s: subjectTable %q is no table of %s", owner, subject, schema.Name)
 					subjectSource = nil
 				} else if dbOK {
 					subjectModel = db.tables[subject]
@@ -179,7 +179,7 @@ func checkNotificationRouteSeeds(schema *ir.Schema, in Input, routes *ir.TypeDef
 				}
 				path, ok := rawPath.(string)
 				if !ok || strings.TrimSpace(path) == "" {
-					r.errorf(routes.Owner, "%s: %s names an empty recipient path", owner, where)
+					r.typeError(routes, "%s: %s names an empty recipient path", owner, where)
 					continue
 				}
 				if subjectModel != nil && subjectSource != nil {
@@ -205,15 +205,15 @@ func checkNotificationRouteSeeds(schema *ir.Schema, in Input, routes *ir.TypeDef
 func checkSeatRecipient(routes *ir.TypeDef, owner, where string, subject *ir.TypeDef, raw any, r *Result) {
 	seat, ok := raw.(string)
 	if !ok || strings.TrimSpace(seat) == "" {
-		r.errorf(routes.Owner, "%s: %s names an empty seat", owner, where)
+		r.typeError(routes, "%s: %s names an empty seat", owner, where)
 		return
 	}
 	if subject == nil {
-		r.errorf(routes.Owner, "%s: %s names seat %q, a seat of the route's subjectTable, and the route names none", owner, where, seat)
+		r.typeError(routes, "%s: %s names seat %q, a seat of the route's subjectTable, and the route names none", owner, where, seat)
 		return
 	}
 	if problem := seatProblem(subject, seat); problem != "" {
-		r.errorf(routes.Owner, "%s: %s names seat %q, %s", owner, where, seat, problem)
+		r.typeError(routes, "%s: %s names seat %q, %s", owner, where, seat, problem)
 	}
 }
 
@@ -226,7 +226,7 @@ func checkEvents(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 			continue
 		}
 		fail := func(format string, args ...any) {
-			r.errorf(td.Owner, "@event %s on %s: "+format, append([]any{event.Kind, td.Name}, args...)...)
+			r.typeError(td, "@event %s on %s: "+format, append([]any{event.Kind, td.Name}, args...)...)
 		}
 		if td.Role != ir.RoleDBTable || td.Queue != nil || td.Projection != nil {
 			fail("an event is raised by a row of a table of the database, and %s is none", td.Name)
@@ -236,7 +236,7 @@ func checkEvents(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 			fail("%s has no single key field, which a notice names its record by", td.Name)
 		}
 		for _, field := range event.Payload {
-			switch fd := fieldNamed(td, field); {
+			switch fd := td.Field(field); {
 			case fd == nil:
 				fail("payload names %s, which is no field of %s", field, td.Name)
 			case fd.Secret:
@@ -244,7 +244,7 @@ func checkEvents(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 			}
 		}
 		if event.Title != "" {
-			switch fd := fieldNamed(td, event.Title); {
+			switch fd := td.Field(event.Title); {
 			case fd == nil:
 				fail("title %s is no field of %s", event.Title, td.Name)
 			case fd.Secret:
@@ -264,7 +264,7 @@ func checkEvents(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 func checkEventRaise(schema *ir.Schema, td *ir.TypeDef, event *ir.EventDef, r *Result) {
 	where := fmt.Sprintf("@event %s on %s: raise", event.Kind, td.Name)
 	if err := ir.CheckEventRaise(event.Raise); err != nil {
-		r.errorf(td.Owner, "%s %v", where, err)
+		r.typeError(td, "%s %v", where, err)
 		return
 	}
 	dispatch := false
@@ -274,7 +274,7 @@ func checkEventRaise(schema *ir.Schema, td *ir.TypeDef, event *ir.EventDef, r *R
 		}
 	}
 	if !dispatch {
-		r.errorf(td.Owner, `%s puts a raise step on the notifier's dispatch queue, and %s declares none; declare @queue() @notifier("dispatch") on an empty class`, where, schema.Name)
+		r.typeError(td, `%s puts a raise step on the notifier's dispatch queue, and %s declares none; declare @queue() @notifier("dispatch") on an empty class`, where, schema.Name)
 	}
 	columns := enqueueColumns(schema, td, sqlutil.ScalarSQLTypes(schema))
 	checkChangeFilter(schema, td, where, "raise the event", event.Raise.Fields, event.Raise.When, columns, r)

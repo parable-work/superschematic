@@ -309,7 +309,7 @@ func (t sourceTypes) enum(name string) *ir.EnumDef {
 // runtime/engine/rust/rules-handler) is the same but for an instant, which
 // it takes as it gives one.
 func (t sourceTypes) answer(td *ir.TypeDef, field string) string {
-	if fd := fieldNamedIn(td, field); fd != nil && t.host == RuntimeHost && behaviorlayout.ConvertOf(fd.TypeRef.Name) == behaviorlayout.ConvertEpochMillis {
+	if fd := td.Field(field); fd != nil && t.host == RuntimeHost && behaviorlayout.ConvertOf(fd.TypeRef.Name) == behaviorlayout.ConvertEpochMillis {
 		return t.value(fd.TypeRef.Name)
 	}
 	var output struct {

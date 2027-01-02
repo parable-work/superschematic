@@ -16,7 +16,7 @@ import (
 // references strings, so what it reads is what the schema wrote. Each
 // refusal names the fix.
 func CheckRichText(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	bases := codegen.BaseTypeNames(schema)
 	for _, name := range sortedTypeNames(schema.Types) {
 		td := schema.Types[name]
@@ -64,9 +64,9 @@ func checkRichTextNames(schema *ir.Schema, r *Result) {
 		field, exact := taken[name]
 		switch {
 		case exact:
-			r.errorf(owner, "%s: the generated types keep the rules of %s's documents under this name; rename the definition", name, field)
+			r.errorOn(name, owner, "%s: the generated types keep the rules of %s's documents under this name; rename the definition", name, field)
 		case strings.HasPrefix(name, "RichText"):
-			r.errorf(owner, "%s: %s has a RichText field, and its generated types name a document's parts RichText and what follows; rename the definition", name, schema.Name)
+			r.errorOn(name, owner, "%s: %s has a RichText field, and its generated types name a document's parts RichText and what follows; rename the definition", name, schema.Name)
 		}
 	}
 	for _, name := range sortedTypeNames(schema.Types) {
@@ -85,7 +85,7 @@ func checkRichTextNames(schema *ir.Schema, r *Result) {
 func checkRichTextField(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, bases map[string]bool, r *Result) {
 	owner := td.Name + "." + fd.Name
 	refuse := func(what, why string) {
-		r.errorf(td.Owner, "%s: a RichText field %s: %s", owner, what, why)
+		r.typeError(td, "%s: a RichText field %s: %s", owner, what, why)
 	}
 	switch {
 	case fd.TypeRef.IsArray || fd.TypeRef.IsMap:
@@ -99,7 +99,7 @@ func checkRichTextField(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, base
 	case ir.SchemaKindDB:
 		switch {
 		case td.Block != nil:
-			r.errorf(td.Owner, "%s: a block's attribute is no document; declare the block with @block({ content: \"blocks\" }), and it holds blocks of its own", owner)
+			r.typeError(td, "%s: a block's attribute is no document; declare the block with @block({ content: \"blocks\" }), and it holds blocks of its own", owner)
 			return
 		case bases[td.Name]:
 			// A base class's fields are checked on each table that extends
@@ -159,9 +159,9 @@ func checkRichTextBlocks(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, own
 		folded := strings.ToLower(name)
 		if first, twice := seen[folded]; twice {
 			if first == name {
-				r.errorf(td.Owner, "%s: RichText blocks lists %s twice; list it once", owner, name)
+				r.typeError(td, "%s: RichText blocks lists %s twice; list it once", owner, name)
 			} else {
-				r.errorf(td.Owner, "%s: RichText blocks lists %s and %s, which a document's reader tells apart by case alone; rename one", owner, first, name)
+				r.typeError(td, "%s: RichText blocks lists %s and %s, which a document's reader tells apart by case alone; rename one", owner, first, name)
 			}
 			continue
 		}
@@ -174,9 +174,9 @@ func checkRichTextBlocks(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, own
 		}
 		switch {
 		case block == nil:
-			r.errorf(td.Owner, "%s: RichText blocks names %s, which is no class of %s; a field's blocks are @block classes of its own service", owner, name, schema.Name)
+			r.typeError(td, "%s: RichText blocks names %s, which is no class of %s; a field's blocks are @block classes of its own service", owner, name, schema.Name)
 		case block.Block == nil:
-			r.errorf(td.Owner, "%s: RichText blocks names %s, which is no block; declare the class with @block({ content: \"none\" }) or @block({ content: \"blocks\" })", owner, name)
+			r.typeError(td, "%s: RichText blocks names %s, which is no block; declare the class with @block({ content: \"none\" }) or @block({ content: \"blocks\" })", owner, name)
 		}
 	}
 }
@@ -185,11 +185,11 @@ func checkRichTextBlocks(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, own
 // its fields, the block's attributes.
 func checkBlock(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, r *Result) {
 	if schema.Kind != ir.SchemaKindDB {
-		r.errorf(td.Owner, "@block on %s: a block is a class of the DB service whose tables hold it, and %s is a schema of kind %s; declare it there", td.Name, schema.Name, schema.Kind)
+		r.typeError(td, "@block on %s: a block is a class of the DB service whose tables hold it, and %s is a schema of kind %s; declare it there", td.Name, schema.Name, schema.Kind)
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "@block on %s: %s", td.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "@block on %s: %s", td.Name, fmt.Sprintf(format, args...))
 	}
 	if content := td.Block.Content; content != ir.RichTextContentNone && content != ir.RichTextContentBlocks {
 		fail("content is %q or %q; got %q", ir.RichTextContentNone, ir.RichTextContentBlocks, content)
@@ -356,7 +356,7 @@ func checkBlockUse(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, r *Result
 	if target == nil || target.Block == nil {
 		return
 	}
-	r.errorf(td.Owner, "%s.%s: %s is a @block class, which only the blocks of a RichText field name; declare a @jsonField class for a value of the field's own", td.Name, fd.Name, target.Name)
+	r.fieldError(td, fd.Name, "%s.%s: %s is a @block class, which only the blocks of a RichText field name; declare a @jsonField class for a value of the field's own", td.Name, fd.Name, target.Name)
 }
 
 // checkRichTextProjection holds a @source view to its columns: a field that
@@ -374,15 +374,15 @@ func checkRichTextProjection(schema *ir.Schema, in Input, td *ir.TypeDef, r *Res
 		if fd == nil || fd.Virtual || fd.Computed != "" {
 			continue
 		}
-		column := fieldNamedIn(src, fd.Name)
+		column := src.Field(fd.Name)
 		switch {
 		case column == nil:
 		case column.RichText != nil && fd.RichText == nil:
-			r.errorf(td.Owner, "%s.%s reads %s.%s, a RichText column, and is %s; declare it RichText, so its readers and writers have the document's type and its checks", td.Name, fd.Name, td.Source.Target, fd.Name, typeLabel(fd.TypeRef))
+			r.fieldError(td, fd.Name, "%s.%s reads %s.%s, a RichText column, and is %s; declare it RichText, so its readers and writers have the document's type and its checks", td.Name, fd.Name, td.Source.Target, fd.Name, typeLabel(fd.TypeRef))
 		case column.RichText == nil && fd.RichText != nil:
-			r.errorf(td.Owner, "%s.%s is RichText and reads %s.%s, which is %s; declare the column RichText, or the view's field as the column's type", td.Name, fd.Name, td.Source.Target, fd.Name, typeLabel(column.TypeRef))
+			r.fieldError(td, fd.Name, "%s.%s is RichText and reads %s.%s, which is %s; declare the column RichText, or the view's field as the column's type", td.Name, fd.Name, td.Source.Target, fd.Name, typeLabel(column.TypeRef))
 		case column.RichText != nil && len(fd.RichText.Blocks) > 0 && !sameNames(fd.RichText.Blocks, column.RichText.Blocks):
-			r.errorf(td.Owner, "%s.%s names blocks its column %s.%s does not; write RichText alone, and the field has its column's blocks", td.Name, fd.Name, td.Source.Target, fd.Name)
+			r.fieldError(td, fd.Name, "%s.%s names blocks its column %s.%s does not; write RichText alone, and the field has its column's blocks", td.Name, fd.Name, td.Source.Target, fd.Name)
 		}
 	}
 }

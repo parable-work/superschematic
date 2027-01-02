@@ -28,13 +28,13 @@ func checkFileTransfers(schema *ir.Schema, r *Result) {
 				}
 				owner := td.Name + "." + field.Name
 				if field.FileDownload != nil {
-					r.errorf("", "%s: FileDownload on a field; it marks an operation's result", owner)
+					r.errorOn(owner, "", "%s: FileDownload on a field; it marks an operation's result", owner)
 				}
 				if field.FileUpload == nil {
 					continue
 				}
 				if schema.Kind != ir.SchemaKindAPI {
-					r.errorf("", "%s: FileUpload in a %s schema; a file is a field of an API operation's input", owner, schema.Kind)
+					r.errorOn(owner, "", "%s: FileUpload in a %s schema; a file is a field of an API operation's input", owner, schema.Kind)
 				}
 				if _, seen := uploads[td.Name]; !seen {
 					uploads[td.Name] = field.Name
@@ -56,7 +56,7 @@ func checkFileTransfers(schema *ir.Schema, r *Result) {
 					continue
 				}
 				if file, ok := uploads[field.TypeRef.Name]; ok {
-					r.errorf("", "%s.%s: holds %s, whose %s is a FileUpload; a type with a file is only an operation's input", td.Name, field.Name, field.TypeRef.Name, file)
+					r.errorOn(td.Name+"."+field.Name, "", "%s.%s: holds %s, whose %s is a FileUpload; a type with a file is only an operation's input", td.Name, field.Name, field.TypeRef.Name, file)
 				}
 			}
 		}
@@ -71,10 +71,10 @@ func checkFileTransfers(schema *ir.Schema, r *Result) {
 			}
 			owner := set.Name + "." + op.Name
 			if op.FileUpload != nil {
-				r.errorf("", "%s: FileUpload on an operation; it marks a field of the operation's input type", owner)
+				r.errorOn(owner, "", "%s: FileUpload on an operation; it marks a field of the operation's input type", owner)
 			}
 			if file, ok := uploads[op.TypeRef.Name]; ok {
-				r.errorf("", "%s: answers %s, whose %s is a FileUpload; a type with a file is only an operation's input", owner, op.TypeRef.Name, file)
+				r.errorOn(owner, "", "%s: answers %s, whose %s is a FileUpload; a type with a file is only an operation's input", owner, op.TypeRef.Name, file)
 			}
 			for _, arg := range op.Arguments {
 				if arg == nil {
@@ -86,9 +86,9 @@ func checkFileTransfers(schema *ir.Schema, r *Result) {
 				}
 				switch method := strings.ToUpper(op.HTTPMethod); {
 				case arg.IsQuery || arg.TypeRef.IsArray || arg.TypeRef.IsMap:
-					r.errorf("", "%s(%s): %s holds a file (%s), so it is the operation's single input, the multipart body", owner, arg.Name, arg.TypeRef.Name, file)
+					r.errorOn(owner, "", "%s(%s): %s holds a file (%s), so it is the operation's single input, the multipart body", owner, arg.Name, arg.TypeRef.Name, file)
 				case method != "POST" && method != "PUT" && method != "PATCH":
-					r.errorf("", "%s: its input %s holds a file (%s), which travels as a multipart body: the operation is a POST, PUT or PATCH, not %s", owner, arg.TypeRef.Name, file, methodText(method))
+					r.errorOn(owner, "", "%s: its input %s holds a file (%s), which travels as a multipart body: the operation is a POST, PUT or PATCH, not %s", owner, arg.TypeRef.Name, file, methodText(method))
 				}
 			}
 			if op.FileDownload != nil {
@@ -101,32 +101,32 @@ func checkFileTransfers(schema *ir.Schema, r *Result) {
 // checkFileUploadField is checkFileTransfers for one FileUpload field.
 func checkFileUploadField(owner string, field *ir.FieldDef, r *Result) {
 	if field.TypeRef != (ir.TypeRef{Name: "string"}) {
-		r.errorf("", "%s: a FileUpload is one file, a string field, not %s", owner, typeRefText(field.TypeRef))
+		r.errorOn(owner, "", "%s: a FileUpload is one file, a string field, not %s", owner, typeRefText(field.TypeRef))
 	}
 	for _, err := range ir.ValidateFileUploadConfig(owner, field.FileUpload) {
 		r.errorf("", "%v", err)
 	}
 	if field.Default != nil || field.Any() || field.ValidateUploadMaxBytes != nil {
-		r.errorf("", "%s: a FileUpload takes its limit in its maxBytes, and no default or other rule", owner)
+		r.errorOn(owner, "", "%s: a FileUpload takes its limit in its maxBytes, and no default or other rule", owner)
 	}
 }
 
 // checkFileDownload is checkFileTransfers for one FileDownload result.
 func checkFileDownload(owner string, set *ir.OperationSet, op *ir.FieldDef, r *Result) {
 	if !op.Required {
-		r.errorf("", "%s: a FileDownload result is never null; answer 404 for a file there is not", owner)
+		r.errorOn(owner, "", "%s: a FileDownload result is never null; answer 404 for a file there is not", owner)
 	}
 	if set.Encrypted || op.Encrypted {
-		r.errorf("", "%s: a FileDownload result is the file's bytes, which no encrypted envelope carries", owner)
+		r.errorOn(owner, "", "%s: a FileDownload result is the file's bytes, which no encrypted envelope carries", owner)
 	}
 	if op.Page != nil {
-		r.errorf("", "%s: @paginated on a FileDownload result, which answers no JSON list", owner)
+		r.errorOn(owner, "", "%s: @paginated on a FileDownload result, which answers no JSON list", owner)
 	}
 	if op.HTTPBinaryStream != nil {
-		r.errorf("", "%s: both a FileDownload and an httpBinaryStream result", owner)
+		r.errorOn(owner, "", "%s: both a FileDownload and an httpBinaryStream result", owner)
 	}
 	if op.MCP != nil && !op.MCP.Hidden {
-		r.errorf("", "%s: a visible @mcp on a FileDownload result, which is no tool result; declare @mcp({ hidden: true, reason }) or no @mcp, and the tool documents list it hidden", owner)
+		r.errorOn(owner, "", "%s: a visible @mcp on a FileDownload result, which is no tool result; declare @mcp({ hidden: true, reason }) or no @mcp, and the tool documents list it hidden", owner)
 	}
 }
 

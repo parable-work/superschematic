@@ -21,13 +21,13 @@ func checkNotifyChanges(schema *ir.Schema, r *Result) {
 			continue
 		}
 		if schema.Kind != ir.SchemaKindDB || td.Role != ir.RoleDBTable {
-			r.errorf(td.Owner, "@notifyChanges on %s: only DB table types may declare @notifyChanges", td.Name)
+			r.typeError(td, "@notifyChanges on %s: only DB table types may declare @notifyChanges", td.Name)
 			continue
 		}
 		if tables == nil {
 			models, err := sqlutil.TablesOf(schema, nil)
 			if err != nil {
-				r.errorf(td.Owner, "@notifyChanges on %s: reading tables of %s: %v", td.Name, schema.Name, err)
+				r.typeError(td, "@notifyChanges on %s: reading tables of %s: %v", td.Name, schema.Name, err)
 				return
 			}
 			tables = make(map[string]*sqlutil.TableModel, len(models))
@@ -37,40 +37,40 @@ func checkNotifyChanges(schema *ir.Schema, r *Result) {
 		}
 		model := tables[td.Name]
 		if model == nil || model.Key == "" {
-			r.errorf(td.Owner, "@notifyChanges on %s: table must declare a @key primary key column", td.Name)
+			r.typeError(td, "@notifyChanges on %s: table must declare a @key primary key column", td.Name)
 			continue
 		}
 		seen := make(map[string]bool, len(td.NotifyChanges.By))
 		seenCols := make(map[string]bool, len(td.NotifyChanges.By))
 		for _, member := range td.NotifyChanges.By {
 			if member == "" {
-				r.errorf(td.Owner, "@notifyChanges on %s: by cannot contain an empty field name", td.Name)
+				r.typeError(td, "@notifyChanges on %s: by cannot contain an empty field name", td.Name)
 				continue
 			}
 			if seen[member] {
-				r.errorf(td.Owner, "@notifyChanges on %s: by names %s twice", td.Name, member)
+				r.typeError(td, "@notifyChanges on %s: by names %s twice", td.Name, member)
 				continue
 			}
 			seen[member] = true
 			col := resolveNotifyByColumn(model, member)
 			if col == nil {
-				r.errorf(td.Owner, "@notifyChanges on %s: by names %q, which is not a column or to-one relation key of %s", td.Name, member, td.Name)
+				r.typeError(td, "@notifyChanges on %s: by names %q, which is not a column or to-one relation key of %s", td.Name, member, td.Name)
 				continue
 			}
 			if col.Secret {
-				r.errorf(td.Owner, "@notifyChanges on %s: by cannot include secret column %q (pg_notify payloads never carry secrets)", td.Name, member)
+				r.typeError(td, "@notifyChanges on %s: by cannot include secret column %q (pg_notify payloads never carry secrets)", td.Name, member)
 				continue
 			}
 			if col.Encrypted {
-				r.errorf(td.Owner, "@notifyChanges on %s: by cannot include encrypted column %q (pg_notify payloads never carry encrypted fields)", td.Name, member)
+				r.typeError(td, "@notifyChanges on %s: by cannot include encrypted column %q (pg_notify payloads never carry encrypted fields)", td.Name, member)
 				continue
 			}
 			if col.Class.JSON || col.Class.List || col.IsIDList() {
-				r.errorf(td.Owner, "@notifyChanges on %s: by column %q must be a scalar or to-one relation key, not a JSON or array column", td.Name, member)
+				r.typeError(td, "@notifyChanges on %s: by column %q must be a scalar or to-one relation key, not a JSON or array column", td.Name, member)
 				continue
 			}
 			if seenCols[col.Name] {
-				r.errorf(td.Owner, "@notifyChanges on %s: by names column %q (%s) more than once", td.Name, col.Name, member)
+				r.typeError(td, "@notifyChanges on %s: by names column %q (%s) more than once", td.Name, col.Name, member)
 				continue
 			}
 			seenCols[col.Name] = true
@@ -138,7 +138,7 @@ func checkSubscribable(schema *ir.Schema, in Input, r *Result) {
 
 	first := ops[0].set.Name + "." + ops[0].op.Name
 	if schema.Kind != ir.SchemaKindAPI {
-		r.errorf("", "%s: @subscribable is only allowed on API operations, and %s is a %s schema", first, schema.Name, schema.Kind)
+		r.errorOn(first, "", "%s: @subscribable is only allowed on API operations, and %s is a %s schema", first, schema.Name, schema.Kind)
 		return
 	}
 
@@ -147,7 +147,7 @@ func checkSubscribable(schema *ir.Schema, in Input, r *Result) {
 	if hasDB && in.Database != nil {
 		models, err := sqlutil.TablesOf(in.Database, nil)
 		if err != nil {
-			r.errorf("", "%s: reading the tables of %s, the API's database: %v", first, dbName, err)
+			r.errorOn(first, "", "%s: reading the tables of %s, the API's database: %v", first, dbName, err)
 			return
 		}
 		dbTables = make(map[string]*sqlutil.TableModel, len(models))
@@ -164,7 +164,7 @@ func checkSubscribable(schema *ir.Schema, in Input, r *Result) {
 // CheckSubscribable runs only the @subscribable verification pass (for targeted
 // tests).
 func CheckSubscribable(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkSubscribable(schema, in, r)
 	return r
 }
@@ -178,33 +178,33 @@ func checkOneSubscribable(schema *ir.Schema, in Input, dbName string, hasDB bool
 		if method == "" {
 			method = "non-GET"
 		}
-		r.errorf("", "%s: @subscribable is only allowed on GET read operations, not %s", owner, method)
+		r.errorOn(owner, "", "%s: @subscribable is only allowed on GET read operations, not %s", owner, method)
 	}
 	if op.Webhook {
-		r.errorf("", "%s: @subscribable cannot be combined with @webhook", owner)
+		r.errorOn(owner, "", "%s: @subscribable cannot be combined with @webhook", owner)
 	}
 	if op.ManualRouteRegistration {
-		r.errorf("", "%s: @subscribable cannot be combined with @manualRouteRegistration", owner)
+		r.errorOn(owner, "", "%s: @subscribable cannot be combined with @manualRouteRegistration", owner)
 	}
 	if op.FileDownload != nil {
-		r.errorf("", "%s: @subscribable cannot be used on a FileDownload operation", owner)
+		r.errorOn(owner, "", "%s: @subscribable cannot be used on a FileDownload operation", owner)
 	}
 	if op.HTTPBinaryStream != nil {
-		r.errorf("", "%s: @subscribable cannot be combined with @httpBinaryStream", owner)
+		r.errorOn(owner, "", "%s: @subscribable cannot be combined with @httpBinaryStream", owner)
 	}
 	if set.Encrypted || op.Encrypted {
-		r.errorf("", "%s: @subscribable cannot be used on an encrypted operation", owner)
+		r.errorOn(owner, "", "%s: @subscribable cannot be used on an encrypted operation", owner)
 	}
 	for _, err := range ir.ValidateSubscribableConfig(owner, cfg) {
 		r.errorf("", "%v", err)
 	}
 
 	if !hasDB {
-		r.errorf("", "%s: @subscribable watches tables of the API's database, and %s connects to no database: set its authDb or declare one DB dependency", owner, schema.Name)
+		r.errorOn(owner, "", "%s: @subscribable watches tables of the API's database, and %s connects to no database: set its authDb or declare one DB dependency", owner, schema.Name)
 		return
 	}
 	if in.Database == nil {
-		r.errorf("", "%s: @subscribable watches tables of %s, the API's database, which the loader could not read", owner, dbName)
+		r.errorOn(owner, "", "%s: @subscribable watches tables of %s, the API's database, which the loader could not read", owner, dbName)
 		return
 	}
 
@@ -262,7 +262,7 @@ func resolveSubscribableWatches(schema, db *ir.Schema, queryTablesLock map[strin
 	}
 
 	if len(tableNames) == 0 {
-		r.errorf("", "%s: @subscribable could not derive any watched tables; declare @tableOperation(), return a @source view of a %s table or @query row, or pass @subscribable({ watches: [Table] })", owner, dbName)
+		r.errorOn(owner, "", "%s: @subscribable could not derive any watched tables; declare @tableOperation(), return a @source view of a %s table or @query row, or pass @subscribable({ watches: [Table] })", owner, dbName)
 		return nil, false
 	}
 
@@ -276,18 +276,18 @@ func resolveSubscribableWatches(schema, db *ir.Schema, queryTablesLock map[strin
 		seen[tableName] = true
 		td := db.Types[tableName]
 		if td == nil || td.Role != ir.RoleDBTable {
-			r.errorf("", "%s: @subscribable watches %q, which is not a table of database %s", owner, tableName, dbName)
+			r.errorOn(owner, "", "%s: @subscribable watches %q, which is not a table of database %s", owner, tableName, dbName)
 			allValid = false
 			continue
 		}
 		model := dbTables[tableName]
 		if model == nil || model.Key == "" {
-			r.errorf("", "%s: @subscribable watches %s, which has no primary key table model in %s", owner, tableName, dbName)
+			r.errorOn(owner, "", "%s: @subscribable watches %s, which has no primary key table model in %s", owner, tableName, dbName)
 			allValid = false
 			continue
 		}
 		if td.NotifyChanges == nil {
-			r.errorf("", "%s: @subscribable watches table %s of %s, which does not declare @notifyChanges(); add @notifyChanges() to %s in %s", owner, tableName, dbName, tableName, dbName)
+			r.errorOn(owner, "", "%s: @subscribable watches table %s of %s, which does not declare @notifyChanges(); add @notifyChanges() to %s in %s", owner, tableName, dbName, tableName, dbName)
 			allValid = false
 			continue
 		}
@@ -297,7 +297,7 @@ func resolveSubscribableWatches(schema, db *ir.Schema, queryTablesLock map[strin
 			AudienceScoped: td.Audience != nil,
 		}
 		if td.Audience != nil && !op.Auth {
-			r.errorf("", "%s: @subscribable watches @audience table %s, which requires per-subscriber visibility filtering and cannot skip authentication", owner, tableName)
+			r.errorOn(owner, "", "%s: @subscribable watches @audience table %s, which requires per-subscriber visibility filtering and cannot skip authentication", owner, tableName)
 			allValid = false
 			continue
 		}
@@ -306,7 +306,7 @@ func resolveSubscribableWatches(schema, db *ir.Schema, queryTablesLock map[strin
 		}
 		if keyed := watchKeyOf(cfg, tableName); keyed != nil {
 			if primaryTableOp != nil && primaryTableOp.Type == tableName {
-				r.errorf("", "%s: @subscribable watches entry for %s names a key, and the operation's @tableOperation already narrows its watch of %s to its path; write the class alone, %s", owner, tableName, tableName, tableName)
+				r.errorOn(owner, "", "%s: @subscribable watches entry for %s names a key, and the operation's @tableOperation already narrows its watch of %s to its path; write the class alone, %s", owner, tableName, tableName, tableName)
 				allValid = false
 				continue
 			}
@@ -330,15 +330,15 @@ func resolveSubscribableWatches(schema, db *ir.Schema, queryTablesLock map[strin
 		primaryModel := dbTables[primaryTable]
 		col := resolveNotifyByColumn(primaryModel, cfg.CursorField)
 		if col == nil {
-			r.errorf("", "%s: @subscribable mode %q cursorField %q is not a column of watched table %s", owner, ir.SubscribableModeDelta, cfg.CursorField, primaryTable)
+			r.errorOn(owner, "", "%s: @subscribable mode %q cursorField %q is not a column of watched table %s", owner, ir.SubscribableModeDelta, cfg.CursorField, primaryTable)
 			return nil, false
 		}
 		if col.Secret || col.Encrypted {
-			r.errorf("", "%s: @subscribable mode %q cursorField %q cannot be a secret or encrypted column", owner, ir.SubscribableModeDelta, cfg.CursorField)
+			r.errorOn(owner, "", "%s: @subscribable mode %q cursorField %q cannot be a secret or encrypted column", owner, ir.SubscribableModeDelta, cfg.CursorField)
 			return nil, false
 		}
 		if col.Class.JSON || col.Class.List || col.IsIDList() || col.Class.BoolLike {
-			r.errorf("", "%s: @subscribable mode %q cursorField %q must be a monotonic orderable scalar column on %s", owner, ir.SubscribableModeDelta, cfg.CursorField, primaryTable)
+			r.errorOn(owner, "", "%s: @subscribable mode %q cursorField %q must be a monotonic orderable scalar column on %s", owner, ir.SubscribableModeDelta, cfg.CursorField, primaryTable)
 			return nil, false
 		}
 	}
@@ -435,30 +435,30 @@ func narrowKeyedWatch(watch *ir.SubscriptionWatch, keyed *ir.SubscribableWatchKe
 		if inPath[keyed.Key] {
 			watch.Key = keyed.Key
 		} else {
-			r.errorf("", "%s: @subscribable watches entry for %s names key %q, which is no parameter of the operation's path %s; %s", owner, keyed.Table, keyed.Key, op.RestPath, has)
+			r.errorOn(owner, "", "%s: @subscribable watches entry for %s names key %q, which is no parameter of the operation's path %s; %s", owner, keyed.Table, keyed.Key, op.RestPath, has)
 			ok = false
 		}
 	}
 	notifiedBy := notifyByColumnSet(td, model)
 	for _, member := range keyed.By {
 		if !inPath[member.Param] {
-			r.errorf("", "%s: @subscribable watches entry for %s holds %s to %q, which is no parameter of the operation's path %s; %s", owner, keyed.Table, member.Member, member.Param, op.RestPath, has)
+			r.errorOn(owner, "", "%s: @subscribable watches entry for %s holds %s to %q, which is no parameter of the operation's path %s; %s", owner, keyed.Table, member.Member, member.Param, op.RestPath, has)
 			ok = false
 			continue
 		}
 		col := resolveNotifyByColumn(model, member.Member)
 		if col == nil {
-			r.errorf("", "%s: @subscribable watches entry for %s names %q in by, which is not a column or to-one relation key of %s", owner, keyed.Table, member.Member, keyed.Table)
+			r.errorOn(owner, "", "%s: @subscribable watches entry for %s names %q in by, which is not a column or to-one relation key of %s", owner, keyed.Table, member.Member, keyed.Table)
 			ok = false
 			continue
 		}
 		if !notifiedBy[col.Name] {
-			r.errorf("", "%s: @subscribable watches entry for %s names %q in by, which a notice of %s does not carry; add it to the table: @notifyChanges({ by: [%q] }) on %s", owner, keyed.Table, member.Member, keyed.Table, member.Member, keyed.Table)
+			r.errorOn(owner, "", "%s: @subscribable watches entry for %s names %q in by, which a notice of %s does not carry; add it to the table: @notifyChanges({ by: [%q] }) on %s", owner, keyed.Table, member.Member, keyed.Table, member.Member, keyed.Table)
 			ok = false
 			continue
 		}
 		if slices.ContainsFunc(watch.By, func(f ir.SubscriptionWatchFilter) bool { return f.Column == col.Name && f.Param != "" }) {
-			r.errorf("", "%s: @subscribable watches entry for %s names column %q (%s) more than once in by", owner, keyed.Table, col.Name, member.Member)
+			r.errorOn(owner, "", "%s: @subscribable watches entry for %s names column %q (%s) more than once in by", owner, keyed.Table, col.Name, member.Member)
 			ok = false
 			continue
 		}

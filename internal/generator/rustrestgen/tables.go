@@ -340,13 +340,8 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 					if machine == nil {
 						continue
 					}
-					nullable := false
-					for _, f := range td.Fields {
-						if f != nil && f.Name == machine.Field {
-							nullable = !f.Required
-							break
-						}
-					}
+					fd := td.Field(machine.Field)
+					nullable := fd != nil && !fd.Required
 					rule := tableStateMachineRule{
 						Terminal: machine.Terminal,
 					}
@@ -441,13 +436,8 @@ func buildRustTableIncludes(schema, db *ir.Schema, includes []ir.TableOperationI
 			Key:  "id",
 		}
 		if db != nil {
-			if td := db.Types[inc.Type]; td != nil {
-				for _, f := range td.Fields {
-					if f != nil && f.Key {
-						entry.Key = f.Name
-						break
-					}
-				}
+			if key := db.Types[inc.Type].FirstKey(); key != nil {
+				entry.Key = key.Name
 			}
 		}
 		if v := schema.Types[inc.View]; v != nil {

@@ -109,10 +109,10 @@ func nameCheckRelations(td *ir.TypeDef, check *ir.CheckDef) {
 	names := map[string]string{}
 	for _, name := range check.Reads() {
 		relation, isKey := strings.CutSuffix(name, "Id")
-		if !isKey || fieldNamed(td, name) != nil {
+		if !isKey || td.Field(name) != nil {
 			continue
 		}
-		if field := fieldNamed(td, relation); field != nil && field.IsRelation() && !field.HasMany && !field.ManyToMany {
+		if field := td.Field(relation); field != nil && field.IsRelation() && !field.HasMany && !field.ManyToMany {
 			names[name] = relation
 		}
 	}
@@ -131,14 +131,14 @@ func viewNames(schema *ir.Schema, in Input, td, source *ir.TypeDef, check *ir.Ch
 	compared := map[string]bool{}
 	check.Compared(compared)
 	for _, name := range check.Reads() {
-		of := fieldNamed(source, name)
+		of := source.Field(name)
 		if of == nil {
 			return nil, false
 		}
-		field := fieldNamed(td, name)
+		field := td.Field(name)
 		isRelation := of.IsRelation()
 		if isRelation {
-			if key := fieldNamed(td, name+"Id"); key != nil && !key.Virtual {
+			if key := td.Field(name + "Id"); key != nil && !key.Virtual {
 				field = key
 			}
 		}
@@ -187,8 +187,8 @@ func checkChecks(schema *ir.Schema, in Input, r *Result) {
 		}
 		if len(td.Checks) > 0 {
 			for _, group := range ir.CheckGroups {
-				if fieldNamed(td, group) != nil {
-					r.errorf(td.Owner, "%s has a @check and a field %s, the name of a group in a check's conditions; give the field another name", td.Name, group)
+				if td.Field(group) != nil {
+					r.typeError(td, "%s has a @check and a field %s, the name of a group in a check's conditions; give the field another name", td.Name, group)
 				}
 			}
 		}
@@ -199,7 +199,7 @@ func checkChecks(schema *ir.Schema, in Input, r *Result) {
 			}
 			if other := seen[check.Name]; other != nil {
 				from := cmp.Or(other.From, check.From, other.InheritedFrom, check.InheritedFrom, td.Name)
-				r.errorf(td.Owner, "@check %s on %s: %s has a check of that name already; a check cannot be replaced, so give this one a name of its own", check.Name, td.Name, from)
+				r.typeError(td, "@check %s on %s: %s has a check of that name already; a check cannot be replaced, so give this one a name of its own", check.Name, td.Name, from)
 				continue
 			}
 			seen[check.Name] = check
@@ -228,13 +228,13 @@ func checkCheck(schema *ir.Schema, in Input, td *ir.TypeDef, check *ir.CheckDef,
 	sound := true
 	fail := func(format string, args ...any) {
 		sound = false
-		r.errorf(td.Owner, "@check %s on %s: %s", check.Name, td.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "@check %s on %s: %s", check.Name, td.Name, fmt.Sprintf(format, args...))
 	}
 	fields := map[string]checkField{}
 	kinds := map[string]ir.CheckKind{}
 	nullable := map[string]bool{}
 	for _, name := range check.Reads() {
-		field := fieldNamed(td, name)
+		field := td.Field(name)
 		if field == nil {
 			fail("reads %s, and %s has no field of that name", name, td.Name)
 			continue

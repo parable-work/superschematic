@@ -34,17 +34,17 @@ func checkPublicRoutes(schema *ir.Schema, r *Result) {
 			continue
 		}
 		if set.PublicAllowTenantGlobalDB && !set.Public {
-			r.errorf("", "%s: allowTenantGlobalDb is only valid on a @publicRoute operation set", set.Name)
+			r.errorOn(set.Name, "", "%s: allowTenantGlobalDb is only valid on a @publicRoute operation set", set.Name)
 		}
 		for _, op := range set.Operations {
 			if op == nil {
 				continue
 			}
 			if op.PublicAllowTenantGlobalDB && !op.Public {
-				r.errorf("", "%s.%s: allowTenantGlobalDb is only valid on a @publicRoute operation", set.Name, op.Name)
+				r.errorOn(set.Name+"."+op.Name, "", "%s.%s: allowTenantGlobalDb is only valid on a @publicRoute operation", set.Name, op.Name)
 			}
 			if conflict := PublicRouteConflict(op); conflict != "" {
-				r.errorf("", "%s.%s: @publicRoute contradicts %s: a public route needs no caller", set.Name, op.Name, conflict)
+				r.errorOn(set.Name+"."+op.Name, "", "%s.%s: @publicRoute contradicts %s: a public route needs no caller", set.Name, op.Name, conflict)
 			}
 		}
 	}

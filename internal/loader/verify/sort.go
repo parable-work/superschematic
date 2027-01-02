@@ -59,42 +59,42 @@ func checkSort(schema *ir.Schema, in Input, owner string, op *ir.FieldDef, r *Re
 			continue
 		}
 		if sort != nil {
-			r.errorf("", "%s: has two sort arguments, %s and %s", owner, sort.Name, arg.Name)
+			r.errorOn(owner, "", "%s: has two sort arguments, %s and %s", owner, sort.Name, arg.Name)
 			continue
 		}
 		sort = arg
 	}
 	if sort == nil {
 		if op.Page != nil && op.Page.DefaultSort != "" {
-			r.errorf("", "%s: @paginated defaultSort %s orders a sort argument, and the operation declares none (SortBy)", owner, op.Page.DefaultSort)
+			r.errorOn(owner, "", "%s: @paginated defaultSort %s orders a sort argument, and the operation declares none (SortBy)", owner, op.Page.DefaultSort)
 		}
 		return
 	}
 
 	paged := op.Page != nil
 	if !paged && (!strings.EqualFold(op.HTTPMethod, "GET") || !op.TypeRef.IsArray || op.TypeRef.IsMap || op.TypeRef.IsArrayOfArrays) {
-		r.errorf("", "%s: sort argument %s orders a list, and the operation is not a GET whose result is a list", owner, sort.Name)
+		r.errorOn(owner, "", "%s: sort argument %s orders a list, and the operation is not a GET whose result is a list", owner, sort.Name)
 	}
 	if !sort.IsQuery || sort.Required {
-		r.errorf("", "%s: sort argument %s must be an optional query parameter", owner, sort.Name)
+		r.errorOn(owner, "", "%s: sort argument %s must be an optional query parameter", owner, sort.Name)
 	}
 	if paged && sort.Default != nil {
-		r.errorf("", "%s: sort argument %s has a default; @paginated's defaultSort is the order of a request that sends none", owner, sort.Name)
+		r.errorOn(owner, "", "%s: sort argument %s has a default; @paginated's defaultSort is the order of a request that sends none", owner, sort.Name)
 	}
 	if sort.TypeRef != (ir.TypeRef{Name: "string"}) {
-		r.errorf("", "%s: sort argument %s holds %s; a sort's value is text", owner, sort.Name, typeLabel(sort.TypeRef))
+		r.errorOn(owner, "", "%s: sort argument %s holds %s; a sort's value is text", owner, sort.Name, typeLabel(sort.TypeRef))
 	}
 	if len(sort.Sort) == 0 {
-		r.errorf("", "%s: sort argument %s names no field", owner, sort.Name)
+		r.errorOn(owner, "", "%s: sort argument %s names no field", owner, sort.Name)
 	}
 	if sort.Search {
-		r.errorf("", "%s: sort argument %s is also a search (SearchQuery); a page's order and its search are two arguments", owner, sort.Name)
+		r.errorOn(owner, "", "%s: sort argument %s is also a search (SearchQuery); a page's order and its search are two arguments", owner, sort.Name)
 	}
 	if sort.References != nil {
-		r.errorf("", "%s: sort argument %s refers to %s (RefersTo); a sort's value names a field of its item", owner, sort.Name, sort.References.Type)
+		r.errorOn(owner, "", "%s: sort argument %s refers to %s (RefersTo); a sort's value names a field of its item", owner, sort.Name, sort.References.Type)
 	}
 	if rules := sort.Names(); len(rules) > 0 {
-		r.errorf("", "%s: sort argument %s has Validate's %s; a sort's values are its fields, which the sort checks itself", owner, sort.Name, strings.Join(rules, ", "))
+		r.errorOn(owner, "", "%s: sort argument %s has Validate's %s; a sort's values are its fields, which the sort checks itself", owner, sort.Name, strings.Join(rules, ", "))
 	}
 
 	itemName := op.TypeRef.Name
@@ -109,7 +109,7 @@ func checkSort(schema *ir.Schema, in Input, owner string, op *ir.FieldDef, r *Re
 		for _, field := range sort.Sort {
 			if !seen[field] {
 				seen[field] = true
-				r.errorf("", "%s: sort argument %s names %s, which %s does not declare", owner, sort.Name, field, itemName)
+				r.errorOn(owner, "", "%s: sort argument %s names %s, which %s does not declare", owner, sort.Name, field, itemName)
 			}
 		}
 	}
@@ -121,7 +121,7 @@ func checkSort(schema *ir.Schema, in Input, owner string, op *ir.FieldDef, r *Re
 		return
 	}
 	if op.Page.DefaultSort == "" {
-		r.errorf("", "%s: sort argument %s needs @paginated's defaultSort, the order of a request that sends none", owner, sort.Name)
+		r.errorOn(owner, "", "%s: sort argument %s needs @paginated's defaultSort, the order of a request that sends none", owner, sort.Name)
 		return
 	}
 	if len(sort.Sort) > 0 {
@@ -135,19 +135,19 @@ func checkSort(schema *ir.Schema, in Input, owner string, op *ir.FieldDef, r *Re
 func checkSortExpression(owner, label, expr string, sort *ir.ArgumentDef, r *Result) {
 	values := ir.SortValues(sort.Sort)
 	if expr == "" {
-		r.errorf("", "%s: %s %s is not one of %s's values: %s", owner, label, expr, sort.Name, strings.Join(values, ", "))
+		r.errorOn(owner, "", "%s: %s %s is not one of %s's values: %s", owner, label, expr, sort.Name, strings.Join(values, ", "))
 		return
 	}
 	seen := map[string]bool{}
 	for _, part := range strings.Split(expr, ",") {
 		terms, ok := ir.ParseSort(part)
 		if !ok || len(terms) != 1 || !slices.Contains(sort.Sort, terms[0].Field) {
-			r.errorf("", "%s: %s %s is not one of %s's values: %s", owner, label, expr, sort.Name, strings.Join(values, ", "))
+			r.errorOn(owner, "", "%s: %s %s is not one of %s's values: %s", owner, label, expr, sort.Name, strings.Join(values, ", "))
 			return
 		}
 		field := terms[0].Field
 		if seen[field] {
-			r.errorf("", "%s: %s %s names %s twice", owner, label, expr, field)
+			r.errorOn(owner, "", "%s: %s %s names %s twice", owner, label, expr, field)
 			return
 		}
 		seen[field] = true
@@ -162,40 +162,40 @@ func checkSortFields(schema *ir.Schema, owner string, sort *ir.ArgumentDef, item
 	seen := map[string]bool{}
 	for _, name := range sort.Sort {
 		if seen[name] {
-			r.errorf("", "%s: sort argument %s names %s twice", owner, sort.Name, name)
+			r.errorOn(owner, "", "%s: sort argument %s names %s twice", owner, sort.Name, name)
 			continue
 		}
 		seen[name] = true
-		field := ownField(item, name)
+		field := item.Field(name)
 		switch {
 		case field == nil:
-			r.errorf("", "%s: sort argument %s names %s, which %s does not declare", owner, sort.Name, name, item.Name)
+			r.errorOn(owner, "", "%s: sort argument %s names %s, which %s does not declare", owner, sort.Name, name, item.Name)
 			continue
 		case !ir.SortValue(itemSchema, field.TypeRef) && !ir.SortValue(schema, field.TypeRef):
-			r.errorf("", "%s: sort argument %s names %s.%s, which holds %s; a page is sorted by one text, number or time", owner, sort.Name, item.Name, field.Name, typeLabel(field.TypeRef))
+			r.errorOn(owner, "", "%s: sort argument %s names %s.%s, which holds %s; a page is sorted by one text, number or time", owner, sort.Name, item.Name, field.Name, typeLabel(field.TypeRef))
 		case field.Secret:
-			r.errorf("", "%s: sort argument %s names %s.%s, which is Secret; a page's order would show it", owner, sort.Name, item.Name, field.Name)
+			r.errorOn(owner, "", "%s: sort argument %s names %s.%s, which is Secret; a page's order would show it", owner, sort.Name, item.Name, field.Name)
 		case field.Computed != "":
-			r.errorf("", "%s: sort argument %s names %s.%s, which is @computed: a behavior computes it at each row's read, and no column holds it, so the table cannot order by it, and an order of one page in memory would answer wrong across pages", owner, sort.Name, item.Name, field.Name)
+			r.errorOn(owner, "", "%s: sort argument %s names %s.%s, which is @computed: a behavior computes it at each row's read, and no column holds it, so the table cannot order by it, and an order of one page in memory would answer wrong across pages", owner, sort.Name, item.Name, field.Name)
 		case paged && unboundedText(schema, itemSchema, field):
-			r.warnf("", "%s: sort argument %s names %s.%s, text without a maxLength: a page key that holds its value, as an implementation's own may, can pass the cursor's limit of 1024 characters with a long one", owner, sort.Name, item.Name, field.Name)
+			r.warnOn(owner, "", "%s: sort argument %s names %s.%s, text without a maxLength: a page key that holds its value, as an implementation's own may, can pass the cursor's limit of 1024 characters with a long one", owner, sort.Name, item.Name, field.Name)
 		}
 		if field.Virtual && item.Source != nil {
-			r.warnf("", "%s: sort argument %s names %s.%s, which is @virtual: no column of %s holds it, so the table cannot order by it", owner, sort.Name, item.Name, field.Name, item.Source.Target)
+			r.warnOn(owner, "", "%s: sort argument %s names %s.%s, which is @virtual: no column of %s holds it, so the table cannot order by it", owner, sort.Name, item.Name, field.Name, item.Source.Target)
 		}
 	}
 	if !paged {
 		return
 	}
-	switch id := ownField(item, "id"); {
+	switch id := item.Field("id"); {
 	case id == nil:
-		r.errorf("", "%s: a sort breaks ties by id, and %s declares no id", owner, item.Name)
+		r.errorOn(owner, "", "%s: a sort breaks ties by id, and %s declares no id", owner, item.Name)
 	case id.TypeRef.IsArray || id.TypeRef.IsMap || !id.Required:
 		label := typeLabel(id.TypeRef)
 		if !id.Required {
 			label = "Nullable<" + label + ">"
 		}
-		r.errorf("", "%s: a sort breaks ties by id, and %s.id holds %s; it must be one required value", owner, item.Name, label)
+		r.errorOn(owner, "", "%s: a sort breaks ties by id, and %s.id holds %s; it must be one required value", owner, item.Name, label)
 	}
 }
 
@@ -251,14 +251,4 @@ func importedType(schema *ir.Schema, name string) bool {
 		}
 	}
 	return false
-}
-
-// ownField finds a type's field by its name, which is its JSON name.
-func ownField(td *ir.TypeDef, name string) *ir.FieldDef {
-	for _, f := range td.Fields {
-		if f != nil && f.Name == name {
-			return f
-		}
-	}
-	return nil
 }

@@ -33,10 +33,10 @@ func checkEnqueueOnChange(schema *ir.Schema, in Input, r *Result) {
 		where := "@enqueueOnChange on " + td.Name
 		switch {
 		case schema.Kind != ir.SchemaKindDB:
-			r.errorf(td.Owner, "%s: only a DB service's table enqueues on a change, and %s is a %s service", where, schema.Name, schema.Kind)
+			r.typeError(td, "%s: only a DB service's table enqueues on a change, and %s is a %s service", where, schema.Name, schema.Kind)
 			continue
 		case td.Role != ir.RoleDBTable || td.JsonField || td.Queue != nil || bases[td.Name]:
-			r.errorf(td.Owner, "%s: %s is not a table of the database; put it on a table, whose rows' writes enqueue", where, td.Name)
+			r.typeError(td, "%s: %s is not a table of the database; put it on a table, whose rows' writes enqueue", where, td.Name)
 			continue
 		}
 		columns := enqueueColumns(schema, td, scalarTypes)
@@ -51,7 +51,7 @@ func checkEnqueueOnChange(schema *ir.Schema, in Input, r *Result) {
 			// after this pass, so it is checked against that table.
 			user := schema.UserTable()
 			if td.UserRole == nil || user == nil {
-				r.errorf(td.Owner, "@enqueueOnChange(%s) on %s: of %q is a UserRole table's grants, and %s is no UserRole table of a schema with a User table; leave of out to enqueue on %s's own writes", def.Queue, td.Name, def.Of, td.Name, td.Name)
+				r.typeError(td, "@enqueueOnChange(%s) on %s: of %q is a UserRole table's grants, and %s is no UserRole table of a schema with a User table; leave of out to enqueue on %s's own writes", def.Queue, td.Name, def.Of, td.Name, td.Name)
 				continue
 			}
 			if grants == nil {
@@ -91,18 +91,18 @@ func enqueueColumns(schema *ir.Schema, td *ir.TypeDef, scalarTypes map[string]st
 func checkOneEnqueueOnChange(schema *ir.Schema, td *ir.TypeDef, def *ir.EnqueueOnChange, columns map[string]tableColumn, scalarTypes map[string]string, policy sqlutil.DDLPolicy, r *Result) {
 	where := fmt.Sprintf("@enqueueOnChange(%s) on %s", def.Queue, td.Name)
 	if err := registry.CheckEnqueueOnChange(def); err != nil {
-		r.errorf(td.Owner, "%s: %v", where, err)
+		r.typeError(td, "%s: %v", where, err)
 		return
 	}
 	queue := schema.Types[def.Queue]
 	if queue == nil || queue.Queue == nil {
-		r.errorf(td.Owner, "%s: %s is no @queue class of the schema; name the queue whose message the trigger enqueues", where, def.Queue)
+		r.typeError(td, "%s: %s is no @queue class of the schema; name the queue whose message the trigger enqueues", where, def.Queue)
 		return
 	}
 	column := func(name, role string) (tableColumn, bool) {
 		c, ok := columns[name]
 		if !ok {
-			r.errorf(td.Owner, "%s: %s names %q, which is no field of %s with a column", where, role, name, td.Name)
+			r.typeError(td, "%s: %s names %q, which is no field of %s with a column", where, role, name, td.Name)
 		}
 		return c, ok
 	}
@@ -119,7 +119,7 @@ func checkOneEnqueueOnChange(schema *ir.Schema, td *ir.TypeDef, def *ir.EnqueueO
 		from := def.Message[name]
 		mf := fields[name]
 		if mf == nil {
-			r.errorf(td.Owner, "%s: message maps %s, which is no field of %s", where, name, queue.Name)
+			r.typeError(td, "%s: message maps %s, which is no field of %s", where, name, queue.Name)
 			continue
 		}
 		c, ok := column(from, "message field "+name)
@@ -127,15 +127,15 @@ func checkOneEnqueueOnChange(schema *ir.Schema, td *ir.TypeDef, def *ir.EnqueueO
 			continue
 		}
 		if encryptedColumn(c) {
-			r.errorf(td.Owner, "%s: message field %s takes %s, an Encrypted<T> field, whose ciphertext is bound to %s's row and no worker opens; carry the row's key in the message, and read %s through the repository", where, name, from, td.Name, from)
+			r.typeError(td, "%s: message field %s takes %s, an Encrypted<T> field, whose ciphertext is bound to %s's row and no worker opens; carry the row's key in the message, and read %s through the repository", where, name, from, td.Name, from)
 			continue
 		}
 		if err := linesUp(schema, mf, c, scalarTypes); err != nil {
-			r.errorf(td.Owner, "%s: message field %s takes %s: %v", where, name, from, err)
+			r.typeError(td, "%s: message field %s takes %s: %v", where, name, from, err)
 			continue
 		}
 		if mf.Required && c.column.Nullable && !notNull[from] {
-			r.errorf(td.Owner, "%s: message field %s is required, and %s may be null; add { field: %q, notNull: true } to when, or make %s optional", where, name, from, from, name)
+			r.typeError(td, "%s: message field %s is required, and %s may be null; add { field: %q, notNull: true } to when, or make %s optional", where, name, from, from, name)
 		}
 	}
 	for _, mf := range queue.Fields {
@@ -145,7 +145,7 @@ func checkOneEnqueueOnChange(schema *ir.Schema, td *ir.TypeDef, def *ir.EnqueueO
 		if _, mapped := def.Message[mf.Name]; mapped || hasColumnDefault(schema, mf, scalarTypes, policy) {
 			continue
 		}
-		r.errorf(td.Owner, "%s: %s's field %s is required and its column has no default, so the message maps it to a field of %s", where, queue.Name, mf.Name, td.Name)
+		r.typeError(td, "%s: %s's field %s is required and its column has no default, so the message maps it to a field of %s", where, queue.Name, mf.Name, td.Name)
 	}
 }
 
@@ -160,7 +160,7 @@ func checkChangeFilter(schema *ir.Schema, td *ir.TypeDef, where, does string, fi
 	column := func(name, role string) (tableColumn, bool) {
 		c, ok := columns[name]
 		if !ok {
-			r.errorf(td.Owner, "%s: %s names %q, which is no field of %s with a column", where, role, name, td.Name)
+			r.typeError(td, "%s: %s names %q, which is no field of %s with a column", where, role, name, td.Name)
 		}
 		return c, ok
 	}
@@ -168,9 +168,9 @@ func checkChangeFilter(schema *ir.Schema, td *ir.TypeDef, where, does string, fi
 		c, ok := column(name, "fields")
 		switch {
 		case ok && encryptedColumn(c):
-			r.errorf(td.Owner, "%s: fields names %s, an Encrypted<T> field, whose ciphertext every write and every key rotation changes, so the trigger would %s on each; leave it out, and compare a field that changes with it", where, name, does)
+			r.typeError(td, "%s: fields names %s, an Encrypted<T> field, whose ciphertext every write and every key rotation changes, so the trigger would %s on each; leave it out, and compare a field that changes with it", where, name, does)
 		case ok && !comparable(c.column.Type):
-			r.errorf(td.Owner, "%s: fields names %s, a %s column, which IS DISTINCT FROM cannot compare; leave it out", where, name, c.column.Type)
+			r.typeError(td, "%s: fields names %s, a %s column, which IS DISTINCT FROM cannot compare; leave it out", where, name, c.column.Type)
 		}
 	}
 	notNull := map[string]bool{}
@@ -180,54 +180,54 @@ func checkChangeFilter(schema *ir.Schema, td *ir.TypeDef, where, does string, fi
 			continue
 		}
 		if cond.Equals != nil && encryptedColumn(c) {
-			r.errorf(td.Owner, "%s: when %s equals %v: %s is an Encrypted<T> field, whose column holds a ciphertext no value equals; test whether it is null, or test another field", where, cond.Field, cond.Equals, cond.Field)
+			r.typeError(td, "%s: when %s equals %v: %s is an Encrypted<T> field, whose column holds a ciphertext no value equals; test whether it is null, or test another field", where, cond.Field, cond.Equals, cond.Field)
 			continue
 		}
 		if (cond.NotEquals != nil || len(cond.In) > 0 || len(cond.NotIn) > 0 ||
 			cond.Gt != nil || cond.Gte != nil || cond.Lt != nil || cond.Lte != nil) && encryptedColumn(c) {
-			r.errorf(td.Owner, "%s: when on %s: %s is an Encrypted<T> field, whose column holds a ciphertext no predicate can compare; test whether it is null, or test another field", where, cond.Field, cond.Field)
+			r.typeError(td, "%s: when on %s: %s is an Encrypted<T> field, whose column holds a ciphertext no predicate can compare; test whether it is null, or test another field", where, cond.Field, cond.Field)
 			continue
 		}
 		switch {
 		case (cond.IsNull || cond.NotNull) && !c.column.Nullable:
-			r.errorf(td.Owner, "%s: when tests whether %s is null, and it is required, so it never is; leave the condition out", where, cond.Field)
+			r.typeError(td, "%s: when tests whether %s is null, and it is required, so it never is; leave the condition out", where, cond.Field)
 		case cond.Equals != nil:
 			if err := equalsFits(schema, c, cond.Equals); err != nil {
-				r.errorf(td.Owner, "%s: when %s equals %v: %v", where, cond.Field, cond.Equals, err)
+				r.typeError(td, "%s: when %s equals %v: %v", where, cond.Field, cond.Equals, err)
 			}
 		case cond.NotEquals != nil:
 			if err := equalsFits(schema, c, cond.NotEquals); err != nil {
-				r.errorf(td.Owner, "%s: when %s notEquals %v: %v", where, cond.Field, cond.NotEquals, err)
+				r.typeError(td, "%s: when %s notEquals %v: %v", where, cond.Field, cond.NotEquals, err)
 			}
 		case len(cond.In) > 0:
 			for _, item := range cond.In {
 				if err := equalsFits(schema, c, item); err != nil {
-					r.errorf(td.Owner, "%s: when %s in %v: %v", where, cond.Field, item, err)
+					r.typeError(td, "%s: when %s in %v: %v", where, cond.Field, item, err)
 					break
 				}
 			}
 		case len(cond.NotIn) > 0:
 			for _, item := range cond.NotIn {
 				if err := equalsFits(schema, c, item); err != nil {
-					r.errorf(td.Owner, "%s: when %s notIn %v: %v", where, cond.Field, item, err)
+					r.typeError(td, "%s: when %s notIn %v: %v", where, cond.Field, item, err)
 					break
 				}
 			}
 		case cond.Gt != nil:
 			if err := orderFits(schema, c, "gt", cond.Gt); err != nil {
-				r.errorf(td.Owner, "%s: when %s gt %v: %v", where, cond.Field, cond.Gt, err)
+				r.typeError(td, "%s: when %s gt %v: %v", where, cond.Field, cond.Gt, err)
 			}
 		case cond.Gte != nil:
 			if err := orderFits(schema, c, "gte", cond.Gte); err != nil {
-				r.errorf(td.Owner, "%s: when %s gte %v: %v", where, cond.Field, cond.Gte, err)
+				r.typeError(td, "%s: when %s gte %v: %v", where, cond.Field, cond.Gte, err)
 			}
 		case cond.Lt != nil:
 			if err := orderFits(schema, c, "lt", cond.Lt); err != nil {
-				r.errorf(td.Owner, "%s: when %s lt %v: %v", where, cond.Field, cond.Lt, err)
+				r.typeError(td, "%s: when %s lt %v: %v", where, cond.Field, cond.Lt, err)
 			}
 		case cond.Lte != nil:
 			if err := orderFits(schema, c, "lte", cond.Lte); err != nil {
-				r.errorf(td.Owner, "%s: when %s lte %v: %v", where, cond.Field, cond.Lte, err)
+				r.typeError(td, "%s: when %s lte %v: %v", where, cond.Field, cond.Lte, err)
 			}
 		}
 		if cond.NotNull {
@@ -351,7 +351,7 @@ func linesUp(schema *ir.Schema, mf *ir.FieldDef, c tableColumn, scalarTypes map[
 	}
 	want := c.field
 	if c.column.Relation {
-		want = keyField(schema.Types[c.field.TypeRef.Name])
+		want = schema.Types[c.field.TypeRef.Name].KeyOrID()
 	}
 	if want == nil {
 		// The id sqlgen adds is a UUID, which the column types compared.
@@ -359,25 +359,6 @@ func linesUp(schema *ir.Schema, mf *ir.FieldDef, c tableColumn, scalarTypes map[
 	}
 	if mf.TypeRef.Name != want.TypeRef.Name || mf.TypeRef.IsArray != want.TypeRef.IsArray || mf.TypeRef.IsMap != want.TypeRef.IsMap {
 		return fmt.Errorf("the message's field is %s and the table's %s", typeName(mf.TypeRef), typeName(want.TypeRef))
-	}
-	return nil
-}
-
-// keyField is a table's @key field, else its id field, or nil for one that
-// takes the id sqlgen adds.
-func keyField(td *ir.TypeDef) *ir.FieldDef {
-	if td == nil {
-		return nil
-	}
-	for _, f := range td.Fields {
-		if f != nil && f.Key {
-			return f
-		}
-	}
-	for _, f := range td.Fields {
-		if f != nil && f.Name == "id" {
-			return f
-		}
 	}
 	return nil
 }

@@ -111,7 +111,7 @@ func checkServiceCallers(schema *ir.Schema, r *Result) {
 			continue
 		}
 		if !validMode(set.ServiceCallers) {
-			r.errorf("", "%s: service clause mode %q is not %s or %s", set.Name, set.ServiceCallers.Mode, ir.ServiceCallersRequire, ir.ServiceCallersAllow)
+			r.errorOn(set.Name, "", "%s: service clause mode %q is not %s or %s", set.Name, set.ServiceCallers.Mode, ir.ServiceCallersRequire, ir.ServiceCallersAllow)
 			continue
 		}
 		for _, op := range set.Operations {
@@ -119,11 +119,11 @@ func checkServiceCallers(schema *ir.Schema, r *Result) {
 				continue
 			}
 			if !validMode(op.ServiceCallers) {
-				r.errorf("", "%s.%s: service clause mode %q is not %s or %s", set.Name, op.Name, op.ServiceCallers.Mode, ir.ServiceCallersRequire, ir.ServiceCallersAllow)
+				r.errorOn(set.Name+"."+op.Name, "", "%s.%s: service clause mode %q is not %s or %s", set.Name, op.Name, op.ServiceCallers.Mode, ir.ServiceCallersRequire, ir.ServiceCallersAllow)
 				continue
 			}
 			if conflict, ok := ServiceCallersConflict(set, op); ok {
-				r.errorf("", "%s.%s: %s", set.Name, op.Name, conflict)
+				r.errorOn(set.Name+"."+op.Name, "", "%s.%s: %s", set.Name, op.Name, conflict)
 			}
 		}
 	}

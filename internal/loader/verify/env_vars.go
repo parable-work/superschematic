@@ -18,5 +18,5 @@ func checkEnvVarsTypes(schema *ir.Schema, r *Result) {
 	if !errors.As(err, &typesErr) {
 		return
 	}
-	r.errorf(typesErr.Types[0].Owner, "%s", typesErr.Error())
+	r.typeError(typesErr.Types[0], "%s", typesErr.Error())
 }

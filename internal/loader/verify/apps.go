@@ -32,28 +32,28 @@ func checkApps(schema *ir.Schema, r *Result) {
 			continue
 		}
 		if err := registry.CheckApp(app); err != nil {
-			r.errorf("", "app %s: %v", app.Name, err)
+			r.errorOn(app.Name, "", "app %s: %v", app.Name, err)
 			continue
 		}
 		deployable := ir.AppDeployableName(schema.Name, app.Name)
 		switch {
 		case seen[app.Name]:
-			r.errorf("", "app %s is declared twice", app.Name)
+			r.errorOn(app.Name, "", "app %s is declared twice", app.Name)
 			continue
 		case schema.Types[app.Name] != nil:
-			r.errorf("", "app %s takes the name of a type of the schema; an app's class is no type, so give one of them another name", app.Name)
+			r.errorOn(app.Name, "", "app %s takes the name of a type of the schema; an app's class is no type, so give one of them another name", app.Name)
 		case sets[app.Name]:
-			r.errorf("", "app %s takes the name of an operation set of the schema; give one of them another name", app.Name)
+			r.errorOn(app.Name, "", "app %s takes the name of an operation set of the schema; give one of them another name", app.Name)
 		case schema.Job(app.Name) != nil:
-			r.errorf("", "app %s takes the name of a job of the schema, and both would be the deployable %s; give one of them another name", app.Name, deployable)
+			r.errorOn(app.Name, "", "app %s takes the name of a job of the schema, and both would be the deployable %s; give one of them another name", app.Name, deployable)
 		case schema.Worker(app.Name) != nil:
-			r.errorf("", "app %s takes the name of a worker of the schema, and both would be the deployable %s; give one of them another name", app.Name, deployable)
+			r.errorOn(app.Name, "", "app %s takes the name of a worker of the schema, and both would be the deployable %s; give one of them another name", app.Name, deployable)
 		case schema.Deriver(app.Name) != nil:
-			r.errorf("", "app %s takes the name of a deriver of the schema, and both would be the deployable %s; give one of them another name", app.Name, deployable)
+			r.errorOn(app.Name, "", "app %s takes the name of a deriver of the schema, and both would be the deployable %s; give one of them another name", app.Name, deployable)
 		}
 		seen[app.Name] = true
 		if other, clash := deployables[deployable]; clash {
-			r.errorf("", "apps %s and %s would both be the deployable %s; give one of them another name", other, app.Name, deployable)
+			r.errorOn(app.Name, "", "apps %s and %s would both be the deployable %s; give one of them another name", other, app.Name, deployable)
 			continue
 		}
 		deployables[deployable] = app.Name

@@ -42,7 +42,7 @@ func checkSchedulesConfig(_ *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, _ ma
 		return
 	}
 	if why := schedulesProblem(td, config); why != "" {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 

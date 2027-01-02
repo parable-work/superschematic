@@ -28,21 +28,21 @@ func checkSearches(schema *ir.Schema, r *Result) {
 					continue
 				}
 				if first != nil {
-					r.errorf("", "%s: has two search arguments, %s and %s", owner, first.Name, arg.Name)
+					r.errorOn(owner, "", "%s: has two search arguments, %s and %s", owner, first.Name, arg.Name)
 					continue
 				}
 				first = arg
 				if !arg.IsQuery || !strings.EqualFold(op.HTTPMethod, "GET") {
-					r.errorf("", "%s: search argument %s must be a query parameter of a GET operation", owner, arg.Name)
+					r.errorOn(owner, "", "%s: search argument %s must be a query parameter of a GET operation", owner, arg.Name)
 				}
 				if arg.Required {
-					r.errorf("", "%s: search argument %s must be optional", owner, arg.Name)
+					r.errorOn(owner, "", "%s: search argument %s must be optional", owner, arg.Name)
 				}
 				if arg.Default != nil {
-					r.errorf("", "%s: search argument %s has a default; a search left out searches nothing", owner, arg.Name)
+					r.errorOn(owner, "", "%s: search argument %s has a default; a search left out searches nothing", owner, arg.Name)
 				}
 				if !ir.TextValue(schema, arg.TypeRef) {
-					r.errorf("", "%s: search argument %s holds %s; a search is text", owner, arg.Name, typeLabel(arg.TypeRef))
+					r.errorOn(owner, "", "%s: search argument %s holds %s; a search is text", owner, arg.Name, typeLabel(arg.TypeRef))
 				}
 			}
 		}

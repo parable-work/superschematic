@@ -144,7 +144,7 @@ func ExpandWorkers(api, db *ir.Schema, reg *registry.Registry) ([]string, error)
 // names, then the event's type.
 func (planner *Planner) planEvents(worker *ir.Worker, td *ir.TypeDef) (*Plan, error) {
 	db, reg := planner.db, planner.reg
-	key := keyField(td)
+	key := td.OneKey()
 	if key == nil {
 		return nil, fmt.Errorf("behaviorops: @behaviorWorker %s: %s has no @key field", worker.Name, td.Name)
 	}

@@ -13,7 +13,7 @@ import (
 // (behaviorops.ExpandWorkers), which it runs before Run, so the worker
 // meets every check an authored worker meets.
 func CheckBehaviorWorkers(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkBehaviorWorkers(schema, in, r)
 	return r
 }
@@ -42,14 +42,14 @@ func checkBehaviorWorkers(schema *ir.Schema, in Input, r *Result) {
 	}
 	if schema.Kind != ir.SchemaKindAPI {
 		for _, worker := range workers {
-			r.errorf("", "%s: @behaviorWorker is only allowed in an API schema (this schema has kind %s)", worker.Name, schema.Kind)
+			r.errorOn(worker.Name, "", "%s: @behaviorWorker is only allowed in an API schema (this schema has kind %s)", worker.Name, schema.Kind)
 		}
 		return
 	}
 	var formed []*ir.Worker
 	for _, worker := range workers {
 		if worker.Queue != "" && worker.Origin != ir.OriginBehavior {
-			r.errorf("", "@behaviorWorker %s names queue %s: a behavior worker runs its table's queues, which the build adds (D103)", worker.Name, worker.Queue)
+			r.errorOn(worker.Name, "", "@behaviorWorker %s names queue %s: a behavior worker runs its table's queues, which the build adds (D103)", worker.Name, worker.Queue)
 			continue
 		}
 		formed = append(formed, worker)
@@ -73,17 +73,17 @@ func checkBehaviorWorkers(schema *ir.Schema, in Input, r *Result) {
 		td := in.Database.Types[typeName]
 		switch {
 		case td == nil:
-			r.errorf("", "%s: @behaviorWorker names %s, which %s does not declare", worker.Name, typeName, in.Database.Name)
+			r.errorOn(worker.Name, "", "%s: @behaviorWorker names %s, which %s does not declare", worker.Name, typeName, in.Database.Name)
 			continue
 		case td.Role != ir.RoleDBTable || td.JsonField:
-			r.errorf("", "%s: @behaviorWorker names %s, which is not a table of %s: a behavior worker runs a table's behaviors (D103)", worker.Name, typeName, in.Database.Name)
+			r.errorOn(worker.Name, "", "%s: @behaviorWorker names %s, which is not a table of %s: a behavior worker runs a table's behaviors (D103)", worker.Name, typeName, in.Database.Name)
 			continue
 		case !runsDeadlines(td, in.Database, reg) && in.Database.BehaviorQueueOf(typeName, ir.BehaviorQueueChanges) == nil && in.Database.BehaviorQueueOf(typeName, ir.BehaviorQueueEvents) == nil:
-			r.errorf("", "%s: @behaviorWorker names %s, whose behaviors arm no deadlines, hear no writes and emit no events, so the worker has nothing to run (D103, D104)", worker.Name, typeName)
+			r.errorOn(worker.Name, "", "%s: @behaviorWorker names %s, whose behaviors arm no deadlines, hear no writes and emit no events, so the worker has nothing to run (D103, D104)", worker.Name, typeName)
 			continue
 		}
 		if other, taken := run[typeName]; taken {
-			r.errorf("", "%s: @behaviorWorker names %s, which %s names too: an API runs a table's behaviors from one worker", worker.Name, typeName, other)
+			r.errorOn(worker.Name, "", "%s: @behaviorWorker names %s, which %s names too: an API runs a table's behaviors from one worker", worker.Name, typeName, other)
 			continue
 		}
 		run[typeName] = worker.Name
@@ -111,11 +111,11 @@ func checkBehaviorWorkerEvents(schema *ir.Schema, worker *ir.Worker, td *ir.Type
 	}
 	for _, event := range behaviorops.WorkerEvents(worker.Name, td, reg) {
 		if workers[event.Method] {
-			r.errorf("", "%s: @behaviorWorker(%s) hands %s's event %s to the Workers method %s, which is the name of the @worker %s: rename one (D104)", worker.Name, td.Name, event.Use, event.Kind, event.Method, event.Method)
+			r.errorOn(worker.Name, "", "%s: @behaviorWorker(%s) hands %s's event %s to the Workers method %s, which is the name of the @worker %s: rename one (D104)", worker.Name, td.Name, event.Use, event.Kind, event.Method, event.Method)
 		}
 		for _, name := range []string{event.Payload, event.Event} {
 			if declared := schema.Types[name]; (declared != nil && declared.Origin != ir.OriginBehavior) || schema.Inputs[name] != nil {
-				r.errorf("", "%s: @behaviorWorker(%s) adds the type %s for %s's event %s, which %s declares: rename it (D104)", worker.Name, td.Name, name, event.Use, event.Kind, schema.Name)
+				r.errorOn(worker.Name, "", "%s: @behaviorWorker(%s) adds the type %s for %s's event %s, which %s declares: rename it (D104)", worker.Name, td.Name, name, event.Use, event.Kind, schema.Name)
 			}
 		}
 	}
@@ -149,7 +149,7 @@ func warnReleaseLeasesUnheld(schema *ir.Schema, worker *ir.Worker, td *ir.TypeDe
 		if permission == "" || coveredBy(permission, worker.BehaviorWorker.Permissions) {
 			continue
 		}
-		r.warnf("", "%s: %s runs %s's misses, which expire the leases %s's Presence releases on %s through Lease's expire, which needs %s's Lease overridePermission %s: list it in the worker's permissions, or every miss fails (D104)", schema.Name, worker.Name, td.Name, td.Name, name, name, permission)
+		r.warnOn(worker.Name, "", "%s: %s runs %s's misses, which expire the leases %s's Presence releases on %s through Lease's expire, which needs %s's Lease overridePermission %s: list it in the worker's permissions, or every miss fails (D104)", schema.Name, worker.Name, td.Name, td.Name, name, name, permission)
 	}
 }
 

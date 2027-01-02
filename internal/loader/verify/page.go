@@ -28,7 +28,7 @@ func checkPages(schema *ir.Schema, r *Result) {
 			}
 			for _, field := range td.Fields {
 				if field != nil && field.Page != nil {
-					r.errorf("", "%s.%s: a page on a field; @paginated sits on an operation", td.Name, field.Name)
+					r.errorOn(td.Name+"."+field.Name, "", "%s.%s: a page on a field; @paginated sits on an operation", td.Name, field.Name)
 				}
 			}
 		}
@@ -57,7 +57,7 @@ func checkPages(schema *ir.Schema, r *Result) {
 			owner := set.Name + "." + op.Name
 			checkPage(owner, set, op, r)
 			if other, ok := operations[op.Name+"All"]; ok {
-				r.errorf("", "%s: an SDK names %sAll the paged %s's iterator; rename one of them", other, op.Name, owner)
+				r.errorOn(owner, "", "%s: an SDK names %sAll the paged %s's iterator; rename one of them", other, op.Name, owner)
 			}
 		}
 	}
@@ -68,30 +68,30 @@ func checkPage(owner string, set *ir.OperationSet, op *ir.FieldDef, r *Result) {
 	switch method := strings.ToUpper(op.HTTPMethod); method {
 	case "GET":
 	case "":
-		r.errorf("", "%s: @paginated needs a GET operation, not one without a method", owner)
+		r.errorOn(owner, "", "%s: @paginated needs a GET operation, not one without a method", owner)
 	default:
-		r.errorf("", "%s: @paginated needs a GET operation, not %s", owner, method)
+		r.errorOn(owner, "", "%s: @paginated needs a GET operation, not %s", owner, method)
 	}
 	result := op.TypeRef
 	switch {
 	case result.IsArrayOfArrays:
-		r.errorf("", "%s: @paginated needs a list of one level, not %s[][]", owner, result.Name)
+		r.errorOn(owner, "", "%s: @paginated needs a list of one level, not %s[][]", owner, result.Name)
 	case !result.IsArray || result.IsMap || !op.Required:
-		r.errorf("", "%s: @paginated needs a list result, not %s", owner, resultExpr(op))
+		r.errorOn(owner, "", "%s: @paginated needs a list result, not %s", owner, resultExpr(op))
 	}
 	for _, arg := range op.Arguments {
 		if arg != nil && slices.Contains(ir.PageParameterNames, arg.Name) {
-			r.errorf("", "%s: @paginated adds the query parameters cursor and limit, and an implementation takes them as page; the operation declares an argument named %s", owner, arg.Name)
+			r.errorOn(owner, "", "%s: @paginated adds the query parameters cursor and limit, and an implementation takes them as page; the operation declares an argument named %s", owner, arg.Name)
 		}
 	}
 	if op.ManualRouteRegistration {
-		r.errorf("", "%s: @paginated on a @manualRouteRegistration operation, which no generated router reads", owner)
+		r.errorOn(owner, "", "%s: @paginated on a @manualRouteRegistration operation, which no generated router reads", owner)
 	}
 	if set.Encrypted || op.Encrypted {
-		r.errorf("", "%s: @paginated on an encrypted operation", owner)
+		r.errorOn(owner, "", "%s: @paginated on an encrypted operation", owner)
 	}
 	if op.HTTPBinaryStream != nil {
-		r.errorf("", "%s: @paginated on an operation with @httpBinaryStream, which answers no JSON list", owner)
+		r.errorOn(owner, "", "%s: @paginated on an operation with @httpBinaryStream, which answers no JSON list", owner)
 	}
 }
 

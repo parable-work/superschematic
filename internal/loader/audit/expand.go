@@ -155,7 +155,7 @@ func expandAuditChain(td *ir.TypeDef) bool {
 		},
 	}
 	for _, fd := range chainFields {
-		if hasField(td, fd.Name) {
+		if td.Field(fd.Name) != nil {
 			continue
 		}
 		fd.Origin = ir.OriginAudit
@@ -265,15 +265,6 @@ func collectReceiptTargets(schema *ir.Schema) map[string]ir.DecisionReceiptsConf
 		}
 	}
 	return out
-}
-
-func hasField(td *ir.TypeDef, name string) bool {
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Name == name {
-			return true
-		}
-	}
-	return false
 }
 
 func hasIndex(td *ir.TypeDef, name string) bool {

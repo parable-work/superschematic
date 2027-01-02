@@ -25,30 +25,33 @@ func checkReferences(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		owner := ""
+		path := held.Holder
 		if held.Type != nil {
 			owner = held.Type.Owner
+		} else if held.Set != nil {
+			path = held.Set.Name + "." + held.Field.Name
 		}
 		switch {
 		case schema.Kind != ir.SchemaKindAPI:
-			r.errorf(owner, "%s: RefersTo is an API's; %s is a %s schema", held.Holder, schema.Name, schema.Kind)
+			r.errorOn(path, owner, "%s: RefersTo is an API's; %s is a %s schema", held.Holder, schema.Name, schema.Kind)
 			continue
 		case held.Type == nil && held.Argument == nil:
-			r.errorf(owner, "%s: RefersTo on an operation's result; a reference sits on a field or an argument", held.Holder)
+			r.errorOn(path, owner, "%s: RefersTo on an operation's result; a reference sits on a field or an argument", held.Holder)
 			continue
 		case held.TypeRef.IsMap:
-			r.errorf(owner, "%s: RefersTo on a map; a reference holds one value or a list of them", held.Holder)
+			r.errorOn(path, owner, "%s: RefersTo on a map; a reference holds one value or a list of them", held.Holder)
 			continue
 		case held.TypeRef.IsArrayOfArrays:
-			r.errorf(owner, "%s: RefersTo on a list of lists", held.Holder)
+			r.errorOn(path, owner, "%s: RefersTo on a list of lists", held.Holder)
 			continue
 		}
 		resolved, err := ir.ResolveReference(schema, in.DependencySchemas, held.Ref)
 		if err != nil {
-			r.errorf(owner, "%s: %v", held.Holder, err)
+			r.errorOn(path, owner, "%s: %v", held.Holder, err)
 			continue
 		}
 		if value := resolved.Value; value.TypeRef.Name != held.TypeRef.Name {
-			r.errorf(owner, "%s: is %s, but %s.%s, its value, is %s", held.Holder, held.TypeRef.Name, resolved.TargetName, value.Name, typeLabel(value.TypeRef))
+			r.errorOn(path, owner, "%s: is %s, but %s.%s, its value, is %s", held.Holder, held.TypeRef.Name, resolved.TargetName, value.Name, typeLabel(value.TypeRef))
 		}
 	}
 }

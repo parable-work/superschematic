@@ -15,7 +15,7 @@ import (
 // chain through a plain class.
 func TestLoadRefusesTwoEnvVarsConfigs(t *testing.T) {
 	_, err := LoadService(filepath.Join("..", "internal", "loader", "tsreader", "testdata", "services", "broken-env-vars"))
-	want := "src/keys.schema.ts: broken-env-vars has two @envVars classes, FieldKeys (src/keys.schema.ts) and FinancesConfig (src/config.schema.ts), and neither extends the other; a service's config is the one @envVars class no other extends, which holds the fields of every class it extends, so make one of them extend the other, or remove @envVars from one (D94)"
+	want := "src/keys.schema.ts:5:1: broken-env-vars has two @envVars classes, FieldKeys (src/keys.schema.ts) and FinancesConfig (src/config.schema.ts), and neither extends the other; a service's config is the one @envVars class no other extends, which holds the fields of every class it extends, so make one of them extend the other, or remove @envVars from one (D94)"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("LoadService = %v, want an error containing %q", err, want)
 	}

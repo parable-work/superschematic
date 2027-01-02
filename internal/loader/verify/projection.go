@@ -42,23 +42,23 @@ func checkProjections(schema *ir.Schema, in Input, r *Result) {
 		td := schema.Types[name]
 		if td.Role != ir.RoleProjection {
 			if td.Projection != nil {
-				r.errorf(td.Owner, "%s: @join and a projection declaration need @projection on the class (this type has role %s)", td.Name, td.Role)
+				r.typeError(td, "%s: @join and a projection declaration need @projection on the class (this type has role %s)", td.Name, td.Role)
 			}
 			for _, fd := range td.Fields {
 				if fd.ProjectedFrom != "" || fd.ProjectedFunction != nil {
-					r.errorf(td.Owner, "%s.%s: @column of an alias.field or a function is only valid on a @projection class; a table's field takes a column name, a SQL identifier with no dot", td.Name, fd.Name)
+					r.fieldError(td, fd.Name, "%s.%s: @column of an alias.field or a function is only valid on a @projection class; a table's field takes a column name, a SQL identifier with no dot", td.Name, fd.Name)
 				}
 			}
 			continue
 		}
 
 		if schema.Kind != ir.SchemaKindDB {
-			r.errorf(td.Owner, "%s: @projection declarations are only allowed in DB schemas (this service is kind %s)", td.Name, schema.Kind)
+			r.typeError(td, "%s: @projection declarations are only allowed in DB schemas (this service is kind %s)", td.Name, schema.Kind)
 			continue
 		}
 		def := td.Projection
 		if def == nil {
-			r.errorf(td.Owner, "%s: a Projection-role type has no @projection declaration", td.Name)
+			r.typeError(td, "%s: a Projection-role type has no @projection declaration", td.Name)
 			continue
 		}
 		checkProjectionClass(td, r)
@@ -66,17 +66,17 @@ func checkProjections(schema *ir.Schema, in Input, r *Result) {
 		checkProjectionIdentifiers(td, def, r)
 		relation := def.Relation()
 		if other, dup := seenRelations[relation]; dup {
-			r.errorf(td.Owner, "%s: projection %s is already declared by %s", td.Name, relation, other)
+			r.typeError(td, "%s: projection %s is already declared by %s", td.Name, relation, other)
 		}
 		seenRelations[relation] = td.Name
 		if def.Pool == "" {
 			// A view without a pool is created beside the tables (D90).
 			if table := projectionTableNamed(schema, def.Name); table != "" {
-				r.errorf(td.Owner, "%s: projection %s has no pool, so it is created beside the tables, and %s is the table of %s; name the view otherwise, or give it a pool", td.Name, def.Name, def.Name, table)
+				r.typeError(td, "%s: projection %s has no pool, so it is created beside the tables, and %s is the table of %s; name the view otherwise, or give it a pool", td.Name, def.Name, def.Name, table)
 			}
 		}
 		if other, dup := seenMigrations[def.Migration]; dup && def.Migration != "" {
-			r.errorf(td.Owner, "%s: migration stamp %s is already used by %s; every projection migration needs its own version", td.Name, def.Migration, other)
+			r.typeError(td, "%s: migration stamp %s is already used by %s; every projection migration needs its own version", td.Name, def.Migration, other)
 		}
 		seenMigrations[def.Migration] = td.Name
 
@@ -88,16 +88,16 @@ func checkProjections(schema *ir.Schema, in Input, r *Result) {
 		for i, pred := range def.Predicates {
 			checkProjectionPredicate(td, fmt.Sprintf("where[%d]", i), pred, scope, r)
 			if def.Materialized && pred != nil && !pred.IsLiteral() {
-				r.errorf(td.Owner, "%s: @projection where[%d]: a materialized projection cannot bind Postgres settings (current_setting); use literal row rules only", td.Name, i)
+				r.typeError(td, "%s: @projection where[%d]: a materialized projection cannot bind Postgres settings (current_setting); use literal row rules only", td.Name, i)
 			}
 		}
 		checkProjectionCollapse(td, def, scope, r)
 		if def.Materialized {
 			keyField := sqlutil.ViewKey(schema, td)
 			if keyField == "" {
-				r.errorf(td.Owner, "%s: a materialized @projection requires a key column (projecting the source table's key or a single collapse.by column) so REFRESH MATERIALIZED VIEW CONCURRENTLY can index it", td.Name)
+				r.typeError(td, "%s: a materialized @projection requires a key column (projecting the source table's key or a single collapse.by column) so REFRESH MATERIALIZED VIEW CONCURRENTLY can index it", td.Name)
 			} else if kf := sqlutil.FieldNamed(td, keyField); kf != nil && !kf.Required {
-				r.errorf(td.Owner, "%s: materialized @projection key column %s must be required (non-nullable)", td.Name, kf.Name)
+				r.typeError(td, "%s: materialized @projection key column %s must be required (non-nullable)", td.Name, kf.Name)
 			}
 		}
 	}
@@ -107,11 +107,11 @@ func checkProjections(schema *ir.Schema, in Input, r *Result) {
 // heritage, traits and table or payload decorators.
 func checkProjectionClass(td *ir.TypeDef, r *Result) {
 	if td.Extends != "" || len(td.Implements) > 0 || td.IsTrait {
-		r.errorf(td.Owner, "%s: a @projection class cannot extend or implement anything; list its columns directly", td.Name)
+		r.typeError(td, "%s: a @projection class cannot extend or implement anything; list its columns directly", td.Name)
 	}
 	if len(td.Indexes) > 0 || td.JsonField || td.Versioned || td.Optimistic || td.EnvVars || td.Source != nil ||
 		td.StrictJSON || td.DenyUnknownFields || td.AllowUnknownFields {
-		r.errorf(td.Owner, "%s: a @projection class carries only @projection and @join", td.Name)
+		r.typeError(td, "%s: a @projection class carries only @projection and @join", td.Name)
 	}
 }
 
@@ -135,14 +135,14 @@ func checkProjectionIdentifiers(td *ir.TypeDef, def *ir.ProjectionDef, r *Result
 			continue
 		}
 		if !projectionIdentifierPattern.MatchString(part.value) {
-			r.errorf(td.Owner, "%s: @projection %s must be a snake_case SQL identifier, got %q", td.Name, part.key, part.value)
+			r.typeError(td, "%s: @projection %s must be a snake_case SQL identifier, got %q", td.Name, part.key, part.value)
 		}
 	}
 	if def.SourceSchema != "" && !projectionIdentifierPattern.MatchString(def.SourceSchema) {
-		r.errorf(td.Owner, "%s: @projection sourceSchema must be a snake_case SQL identifier, got %q", td.Name, def.SourceSchema)
+		r.typeError(td, "%s: @projection sourceSchema must be a snake_case SQL identifier, got %q", td.Name, def.SourceSchema)
 	}
 	if !migrationStampPattern.MatchString(def.Migration) {
-		r.errorf(td.Owner, "%s: @projection migration must be a 14-digit migration version stamp, got %q", td.Name, def.Migration)
+		r.typeError(td, "%s: @projection migration must be a 14-digit migration version stamp, got %q", td.Name, def.Migration)
 	}
 }
 
@@ -173,7 +173,7 @@ func projectionTable(schema *ir.Schema, name string) *ir.TypeDef {
 func resolveProjectionScope(schema *ir.Schema, td *ir.TypeDef, def *ir.ProjectionDef, r *Result) *projectionScope {
 	source := projectionTable(schema, def.Source)
 	if source == nil {
-		r.errorf(td.Owner, "%s: @projection source %q is not a DB table type of this schema", td.Name, def.Source)
+		r.typeError(td, "%s: @projection source %q is not a DB table type of this schema", td.Name, def.Source)
 		return nil
 	}
 	scope := &projectionScope{
@@ -186,23 +186,23 @@ func resolveProjectionScope(schema *ir.Schema, td *ir.TypeDef, def *ir.Projectio
 	ok := true
 	for _, j := range def.Joins {
 		if !projectionIdentifierPattern.MatchString(j.Alias) {
-			r.errorf(td.Owner, "%s: @join alias must be a snake_case SQL identifier, got %q", td.Name, j.Alias)
+			r.typeError(td, "%s: @join alias must be a snake_case SQL identifier, got %q", td.Name, j.Alias)
 			ok = false
 			continue
 		}
 		if _, taken := scope.tables[j.Alias]; taken {
-			r.errorf(td.Owner, "%s: @join alias %q is already in use (%q is the source table)", td.Name, j.Alias, ir.ProjectionBaseAlias)
+			r.typeError(td, "%s: @join alias %q is already in use (%q is the source table)", td.Name, j.Alias, ir.ProjectionBaseAlias)
 			ok = false
 			continue
 		}
 		table := projectionTable(schema, j.Type)
 		if table == nil {
-			r.errorf(td.Owner, "%s: @join table %q is not a DB table type of this schema", td.Name, j.Type)
+			r.typeError(td, "%s: @join table %q is not a DB table type of this schema", td.Name, j.Type)
 			ok = false
 			continue
 		}
 		if j.Kind != "inner" && j.Kind != "left" {
-			r.errorf(td.Owner, "%s: @join %s kind must be \"inner\" or \"left\", got %q", td.Name, j.Alias, j.Kind)
+			r.typeError(td, "%s: @join %s kind must be \"inner\" or \"left\", got %q", td.Name, j.Alias, j.Kind)
 			ok = false
 		}
 		scope.tables[j.Alias] = table
@@ -214,7 +214,7 @@ func resolveProjectionScope(schema *ir.Schema, td *ir.TypeDef, def *ir.Projectio
 			// base row, so it is allowed only beside a base of one row:
 			// one the first rule binds by its key (D122).
 			if key := baseBoundToOneRow(scope.tables[ir.ProjectionBaseAlias], def); key == "" {
-				r.errorf(td.Owner, "%s: @join %s needs at least one alias.field equality, unless the first where rule binds the base's key to a setting", td.Name, j.Alias)
+				r.typeError(td, "%s: @join %s needs at least one alias.field equality, unless the first where rule binds the base's key to a setting", td.Name, j.Alias)
 				ok = false
 			}
 			continue
@@ -224,7 +224,7 @@ func resolveProjectionScope(schema *ir.Schema, td *ir.TypeDef, def *ir.Projectio
 			for _, side := range []string{key.Left, key.Right} {
 				alias, _, _, problem := scope.resolve(side)
 				if problem != "" {
-					r.errorf(td.Owner, "%s: @join %s on %q: %s", td.Name, j.Alias, side, problem)
+					r.typeError(td, "%s: @join %s on %q: %s", td.Name, j.Alias, side, problem)
 					ok = false
 					continue
 				}
@@ -234,7 +234,7 @@ func resolveProjectionScope(schema *ir.Schema, td *ir.TypeDef, def *ir.Projectio
 			}
 		}
 		if !touchesAlias {
-			r.errorf(td.Owner, "%s: @join %s on-condition never references alias %q", td.Name, j.Alias, j.Alias)
+			r.typeError(td, "%s: @join %s on-condition never references alias %q", td.Name, j.Alias, j.Alias)
 			ok = false
 		}
 	}
@@ -291,15 +291,8 @@ func (s *projectionScope) resolve(ref string) (alias string, table *ir.TypeDef, 
 // relation column physically stores: the @key field, else the field named
 // id. "" when the table has neither.
 func keyTypeName(table *ir.TypeDef) string {
-	for _, fd := range table.Fields {
-		if fd.Key {
-			return fd.TypeRef.Name
-		}
-	}
-	for _, fd := range table.Fields {
-		if fd.Name == "id" {
-			return fd.TypeRef.Name
-		}
+	if key := table.KeyOrID(); key != nil {
+		return key.TypeRef.Name
 	}
 	return ""
 }
@@ -320,7 +313,7 @@ func relationKeyType(schema *ir.Schema, field *ir.FieldDef) string {
 
 func checkProjectionColumns(schema *ir.Schema, in Input, td *ir.TypeDef, scope *projectionScope, r *Result) {
 	if len(td.Fields) == 0 {
-		r.errorf(td.Owner, "%s: a @projection must expose at least one column", td.Name)
+		r.typeError(td, "%s: a @projection must expose at least one column", td.Name)
 		return
 	}
 	type projectedSource struct {
@@ -353,25 +346,25 @@ func checkProjectionColumns(schema *ir.Schema, in Input, td *ir.TypeDef, scope *
 		if fd.Key || fd.Unique || fd.SearchField || fd.BlindIndex || fd.JsonField || fd.AutoGenerated ||
 			fd.HasMany || fd.ManyToMany || fd.Relation != nil || fd.Virtual || fd.SourceMustProject ||
 			fd.Secret || fd.Encrypted || fd.Default != nil || fd.PlatformDefault != "" {
-			r.errorf(td.Owner, "%s: projection columns carry only a name, a scalar or enum type, nullability and @column; table decorators and wrappers are not allowed", owner)
+			r.typeError(td, "%s: projection columns carry only a name, a scalar or enum type, nullability and @column; table decorators and wrappers are not allowed", owner)
 			continue
 		}
 		if fd.TypeRef.IsMap {
-			r.errorf(td.Owner, "%s: projection columns cannot be maps", owner)
+			r.typeError(td, "%s: projection columns cannot be maps", owner)
 			continue
 		}
 		if fd.TypeRef.IsArrayOfArrays {
-			r.errorf(td.Owner, "%s: projection columns cannot be arrays of arrays", owner)
+			r.typeError(td, "%s: projection columns cannot be arrays of arrays", owner)
 			continue
 		}
 		if projectionTable(schema, fd.TypeRef.Name) != nil || isObjectType(schema, fd.TypeRef.Name) {
-			r.errorf(td.Owner, "%s: projection columns must be scalars or enums; expose the key column instead of the %s object", owner, fd.TypeRef.Name)
+			r.typeError(td, "%s: projection columns must be scalars or enums; expose the key column instead of the %s object", owner, fd.TypeRef.Name)
 			continue
 		}
 
 		if call := fd.ProjectedFunction; call != nil {
 			if fd.ProjectedFrom != "" {
-				r.errorf(td.Owner, "%s: @column carries either a source column or a function, not both", owner)
+				r.typeError(td, "%s: @column carries either a source column or a function, not both", owner)
 			}
 			checkProjectionFunction(td, owner+" @column", call.Function, call.Args, scope, r)
 			if u := variantUnion(fd.TypeRef.Name); u != nil {
@@ -382,15 +375,15 @@ func checkProjectionColumns(schema *ir.Schema, in Input, td *ir.TypeDef, scope *
 		ref := fd.ProjectionSource()
 		alias, table, source, problem := scope.resolve(ref)
 		if problem != "" {
-			r.errorf(td.Owner, "%s: @column %q: %s", owner, ref, problem)
+			r.typeError(td, "%s: @column %q: %s", owner, ref, problem)
 			continue
 		}
 		if source.HasMany || source.ManyToMany || (source.TypeRef.IsMap && !source.JsonField) {
-			r.errorf(td.Owner, "%s: %s.%s is not a scalar column of %s", owner, alias, source.Name, table.Name)
+			r.typeError(td, "%s: %s.%s is not a scalar column of %s", owner, alias, source.Name, table.Name)
 			continue
 		}
 		if source.EncryptedAtRest {
-			r.errorf(td.Owner, "%s: %s.%s is Encrypted<T>, so the view would show its ciphertext, which no reader of the view can decrypt; leave it out of the view", owner, alias, source.Name)
+			r.typeError(td, "%s: %s.%s is Encrypted<T>, so the view would show its ciphertext, which no reader of the view can decrypt; leave it out of the view", owner, alias, source.Name)
 			continue
 		}
 
@@ -399,7 +392,7 @@ func checkProjectionColumns(schema *ir.Schema, in Input, td *ir.TypeDef, scope *
 			// view shows that value: the column is Generic.JSON, whatever
 			// T is, a list or a map included.
 			if fd.TypeRef.Name != projectionJSONScalar || fd.TypeRef.IsArray {
-				r.errorf(td.Owner, "%s: declared as %s but %s.%s is a JsonField<T> column, which a view shows as the JSON value it stores; declare it as %s",
+				r.typeError(td, "%s: declared as %s but %s.%s is a JsonField<T> column, which a view shows as the JSON value it stores; declare it as %s",
 					owner, typeRefString(fd.TypeRef), alias, source.Name, projectionJSONScalar)
 				continue
 			}
@@ -411,7 +404,7 @@ func checkProjectionColumns(schema *ir.Schema, in Input, td *ir.TypeDef, scope *
 				expected = key
 			}
 			if fd.TypeRef.Name != expected || fd.TypeRef.IsArray != source.TypeRef.IsArray {
-				r.errorf(td.Owner, "%s: declared as %s but %s.%s is %s; a projection column keeps its source column's type",
+				r.typeError(td, "%s: declared as %s but %s.%s is %s; a projection column keeps its source column's type",
 					owner, typeRefString(fd.TypeRef), alias, source.Name, typeRefString(ir.TypeRef{Name: expected, IsArray: source.TypeRef.IsArray}))
 				continue
 			}
@@ -422,7 +415,7 @@ func checkProjectionColumns(schema *ir.Schema, in Input, td *ir.TypeDef, scope *
 			if scope.nullable[alias] {
 				reason = "comes through a left join"
 			}
-			r.errorf(td.Owner, "%s: must be Nullable because %s.%s %s", owner, alias, source.Name, reason)
+			r.typeError(td, "%s: must be Nullable because %s.%s %s", owner, alias, source.Name, reason)
 		}
 		sources[fd.Name] = projectedSource{alias: alias, field: source.Name}
 		if u := variantUnion(fd.TypeRef.Name); u != nil {
@@ -434,10 +427,10 @@ func checkProjectionColumns(schema *ir.Schema, in Input, td *ir.TypeDef, scope *
 		sibling := byName[vc.union.By]
 		if sibling == nil {
 			if vc.alias != "" {
-				r.errorf(td.Owner, "%s: selects the variant field %s.%s (%s) without its discriminator sibling %s.%s; expose %s.%s as %s beside %s (D149)",
+				r.typeError(td, "%s: selects the variant field %s.%s (%s) without its discriminator sibling %s.%s; expose %s.%s as %s beside %s (D149)",
 					owner, vc.alias, vc.src, vc.union.Name, vc.alias, vc.union.By, vc.alias, vc.union.By, vc.union.By, vc.field.Name)
 			} else {
-				r.errorf(td.Owner, "%s: selects the variant union %s without its discriminator sibling %s; expose %s beside %s (D149)",
+				r.typeError(td, "%s: selects the variant union %s without its discriminator sibling %s; expose %s beside %s (D149)",
 					owner, vc.union.Name, vc.union.By, vc.union.By, vc.field.Name)
 			}
 			continue
@@ -445,7 +438,7 @@ func checkProjectionColumns(schema *ir.Schema, in Input, td *ir.TypeDef, scope *
 		if vc.alias != "" {
 			src, ok := sources[vc.union.By]
 			if !ok || src.alias != vc.alias || src.field != vc.union.By {
-				r.errorf(td.Owner, "%s: selects the variant field %s.%s (%s), so its discriminator sibling %s must project %s.%s from the same table alias (D149)",
+				r.typeError(td, "%s: selects the variant field %s.%s (%s), so its discriminator sibling %s must project %s.%s from the same table alias (D149)",
 					owner, vc.alias, vc.src, vc.union.Name, vc.union.By, vc.alias, vc.union.By)
 			}
 		}
@@ -468,55 +461,55 @@ func checkProjectionPredicate(td *ir.TypeDef, label string, pred *ir.ProjectionP
 	case pred.InFunction != "":
 		parts := strings.Split(pred.InFunction, ".")
 		if len(parts) != 2 || !projectionIdentifierPattern.MatchString(parts[0]) || !projectionIdentifierPattern.MatchString(parts[1]) {
-			r.errorf(td.Owner, "%s: @projection %s inFunction must name schema.function, got %q", td.Name, label, pred.InFunction)
+			r.typeError(td, "%s: @projection %s inFunction must name schema.function, got %q", td.Name, label, pred.InFunction)
 		}
 		if pred.Function != "" || len(pred.Args) > 0 || pred.Setting != "" || pred.Optional || len(pred.AnyOf) > 0 || len(pred.RequiredSettings) == 0 {
-			r.errorf(td.Owner, "%s: @projection %s set rule takes column, inFunction and requiredSettings only", td.Name, label)
+			r.typeError(td, "%s: @projection %s set rule takes column, inFunction and requiredSettings only", td.Name, label)
 		}
 		if _, _, _, problem := scope.resolve(pred.Column); problem != "" {
-			r.errorf(td.Owner, "%s: @projection %s column %q: %s", td.Name, label, pred.Column, problem)
+			r.typeError(td, "%s: @projection %s column %q: %s", td.Name, label, pred.Column, problem)
 		}
 		for _, setting := range pred.RequiredSettings {
 			if !settingNamePattern.MatchString(setting) {
-				r.errorf(td.Owner, "%s: @projection %s required setting must be a dotted custom Postgres setting name, got %q", td.Name, label, setting)
+				r.typeError(td, "%s: @projection %s required setting must be a dotted custom Postgres setting name, got %q", td.Name, label, setting)
 			}
 		}
 	case pred.Function != "":
 		checkProjectionFunction(td, "@projection "+label, pred.Function, pred.Args, scope, r)
 		if pred.Column != "" || pred.Setting != "" || pred.Optional || len(pred.AnyOf) > 0 || len(pred.Args) == 0 || len(pred.RequiredSettings) == 0 {
-			r.errorf(td.Owner, "%s: @projection %s function rule takes function, args and requiredSettings only", td.Name, label)
+			r.typeError(td, "%s: @projection %s function rule takes function, args and requiredSettings only", td.Name, label)
 		}
 		for _, setting := range pred.RequiredSettings {
 			if !settingNamePattern.MatchString(setting) {
-				r.errorf(td.Owner, "%s: @projection %s required setting must be a dotted custom Postgres setting name, got %q", td.Name, label, setting)
+				r.typeError(td, "%s: @projection %s required setting must be a dotted custom Postgres setting name, got %q", td.Name, label, setting)
 			}
 		}
 	case len(pred.AnyOf) > 0:
 		if len(pred.Args) > 0 || len(pred.RequiredSettings) > 0 {
-			r.errorf(td.Owner, "%s: @projection %s args and requiredSettings require function", td.Name, label)
+			r.typeError(td, "%s: @projection %s args and requiredSettings require function", td.Name, label)
 		}
 		if pred.Column != "" || pred.Setting != "" || pred.Optional {
-			r.errorf(td.Owner, "%s: @projection %s carries either anyOf or a column and setting, not both", td.Name, label)
+			r.typeError(td, "%s: @projection %s carries either anyOf or a column and setting, not both", td.Name, label)
 		}
 		if len(pred.AnyOf) < 2 {
-			r.errorf(td.Owner, "%s: @projection %s anyOf needs at least two alternatives", td.Name, label)
+			r.typeError(td, "%s: @projection %s anyOf needs at least two alternatives", td.Name, label)
 		}
 		for i, alt := range pred.AnyOf {
 			if alt.When != nil || len(alt.AnyOf) > 0 || alt.Function != "" || alt.InFunction != "" || alt.IsLiteral() {
-				r.errorf(td.Owner, "%s: @projection %s anyOf[%d] carries only column, setting and optional", td.Name, label, i)
+				r.typeError(td, "%s: @projection %s anyOf[%d] carries only column, setting and optional", td.Name, label, i)
 				continue
 			}
 			checkProjectionBinding(td, fmt.Sprintf("%s anyOf[%d]", label, i), alt, scope, r)
 		}
 	default:
 		if len(pred.Args) > 0 || len(pred.RequiredSettings) > 0 {
-			r.errorf(td.Owner, "%s: @projection %s args and requiredSettings require function", td.Name, label)
+			r.typeError(td, "%s: @projection %s args and requiredSettings require function", td.Name, label)
 		}
 		checkProjectionBinding(td, label, pred, scope, r)
 	}
 	if pred.When != nil {
 		if _, _, _, problem := scope.resolve(pred.When.Column); problem != "" {
-			r.errorf(td.Owner, "%s: @projection %s when.column %q: %s", td.Name, label, pred.When.Column, problem)
+			r.typeError(td, "%s: @projection %s when.column %q: %s", td.Name, label, pred.When.Column, problem)
 		}
 	}
 }
@@ -528,14 +521,14 @@ func checkProjectionPredicate(td *ir.TypeDef, label string, pred *ir.ProjectionP
 func checkProjectionFunction(td *ir.TypeDef, label, name string, args []string, scope *projectionScope, r *Result) {
 	parts := strings.Split(name, ".")
 	if len(parts) != 2 || !projectionIdentifierPattern.MatchString(parts[0]) || !projectionIdentifierPattern.MatchString(parts[1]) {
-		r.errorf(td.Owner, "%s: %s function must name schema.function, got %q", td.Name, label, name)
+		r.typeError(td, "%s: %s function must name schema.function, got %q", td.Name, label, name)
 	}
 	if len(args) == 0 {
-		r.errorf(td.Owner, "%s: %s function requires non-empty alias.field args", td.Name, label)
+		r.typeError(td, "%s: %s function requires non-empty alias.field args", td.Name, label)
 	}
 	for _, arg := range args {
 		if _, _, _, problem := scope.resolve(arg); problem != "" {
-			r.errorf(td.Owner, "%s: %s argument %q: %s", td.Name, label, arg, problem)
+			r.typeError(td, "%s: %s argument %q: %s", td.Name, label, arg, problem)
 		}
 	}
 }
@@ -553,18 +546,18 @@ func checkProjectionLiteral(td *ir.TypeDef, label string, pred *ir.ProjectionPre
 		}
 	}
 	if forms != 1 {
-		r.errorf(td.Owner, "%s: @projection %s carries exactly one of isNull, notNull and equals", td.Name, label)
+		r.typeError(td, "%s: @projection %s carries exactly one of isNull, notNull and equals", td.Name, label)
 	}
 	if pred.Setting != "" || pred.Optional || len(pred.AnyOf) > 0 || pred.Function != "" || pred.InFunction != "" || len(pred.Args) > 0 || len(pred.RequiredSettings) > 0 {
-		r.errorf(td.Owner, "%s: @projection %s literal rule carries only column and when; it reads no setting", td.Name, label)
+		r.typeError(td, "%s: @projection %s literal rule carries only column and when; it reads no setting", td.Name, label)
 	}
 	_, _, field, problem := scope.resolve(pred.Column)
 	if problem != "" {
-		r.errorf(td.Owner, "%s: @projection %s column %q: %s", td.Name, label, pred.Column, problem)
+		r.typeError(td, "%s: @projection %s column %q: %s", td.Name, label, pred.Column, problem)
 		return
 	}
 	if field.TypeRef.IsArray || field.TypeRef.IsMap || field.JsonField || field.HasMany || field.ManyToMany {
-		r.errorf(td.Owner, "%s: @projection %s column %q must be a scalar, enum, boolean or relation column", td.Name, label, pred.Column)
+		r.typeError(td, "%s: @projection %s column %q must be a scalar, enum, boolean or relation column", td.Name, label, pred.Column)
 		return
 	}
 	lit := pred.Equals
@@ -572,20 +565,20 @@ func checkProjectionLiteral(td *ir.TypeDef, label string, pred *ir.ProjectionPre
 		return
 	}
 	if lit.Set() != 1 {
-		r.errorf(td.Owner, "%s: @projection %s equals must be exactly one string, number or boolean literal", td.Name, label)
+		r.typeError(td, "%s: @projection %s equals must be exactly one string, number or boolean literal", td.Name, label)
 		return
 	}
 	want := scope.literalKind(field)
 	if want == "" {
-		r.errorf(td.Owner, "%s: @projection %s column %q has type %s, which no literal can equal", td.Name, label, pred.Column, field.TypeRef.Name)
+		r.typeError(td, "%s: @projection %s column %q has type %s, which no literal can equal", td.Name, label, pred.Column, field.TypeRef.Name)
 		return
 	}
 	if lit.Kind() != want {
-		r.errorf(td.Owner, "%s: @projection %s equals must be a %s literal to match column %q (%s)", td.Name, label, want, pred.Column, field.TypeRef.Name)
+		r.typeError(td, "%s: @projection %s equals must be a %s literal to match column %q (%s)", td.Name, label, want, pred.Column, field.TypeRef.Name)
 		return
 	}
 	if enum := scope.schema.Enums[field.TypeRef.Name]; enum != nil && !enumHasSerializedValue(enum, *lit.String) {
-		r.errorf(td.Owner, "%s: @projection %s equals %q is not a member of enum %s", td.Name, label, *lit.String, field.TypeRef.Name)
+		r.typeError(td, "%s: @projection %s equals %q is not a member of enum %s", td.Name, label, *lit.String, field.TypeRef.Name)
 	}
 }
 
@@ -653,10 +646,10 @@ func enumHasSerializedValue(enum *ir.EnumDef, value string) bool {
 // checkProjectionBinding checks one column = setting binding.
 func checkProjectionBinding(td *ir.TypeDef, label string, pred *ir.ProjectionPredicate, scope *projectionScope, r *Result) {
 	if !settingNamePattern.MatchString(pred.Setting) {
-		r.errorf(td.Owner, "%s: @projection %s setting must be a dotted custom Postgres setting name such as app.account_id, got %q", td.Name, label, pred.Setting)
+		r.typeError(td, "%s: @projection %s setting must be a dotted custom Postgres setting name such as app.account_id, got %q", td.Name, label, pred.Setting)
 	}
 	if _, _, _, problem := scope.resolve(pred.Column); problem != "" {
-		r.errorf(td.Owner, "%s: @projection %s column %q: %s", td.Name, label, pred.Column, problem)
+		r.typeError(td, "%s: @projection %s column %q: %s", td.Name, label, pred.Column, problem)
 	}
 }
 
@@ -669,31 +662,31 @@ func checkProjectionCollapse(td *ir.TypeDef, def *ir.ProjectionDef, scope *proje
 		return
 	}
 	if len(collapse.By) == 0 {
-		r.errorf(td.Owner, "%s: @projection collapse.by must name at least one column", td.Name)
+		r.typeError(td, "%s: @projection collapse.by must name at least one column", td.Name)
 	}
 	for i, ref := range collapse.By {
 		if _, _, _, problem := scope.resolve(ref); problem != "" {
-			r.errorf(td.Owner, "%s: @projection collapse.by[%d] %q: %s", td.Name, i, ref, problem)
+			r.typeError(td, "%s: @projection collapse.by[%d] %q: %s", td.Name, i, ref, problem)
 		}
 	}
 	for i, term := range collapse.Order {
 		label := fmt.Sprintf("collapse.order[%d]", i)
 		if _, _, _, problem := scope.resolve(term.Column); problem != "" {
-			r.errorf(td.Owner, "%s: @projection %s column %q: %s", td.Name, label, term.Column, problem)
+			r.typeError(td, "%s: @projection %s column %q: %s", td.Name, label, term.Column, problem)
 		}
 		if len(term.Rank) > 0 && (term.Direction != "" || term.Nulls != "") {
-			r.errorf(td.Owner, "%s: @projection %s uses either rank or direction/nulls, not both", td.Name, label)
+			r.typeError(td, "%s: @projection %s uses either rank or direction/nulls, not both", td.Name, label)
 		}
 		if term.Direction != "" && term.Direction != "asc" && term.Direction != "desc" {
-			r.errorf(td.Owner, "%s: @projection %s direction must be \"asc\" or \"desc\", got %q", td.Name, label, term.Direction)
+			r.typeError(td, "%s: @projection %s direction must be \"asc\" or \"desc\", got %q", td.Name, label, term.Direction)
 		}
 		if term.Nulls != "" && term.Nulls != "first" && term.Nulls != "last" {
-			r.errorf(td.Owner, "%s: @projection %s nulls must be \"first\" or \"last\", got %q", td.Name, label, term.Nulls)
+			r.typeError(td, "%s: @projection %s nulls must be \"first\" or \"last\", got %q", td.Name, label, term.Nulls)
 		}
 		seen := map[string]bool{}
 		for _, value := range term.Rank {
 			if seen[value] {
-				r.errorf(td.Owner, "%s: @projection %s rank lists %q twice", td.Name, label, value)
+				r.typeError(td, "%s: @projection %s rank lists %q twice", td.Name, label, value)
 			}
 			seen[value] = true
 		}

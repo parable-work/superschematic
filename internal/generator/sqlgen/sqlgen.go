@@ -710,7 +710,7 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 				Name:       fkColumnName,
 				QuotedName: sqlutil.QuoteIdentifier(fkColumnName),
 				Origin:     typeDef.Name + "." + field.Name,
-				Type:       keyFieldType(schema, typeDef, scalarMapping),
+				Type:       sqlutil.KeyColumnType(schema, typeDef, scalarMapping),
 				Nullable:   !field.Required,
 			})
 			parentKey := sqlutil.KeyColumnOf(typeDef)
@@ -1564,24 +1564,6 @@ func primaryKeyColumn(table Table) *Column {
 	return nil
 }
 
-// keyFieldType returns the SQL type of a type's primary key field.
-func keyFieldType(schema *ir.Schema, typeDef *ir.TypeDef, scalarMapping map[string]string) string {
-	if typeDef == nil {
-		return "UUID"
-	}
-	for _, field := range typeDef.Fields {
-		if field.Key {
-			return sqlutil.ColumnType(schema, field, scalarMapping)
-		}
-	}
-	for _, field := range typeDef.Fields {
-		if field.Name == "id" {
-			return sqlutil.ColumnType(schema, field, scalarMapping)
-		}
-	}
-	return "UUID"
-}
-
 // buildForeignKey generates a foreign key column and constraint for a field
 // referencing another table type.
 func buildForeignKey(typeDef *ir.TypeDef, field *ir.FieldDef, schema *ir.Schema, scalarMapping map[string]string, policy sqlutil.DDLPolicy) (Column, ForeignKey, error) {
@@ -1592,7 +1574,7 @@ func buildForeignKey(typeDef *ir.TypeDef, field *ir.FieldDef, schema *ir.Schema,
 	column := Column{
 		Name:       columnName,
 		QuotedName: sqlutil.QuoteIdentifier(columnName),
-		Type:       keyFieldType(schema, schema.Types[typeName], scalarMapping),
+		Type:       sqlutil.KeyColumnType(schema, schema.Types[typeName], scalarMapping),
 		Nullable:   !field.Required,
 	}
 	if def, ok := policy.ColumnDefault(field, column.Type, false, ""); ok {
@@ -1749,12 +1731,12 @@ func buildJoinTable(parentTypeName string, field *ir.FieldDef, targetTypeName st
 		QuotedRightRef:    sqlutil.QuoteIdentifier(rightKey),
 		LeftColumn:        parentTableName + "_id",
 		QuotedLeftColumn:  sqlutil.QuoteIdentifier(parentTableName + "_id"),
-		LeftColumnType:    keyFieldType(schema, leftTD, scalarMapping),
+		LeftColumnType:    sqlutil.KeyColumnType(schema, leftTD, scalarMapping),
 		RightTable:        targetTableName,
 		QuotedRightTable:  sqlutil.QuoteIdentifier(targetTableName),
 		RightColumn:       targetTableName + "_id",
 		QuotedRightColumn: sqlutil.QuoteIdentifier(targetTableName + "_id"),
-		RightColumnType:   keyFieldType(schema, rightTD, scalarMapping),
+		RightColumnType:   sqlutil.KeyColumnType(schema, rightTD, scalarMapping),
 		OriginalField:     field.Name,
 	}
 	leftScoped := leftTD != nil && leftTD.TenantScoped

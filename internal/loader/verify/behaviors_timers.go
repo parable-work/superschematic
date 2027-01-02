@@ -39,7 +39,7 @@ func checkTimersConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	workflows := workflowUses(td)
 	listed := "none"

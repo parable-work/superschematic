@@ -24,27 +24,38 @@ func operationsDecorator(decorators []decoratorRef) *decoratorRef {
 	return match
 }
 
-func (w *walker) checkOperationsClass(node *astNode, set *ir.OperationSet, bases identityRoutesBases, message opfamily.Message) {
-	if bases.authenticated != nil {
-		w.addErr(errorAtNode(bases.authenticated, "%s", message(set, verify.OperationsAuthenticated)))
-	}
-	if bases.encrypted != nil {
-		w.addErr(errorAtNode(bases.encrypted, "%s", message(set, verify.OperationsEncrypted)))
-	}
-	for _, m := range node.AsClassDeclaration().Members.Nodes {
-		w.addErr(errorAtNode(m, "%s", message(set, verify.OperationsMember)))
-	}
-}
-
-// Auth, permission and public route clauses on an ordinary operation
-// set are refused at each decorator with the pass's diagnostic.
-func (w *walker) checkSetClause(set *ir.OperationSet, decorators []decoratorRef) {
-	for _, name := range []string{"auth", "requirePermission", "publicRoute"} {
-		for _, d := range findDecorators(decorators, name) {
-			if d.id.pkg != "@superschematic/api" {
-				continue
+// checkOperationClass hands the verifier the syntax an operation set loses
+// and reports whether the loader supplies the set's operations.
+func (w *walker) checkOperationClass(node *astNode, set *ir.OperationSet, decorators []decoratorRef, source verify.OperationClassSource) bool {
+	message := opfamily.ForClass(set)
+	if message == nil {
+		// A class may spell one clause more than once. Keep all sites, and
+		// only the decorators that resolve to the API package.
+		sites := map[string][]verify.SourceLocation{}
+		for _, d := range decorators {
+			if d.id.pkg == "@superschematic/api" {
+				key := "@" + d.id.name
+				sites[key] = append(sites[key], w.sourceLocation(d.node))
 			}
-			w.addErr(errorAtNode(d.node, "%s", verify.SetClauseMessage(set, "@"+name)))
+		}
+		w.addDiagnostics(verify.CheckSetClauses(set, sites))
+		if !set.IsIdentityRoutes() {
+			return false
+		}
+		source.ServiceClause = source.Class
+		for _, name := range []string{"@requireService", "@allowService"} {
+			if at := sites[name]; len(at) > 0 {
+				source.ServiceClause = at[0]
+			}
 		}
 	}
+	for _, m := range node.AsClassDeclaration().Members.Nodes {
+		source.Members = append(source.Members, w.sourceLocation(m))
+	}
+	if message != nil {
+		w.addDiagnostics(verify.CheckOperationClass(set, message, source))
+	} else {
+		w.addDiagnostics(verify.CheckIdentityClass(set, w.schema.OperationSets, source))
+	}
+	return true
 }

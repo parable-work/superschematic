@@ -53,7 +53,7 @@ func checkSchemaHygiene(schema *ir.Schema, in Input, r *Result) {
 				if arg == nil {
 					continue
 				}
-				checkPortRangeHygiene("", owner+"("+arg.Name+")", arg.TypeRef, arg.ValueRules, scalars, r)
+				checkPortRangeHygiene("", owner+"."+arg.Name, owner+"("+arg.Name+")", arg.TypeRef, arg.ValueRules, scalars, r)
 			}
 			checkSubscribableWatchHygiene(owner, op, r)
 		}
@@ -85,7 +85,7 @@ func hasScalar(scalars registry.ScalarCatalog, name string) bool {
 }
 
 func checkFieldScalarHygiene(file, subject, fieldName string, ref ir.TypeRef, rules ir.ValueRules, scalars registry.ScalarCatalog, r *Result) {
-	if checkPortRangeHygiene(file, subject, ref, rules, scalars, r) {
+	if checkPortRangeHygiene(file, subject, subject, ref, rules, scalars, r) {
 		return
 	}
 	if ref.IsMap {
@@ -95,20 +95,20 @@ func checkFieldScalarHygiene(file, subject, fieldName string, ref ir.TypeRef, ru
 	case "Generic.Int64":
 		switch {
 		case isByteSizeFieldName(fieldName) && hasScalar(scalars, "File.SizeBytes"):
-			r.warnf(file, "%s: uses Generic.Int64 for a byte size; consider the built-in scalar File.SizeBytes (non-negative BIGINT, composable with Validate for upper bounds)", subject)
+			r.warnOn(subject, file, "%s: uses Generic.Int64 for a byte size; consider the built-in scalar File.SizeBytes (non-negative BIGINT, composable with Validate for upper bounds)", subject)
 		case isMillisecondsFieldName(fieldName) && hasScalar(scalars, "Temporal.Milliseconds"):
-			r.warnf(file, "%s: uses Generic.Int64 for a duration in milliseconds; consider Temporal.Milliseconds paired with Validate<Temporal.Milliseconds, { min, max }>", subject)
+			r.warnOn(subject, file, "%s: uses Generic.Int64 for a duration in milliseconds; consider Temporal.Milliseconds paired with Validate<Temporal.Milliseconds, { min, max }>", subject)
 		case isSecondsFieldName(fieldName) && hasScalar(scalars, "Temporal.Seconds"):
-			r.warnf(file, "%s: uses Generic.Int64 for a duration in seconds; consider Temporal.Seconds paired with Validate<Temporal.Seconds, { min, max }>", subject)
+			r.warnOn(subject, file, "%s: uses Generic.Int64 for a duration in seconds; consider Temporal.Seconds paired with Validate<Temporal.Seconds, { min, max }>", subject)
 		}
 	case "string":
 		if hasScalar(scalars, "Crypto.SHA256") && isBareSHA256Field(fieldName, rules.ValidatePattern) {
-			r.warnf(file, `%s: uses string for a SHA-256 hex digest; consider the built-in scalar Crypto.SHA256 (exact 64 lowercase hex characters; keep Validate with a pattern if a "sha256:" prefix is required)`, subject)
+			r.warnOn(subject, file, `%s: uses string for a SHA-256 hex digest; consider the built-in scalar Crypto.SHA256 (exact 64 lowercase hex characters; keep Validate with a pattern if a "sha256:" prefix is required)`, subject)
 		}
 	}
 }
 
-func checkPortRangeHygiene(file, subject string, ref ir.TypeRef, rules ir.ValueRules, scalars registry.ScalarCatalog, r *Result) bool {
+func checkPortRangeHygiene(file, path, subject string, ref ir.TypeRef, rules ir.ValueRules, scalars registry.ScalarCatalog, r *Result) bool {
 	if ref.Name != "Generic.Int64" && ref.Name != "number" {
 		return false
 	}
@@ -116,7 +116,7 @@ func checkPortRangeHygiene(file, subject string, ref ir.TypeRef, rules ir.ValueR
 		return false
 	}
 	if *rules.ValidateMin == 1 && *rules.ValidateMax == 65535 && hasScalar(scalars, "Network.Port") {
-		r.warnf(file, "%s: uses %s with min: 1 and max: 65535; prefer the built-in scalar Network.Port", subject, ref.Name)
+		r.warnOn(path, file, "%s: uses %s with min: 1 and max: 65535; prefer the built-in scalar Network.Port", subject, ref.Name)
 		return true
 	}
 	return false
@@ -167,6 +167,6 @@ func checkSubscribableWatchHygiene(owner string, op *ir.FieldDef, r *Result) {
 		if keyed[table] {
 			continue
 		}
-		r.warnf("", `%s: @subscribable watches %s without key or by on parameterized path %q; every write to %s wakes every open stream—narrow it with { table: %s, key: "<param>" } or { table: %s, by: { <field>: "<param>" } } (paired with @notifyChanges({ by }) on %s) when the stream is scoped to a path parameter`, owner, table, op.RestPath, table, table, table, table)
+		r.warnOn(owner, "", `%s: @subscribable watches %s without key or by on parameterized path %q; every write to %s wakes every open stream—narrow it with { table: %s, key: "<param>" } or { table: %s, by: { <field>: "<param>" } } (paired with @notifyChanges({ by }) on %s) when the stream is scoped to a path parameter`, owner, table, op.RestPath, table, table, table, table)
 	}
 }

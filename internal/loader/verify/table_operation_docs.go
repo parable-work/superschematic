@@ -123,24 +123,24 @@ func documentTableOperations(schema *ir.Schema, policy registry.ToolInvocationPo
 // ToolInvocationPolicy.
 func checkOperationSetMCP(set *ir.OperationSet, hasTableOp bool, policy registry.ToolInvocationPolicy, r *Result) {
 	if set.IsIdentityRoutes() || set.IsBehaviorOperations() || set.IsGraphOperations() || set.IsRowFeatureOperations() || set.IsTriageOperations() || set.IsAccessGrantsOperations() || set.IsShareLinkOperations() || set.IsInvitationOperations() || set.IsModerationOperations() || set.IsWebhookEndpointOperations() || set.IsImporter() {
-		r.errorf("", "%s: set-level @mcp applies only to an operation set of @tableOperation methods; generated operation sets configure MCP through their own decorator options", set.Name)
+		r.errorOn(set.Name, "", "%s: set-level @mcp applies only to an operation set of @tableOperation methods; generated operation sets configure MCP through their own decorator options", set.Name)
 		return
 	}
 	if !hasTableOp {
-		r.errorf("", "%s: set-level @mcp applies only to an operation set with @tableOperation methods, and %s declares none", set.Name, set.Name)
+		r.errorOn(set.Name, "", "%s: set-level @mcp applies only to an operation set with @tableOperation methods, and %s declares none", set.Name, set.Name)
 		return
 	}
 	if err := ir.ValidateOperationSetMCP(set.MCP); err != nil {
-		r.errorf("", "%s: invalid set @mcp: %v", set.Name, err)
+		r.errorOn(set.Name, "", "%s: invalid set @mcp: %v", set.Name, err)
 		return
 	}
 	if set.MCP.Key != "" && set.MCP.Key != policy.Key {
-		r.errorf("", "%s: set @mcp uses invocation policy key %q, and this build's key is %q", set.Name, set.MCP.Key, policy.Key)
+		r.errorOn(set.Name, "", "%s: set @mcp uses invocation policy key %q, and this build's key is %q", set.Name, set.MCP.Key, policy.Key)
 		return
 	}
 	for _, kv := range set.MCP.Values() {
 		if err := policy.CheckValue(kv[1]); err != nil {
-			r.errorf("", "%s: invalid set @mcp %s: %v", set.Name, kv[0], err)
+			r.errorOn(set.Name, "", "%s: invalid set @mcp %s: %v", set.Name, kv[0], err)
 		}
 	}
 }

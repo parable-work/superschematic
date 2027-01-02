@@ -67,9 +67,9 @@ func checkFieldDisplays(schema *ir.Schema, r *Result) {
 			if f.Display.Multiline != nil {
 				switch {
 				case f.TypeRef.IsMap || !ir.TextValue(schema, ir.TypeRef{Name: f.TypeRef.Name}):
-					r.errorf(td.Owner, "type %s: %s %s takes @display multiline, which is for text, but it is %s", td.Name, what, f.Name, typeLabel(f.TypeRef))
+					r.fieldError(td, f.Name, "type %s: %s %s takes @display multiline, which is for text, but it is %s", td.Name, what, f.Name, typeLabel(f.TypeRef))
 				case f.Secret:
-					r.errorf(td.Owner, "type %s: %s %s takes @display multiline, but it is secret, a password input", td.Name, what, f.Name)
+					r.fieldError(td, f.Name, "type %s: %s %s takes @display multiline, but it is secret, a password input", td.Name, what, f.Name)
 				}
 			}
 			if c := f.Display.Currency; c != nil {
@@ -96,11 +96,11 @@ func checkFieldDisplays(schema *ir.Schema, r *Result) {
 // siblings, that holds text.
 func checkDisplayCurrency(schema *ir.Schema, td *ir.TypeDef, what string, fields []*ir.FieldDef, f *ir.FieldDef, c *ir.DisplayCurrency, r *Result) {
 	if f.TypeRef.IsMap || !integerValue(schema, ir.TypeRef{Name: f.TypeRef.Name}) {
-		r.errorf(td.Owner, "type %s: %s %s takes @display currency, which is for an amount in minor units, but it is %s", td.Name, what, f.Name, typeLabel(f.TypeRef))
+		r.fieldError(td, f.Name, "type %s: %s %s takes @display currency, which is for an amount in minor units, but it is %s", td.Name, what, f.Name, typeLabel(f.TypeRef))
 	}
 	if c.Code != "" {
 		if _, err := scalars.ParseFinanceCurrency(c.Code); err != nil {
-			r.errorf(td.Owner, "type %s: %s %s takes @display currency %q, which is not an active ISO 4217 currency code", td.Name, what, f.Name, c.Code)
+			r.fieldError(td, f.Name, "type %s: %s %s takes @display currency %q, which is not an active ISO 4217 currency code", td.Name, what, f.Name, c.Code)
 		}
 		return
 	}
@@ -113,15 +113,15 @@ func checkDisplayCurrency(schema *ir.Schema, td *ir.TypeDef, what string, fields
 	}
 	switch {
 	case sibling == f:
-		r.errorf(td.Owner, "type %s: %s %s takes @display currency { field: %q }, which is the amount itself; the currency is another field of the type", td.Name, what, f.Name, c.Field)
+		r.fieldError(td, f.Name, "type %s: %s %s takes @display currency { field: %q }, which is the amount itself; the currency is another field of the type", td.Name, what, f.Name, c.Field)
 	case sibling == nil:
 		list := ""
 		if len(names) > 0 {
 			list = " (fields: " + strings.Join(names, ", ") + ")"
 		}
-		r.errorf(td.Owner, "type %s: %s %s takes @display currency { field: %q }, which is not a field of the type%s", td.Name, what, f.Name, c.Field, list)
+		r.fieldError(td, f.Name, "type %s: %s %s takes @display currency { field: %q }, which is not a field of the type%s", td.Name, what, f.Name, c.Field, list)
 	case !ir.TextValue(schema, sibling.TypeRef):
-		r.errorf(td.Owner, "type %s: %s %s takes @display currency { field: %q }, which is %s; a currency field holds a single Finance.Currency or text value", td.Name, what, f.Name, c.Field, typeLabel(sibling.TypeRef))
+		r.fieldError(td, f.Name, "type %s: %s %s takes @display currency { field: %q }, which is %s; a currency field holds a single Finance.Currency or text value", td.Name, what, f.Name, c.Field, typeLabel(sibling.TypeRef))
 	}
 }
 
@@ -169,9 +169,9 @@ func checkDisplay(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, r *
 	shown := func(f *ir.FieldDef, member string) {
 		switch {
 		case f.Secret:
-			r.errorf(td.Owner, "type %s: @display %s names field %s, which is secret", td.Name, member, f.Name)
+			r.fieldError(td, f.Name, "type %s: @display %s names field %s, which is secret", td.Name, member, f.Name)
 		case f.UIHidden:
-			r.errorf(td.Owner, "type %s: @display %s names field %s, which is @uiHidden", td.Name, member, f.Name)
+			r.fieldError(td, f.Name, "type %s: @display %s names field %s, which is @uiHidden", td.Name, member, f.Name)
 		}
 	}
 
@@ -211,11 +211,11 @@ func checkDisplay(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, r *
 	if name := display.TitleField; name != "" {
 		switch f := own(name); {
 		case f == nil && behaviorField[name] != "":
-			r.errorf(td.Owner, "type %s: @display titleField %q is a field behavior %s adds; a title is one of the type's own fields%s", td.Name, name, behaviorField[name], fieldList(td))
+			r.typeError(td, "type %s: @display titleField %q is a field behavior %s adds; a title is one of the type's own fields%s", td.Name, name, behaviorField[name], fieldList(td))
 		case f == nil:
-			r.errorf(td.Owner, "type %s: @display titleField %q is not a field of the type%s", td.Name, name, fieldList(td))
+			r.typeError(td, "type %s: @display titleField %q is not a field of the type%s", td.Name, name, fieldList(td))
 		case !textField(schema, f):
-			r.errorf(td.Owner, "type %s: @display titleField %s has type %s; a title is a single text value: a string, or a scalar whose values are strings", td.Name, f.Name, typeLabel(f.TypeRef))
+			r.fieldError(td, f.Name, "type %s: @display titleField %s has type %s; a title is a single text value: a string, or a scalar whose values are strings", td.Name, f.Name, typeLabel(f.TypeRef))
 		default:
 			shown(f, "titleField")
 		}
@@ -231,7 +231,7 @@ func checkDisplay(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, r *
 			if qualified := bare[name]; len(qualified) > 0 {
 				hint = "; a behavior's field is named by its qualified name: " + strings.Join(qualified, " or ")
 			}
-			r.errorf(td.Owner, "type %s: @display summaryFields lists %q, which is not a field of the type or of its behaviors%s%s", td.Name, name, fieldList(td), hint)
+			r.typeError(td, "type %s: @display summaryFields lists %q, which is not a field of the type or of its behaviors%s%s", td.Name, name, fieldList(td), hint)
 		}
 	}
 
@@ -239,7 +239,7 @@ func checkDisplay(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, r *
 		return
 	}
 	if workflow == nil {
-		r.errorf(td.Owner, "type %s: @display states and transitions label a Workflow's; the type does not compose Workflow", td.Name)
+		r.typeError(td, "type %s: @display states and transitions label a Workflow's; the type does not compose Workflow", td.Name)
 		return
 	}
 	config, read := behaviorconfig.Read[behaviorconfig.Workflow](*workflow)
@@ -249,13 +249,13 @@ func checkDisplay(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, r *
 	}
 	for _, state := range sortedTypeNames(display.States) {
 		if !slices.Contains(config.States, state) {
-			r.errorf(td.Owner, "type %s: @display states labels %q, which is not a state of its Workflow (%s)", td.Name, state, strings.Join(config.States, ", "))
+			r.typeError(td, "type %s: @display states labels %q, which is not a state of its Workflow (%s)", td.Name, state, strings.Join(config.States, ", "))
 		}
 	}
 	for _, from := range sortedTypeNames(display.Transitions) {
 		for _, to := range sortedTypeNames(display.Transitions[from]) {
 			if !slices.ContainsFunc(config.Transitions, func(edge behaviorconfig.WorkflowTransitionsItem) bool { return edge.From == from && edge.To == to }) {
-				r.errorf(td.Owner, "type %s: @display transitions labels the move from %s to %s, which is not a transition of its Workflow", td.Name, from, to)
+				r.typeError(td, "type %s: @display transitions labels the move from %s to %s, which is not a transition of its Workflow", td.Name, from, to)
 			}
 		}
 	}

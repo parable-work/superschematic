@@ -56,7 +56,7 @@ func checkFences(schema *ir.Schema, in Input, r *Result) {
 			bases = codegen.BaseTypeNames(schema)
 		}
 		if reason := unfenceable(schema, td, bases); reason != "" {
-			r.errorf(td.Owner, "@fenced on %s: %s", td.Name, reason)
+			r.typeError(td, "@fenced on %s: %s", td.Name, reason)
 			continue
 		}
 		for _, fence := range td.Fences {
@@ -91,7 +91,7 @@ func unfenceable(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool) strin
 func checkFence(schema *ir.Schema, in Input, td *ir.TypeDef, fence *ir.Fence, scalarTypes map[string]string, r *Result) {
 	where := fmt.Sprintf("@fenced on %s.%s", td.Name, fence.Field)
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "%s: %s", where, fmt.Sprintf(format, args...))
+		r.typeError(td, "%s: %s", where, fmt.Sprintf(format, args...))
 	}
 
 	// The writer no fence without covers could follow. Behavior tables are
@@ -100,7 +100,7 @@ func checkFence(schema *ir.Schema, in Input, td *ir.TypeDef, fence *ir.Fence, sc
 		fail("%s is @optimistic and %s lists the sqlite dialect, where the bump of _version is an update of its own that sets _version alone, which a fence with no covers would refuse; list in covers the fields the fence counts, or build %s for postgres alone (outputs.sql.dialects: [\"postgres\"])", td.Name, schema.Name, schema.Name)
 	}
 
-	field := fieldNamed(td, fence.Field)
+	field := td.Field(fence.Field)
 	if field == nil {
 		if b := behaviorAnchoredOn(td, fence.Field); b != nil {
 			fail("%s is owned by the %s behavior, so only its operations change it and it cannot be a fence counter; name an integer field of %s the table owns, as Default<Generic.Int64, 0>", fence.Field, b.Name, td.Name)
@@ -125,7 +125,7 @@ func checkFence(schema *ir.Schema, in Input, td *ir.TypeDef, fence *ir.Fence, sc
 	}
 
 	for _, name := range fence.Covers {
-		covered := fieldNamed(td, name)
+		covered := td.Field(name)
 		if covered == nil {
 			fail("covers lists %s, which is no field of %s; list fields of %s", name, td.Name, td.Name)
 			continue

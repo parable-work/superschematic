@@ -64,7 +64,9 @@ func LoadDocuments(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
 	reg := o.registryOrCore()
 	var importSites []verify.ImportSite
 	var capabilityUses []verify.CapabilityUse
+	locations := make(map[string]verify.SourceLocation)
 	for _, sourced := range docs {
+		recordDocumentLocations(locations, sourced.Document, sourced.Source)
 		if len(o.dependencies) > 0 {
 			for _, imp := range sourced.Document.Imports {
 				importSites = append(importSites, verify.ImportSite{Package: imp.Package, File: sourced.Source})
@@ -134,6 +136,7 @@ func LoadDocuments(docs []SourcedDocument, opts ...Option) (*ir.Schema, error) {
 		Dialects:               o.dialects,
 		Dependencies:           depKinds,
 		DependencySchemas:      o.dependencies,
+		Locations:              locations,
 		ImportSites:            importSites,
 		CapabilityUses:         capabilityUses,
 		ExternalEnums:          externalEnums,
@@ -305,8 +308,8 @@ func applyCompositeDefaults(schema *ir.Schema, defaults map[string]json.RawMessa
 
 // documentCapabilityUses lists the properties of a data-form document that
 // core decorators and type wrappers write, each at its file, for the
-// registry's capability profile (verify.Input.CapabilityUses). A data form
-// has no positions, so a use names its property's path in place of a line.
+// registry's capability profile (verify.Input.CapabilityUses). A use
+// names its property's path in place of a line.
 // It lists nothing when the registry has no profile.
 func documentCapabilityUses(doc *schemafile.Document, source string, reg *registry.Registry) []verify.CapabilityUse {
 	if _, profiled := reg.CapabilityProfile(); !profiled {

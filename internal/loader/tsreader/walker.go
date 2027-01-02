@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/loader/opfamily"
 	"github.com/parable-work/superschematic/internal/loader/verify"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -28,6 +27,13 @@ type walker struct {
 	// exist for which target and what each schema kind permits. The walker
 	// keeps no copy of any of it.
 	reg *registry.Registry
+
+	// locations contains the service's authored IR paths only. A field's
+	// declaration follows it through flattening, even from a base outside
+	// the service, without recording the whole base as a local type.
+	locations      map[string]verify.SourceLocation
+	fieldLocations map[*ir.FieldDef]verify.SourceLocation
+	lineStarts     map[*astSourceFile][]int
 
 	// classFields memoizes flattened field lists per class declaration so
 	// heritage chains and @source targets resolve once.
@@ -122,6 +128,8 @@ func newWalker(sp *serviceProgram, cfg *SchemaConfig, schema *ir.Schema, package
 		sp:                  sp,
 		servicePath:         sp.servicePath,
 		reg:                 reg,
+		locations:           make(map[string]verify.SourceLocation),
+		fieldLocations:      make(map[*ir.FieldDef]verify.SourceLocation),
 		classFields:         make(map[*astNode][]*ir.FieldDef),
 		classUses:           make(map[*astNode][]fieldUse),
 		classImplements:     make(map[*astNode][]fieldUse),
@@ -237,8 +245,7 @@ func (w *walker) isAuthoring(id symbolIdentity) bool {
 
 // siteOf converts a node's location into the registry's Site.
 func (w *walker) siteOf(node *astNode) registry.Site {
-	file, line, col := locationOfNode(node)
-	return registry.Site{File: file, Line: line, Col: col}
+	return registry.Site(w.sourceLocation(node))
 }
 
 // recordCapabilityUse records one core decorator or type wrapper written at
@@ -254,7 +261,8 @@ func (w *walker) recordCapabilityUse(use verify.CapabilityUse, node *astNode) {
 	if _, profiled := w.reg.CapabilityProfile(); !profiled {
 		return
 	}
-	use.File, use.Line, use.Col = locationOfNode(node)
+	at := w.sourceLocation(node)
+	use.File, use.Line, use.Col = at.File, at.Line, at.Col
 	if !strings.HasPrefix(use.File, w.servicePath+"/") {
 		return
 	}
@@ -911,6 +919,7 @@ func findDecorator(decorators []decoratorRef, name string) *decoratorRef {
 // walk based on its decorators, members, and the service kind.
 func (w *walker) walkClass(node *astNode) {
 	name := node.Name().Text()
+	w.locations[name] = w.sourceLocation(node)
 	decorators := w.decoratorsOf(node)
 
 	// A route class may have no methods. Its decorator is enough
@@ -1030,6 +1039,12 @@ func (w *walker) walkStructClass(node *astNode, name string, decorators []decora
 		return
 	}
 	td.Fields = fields
+	for _, field := range fields {
+		w.locations[name+"."+field.Name] = w.fieldLocations[field]
+	}
+	for _, use := range w.classUses[node] {
+		w.locations[name+"."+use.ref.Field] = w.sourceLocation(use.node)
+	}
 
 	for _, d := range decorators {
 		if kindRejected[d.node] {
@@ -1458,6 +1473,7 @@ func (w *walker) resolveClassFieldDefs(node *astNode) ([]*ir.FieldDef, bool) {
 				if decl := w.relationTargets[bf]; decl != nil {
 					w.relationTargets[&inherited] = decl
 				}
+				w.fieldLocations[&inherited] = w.fieldLocations[bf]
 				fields = append(fields, &inherited)
 			}
 		}
@@ -1485,6 +1501,7 @@ func (w *walker) resolveClassFieldDefs(node *astNode) ([]*ir.FieldDef, bool) {
 			ok = false
 			continue
 		}
+		w.fieldLocations[fd] = w.sourceLocation(m)
 		fields = append(fields, fd)
 	}
 
@@ -1859,6 +1876,7 @@ func (w *walker) resolveDetached(decl *astNode) []*ir.FieldDef {
 func (w *walker) walkEnum(node *astNode) {
 	enum := node.AsEnumDeclaration()
 	name := node.Name().Text()
+	w.locations[name] = w.sourceLocation(node)
 	def := &ir.EnumDef{
 		Name:    name,
 		Owner:   w.cfg.Name,
@@ -1881,6 +1899,7 @@ func (w *walker) walkEnum(node *astNode) {
 				value.SerializedAs = s
 			}
 		}
+		w.locations[name+"."+valueName] = w.sourceLocation(m)
 		def.Values = append(def.Values, value)
 	}
 	if _, exists := w.schema.Enums[name]; exists {
@@ -1898,6 +1917,7 @@ func (w *walker) walkTypeAlias(node *astNode) {
 	alias := node.AsTypeAliasDeclaration()
 	name := node.Name().Text()
 	if w.variantAlias(alias.Type) {
+		w.locations[name] = w.sourceLocation(node)
 		w.walkVariantAlias(node)
 		return
 	}
@@ -1906,6 +1926,7 @@ func (w *walker) walkTypeAlias(node *astNode) {
 	if w.isBundleMarker(alias.Type) {
 		return
 	}
+	w.locations[name] = w.sourceLocation(node)
 	if alias.Type.Kind != kindTypeLiteral {
 		w.addErr(errorAtNode(node, "type aliases must be object shapes or a Variant<By, Arms>; use an enum or class for other forms"))
 		return
@@ -1946,6 +1967,7 @@ func (w *walker) walkTypeAlias(node *astNode) {
 			continue
 		}
 		optional := sig.PostfixToken != nil && sig.PostfixToken.Kind == kindQuestionToken
+		w.locations[name+"."+m.Name().Text()] = w.sourceLocation(m)
 		td.Fields = append(td.Fields, &ir.FieldDef{
 			Name:       m.Name().Text(),
 			Comment:    w.memberComment(m),
@@ -1971,7 +1993,7 @@ func (w *walker) walkOperationSet(node *astNode, name string, decorators []decor
 	}
 
 	auth := false
-	var bases identityRoutesBases
+	source := verify.OperationClassSource{Class: w.locations[name]}
 	for _, clause := range heritageClauses(node) {
 		hc := clause.AsHeritageClause()
 		for _, t := range hc.Types.Nodes {
@@ -1983,10 +2005,10 @@ func (w *walker) walkOperationSet(node *astNode, name string, decorators []decor
 			switch {
 			case id.is("@superschematic/api", "Authenticated"):
 				auth = true
-				bases.authenticated = t
+				source.Authenticated = w.sourceLocation(t)
 			case id.is("@superschematic/api", "Encrypted"):
 				set.Encrypted = true
-				bases.encrypted = t
+				source.Encrypted = w.sourceLocation(t)
 			default:
 				if trait, core := identityTrait(id); core {
 					w.addErr(errorAtNode(t, "%s: the %s trait is only allowed on a DB table of a DB schema (an operation set is not one)", name, trait))
@@ -2001,18 +2023,8 @@ func (w *walker) walkOperationSet(node *astNode, name string, decorators []decor
 		w.addErr(w.applyDecorator(d, registry.TargetOperationSet, registry.Node{Schema: w.schema, OperationSet: set}))
 	}
 
-	if message := opfamily.ForClass(set); message != nil {
-		w.checkOperationsClass(node, set, bases, message)
-		// The loader fills this set after checking it against its database.
-		set.Operations = []*ir.FieldDef{}
-		w.schema.OperationSets = append(w.schema.OperationSets, set)
-		return
-	}
-	w.checkSetClause(set, decorators)
-
-	if set.IsIdentityRoutes() {
-		w.checkIdentityRoutesClass(node, set, decorators, bases)
-		// No operations, as the data forms write it; the loader adds them.
+	if w.checkOperationClass(node, set, decorators, source) {
+		// As in data forms, the loader fills this set after verification.
 		set.Operations = []*ir.FieldDef{}
 		w.schema.OperationSets = append(w.schema.OperationSets, set)
 		return
@@ -2046,6 +2058,7 @@ func (w *walker) walkOperationSet(node *astNode, name string, decorators []decor
 			}
 			w.addErr(errorAtNode(at, "%s", conflict.On(op.Name)))
 		}
+		w.locations[name+"."+op.Name] = w.sourceLocation(m)
 		set.Operations = append(set.Operations, op)
 	}
 

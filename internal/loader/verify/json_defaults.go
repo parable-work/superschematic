@@ -20,7 +20,7 @@ func checkJSONDefaults(schema *ir.Schema, r *Result) {
 					continue
 				}
 				if kind := schema.Scalars[f.TypeRef.Name].StructuredJSONType(); kind != "" {
-					r.errorf(td.Owner, "%s.%s: %s is a JSON %s, and takes no Default<T, V>; a list or a map (Record<string, T>) takes one", td.Name, f.Name, f.TypeRef.Name, kind)
+					r.fieldError(td, f.Name, "%s.%s: %s is a JSON %s, and takes no Default<T, V>; a list or a map (Record<string, T>) takes one", td.Name, f.Name, f.TypeRef.Name, kind)
 				}
 			}
 		}
@@ -36,7 +36,7 @@ func checkJSONDefaults(schema *ir.Schema, r *Result) {
 				continue
 			}
 			if _, err := sqlutil.JSONKindDefault(*f.Default, kind, f.ValidateListMin, f.ValidateListMax); err != nil {
-				r.errorf(td.Owner, "%s.%s: its default %q %v", td.Name, f.Name, *f.Default, err)
+				r.fieldError(td, f.Name, "%s.%s: its default %q %v", td.Name, f.Name, *f.Default, err)
 			}
 		}
 	}

@@ -79,7 +79,7 @@ func checkTableOperations(schema *ir.Schema, in Input, r *Result) {
 	}
 	first := ops[0].set.Name + "." + ops[0].op.Name
 	if kind, _ := in.registry().Kind(string(schema.Kind)); schema.Kind != ir.SchemaKindAPI || kind.SourceProjectionRole == "" {
-		r.errorf("", "%s: @tableOperation serves a table of an API's database, and %s is a %s schema", first, schema.Name, schema.Kind)
+		r.errorOn(first, "", "%s: @tableOperation serves a table of an API's database, and %s is a %s schema", first, schema.Name, schema.Kind)
 		return
 	}
 	dbName, _, ok := schema.Database()
@@ -91,19 +91,19 @@ func checkTableOperations(schema *ir.Schema, in Input, r *Result) {
 			}
 		}
 		if deps > 1 {
-			r.errorf("", "%s: @tableOperation reads and writes a table of the API's database, and %s names %d DB dependencies and no authDb: set its authDb to the one that declares the table", first, schema.Name, deps)
+			r.errorOn(first, "", "%s: @tableOperation reads and writes a table of the API's database, and %s names %d DB dependencies and no authDb: set its authDb to the one that declares the table", first, schema.Name, deps)
 		} else {
-			r.errorf("", "%s: @tableOperation reads and writes a table of the API's database, and %s connects to none: set its authDb, or give it one DB dependency, the DB service that declares the table", first, schema.Name)
+			r.errorOn(first, "", "%s: @tableOperation reads and writes a table of the API's database, and %s connects to none: set its authDb, or give it one DB dependency, the DB service that declares the table", first, schema.Name)
 		}
 		return
 	}
 	if in.Database == nil {
-		r.errorf("", "%s: @tableOperation reads and writes a table of %s, the API's database, which the loader could not read", first, dbName)
+		r.errorOn(first, "", "%s: @tableOperation reads and writes a table of %s, the API's database, which the loader could not read", first, dbName)
 		return
 	}
 	db := &tableDatabase{name: dbName, schema: in.Database}
 	if err := db.model(); err != nil {
-		r.errorf("", "%s: reading the tables of %s, the API's database: %v", first, dbName, err)
+		r.errorOn(first, "", "%s: reading the tables of %s, the API's database: %v", first, dbName, err)
 		return
 	}
 	checkTableCreateBehaviors(schema, in, r)
@@ -125,7 +125,7 @@ func checkTableOperations(schema *ir.Schema, in Input, r *Result) {
 // CheckTableOperations is the @tableOperation part of Run on its own, for
 // a caller that needs only its findings.
 func CheckTableOperations(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkTableOperations(schema, in, r)
 	return r
 }
@@ -210,11 +210,11 @@ func viewOf(schema *ir.Schema, db *tableDatabase, owner, what, typeName string, 
 		td = schema.Inputs[typeName]
 	}
 	if td == nil {
-		r.errorf("", "%s: its %s is %s, which is no type of %s; @tableOperation serves @source views of a table of %s", owner, what, typeName, schema.Name, db.name)
+		r.errorOn(owner, "", "%s: its %s is %s, which is no type of %s; @tableOperation serves @source views of a table of %s", owner, what, typeName, schema.Name, db.name)
 		return nil, false
 	}
 	if td.Source == nil {
-		r.errorf("", "%s: its %s %s is a plain type; @tableOperation reads and writes @source views of a table of %s, and writes no handler for anything else", owner, what, td.Name, db.name)
+		r.errorOn(owner, "", "%s: its %s %s is a plain type; @tableOperation reads and writes @source views of a table of %s, and writes no handler for anything else", owner, what, td.Name, db.name)
 		return nil, false
 	}
 	service, name := splitTarget(td.Source.Target)
@@ -223,12 +223,12 @@ func viewOf(schema *ir.Schema, db *tableDatabase, owner, what, typeName string, 
 		if from == "" {
 			from = schema.Name
 		}
-		r.errorf("", "%s: its %s %s is @source(%s), a type of %s, not of %s, the API's database (its authDb, or its one DB dependency)", owner, what, td.Name, name, from, db.name)
+		r.errorOn(owner, "", "%s: its %s %s is @source(%s), a type of %s, not of %s, the API's database (its authDb, or its one DB dependency)", owner, what, td.Name, name, from, db.name)
 		return nil, false
 	}
 	source := db.schema.Types[name]
 	if source == nil {
-		r.errorf("", "%s: its %s %s is @source(%s), which %s does not declare", owner, what, td.Name, name, db.name)
+		r.errorOn(owner, "", "%s: its %s %s is @source(%s), which %s does not declare", owner, what, td.Name, name, db.name)
 		return nil, false
 	}
 	view := &tableView{view: td, source: source}
@@ -237,13 +237,13 @@ func viewOf(schema *ir.Schema, db *tableDatabase, owner, what, typeName string, 
 		view.projection = true
 		view.model = db.views[name]
 		if view.model == nil {
-			r.errorf("", "%s: its %s %s is @source(%s), a projection with no key: it reads neither its source's key nor one column it collapses by, so it has no repository to read it through", owner, what, td.Name, name)
+			r.errorOn(owner, "", "%s: its %s %s is @source(%s), a projection with no key: it reads neither its source's key nor one column it collapses by, so it has no repository to read it through", owner, what, td.Name, name)
 			return nil, false
 		}
 	default:
 		view.model = db.tables[name]
 		if view.model == nil {
-			r.errorf("", "%s: its %s %s is @source(%s), which is no table of %s with a repository", owner, what, td.Name, name, db.name)
+			r.errorOn(owner, "", "%s: its %s %s is @source(%s), which is no table of %s with a repository", owner, what, td.Name, name, db.name)
 			return nil, false
 		}
 	}
@@ -278,14 +278,14 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 
 	switch {
 	case op.RequireOwnership:
-		r.errorf("", "%s: @requireOwnership asks the implementation to check what the caller owns, and a @tableOperation has none: name the row's members that hold who it is for in @tableOperation({ by: [...] }) (D108), or write the operation by hand", owner)
+		r.errorOn(owner, "", "%s: @requireOwnership asks the implementation to check what the caller owns, and a @tableOperation has none: name the row's members that hold who it is for in @tableOperation({ by: [...] }) (D108), or write the operation by hand", owner)
 	case op.ManualRouteRegistration:
-		r.errorf("", "%s: @manualRouteRegistration hands the route to a handler of yours, and @tableOperation to one the build writes: an operation takes one of them", owner)
+		r.errorOn(owner, "", "%s: @manualRouteRegistration hands the route to a handler of yours, and @tableOperation to one the build writes: an operation takes one of them", owner)
 	case op.Webhook:
-		r.errorf("", "%s: @webhook marks an operation a third party calls with its own payload; a @tableOperation's body is a view of its table", owner)
+		r.errorOn(owner, "", "%s: @webhook marks an operation a third party calls with its own payload; a @tableOperation's body is a view of its table", owner)
 	}
 	if op.TypeRef.IsMap || op.TypeRef.IsArrayOfArrays || op.FileDownload != nil {
-		r.errorf("", "%s: a @tableOperation answers one @source view of its table, or a list of them", owner)
+		r.errorOn(owner, "", "%s: a @tableOperation answers one @source view of its table, or a list of them", owner)
 		return
 	}
 	result, ok := viewOf(schema, db, owner, "result", op.TypeRef.Name, r)
@@ -328,17 +328,17 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	member := op.TableOperation.Member
 	if member == "" {
 		if op.TableOperation.Of != "" {
-			r.errorf("", "%s: its @tableOperation names of %q without member; of applies only to a member-list PUT or DELETE", owner, op.TableOperation.Of)
+			r.errorOn(owner, "", "%s: its @tableOperation names of %q without member; of applies only to a member-list PUT or DELETE", owner, op.TableOperation.Of)
 		}
 		if op.TableOperation.Max != 0 {
-			r.errorf("", "%s: its @tableOperation names max %d without member; max applies only to a member-list PUT", owner, op.TableOperation.Max)
+			r.errorOn(owner, "", "%s: its @tableOperation names max %d without member; max applies only to a member-list PUT", owner, op.TableOperation.Max)
 		}
 	}
 	kind := ""
 	switch method {
 	case "GET":
 		if member != "" {
-			r.errorf("", "%s: @tableOperation({ member: %q }) adds or removes a member of an ID list on PUT or DELETE, not GET", owner, member)
+			r.errorOn(owner, "", "%s: @tableOperation({ member: %q }) adds or removes a member of an ID list on PUT or DELETE, not GET", owner, member)
 			break
 		}
 		switch {
@@ -347,18 +347,18 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		case list && keyArg == nil:
 			kind = ir.TableOperationList
 		case list:
-			r.errorf("", "%s: a GET whose result is a list of views lists the rows of %s, and its path holds {%s}, one row's key; a GET that reads one row answers one %s", owner, result.source.Name, key, result.view.Name)
+			r.errorOn(owner, "", "%s: a GET whose result is a list of views lists the rows of %s, and its path holds {%s}, one row's key; a GET that reads one row answers one %s", owner, result.source.Name, key, result.view.Name)
 		default:
-			r.errorf("", "%s: a GET whose result is one view reads a row of %s, and its path holds no {%s}, the table's key; a GET that lists rows answers %s[]", owner, result.source.Name, key, result.view.Name)
+			r.errorOn(owner, "", "%s: a GET whose result is one view reads a row of %s, and its path holds no {%s}, the table's key; a GET that lists rows answers %s[]", owner, result.source.Name, key, result.view.Name)
 		}
 	case "POST":
 		if member != "" {
-			r.errorf("", "%s: @tableOperation({ member: %q }) adds or removes a member of an ID list on PUT or DELETE, not POST", owner, member)
+			r.errorOn(owner, "", "%s: @tableOperation({ member: %q }) adds or removes a member of an ID list on PUT or DELETE, not POST", owner, member)
 			break
 		}
 		switch {
 		case list:
-			r.errorf("", "%s: a POST creates a row of %s and answers its view, not a list", owner, result.source.Name)
+			r.errorOn(owner, "", "%s: a POST creates a row of %s and answers its view, not a list", owner, result.source.Name)
 		case keyArg != nil && inPath[ir.TableOperationInto] && result.source.Mergeable:
 			// A merge (D147): the row of the key folded into the row of
 			// {into}.
@@ -367,20 +367,20 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 			// A restore (#1360): the soft-deleted row of the key, live again.
 			kind = ir.TableOperationRestore
 		case keyArg != nil:
-			r.errorf("", "%s: a POST creates a row of %s, and its path holds {%s}, a row's key; an update of that row is a PATCH, and a restore of it a POST whose path ends in /%s", owner, result.source.Name, key, ir.TableOperationRestoreSegment)
+			r.errorOn(owner, "", "%s: a POST creates a row of %s, and its path holds {%s}, a row's key; an update of that row is a PATCH, and a restore of it a POST whose path ends in /%s", owner, result.source.Name, key, ir.TableOperationRestoreSegment)
 		default:
 			kind = ir.TableOperationCreate
 		}
 	case "PATCH":
 		if member != "" {
-			r.errorf("", "%s: @tableOperation({ member: %q }) adds or removes a member of an ID list on PUT or DELETE, not PATCH", owner, member)
+			r.errorOn(owner, "", "%s: @tableOperation({ member: %q }) adds or removes a member of an ID list on PUT or DELETE, not PATCH", owner, member)
 			break
 		}
 		switch {
 		case list:
-			r.errorf("", "%s: a PATCH updates a row of %s and answers its view, not a list", owner, result.source.Name)
+			r.errorOn(owner, "", "%s: a PATCH updates a row of %s and answers its view, not a list", owner, result.source.Name)
 		case keyArg == nil:
-			r.errorf("", "%s: a PATCH updates a row of %s, and its path holds no {%s}, the table's key", owner, result.source.Name, key)
+			r.errorOn(owner, "", "%s: a PATCH updates a row of %s, and its path holds no {%s}, the table's key", owner, result.source.Name, key)
 		default:
 			kind = ir.TableOperationUpdate
 		}
@@ -388,9 +388,9 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		if member == "" {
 			switch {
 			case list:
-				r.errorf("", "%s: a PUT upserts a row of %s and answers its view, not a list", owner, result.source.Name)
+				r.errorOn(owner, "", "%s: a PUT upserts a row of %s and answers its view, not a list", owner, result.source.Name)
 			case keyArg == nil:
-				r.errorf("", "%s: a PUT upserts a row of %s, and its path holds no {%s}, the table's key", owner, result.source.Name, key)
+				r.errorOn(owner, "", "%s: a PUT upserts a row of %s, and its path holds no {%s}, the table's key", owner, result.source.Name, key)
 			default:
 				kind = ir.TableOperationUpsert
 			}
@@ -398,9 +398,9 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		}
 		switch {
 		case list:
-			r.errorf("", "%s: a PUT with member %q adds to %s.%s and answers its view, not a list", owner, member, result.source.Name, member)
+			r.errorOn(owner, "", "%s: a PUT with member %q adds to %s.%s and answers its view, not a list", owner, member, result.source.Name, member)
 		case keyArg == nil:
-			r.errorf("", "%s: a PUT with member %q adds to %s.%s, and its path holds no {%s}, the table's key", owner, member, result.source.Name, member, key)
+			r.errorOn(owner, "", "%s: a PUT with member %q adds to %s.%s, and its path holds no {%s}, the table's key", owner, member, result.source.Name, member, key)
 		default:
 			kind = ir.TableOperationAdd
 		}
@@ -408,9 +408,9 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		if member != "" {
 			switch {
 			case list:
-				r.errorf("", "%s: a DELETE with member %q removes from %s.%s and answers its view, not a list", owner, member, result.source.Name, member)
+				r.errorOn(owner, "", "%s: a DELETE with member %q removes from %s.%s and answers its view, not a list", owner, member, result.source.Name, member)
 			case keyArg == nil:
-				r.errorf("", "%s: a DELETE with member %q removes from %s.%s, and its path holds no {%s}, the table's key", owner, member, result.source.Name, member, key)
+				r.errorOn(owner, "", "%s: a DELETE with member %q removes from %s.%s, and its path holds no {%s}, the table's key", owner, member, result.source.Name, member, key)
 			default:
 				kind = ir.TableOperationRemove
 			}
@@ -418,14 +418,14 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		}
 		switch {
 		case list:
-			r.errorf("", "%s: a DELETE deletes a row of %s and answers its view as it was, not a list", owner, result.source.Name)
+			r.errorOn(owner, "", "%s: a DELETE deletes a row of %s and answers its view as it was, not a list", owner, result.source.Name)
 		case keyArg == nil:
-			r.errorf("", "%s: a DELETE deletes a row of %s, and its path holds no {%s}, the table's key", owner, result.source.Name, key)
+			r.errorOn(owner, "", "%s: a DELETE deletes a row of %s, and its path holds no {%s}, the table's key", owner, result.source.Name, key)
 		default:
 			kind = ir.TableOperationDelete
 		}
 	default:
-		r.errorf("", "%s: a @tableOperation is a GET, a POST, a PATCH, a PUT or a DELETE, and this is a %s", owner, method)
+		r.errorOn(owner, "", "%s: a @tableOperation is a GET, a POST, a PATCH, a PUT or a DELETE, and this is a %s", owner, method)
 	}
 	if kind == "" {
 		return
@@ -436,37 +436,37 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		if kind == ir.TableOperationRestore {
 			holds = "deleted"
 		}
-		r.errorf("", "%s: its result is Nullable; a %s answers the row's view, and 404 when the key holds no %s row", owner, kind, holds)
+		r.errorOn(owner, "", "%s: its result is Nullable; a %s answers the row's view, and 404 when the key holds no %s row", owner, kind, holds)
 	}
 	if result.projection && writes {
-		r.errorf("", "%s: its result %s is @source(%s), a projection, which is read-only; a %s writes a table", owner, result.view.Name, result.source.Name, kind)
+		r.errorOn(owner, "", "%s: its result %s is @source(%s), a projection, which is read-only; a %s writes a table", owner, result.view.Name, result.source.Name, kind)
 		return
 	}
 	if result.source.ReleasedOf != "" && writes {
 		// A graph's Release owns a released table's rows (D139).
-		r.errorf("", "%s: its result %s is @source(%s), the released rows of %s, which the graph's release writes; a @tableOperation reads and lists them, and a %s would be overwritten", owner, result.view.Name, result.source.Name, result.source.ReleasedOf, kind)
+		r.errorOn(owner, "", "%s: its result %s is @source(%s), the released rows of %s, which the graph's release writes; a @tableOperation reads and lists them, and a %s would be overwritten", owner, result.view.Name, result.source.Name, result.source.ReleasedOf, kind)
 		return
 	}
 	if result.source.Origin == ir.OriginVersionGraph && writes {
 		// The graph's engine owns the rows of the tables it generates: a
 		// ref's version fences every write through it, and a commit and
 		// its patches are written once (#1031).
-		r.errorf("", "%s: its result %s is @source(%s), a table a version graph generates, which the graph's operations write; a @tableOperation reads and lists its rows, and a %s would write past the graph", owner, result.view.Name, result.source.Name, kind)
+		r.errorOn(owner, "", "%s: its result %s is @source(%s), a table a version graph generates, which the graph's operations write; a @tableOperation reads and lists its rows, and a %s would write past the graph", owner, result.view.Name, result.source.Name, kind)
 		return
 	}
 	if result.source.IsAppendOnlyAudit() && (kind == ir.TableOperationUpdate || kind == ir.TableOperationUpsert || kind == ir.TableOperationDelete || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove || kind == ir.TableOperationMerge || kind == ir.TableOperationRestore) {
-		r.errorf("", "%s: its result %s is @source(%s), an append-only audit table (#925); @tableOperation %s is refused because audit chain rows cannot be updated or deleted", owner, result.view.Name, result.source.Name, kind)
+		r.errorOn(owner, "", "%s: its result %s is @source(%s), an append-only audit table (#925); @tableOperation %s is refused because audit chain rows cannot be updated or deleted", owner, result.view.Name, result.source.Name, kind)
 		return
 	}
 
 	if kind == ir.TableOperationRestore && !result.model.SoftDelete {
-		r.errorf("", "%s: a restore brings back a row a delete kept, and %s has no deletedAt: a delete removes its rows, and none is left to restore", owner, result.source.Name)
+		r.errorOn(owner, "", "%s: a restore brings back a row a delete kept, and %s has no deletedAt: a delete removes its rows, and none is left to restore", owner, result.source.Name)
 		return
 	}
 	if (kind == ir.TableOperationDelete || kind == ir.TableOperationRestore) && len(op.TableOperation.By) > 0 && result.model.SoftDelete && implementsTree(result.source) {
 		// The rule is asked of the row the route names; Tree's delete and
 		// restore write the rows below it too (#1360).
-		r.errorf("", "%s: by names who may %s the row of its key, and Tree's %s of a %s takes the rows below it, which the rule is not asked of; hold the rows with @audience, whose reach every row a tree's delete takes is held to, or leave by out", owner, kind, kind, result.source.Name)
+		r.errorOn(owner, "", "%s: by names who may %s the row of its key, and Tree's %s of a %s takes the rows below it, which the rule is not asked of; hold the rows with @audience, whose reach every row a tree's delete takes is held to, or leave by out", owner, kind, kind, result.source.Name)
 		return
 	}
 	if op.TableOperation.Deleted {
@@ -477,12 +477,12 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	var memberCol *sqlutil.ColumnModel
 	if isMemberOp {
 		if op.TableOperation.Of != "" && op.TableOperation.Of != ir.TableOperationOfCaller {
-			r.errorf("", "%s: its @tableOperation names of %q; of must be %q", owner, op.TableOperation.Of, ir.TableOperationOfCaller)
+			r.errorOn(owner, "", "%s: its @tableOperation names of %q; of must be %q", owner, op.TableOperation.Of, ir.TableOperationOfCaller)
 		}
 		if op.TableOperation.Max < 0 {
-			r.errorf("", "%s: its @tableOperation names max %d; max must be a positive whole number", owner, op.TableOperation.Max)
+			r.errorOn(owner, "", "%s: its @tableOperation names max %d; max must be a positive whole number", owner, op.TableOperation.Max)
 		} else if kind == ir.TableOperationRemove && op.TableOperation.Max > 0 {
-			r.errorf("", "%s: max applies only to an add (PUT) @tableOperation, not a remove (DELETE)", owner)
+			r.errorOn(owner, "", "%s: max applies only to an add (PUT) @tableOperation, not a remove (DELETE)", owner)
 		}
 		memberCol = checkMemberColumn(owner, result, member, r)
 	}
@@ -495,7 +495,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	if tenantMember != "" {
 		tenantSets[tenantMember] = true
 		if !schema.HasTenancy() {
-			r.errorf("", "%s: its result %s is @source(%s), the memberships of a tenant, and %s resolves no tenant: an operation over the members table keeps to the request's tenant; give the API tenancy: { resolve: ... } in its config", owner, result.view.Name, result.source.Name, schema.Name)
+			r.errorOn(owner, "", "%s: its result %s is @source(%s), the memberships of a tenant, and %s resolves no tenant: an operation over the members table keeps to the request's tenant; give the API tenancy: { resolve: ... } in its config", owner, result.view.Name, result.source.Name, schema.Name)
 		}
 	}
 
@@ -506,7 +506,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	for _, arg := range path {
 		if arg == keyArg || (kind == ir.TableOperationMerge && arg.Name == ir.TableOperationInto) {
 			if column := result.column(key); column != nil && column.Def != nil && column.Def.TypeRef.Name != arg.TypeRef.Name {
-				r.errorf("", "%s: path parameter %s holds %s, and %s's key %s holds %s", owner, arg.Name, typeLabel(arg.TypeRef), result.source.Name, key, column.Def.TypeRef.Name)
+				r.errorOn(owner, "", "%s: path parameter %s holds %s, and %s's key %s holds %s", owner, arg.Name, typeLabel(arg.TypeRef), result.source.Name, key, column.Def.TypeRef.Name)
 			}
 			continue
 		}
@@ -516,15 +516,15 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		}
 		column := result.column(arg.Name)
 		if column == nil || column.Relation == "" {
-			r.errorf("", "%s: path parameter %s names neither %s's key, %s, nor the key of one of its relations (%s); a path's parameter holds the row to its parent, and nothing says what %s compares", owner, arg.Name, result.source.Name, key, relationKeys(result.model), arg.Name)
+			r.errorOn(owner, "", "%s: path parameter %s names neither %s's key, %s, nor the key of one of its relations (%s); a path's parameter holds the row to its parent, and nothing says what %s compares", owner, arg.Name, result.source.Name, key, relationKeys(result.model), arg.Name)
 			continue
 		}
 		if tenantSets[arg.Name] {
-			r.errorf("", "%s: path parameter %s names the tenant of a membership of %s, which is the request's tenant: a request may not name another; take %s out of the path", owner, arg.Name, result.source.Name, arg.Name)
+			r.errorOn(owner, "", "%s: path parameter %s names the tenant of a membership of %s, which is the request's tenant: a request may not name another; take %s out of the path", owner, arg.Name, result.source.Name, arg.Name)
 			continue
 		}
 		if !ir.RelationKeyFits(db.schema.Types[column.Relation], &ir.FieldDef{Name: arg.Name, TypeRef: arg.TypeRef}) {
-			r.errorf("", "%s: path parameter %s holds %s, which is not the type of %s's key, the row %s.%s relates to", owner, arg.Name, typeLabel(arg.TypeRef), column.Relation, result.source.Name, column.Field)
+			r.errorOn(owner, "", "%s: path parameter %s holds %s, which is not the type of %s's key, the row %s.%s relates to", owner, arg.Name, typeLabel(arg.TypeRef), column.Relation, result.source.Name, column.Field)
 			continue
 		}
 		parents = append(parents, ir.TableOperationParent{Param: arg.Name, Relation: column.Field})
@@ -534,17 +534,17 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		switch op.TableOperation.Of {
 		case ir.TableOperationOfCaller:
 			if inPath[ir.TableOperationMemberParam] || memberArg != nil {
-				r.errorf("", "%s: of %q operates on the caller's subject, so its path must not hold {%s}", owner, ir.TableOperationOfCaller, ir.TableOperationMemberParam)
+				r.errorOn(owner, "", "%s: of %q operates on the caller's subject, so its path must not hold {%s}", owner, ir.TableOperationOfCaller, ir.TableOperationMemberParam)
 			}
 			if !op.HasUserClause() {
-				r.errorf("", "%s: of %q operates on the caller's subject, and the route admits a request with none; guard it with @auth or @requirePermission, or put it in an Authenticated set", owner, ir.TableOperationOfCaller)
+				r.errorOn(owner, "", "%s: of %q operates on the caller's subject, and the route admits a request with none; guard it with @auth or @requirePermission, or put it in an Authenticated set", owner, ir.TableOperationOfCaller)
 			}
 		case "":
 			if memberArg == nil {
 				if inPath[ir.TableOperationMemberParam] {
-					r.errorf("", "%s: its path holds {%s}, and the operation takes no argument %s", owner, ir.TableOperationMemberParam, ir.TableOperationMemberParam)
+					r.errorOn(owner, "", "%s: its path holds {%s}, and the operation takes no argument %s", owner, ir.TableOperationMemberParam, ir.TableOperationMemberParam)
 				} else {
-					r.errorf("", "%s: a %s on %s.%s without of: %q requires path parameter {%s}", owner, kind, result.source.Name, member, ir.TableOperationOfCaller, ir.TableOperationMemberParam)
+					r.errorOn(owner, "", "%s: a %s on %s.%s without of: %q requires path parameter {%s}", owner, kind, result.source.Name, member, ir.TableOperationOfCaller, ir.TableOperationMemberParam)
 				}
 			} else if memberCol != nil && memberCol.Def != nil {
 				if !memberArg.Required || memberArg.TypeRef.IsArray || memberArg.TypeRef.IsArrayOfArrays || memberArg.TypeRef.IsMap || memberArg.TypeRef.Name != memberCol.Def.TypeRef.Name {
@@ -552,32 +552,32 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 					if !memberArg.Required {
 						got = "Nullable<" + got + ">"
 					}
-					r.errorf("", "%s: path parameter %s holds %s, and %s.%s holds elements of %s", owner, memberArg.Name, got, result.source.Name, memberCol.Field, memberCol.Def.TypeRef.Name)
+					r.errorOn(owner, "", "%s: path parameter %s holds %s, and %s.%s holds elements of %s", owner, memberArg.Name, got, result.source.Name, memberCol.Field, memberCol.Def.TypeRef.Name)
 				}
 			}
 		}
 	}
 	if kind == ir.TableOperationCreate && keyArg == nil && inPath[key] {
-		r.errorf("", "%s: its path holds {%s}, and the operation takes no argument %s", owner, key, key)
+		r.errorOn(owner, "", "%s: its path holds {%s}, and the operation takes no argument %s", owner, key, key)
 	}
 
 	// The other arguments.
 	for _, arg := range query {
 		if kind == ir.TableOperationList {
-			r.errorf("", "%s: argument %s is a QueryParam, and nothing says what a generated list compares it with; filter by a field with FilterBy, or write the list by hand", owner, arg.Name)
+			r.errorOn(owner, "", "%s: argument %s is a QueryParam, and nothing says what a generated list compares it with; filter by a field with FilterBy, or write the list by hand", owner, arg.Name)
 		} else {
-			r.errorf("", "%s: argument %s is a QueryParam, which a generated %s reads nothing from", owner, arg.Name, kind)
+			r.errorOn(owner, "", "%s: argument %s is a QueryParam, which a generated %s reads nothing from", owner, arg.Name, kind)
 		}
 	}
 	if kind != ir.TableOperationList {
 		if sortArg != nil {
-			r.errorf("", "%s: argument %s is a SortBy, which orders a list; a %s has none", owner, sortArg.Name, kind)
+			r.errorOn(owner, "", "%s: argument %s is a SortBy, which orders a list; a %s has none", owner, sortArg.Name, kind)
 		}
 		if search != nil {
-			r.errorf("", "%s: argument %s is a SearchQuery, which searches a list; a %s has none", owner, search.Name, kind)
+			r.errorOn(owner, "", "%s: argument %s is a SearchQuery, which searches a list; a %s has none", owner, search.Name, kind)
 		}
 		if op.Filter != nil {
-			r.errorf("", "%s: argument %s is a FilterBy, which filters a list; a %s has none", owner, op.Filter.Argument, kind)
+			r.errorOn(owner, "", "%s: argument %s is a FilterBy, which filters a list; a %s has none", owner, op.Filter.Argument, kind)
 		}
 	}
 
@@ -585,7 +585,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	if kind == ir.TableOperationMerge && (len(op.TableOperation.By) > 0 || len(parents) > 0) {
 		// A merge reaches both rows, which no row rule or parent holds to
 		// one caller or one parent (D147).
-		r.errorf("", "%s: a merge folds a row of %s into another, both by their keys alone; it takes no row rule (by) and no parent in its path: write it by hand to hold either", owner, result.source.Name)
+		r.errorOn(owner, "", "%s: a merge folds a row of %s into another, both by their keys alone; it takes no row rule (by) and no parent in its path: write it by hand to hold either", owner, result.source.Name)
 	}
 	callerSets := checkRowRule(owner, kind, op, db, result, key, parentOf, r)
 
@@ -605,12 +605,12 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 			if len(names) > 0 {
 				found = strings.Join(names, ", ")
 			}
-			r.errorf("", "%s: a %s takes one body argument, a @source view of %s, beside its path's parameters, and this takes %s", owner, kind, result.source.Name, found)
+			r.errorOn(owner, "", "%s: a %s takes one body argument, a @source view of %s, beside its path's parameters, and this takes %s", owner, kind, result.source.Name, found)
 			break
 		}
 		arg := body[0]
 		if arg.TypeRef.IsArray || arg.TypeRef.IsMap || !arg.Required {
-			r.errorf("", "%s: body argument %s holds %s; a %s takes one required view of %s", owner, arg.Name, typeLabel(arg.TypeRef), kind, result.source.Name)
+			r.errorOn(owner, "", "%s: body argument %s holds %s; a %s takes one required view of %s", owner, arg.Name, typeLabel(arg.TypeRef), kind, result.source.Name)
 			break
 		}
 		view, ok := viewOf(schema, db, owner, "body", arg.TypeRef.Name, r)
@@ -618,7 +618,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 			break
 		}
 		if view.source != result.source {
-			r.errorf("", "%s: its body %s is @source(%s) and its result %s is @source(%s); a @tableOperation reads and writes one table", owner, view.view.Name, view.source.Name, result.view.Name, result.source.Name)
+			r.errorOn(owner, "", "%s: its body %s is @source(%s) and its result %s is @source(%s); a @tableOperation reads and writes one table", owner, view.view.Name, view.source.Name, result.view.Name, result.source.Name)
 			break
 		}
 		input, inputName = view, arg.Name
@@ -630,9 +630,9 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	default:
 		for _, arg := range body {
 			if method == "GET" {
-				r.errorf("", "%s: argument %s is neither in the path nor a SortBy, a SearchQuery or a FilterBy; a generated %s reads nothing else", owner, arg.Name, kind)
+				r.errorOn(owner, "", "%s: argument %s is neither in the path nor a SortBy, a SearchQuery or a FilterBy; a generated %s reads nothing else", owner, arg.Name, kind)
 			} else {
-				r.errorf("", "%s: argument %s is a body argument, and a %s takes none", owner, arg.Name, kind)
+				r.errorOn(owner, "", "%s: argument %s is a body argument, and a %s takes none", owner, arg.Name, kind)
 			}
 		}
 	}
@@ -662,7 +662,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		}
 	}
 	if written := op.TableOperation; len(r.Errors) == failed && !tableOperationUnsaid(written) && !tableOperationsEqual(written, filled) {
-		r.errorf("", "%s: its tableOperation says %s, and its declaration makes it %s; leave the members out, the loader fills them", owner, describeTableOperation(written), describeTableOperation(filled))
+		r.errorOn(owner, "", "%s: its tableOperation says %s, and its declaration makes it %s; leave the members out, the loader fills them", owner, describeTableOperation(written), describeTableOperation(filled))
 	}
 	if len(r.Errors) == failed {
 		op.TableOperation = filled
@@ -683,11 +683,11 @@ func lastSegment(path string) string {
 func checkDeletedList(owner, kind string, result *tableView, r *Result) {
 	switch {
 	case kind != ir.TableOperationList:
-		r.errorf("", "%s: deleted lists the soft-deleted rows of a table, and this is a %s; leave deleted out", owner, kind)
+		r.errorOn(owner, "", "%s: deleted lists the soft-deleted rows of a table, and this is a %s; leave deleted out", owner, kind)
 	case result.projection:
-		r.errorf("", "%s: deleted lists the soft-deleted rows of a table, and its result %s is @source(%s), a projection, which shows the live rows of the table it projects; list the table", owner, result.view.Name, result.source.Name)
+		r.errorOn(owner, "", "%s: deleted lists the soft-deleted rows of a table, and its result %s is @source(%s), a projection, which shows the live rows of the table it projects; list the table", owner, result.view.Name, result.source.Name)
 	case result.source.ReleasedOf != "" || !result.model.SoftDelete:
-		r.errorf("", "%s: deleted lists the rows a delete kept, and %s has no deletedAt: a delete removes its rows; leave deleted out", owner, result.source.Name)
+		r.errorOn(owner, "", "%s: deleted lists the rows a delete kept, and %s has no deletedAt: a delete removes its rows; leave deleted out", owner, result.source.Name)
 	}
 }
 
@@ -701,41 +701,41 @@ func implementsTree(td *ir.TypeDef) bool {
 func checkMemberColumn(owner string, result *tableView, member string, r *Result) *sqlutil.ColumnModel {
 	col := result.column(member)
 	if col == nil {
-		r.errorf("", "%s: member %q is no column of %s", owner, member, result.source.Name)
+		r.errorOn(owner, "", "%s: member %q is no column of %s", owner, member, result.source.Name)
 		return nil
 	}
 	if col.Relation != "" {
-		r.errorf("", "%s: member %q names a relation of %s, not an ID-list column", owner, member, result.source.Name)
+		r.errorOn(owner, "", "%s: member %q names a relation of %s, not an ID-list column", owner, member, result.source.Name)
 		return nil
 	}
 	_, anchors := result.source.FieldBehavior(col.Field)
 	switch {
 	case col.Field == ir.EffectiveAudienceField:
-		r.errorf("", "%s: member %q is trigger-maintained and cannot be mutated directly; target %q instead", owner, member, ir.AudienceNamedField)
+		r.errorOn(owner, "", "%s: member %q is trigger-maintained and cannot be mutated directly; target %q instead", owner, member, ir.AudienceNamedField)
 		return nil
 	case resolvedLevel(result.source, col.Field) != "":
-		r.errorf("", "%s: member %q is trigger-maintained and cannot be mutated directly; target %q instead", owner, member, ir.NamedField(resolvedLevel(result.source, col.Field)))
+		r.errorOn(owner, "", "%s: member %q is trigger-maintained and cannot be mutated directly; target %q instead", owner, member, ir.NamedField(resolvedLevel(result.source, col.Field)))
 		return nil
 	case col.Key:
-		r.errorf("", "%s: member %q is the key of %s and cannot be mutated as a member list", owner, member, result.source.Name)
+		r.errorOn(owner, "", "%s: member %q is the key of %s and cannot be mutated as a member list", owner, member, result.source.Name)
 		return nil
 	case col.Audit != "":
-		r.errorf("", "%s: member %q is an audit field of %s and cannot be mutated as a member list", owner, member, result.source.Name)
+		r.errorOn(owner, "", "%s: member %q is an audit field of %s and cannot be mutated as a member list", owner, member, result.source.Name)
 		return nil
 	case col.Internal || col.Name == sqlutil.VersionColumn:
-		r.errorf("", "%s: member %q is internal metadata of %s and cannot be mutated as a member list", owner, member, result.source.Name)
+		r.errorOn(owner, "", "%s: member %q is internal metadata of %s and cannot be mutated as a member list", owner, member, result.source.Name)
 		return nil
 	case col.Encrypted:
-		r.errorf("", "%s: member %q is encrypted and cannot be mutated as a member list", owner, member)
+		r.errorOn(owner, "", "%s: member %q is encrypted and cannot be mutated as a member list", owner, member)
 		return nil
 	case col.Secret:
-		r.errorf("", "%s: member %q is @secret and cannot be mutated as a member list", owner, member)
+		r.errorOn(owner, "", "%s: member %q is @secret and cannot be mutated as a member list", owner, member)
 		return nil
 	case anchors || (col.Def != nil && col.Def.Owned()):
-		r.errorf("", "%s: member %q is owned by a behavior of %s and cannot be mutated directly", owner, member, result.source.Name)
+		r.errorOn(owner, "", "%s: member %q is owned by a behavior of %s and cannot be mutated directly", owner, member, result.source.Name)
 		return nil
 	case !col.IsIDList():
-		r.errorf("", "%s: member %q of %s is not a native UUID-like ID-list column (such as Identity.UUID[])", owner, member, result.source.Name)
+		r.errorOn(owner, "", "%s: member %q of %s is not a native UUID-like ID-list column (such as Identity.UUID[])", owner, member, result.source.Name)
 		return nil
 	}
 	return col
@@ -784,25 +784,25 @@ func checkResultView(owner string, schema *ir.Schema, db *tableDatabase, result 
 	for _, f := range result.view.Fields {
 		switch {
 		case f.Computed != "" && result.projection:
-			r.errorf("", "%s: its result %s has the @computed field %s, and %s is a projection, whose repository runs no behavior; read the table it projects", owner, result.view.Name, f.Name, result.source.Name)
+			r.errorOn(owner, "", "%s: its result %s has the @computed field %s, and %s is a projection, whose repository runs no behavior; read the table it projects", owner, result.view.Name, f.Name, result.source.Name)
 		case f.Computed != "" && len(visited) > 1:
-			r.errorf("", "%s: its nested result %s has the @computed field %s, which a nested include does not evaluate through the behaviors' core; leave the field out of the nested view, or write the operation by hand", owner, result.view.Name, f.Name)
+			r.errorOn(owner, "", "%s: its nested result %s has the @computed field %s, which a nested include does not evaluate through the behaviors' core; leave the field out of the nested view, or write the operation by hand", owner, result.view.Name, f.Name)
 		case f.Computed != "":
 			// A value a behavior of the table computes at a read (#812),
 			// which the handler fills from the use's view as the caller;
 			// checkSourceProjections holds it to the table's uses.
 		case f.Virtual:
-			r.errorf("", "%s: its result %s has the @virtual field %s, which no column of %s holds and no implementation of a @tableOperation fills; leave the field out of the view, or write the operation by hand", owner, result.view.Name, f.Name, result.source.Name)
+			r.errorOn(owner, "", "%s: its result %s has the @virtual field %s, which no column of %s holds and no implementation of a @tableOperation fills; leave the field out of the view, or write the operation by hand", owner, result.view.Name, f.Name, result.source.Name)
 		case result.column(f.Name) == nil:
 			inc, handled := checkNestedResultField(owner, schema, db, result, f, variantUnion, visited, r)
 			if !handled {
-				r.errorf("", "%s: its result %s has the field %s, which the repository of %s reads no column for", owner, result.view.Name, f.Name, result.source.Name)
+				r.errorOn(owner, "", "%s: its result %s has the field %s, which the repository of %s reads no column for", owner, result.view.Name, f.Name, result.source.Name)
 			} else if inc != nil {
 				includes = append(includes, *inc)
 			}
 		default:
 			if u := variantUnion(f.TypeRef.Name); u.IsVariant() && !hasField[u.By] {
-				r.errorf("", "%s: its result %s selects the variant field %s (%s) without its discriminator sibling %s; add %s to the view (D149)", owner, result.view.Name, f.Name, u.Name, u.By, u.By)
+				r.errorOn(owner, "", "%s: its result %s selects the variant field %s (%s) without its discriminator sibling %s; add %s to the view (D149)", owner, result.view.Name, f.Name, u.Name, u.By, u.By)
 			}
 		}
 	}
@@ -839,15 +839,15 @@ func checkNestedResultField(owner string, schema *ir.Schema, db *tableDatabase, 
 		return nil, false
 	}
 	if f.TypeRef.IsMap || f.TypeRef.IsArrayOfArrays {
-		r.errorf("", "%s: its result %s has relation field %s holding %s; a nested view holds one @source(%s) view or a list of them (D90)", owner, result.view.Name, f.Name, typeLabel(f.TypeRef), targetType)
+		r.errorOn(owner, "", "%s: its result %s has relation field %s holding %s; a nested view holds one @source(%s) view or a list of them (D90)", owner, result.view.Name, f.Name, typeLabel(f.TypeRef), targetType)
 		return nil, true
 	}
 	if many && !f.TypeRef.IsArray {
-		r.errorf("", "%s: its result %s has one-to-many relation field %s holding %s; a one-to-many nested view holds %s[] (D90)", owner, result.view.Name, f.Name, typeLabel(f.TypeRef), f.TypeRef.Name)
+		r.errorOn(owner, "", "%s: its result %s has one-to-many relation field %s holding %s; a one-to-many nested view holds %s[] (D90)", owner, result.view.Name, f.Name, typeLabel(f.TypeRef), f.TypeRef.Name)
 		return nil, true
 	}
 	if !many && f.TypeRef.IsArray {
-		r.errorf("", "%s: its result %s has to-one relation field %s holding %s; a to-one nested view holds one view, not a list (D90)", owner, result.view.Name, f.Name, typeLabel(f.TypeRef))
+		r.errorOn(owner, "", "%s: its result %s has to-one relation field %s holding %s; a to-one nested view holds one view, not a list (D90)", owner, result.view.Name, f.Name, typeLabel(f.TypeRef))
 		return nil, true
 	}
 	nested, ok := viewOf(schema, db, owner, "nested view "+result.view.Name+"."+f.Name, f.TypeRef.Name, r)
@@ -855,15 +855,15 @@ func checkNestedResultField(owner string, schema *ir.Schema, db *tableDatabase, 
 		return nil, true
 	}
 	if nested.projection {
-		r.errorf("", "%s: its result %s.%s holds %s, which is @source(%s), a projection; a nested view reads the related table %s (D90)", owner, result.view.Name, f.Name, nested.view.Name, nested.source.Name, targetType)
+		r.errorOn(owner, "", "%s: its result %s.%s holds %s, which is @source(%s), a projection; a nested view reads the related table %s (D90)", owner, result.view.Name, f.Name, nested.view.Name, nested.source.Name, targetType)
 		return nil, true
 	}
 	if nested.source.Name != targetType {
-		r.errorf("", "%s: its result %s.%s holds %s (@source(%s)), and relation %s.%s points at %s (D90)", owner, result.view.Name, f.Name, nested.view.Name, nested.source.Name, result.source.Name, f.Name, targetType)
+		r.errorOn(owner, "", "%s: its result %s.%s holds %s (@source(%s)), and relation %s.%s points at %s (D90)", owner, result.view.Name, f.Name, nested.view.Name, nested.source.Name, result.source.Name, f.Name, targetType)
 		return nil, true
 	}
 	if visited[nested.view.Name] {
-		r.errorf("", "%s: its result %s nests %s through %s, which cycles back through %s; break the cycle or write the operation by hand (D90)", owner, result.view.Name, nested.view.Name, f.Name, nested.view.Name)
+		r.errorOn(owner, "", "%s: its result %s nests %s through %s, which cycles back through %s; break the cycle or write the operation by hand (D90)", owner, result.view.Name, nested.view.Name, f.Name, nested.view.Name)
 		return nil, true
 	}
 	nextVisited := make(map[string]bool, len(visited)+1)
@@ -907,12 +907,12 @@ func checkRowRule(owner, kind string, op *ir.FieldDef, db *tableDatabase, result
 	rule := op.TableOperation
 	if rule == nil || len(rule.By) == 0 {
 		if rule != nil && rule.OverridePermission != "" {
-			r.errorf("", "%s: its @tableOperation names overridePermission %q, which lifts a row rule, and names no by; list the row's members that name who may reach it", owner, rule.OverridePermission)
+			r.errorOn(owner, "", "%s: its @tableOperation names overridePermission %q, which lifts a row rule, and names no by; list the row's members that name who may reach it", owner, rule.OverridePermission)
 		}
 		return nil
 	}
 	if !op.HasUserClause() {
-		r.errorf("", "%s: its row rule reaches the rows that name the caller, and the route admits a request with none; guard it with @auth or @requirePermission, or put it in an Authenticated set (D108)", owner)
+		r.errorOn(owner, "", "%s: its row rule reaches the rows that name the caller, and the route admits a request with none; guard it with @auth or @requirePermission, or put it in an Authenticated set (D108)", owner)
 	}
 	var known []string
 	for i := range result.model.Columns {
@@ -931,19 +931,19 @@ func checkRowRule(owner, kind string, op *ir.FieldDef, db *tableDatabase, result
 			again := seen[name]
 			seen[name] = true
 			if again {
-				r.errorf("", "%s: by names %s twice", owner, name)
+				r.errorOn(owner, "", "%s: by names %s twice", owner, name)
 				continue
 			}
 			if kind == ir.TableOperationCreate || kind == ir.TableOperationUpsert {
-				r.errorf("", "%s: by names %s, a seat of Seats, and a %s's row rule sets each member it names to the caller, which a seat cannot; seat the caller through Seats' takeSeat, or write the %s by hand (D108)", owner, name, kind, kind)
+				r.errorOn(owner, "", "%s: by names %s, a seat of Seats, and a %s's row rule sets each member it names to the caller, which a seat cannot; seat the caller through Seats' takeSeat, or write the %s by hand (D108)", owner, name, kind, kind)
 				continue
 			}
 			if why := seatProblem(result.source, seat); why != "" {
-				r.errorf("", "%s: by names %q, %s", owner, name, why)
+				r.errorOn(owner, "", "%s: by names %q, %s", owner, name, why)
 				continue
 			}
 			if takelessName, takeless := takelessSeat(result.source, name); takeless {
-				r.warnf("", "%s: by names %q, and Seats' %s names no take permission: any caller may take it and so reach the row; name a take permission for %s (D104, D108)", owner, name, takelessName, takelessName)
+				r.warnOn(owner, "", "%s: by names %q, and Seats' %s names no take permission: any caller may take it and so reach the row; name a take permission for %s (D104, D108)", owner, name, takelessName, takelessName)
 			}
 			continue
 		}
@@ -951,7 +951,7 @@ func checkRowRule(owner, kind string, op *ir.FieldDef, db *tableDatabase, result
 			again := seen[name]
 			seen[name] = true
 			if again {
-				r.errorf("", "%s: by names %s twice", owner, name)
+				r.errorOn(owner, "", "%s: by names %s twice", owner, name)
 				continue
 			}
 			checkRowRulePath(owner, kind, db, result, name, r)
@@ -962,18 +962,18 @@ func checkRowRule(owner, kind string, op *ir.FieldDef, db *tableDatabase, result
 		seen[name] = true
 		switch {
 		case again:
-			r.errorf("", "%s: by names %s twice", owner, name)
+			r.errorOn(owner, "", "%s: by names %s twice", owner, name)
 		case c == nil:
-			r.errorf("", "%s: by names %s, which is no member of %s; a row rule names a member that holds a subject (%s)", owner, name, result.source.Name, listed)
+			r.errorOn(owner, "", "%s: by names %s, which is no member of %s; a row rule names a member that holds a subject (%s)", owner, name, result.source.Name, listed)
 		case c.Audit != "" && c.Audit != sqlutil.AuditCreatedBy:
-			r.errorf("", "%s: by names %s, which the repository stamps at a write and says nothing of who the row is for; name createdBy, or a member of the row (%s)", owner, name, listed)
+			r.errorOn(owner, "", "%s: by names %s, which the repository stamps at a write and says nothing of who the row is for; name createdBy, or a member of the row (%s)", owner, name, listed)
 		case !subjectMember(result.source, c):
-			r.errorf("", "%s: by names %s, which holds no subject a row rule compares the caller with: text, a UUID, a list of UUIDs, a to-one relation's key or createdBy, none of them secret or a behavior's (%s)", owner, name, listed)
+			r.errorOn(owner, "", "%s: by names %s, which holds no subject a row rule compares the caller with: text, a UUID, a list of UUIDs, a to-one relation's key or createdBy, none of them secret or a behavior's (%s)", owner, name, listed)
 		case (kind != ir.TableOperationCreate && kind != ir.TableOperationUpsert) || c.Audit == sqlutil.AuditCreatedBy:
 		case name == key:
-			r.errorf("", "%s: by names %s, the key of %s, and a %s's row rule sets each member it names to the caller: a %s names no key", owner, name, result.source.Name, kind, kind)
+			r.errorOn(owner, "", "%s: by names %s, the key of %s, and a %s's row rule sets each member it names to the caller: a %s names no key", owner, name, result.source.Name, kind, kind)
 		case parents[name]:
-			r.errorf("", "%s: by names %s, which the path's {%s} sets, and a %s's row rule sets each member it names to the caller: one of them sets it", owner, name, name, kind)
+			r.errorOn(owner, "", "%s: by names %s, which the path's {%s} sets, and a %s's row rule sets each member it names to the caller: one of them sets it", owner, name, name, kind)
 		default:
 			sets[name] = true
 		}
@@ -1001,7 +1001,7 @@ type subjectPathMode struct {
 // tables, so a create's rule names none.
 func checkRowRulePath(owner, kind string, db *tableDatabase, result *tableView, path string, r *Result) {
 	if kind == ir.TableOperationCreate || kind == ir.TableOperationUpsert {
-		r.errorf("", "%s: by names the path %s, and a %s's row rule sets each member it names to the caller, which a path through other tables cannot; hold the %s to the parent's rule, or write it by hand", owner, path, kind, kind)
+		r.errorOn(owner, "", "%s: by names the path %s, and a %s's row rule sets each member it names to the caller, which a path through other tables cannot; hold the %s to the parent's rule, or write it by hand", owner, path, kind, kind)
 		return
 	}
 	walkSubjectPath("", owner, "by", db, result.model, result.source, path, subjectPathMode{allowToMany: true}, r)
@@ -1012,14 +1012,14 @@ func checkRowRulePath(owner, kind string, db *tableDatabase, result *tableView, 
 // subject (D108, D156, #808).
 func walkSubjectPath(file, owner, label string, db *tableDatabase, startModel *sqlutil.TableModel, startSource *ir.TypeDef, path string, mode subjectPathMode, r *Result) {
 	if path == "" {
-		r.errorf(file, "%s: %s names an empty path", owner, label)
+		r.errorOn(owner, file, "%s: %s names an empty path", owner, label)
 		return
 	}
 	steps := strings.Split(path, ".")
 	last := steps[len(steps)-1]
 	end, problem := stepRelations(db, startModel, startSource, steps[:len(steps)-1], mode.allowToMany)
 	if problem != "" {
-		r.errorf(file, "%s: %s names the path %s, %s", owner, label, path, problem)
+		r.errorOn(owner, file, "%s: %s names the path %s, %s", owner, label, path, problem)
 		return
 	}
 	at, source := end.model, end.source
@@ -1027,11 +1027,11 @@ func walkSubjectPath(file, owner, label string, db *tableDatabase, startModel *s
 	c := view.subjectColumn(last, mode.allowRelationField)
 	switch {
 	case c == nil:
-		r.errorf(file, "%s: %s names the path %s, which ends at %s, no member of %s; a path ends at a member that holds a subject", owner, label, path, last, at.Type)
+		r.errorOn(owner, file, "%s: %s names the path %s, which ends at %s, no member of %s; a path ends at a member that holds a subject", owner, label, path, last, at.Type)
 	case c.Audit != "" && c.Audit != sqlutil.AuditCreatedBy:
-		r.errorf(file, "%s: %s names the path %s, which ends at %s, a stamp of a write that says nothing of who the row is for", owner, label, path, last)
+		r.errorOn(owner, file, "%s: %s names the path %s, which ends at %s, a stamp of a write that says nothing of who the row is for", owner, label, path, last)
 	case source == nil || !subjectMember(source, c):
-		r.errorf(file, "%s: %s names the path %s, which ends at %s, which holds no subject a row rule compares the caller with: text, a UUID, a list of UUIDs, a to-one relation's key or createdBy", owner, label, path, last)
+		r.errorOn(owner, file, "%s: %s names the path %s, which ends at %s, which holds no subject a row rule compares the caller with: text, a UUID, a list of UUIDs, a to-one relation's key or createdBy", owner, label, path, last)
 	}
 }
 
@@ -1130,11 +1130,11 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 	behaviorsType := behaviorops.CreateBehaviorsType(body.source.Name)
 	for _, f := range body.view.Fields {
 		if f.Virtual {
-			r.errorf("", "%s: its body %s has the @virtual field %s, which no column of %s holds, so a %s has nowhere to write it", owner, body.view.Name, f.Name, body.source.Name, kind)
+			r.errorOn(owner, "", "%s: its body %s has the @virtual field %s, which no column of %s holds, so a %s has nowhere to write it", owner, body.view.Name, f.Name, body.source.Name, kind)
 			continue
 		}
 		if f.Computed != "" {
-			r.errorf("", "%s: its body %s has the @computed field %s, which a behavior of %s computes at a read and no column holds, so a %s has nowhere to write it", owner, body.view.Name, f.Name, body.source.Name, kind)
+			r.errorOn(owner, "", "%s: its body %s has the @computed field %s, which a behavior of %s computes at a read and no column holds, so a %s has nowhere to write it", owner, body.view.Name, f.Name, body.source.Name, kind)
 			continue
 		}
 		if kind == ir.TableOperationCreate && behaviorops.IsExpandedCreateBehaviorsField(f, behaviorsType) {
@@ -1143,16 +1143,16 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 		}
 		column := body.column(f.Name)
 		if column == nil {
-			r.errorf("", "%s: its body %s has the field %s, which the repository of %s writes no column for", owner, body.view.Name, f.Name, body.source.Name)
+			r.errorOn(owner, "", "%s: its body %s has the field %s, which the repository of %s writes no column for", owner, body.view.Name, f.Name, body.source.Name)
 			continue
 		}
 		set[f.Name] = true
 		if u := variantUnion(f.TypeRef.Name); u.IsVariant() {
 			if !hasField[u.By] {
-				r.errorf("", "%s: its body %s sets the variant field %s (%s) without its discriminator sibling %s; add %s to the view (D149)", owner, body.view.Name, f.Name, u.Name, u.By, u.By)
+				r.errorOn(owner, "", "%s: its body %s sets the variant field %s (%s) without its discriminator sibling %s; add %s to the view (D149)", owner, body.view.Name, f.Name, u.Name, u.By, u.By)
 			}
 			if patches {
-				r.errorf("", "%s: its body %s sets the variant field %s (%s); a generated %s updates columns independently and cannot validate %s against the row's existing %s; leave %s out of the %s body, or write the operation by hand (D149)", owner, body.view.Name, f.Name, u.Name, patchWord(kind), f.Name, u.By, f.Name, kind)
+				r.errorOn(owner, "", "%s: its body %s sets the variant field %s (%s); a generated %s updates columns independently and cannot validate %s against the row's existing %s; leave %s out of the %s body, or write the operation by hand (D149)", owner, body.view.Name, f.Name, u.Name, patchWord(kind), f.Name, u.By, f.Name, kind)
 			}
 		}
 		use, anchors := body.source.FieldBehavior(column.Field)
@@ -1160,7 +1160,7 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			// The state the row starts in (D109): the create moves the
 			// row there by the Workflow's own transition.
 			if f.TypeRef.IsArray || f.TypeRef.IsMap {
-				r.errorf("", "%s: its body %s holds %s as %s; the state a row starts in is one state of %s.%s", owner, body.view.Name, f.Name, typeLabel(f.TypeRef), body.source.Name, column.Field)
+				r.errorOn(owner, "", "%s: its body %s holds %s as %s; the state a row starts in is one state of %s.%s", owner, body.view.Name, f.Name, typeLabel(f.TypeRef), body.source.Name, column.Field)
 				continue
 			}
 			starts = append(starts, f.Name)
@@ -1197,18 +1197,18 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			why = "the tenant of a membership, which is the request's tenant: a request may not name another"
 		}
 		if why != "" {
-			r.errorf("", "%s: its body %s sets %s, %s; leave the field out of the view", owner, body.view.Name, f.Name, why)
+			r.errorOn(owner, "", "%s: its body %s sets %s, %s; leave the field out of the view", owner, body.view.Name, f.Name, why)
 			continue
 		}
 		if patches && f.Required {
-			r.errorf("", "%s: its body %s requires %s; %s %s's members are all optional, each one left out leaving its column as it is: write %s: Nullable<…>", owner, body.view.Name, f.Name, article(kind), kind, f.Name)
+			r.errorOn(owner, "", "%s: its body %s requires %s; %s %s's members are all optional, each one left out leaving its column as it is: write %s: Nullable<…>", owner, body.view.Name, f.Name, article(kind), kind, f.Name)
 		}
 	}
 	if kind != ir.TableOperationCreate && kind != ir.TableOperationUpsert {
 		if patches {
 			for _, sf := range body.source.Fields {
 				if u := variantUnion(sf.TypeRef.Name); u.IsVariant() && hasField[u.By] {
-					r.errorf("", "%s: its body %s sets %s, the discriminator of %s's variant field %s (%s); a generated %s updates columns independently and cannot keep %s valid when %s changes; leave %s out of the %s body, or write the operation by hand (D149)", owner, body.view.Name, u.By, body.source.Name, sf.Name, u.Name, patchWord(kind), sf.Name, u.By, u.By, kind)
+					r.errorOn(owner, "", "%s: its body %s sets %s, the discriminator of %s's variant field %s (%s); a generated %s updates columns independently and cannot keep %s valid when %s changes; leave %s out of the %s body, or write the operation by hand (D149)", owner, body.view.Name, u.By, body.source.Name, sf.Name, u.Name, patchWord(kind), sf.Name, u.By, u.By, kind)
 				}
 			}
 		}
@@ -1235,7 +1235,7 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 	}
 	if len(missing) > 0 {
 		sort.Strings(missing)
-		r.errorf("", "%s: its body %s leaves out %s, which %s requires and gives no default: no request could %s a row; add %s to the view, or name it in the path", owner, body.view.Name, strings.Join(missing, ", "), body.source.Name, kind, pluralIt(len(missing)))
+		r.errorOn(owner, "", "%s: its body %s leaves out %s, which %s requires and gives no default: no request could %s a row; add %s to the view, or name it in the path", owner, body.view.Name, strings.Join(missing, ", "), body.source.Name, kind, pluralIt(len(missing)))
 	}
 	return starts, hasBehaviors
 }
@@ -1296,7 +1296,7 @@ func pluralIt(n int) string {
 // columns by checkFilters, as any filter over a @source item is.
 func checkListOperation(owner string, op *ir.FieldDef, result *tableView, sortArg, search *ir.ArgumentDef, r *Result) {
 	if op.Page == nil {
-		r.errorf("", "%s: a generated list is @paginated: it reads a page of %s's rows, never the whole table", owner, result.source.Name)
+		r.errorOn(owner, "", "%s: a generated list is @paginated: it reads a page of %s's rows, never the whole table", owner, result.source.Name)
 	}
 	if sortArg != nil {
 		for _, field := range sortArg.Sort {
@@ -1307,12 +1307,12 @@ func checkListOperation(owner string, op *ir.FieldDef, result *tableView, sortAr
 				continue
 			}
 			if !column.Sortable {
-				r.errorf("", "%s: sort argument %s names %s, a column the repository of %s does not page by", owner, sortArg.Name, field, result.source.Name)
+				r.errorOn(owner, "", "%s: sort argument %s names %s, a column the repository of %s does not page by", owner, sortArg.Name, field, result.source.Name)
 			}
 		}
 	}
 	if search != nil && !result.model.Search {
-		r.errorf("", "%s: argument %s is a SearchQuery, and %s has no @searchField for it to search", owner, search.Name, result.source.Name)
+		r.errorOn(owner, "", "%s: argument %s is a SearchQuery, and %s has no @searchField for it to search", owner, search.Name, result.source.Name)
 	}
 	if op.Page != nil {
 		maxLimit := op.Page.MaxLimit
@@ -1321,7 +1321,7 @@ func checkListOperation(owner string, op *ir.FieldDef, result *tableView, sortAr
 		}
 		for _, f := range result.view.Fields {
 			if f.Computed != "" && maxLimit > ir.DefaultPageMaxLimit {
-				r.warnf("", "%s: its result %s has the @computed field %s, which the list reads through the behaviors' core once for each row, and a page may hold %d rows; a maxLimit of %d or less keeps a page's reads bounded (#812)", owner, result.view.Name, f.Name, maxLimit, ir.DefaultPageMaxLimit)
+				r.warnOn(owner, "", "%s: its result %s has the @computed field %s, which the list reads through the behaviors' core once for each row, and a page may hold %d rows; a maxLimit of %d or less keeps a page's reads bounded (#812)", owner, result.view.Name, f.Name, maxLimit, ir.DefaultPageMaxLimit)
 				break
 			}
 		}
@@ -1332,7 +1332,7 @@ func checkListOperation(owner string, op *ir.FieldDef, result *tableView, sortAr
 				continue
 			}
 			if column := result.column(field.Name); column != nil && column.Filter == sqlutil.FilterNone {
-				r.errorf("", "%s: filter argument %s names %s, a column the repository of %s keeps no filter for", owner, op.Filter.Argument, field.Name, result.source.Name)
+				r.errorOn(owner, "", "%s: filter argument %s names %s, a column the repository of %s keeps no filter for", owner, op.Filter.Argument, field.Name, result.source.Name)
 			}
 		}
 	}

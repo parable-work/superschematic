@@ -225,13 +225,7 @@ func (td *TypeDef) IsReferenceTarget() bool {
 		td.BehaviorTable != nil || td.BehaviorQueue != nil || td.RowTable != nil || td.SearchIndex {
 		return false
 	}
-	keys := 0
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			keys++
-		}
-	}
-	return keys == 1
+	return td.OneKey() != nil
 }
 
 // KeepsReferences reports whether the schema keeps references: a table

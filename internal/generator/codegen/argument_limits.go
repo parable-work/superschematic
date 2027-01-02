@@ -1,35 +1,15 @@
 package codegen
 
 import (
-	"strings"
-
 	ir "github.com/parable-work/superschematic/ir"
 )
-
-// OperationNamespace derives the kebab-case namespace of an operation set
-// from its name: "OrderQueries" is "order" and "ConnectorOperations" is
-// "connector"; Query and Mutation are "root". The router names each
-// handler from it.
-func OperationNamespace(setName string) string {
-	if setName == "Query" || setName == "Mutation" {
-		return "root"
-	}
-	name := strings.TrimSuffix(setName, "Queries")
-	name = strings.TrimSuffix(name, "Mutations")
-	name = strings.TrimSuffix(name, "Operations")
-	name = strings.TrimSuffix(name, "Actions")
-	if name == "" {
-		name = setName
-	}
-	return ToKebabCase(name)
-}
 
 // OperationLimitStem names an operation in its argument limit constants:
 // the PascalCase namespace and operation name, as the router names the
 // operation's handler, such as CatalogListItems. apigen refuses two
 // operations with one handler name, so the stem is unique in a schema.
 func OperationLimitStem(setName, operationName string) string {
-	return ToPascalCase(OperationNamespace(setName)) + ToPascalCase(operationName)
+	return ImplementationName(OperationNamespace(setName), operationName)
 }
 
 // ArgumentLimits holds the limits that one operation argument declares

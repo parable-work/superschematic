@@ -14,7 +14,7 @@ import (
 // behaviorops.ExpandCreateBehaviors so any collision is refused cleanly and
 // reported among the verification pass's findings.
 func CheckTableCreateBehaviors(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkTableCreateBehaviors(schema, in, r)
 	return r
 }
@@ -56,7 +56,7 @@ func checkTableCreateBehaviors(schema *ir.Schema, in Input, r *Result) {
 			checkedTables[t.Table.Name] = true
 			for _, fd := range t.Table.Fields {
 				if fd != nil && fd.Name == ir.TableOperationBehaviors {
-					r.errorf(t.Body.Owner, "%s: %s composes behaviors that take create parameters (%s), and %s already declares a field %s, which collides with the %s member added to %s; rename %s.%s (#729)",
+					r.errorOn(t.Operation, t.Body.Owner, "%s: %s composes behaviors that take create parameters (%s), and %s already declares a field %s, which collides with the %s member added to %s; rename %s.%s (#729)",
 						t.Operation, t.Table.Name, strings.Join(t.Members, ", "), t.Table.Name, ir.TableOperationBehaviors, ir.TableOperationBehaviors, t.Body.Name, t.Table.Name, ir.TableOperationBehaviors)
 					break
 				}
@@ -67,7 +67,7 @@ func checkTableCreateBehaviors(schema *ir.Schema, in Input, r *Result) {
 			wantType := behaviorops.CreateBehaviorsType(t.Table.Name)
 			for _, fd := range t.Body.Fields {
 				if fd != nil && fd.Name == ir.TableOperationBehaviors && !behaviorops.IsExpandedCreateBehaviorsField(fd, wantType) {
-					r.errorf(t.Body.Owner, "%s: its body %s already declares a field %s, which collides with the %s member added for %s's create behavior parameters (%s); rename or remove %s.%s (#729)",
+					r.errorOn(t.Operation, t.Body.Owner, "%s: its body %s already declares a field %s, which collides with the %s member added for %s's create behavior parameters (%s); rename or remove %s.%s (#729)",
 						t.Operation, t.Body.Name, ir.TableOperationBehaviors, ir.TableOperationBehaviors, t.Table.Name, strings.Join(t.Members, ", "), t.Body.Name, ir.TableOperationBehaviors)
 					break
 				}
@@ -91,7 +91,7 @@ func checkTableCreateBehaviors(schema *ir.Schema, in Input, r *Result) {
 				key := t.Body.Name + "|result|" + other
 				if !reportedReuse[key] {
 					reportedReuse[key] = true
-					r.errorf(t.Body.Owner, "%s: create body %s receives expanded %s for %s's create behavior parameters (%s), so it cannot also be the result view of %s; define a separate create input view (#729)",
+					r.errorOn(t.Operation, t.Body.Owner, "%s: create body %s receives expanded %s for %s's create behavior parameters (%s), so it cannot also be the result view of %s; define a separate create input view (#729)",
 						t.Operation, t.Body.Name, ir.TableOperationBehaviors, t.Table.Name, strings.Join(t.Members, ", "), other)
 				}
 			}
@@ -113,7 +113,7 @@ func checkTableCreateBehaviors(schema *ir.Schema, in Input, r *Result) {
 				key := t.Body.Name + "|arg|" + other
 				if !reportedReuse[key] {
 					reportedReuse[key] = true
-					r.errorf(t.Body.Owner, "%s: create body %s receives expanded %s for %s's create behavior parameters (%s), so it cannot also be %s; define a separate create input view (#729)",
+					r.errorOn(t.Operation, t.Body.Owner, "%s: create body %s receives expanded %s for %s's create behavior parameters (%s), so it cannot also be %s; define a separate create input view (#729)",
 						t.Operation, t.Body.Name, ir.TableOperationBehaviors, t.Table.Name, strings.Join(t.Members, ", "), role)
 				}
 			}
@@ -139,7 +139,7 @@ func checkTableCreateBehaviors(schema *ir.Schema, in Input, r *Result) {
 		plannedTables[t.Table.Name] = true
 		plan, err := planner.PlanCreateBehaviors(t.Table)
 		if err != nil {
-			r.errorf(t.Body.Owner, "%s: create behaviors of %s: %v", t.Operation, t.Table.Name, err)
+			r.errorOn(t.Operation, t.Body.Owner, "%s: create behaviors of %s: %v", t.Operation, t.Table.Name, err)
 			continue
 		}
 		if plan == nil {
@@ -148,31 +148,31 @@ func checkTableCreateBehaviors(schema *ir.Schema, in Input, r *Result) {
 		for _, td := range plan.Types {
 			switch {
 			case imported[td.Name] || schema.Unions[td.Name] != nil || schema.Scalars[td.Name] != nil || schema.Inputs[td.Name] != nil || schema.Enums[td.Name] != nil:
-				r.errorf(t.Body.Owner, "%s: create behaviors of %s add type %s, and %s already declares or imports one of that name; rename it (#729)", t.Operation, t.Table.Name, td.Name, schema.Name)
+				r.errorOn(t.Operation, t.Body.Owner, "%s: create behaviors of %s add type %s, and %s already declares or imports one of that name; rename it (#729)", t.Operation, t.Table.Name, td.Name, schema.Name)
 			case schema.Types[td.Name] != nil:
 				held := schema.Types[td.Name]
 				if held.Origin != ir.OriginBehavior || !behaviorops.SameExpandedType(held, td) {
-					r.errorf(t.Body.Owner, "%s: create behaviors of %s add type %s, and %s already declares a type of that name; rename it (#729)", t.Operation, t.Table.Name, td.Name, schema.Name)
+					r.errorOn(t.Operation, t.Body.Owner, "%s: create behaviors of %s add type %s, and %s already declares a type of that name; rename it (#729)", t.Operation, t.Table.Name, td.Name, schema.Name)
 				}
 			case plannedTypes[td.Name] != nil && !behaviorops.SameExpandedType(plannedTypes[td.Name], td):
-				r.errorf(t.Body.Owner, "%s: create behaviors of %s add type %s, which collides with another table's create behavior type of that name (#729)", t.Operation, t.Table.Name, td.Name)
+				r.errorOn(t.Operation, t.Body.Owner, "%s: create behaviors of %s add type %s, which collides with another table's create behavior type of that name (#729)", t.Operation, t.Table.Name, td.Name)
 			}
 			plannedTypes[td.Name] = td
 		}
 		for _, ed := range plan.Enums {
 			switch {
 			case imported[ed.Name] || schema.Unions[ed.Name] != nil || schema.Scalars[ed.Name] != nil || schema.Inputs[ed.Name] != nil || schema.Types[ed.Name] != nil:
-				r.errorf(t.Body.Owner, "%s: create behaviors of %s add enum %s, and %s already declares or imports one of that name; rename it (#729)", t.Operation, t.Table.Name, ed.Name, schema.Name)
+				r.errorOn(t.Operation, t.Body.Owner, "%s: create behaviors of %s add enum %s, and %s already declares or imports one of that name; rename it (#729)", t.Operation, t.Table.Name, ed.Name, schema.Name)
 			case schema.Enums[ed.Name] != nil:
 				held := schema.Enums[ed.Name]
 				if held.Origin != ir.OriginBehavior {
-					r.errorf(t.Body.Owner, "%s: create behaviors of %s add enum %s, and %s already declares an enum of that name; rename it (#729)", t.Operation, t.Table.Name, ed.Name, schema.Name)
+					r.errorOn(t.Operation, t.Body.Owner, "%s: create behaviors of %s add enum %s, and %s already declares an enum of that name; rename it (#729)", t.Operation, t.Table.Name, ed.Name, schema.Name)
 				} else if !behaviorops.SameEnumValues(held, ed) {
-					r.errorf(t.Body.Owner, "%s: create behaviors of %s add enum %s (%s), which %s already holds with values (%s) (#729)",
+					r.errorOn(t.Operation, t.Body.Owner, "%s: create behaviors of %s add enum %s (%s), which %s already holds with values (%s) (#729)",
 						t.Operation, t.Table.Name, ed.Name, strings.Join(enumWireValues(ed), ", "), schema.Name, strings.Join(enumWireValues(held), ", "))
 				}
 			case plannedEnums[ed.Name] != nil && !behaviorops.SameEnumValues(plannedEnums[ed.Name], ed):
-				r.errorf(t.Body.Owner, "%s: create behaviors of %s add enum %s, which collides with another table's create behavior enum of that name (#729)", t.Operation, t.Table.Name, ed.Name)
+				r.errorOn(t.Operation, t.Body.Owner, "%s: create behaviors of %s add enum %s, which collides with another table's create behavior enum of that name (#729)", t.Operation, t.Table.Name, ed.Name)
 			}
 			plannedEnums[ed.Name] = ed
 		}

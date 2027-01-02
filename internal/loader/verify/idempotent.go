@@ -29,11 +29,11 @@ func checkIdempotency(schema *ir.Schema, in Input, r *Result) {
 		tables = append(tables, name)
 		switch {
 		case schema.Kind != ir.SchemaKindDB:
-			r.errorf("", "type %s: implements %s, which marks a DB table of a DB schema (this service is kind %s)", name, ir.IdempotencyKeysTraitName, schema.Kind)
+			r.errorOn(name, "", "type %s: implements %s, which marks a DB table of a DB schema (this service is kind %s)", name, ir.IdempotencyKeysTraitName, schema.Kind)
 		case td.Role != ir.RoleDBTable:
-			r.errorf("", "type %s: implements %s, which marks a DB table (this type has role %s)", name, ir.IdempotencyKeysTraitName, td.Role)
+			r.errorOn(name, "", "type %s: implements %s, which marks a DB table (this type has role %s)", name, ir.IdempotencyKeysTraitName, td.Role)
 		case td.User != nil || td.UserRole != nil:
-			r.errorf("", "type %s: a table is the user model's or the idempotency keys', not both", name)
+			r.errorOn(name, "", "type %s: a table is the user model's or the idempotency keys', not both", name)
 		}
 	}
 	if len(tables) > 1 {
@@ -55,20 +55,20 @@ func checkIdempotency(schema *ir.Schema, in Input, r *Result) {
 			switch strings.ToUpper(op.HTTPMethod) {
 			case "POST", "PUT", "PATCH", "DELETE":
 			default:
-				r.errorf("", "%s: @idempotent on a %s, which a caller repeats freely; it marks a POST, PUT, PATCH or DELETE", owner, methodName(op.HTTPMethod))
+				r.errorOn(owner, "", "%s: @idempotent on a %s, which a caller repeats freely; it marks a POST, PUT, PATCH or DELETE", owner, methodName(op.HTTPMethod))
 			}
 			switch {
 			case op.FileDownload != nil:
-				r.errorf("", "%s: @idempotent on a FileDownload result, whose answer is a file, not the JSON envelope a repeat is answered", owner)
+				r.errorOn(owner, "", "%s: @idempotent on a FileDownload result, whose answer is a file, not the JSON envelope a repeat is answered", owner)
 			case op.HTTPBinaryStream != nil:
-				r.errorf("", "%s: @idempotent on an httpBinaryStream result, whose answer is a stream, not the JSON envelope a repeat is answered", owner)
+				r.errorOn(owner, "", "%s: @idempotent on an httpBinaryStream result, whose answer is a stream, not the JSON envelope a repeat is answered", owner)
 			case op.ManualRouteRegistration:
-				r.errorf("", "%s: @idempotent on a @manualRouteRegistration operation, whose handler answers as it likes; keep its keys in the handler", owner)
+				r.errorOn(owner, "", "%s: @idempotent on a @manualRouteRegistration operation, whose handler answers as it likes; keep its keys in the handler", owner)
 			case set.Encrypted || op.Encrypted:
-				r.errorf("", "%s: @idempotent on an encrypted operation, whose body each call seals anew, so a repeat never sends the same request", owner)
+				r.errorOn(owner, "", "%s: @idempotent on an encrypted operation, whose body each call seals anew, so a repeat never sends the same request", owner)
 			}
 			if op.Idempotent.TTLSeconds < 0 || op.Idempotent.TTLSeconds > ir.MaxIdempotencyTTLSeconds {
-				r.errorf("", "%s: @idempotent ttl is %d seconds; it is above 0 and at most %d", owner, op.Idempotent.TTLSeconds, ir.MaxIdempotencyTTLSeconds)
+				r.errorOn(owner, "", "%s: @idempotent ttl is %d seconds; it is above 0 and at most %d", owner, op.Idempotent.TTLSeconds, ir.MaxIdempotencyTTLSeconds)
 			}
 		}
 	}

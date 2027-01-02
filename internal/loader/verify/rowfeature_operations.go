@@ -33,7 +33,7 @@ func RowFeatureOperationsMessage(set *ir.OperationSet, problem OperationsProblem
 // (rowfeatureops.Expand), which it runs before Run, so the operations it
 // adds meet every check an authored operation meets.
 func CheckRowFeatureOperations(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkRowFeatureOperations(schema, in, r)
 	return r
 }
@@ -58,7 +58,7 @@ func checkRowFeatureOperations(schema *ir.Schema, in Input, r *Result) {
 	}
 	if schema.Kind != ir.SchemaKindAPI {
 		for _, set := range sets {
-			r.errorf("", "%s: @rowFeatureOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
 		}
 		return
 	}
@@ -100,7 +100,7 @@ func checkRowFeatureOperations(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		if other := served[typeName]; other != nil {
-			r.errorf("", "%s: @rowFeatureOperations names %s, which %s names too: an API serves a table's references and files from one set", set.Name, typeName, other.Name)
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations names %s, which %s names too: an API serves a table's references and files from one set", set.Name, typeName, other.Name)
 			continue
 		}
 		served[typeName] = set
@@ -109,7 +109,7 @@ func checkRowFeatureOperations(schema *ir.Schema, in Input, r *Result) {
 		}
 		plan, err := rowfeatureops.PlanSet(set, schema, in.Database, reg)
 		if err != nil {
-			r.errorf("", "%s: @rowFeatureOperations(%s): %v", set.Name, typeName, strings.TrimPrefix(err.Error(), "rowfeatureops: "+set.Name+": "))
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations(%s): %v", set.Name, typeName, strings.TrimPrefix(err.Error(), "rowfeatureops: "+set.Name+": "))
 			continue
 		}
 		planned = append(planned, operationPlan{set: set, decorator: "@rowFeatureOperations(" + typeName + ")", Plan: plan.Expansion()})
@@ -128,9 +128,9 @@ func checkRowFeatureOptions(set *ir.OperationSet, r *Result) {
 	for _, name := range cfg.Operations {
 		switch {
 		case !slices.Contains(ir.RowFeatureOperationNames, name):
-			r.errorf("", "%s: @rowFeatureOperations lists the operation %q, which is none of a table's references and files: its operations are %s", set.Name, name, known)
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations lists the operation %q, which is none of a table's references and files: its operations are %s", set.Name, name, known)
 		case seen[name]:
-			r.errorf("", "%s: @rowFeatureOperations lists the operation %s twice", set.Name, name)
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations lists the operation %s twice", set.Name, name)
 		}
 		seen[name] = true
 	}
@@ -138,13 +138,13 @@ func checkRowFeatureOptions(set *ir.OperationSet, r *Result) {
 	for _, name := range operations {
 		switch {
 		case !slices.Contains(ir.RowFeatureOperationNames, name):
-			r.errorf("", "%s: @rowFeatureOperations names permissions for %q, which is none of its operations: they are %s", set.Name, name, known)
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations names permissions for %q, which is none of its operations: they are %s", set.Name, name, known)
 		case !cfg.Serves(name):
-			r.errorf("", "%s: @rowFeatureOperations names permissions for %s, which the set does not serve: its operations lists %s", set.Name, name, strings.Join(cfg.Operations, ", "))
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations names permissions for %s, which the set does not serve: its operations lists %s", set.Name, name, strings.Join(cfg.Operations, ", "))
 		case len(cfg.Permissions[name]) == 0 || slices.Contains(cfg.Permissions[name], ""):
-			r.errorf("", "%s: @rowFeatureOperations names no permission for %s: permissions.%s lists the permissions the operation needs, at least one", set.Name, name, name)
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations names no permission for %s: permissions.%s lists the permissions the operation needs, at least one", set.Name, name, name)
 		case set.Public:
-			r.errorf("", "%s: @rowFeatureOperations names permissions for %s, and @publicRoute on the class opens every route it serves: a public route needs no caller", set.Name, name)
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations names permissions for %s, and @publicRoute on the class opens every route it serves: a public route needs no caller", set.Name, name)
 		}
 	}
 }
@@ -159,10 +159,10 @@ func rowFeatureTable(set *ir.OperationSet, db *ir.Schema, r *Result) bool {
 	td := db.Types[typeName]
 	switch {
 	case td == nil:
-		r.errorf("", "%s: @rowFeatureOperations names %s, which %s does not declare", set.Name, typeName, db.Name)
+		r.errorOn(set.Name, "", "%s: @rowFeatureOperations names %s, which %s does not declare", set.Name, typeName, db.Name)
 		return false
 	case td.Role != ir.RoleDBTable || td.JsonField:
-		r.errorf("", "%s: @rowFeatureOperations names %s, which is not a table of %s: a set serves a table marked @references or @attachments, or one a reference may point at (D154)", set.Name, typeName, db.Name)
+		r.errorOn(set.Name, "", "%s: @rowFeatureOperations names %s, which is not a table of %s: a set serves a table marked @references or @attachments, or one a reference may point at (D154)", set.Name, typeName, db.Name)
 		return false
 	}
 	var keys []string
@@ -173,13 +173,13 @@ func rowFeatureTable(set *ir.OperationSet, db *ir.Schema, r *Result) bool {
 	}
 	switch {
 	case len(keys) == 0:
-		r.errorf("", "%s: @rowFeatureOperations names %s, which has no @key field: its operations' routes address a row by its key", set.Name, typeName)
+		r.errorOn(set.Name, "", "%s: @rowFeatureOperations names %s, which has no @key field: its operations' routes address a row by its key", set.Name, typeName)
 		return false
 	case len(keys) > 1:
-		r.errorf("", "%s: @rowFeatureOperations names %s, whose key is %d fields (%s): its operations' routes address a row by one", set.Name, typeName, len(keys), strings.Join(keys, ", "))
+		r.errorOn(set.Name, "", "%s: @rowFeatureOperations names %s, whose key is %d fields (%s): its operations' routes address a row by one", set.Name, typeName, len(keys), strings.Join(keys, ", "))
 		return false
 	case keys[0] == ir.RowFeatureFileParam:
-		r.errorf("", "%s: @rowFeatureOperations names %s, whose key field is named %s, as the path parameter of a file's routes is: rename the key, or serve its files from code of the project's own", set.Name, typeName, keys[0])
+		r.errorOn(set.Name, "", "%s: @rowFeatureOperations names %s, whose key field is named %s, as the path parameter of a file's routes is: rename the key, or serve its files from code of the project's own", set.Name, typeName, keys[0])
 		return false
 	}
 	offered := 0
@@ -189,7 +189,7 @@ func rowFeatureTable(set *ir.OperationSet, db *ir.Schema, r *Result) bool {
 		}
 	}
 	if offered == 0 {
-		r.errorf("", "%s: @rowFeatureOperations names %s, which keeps no references (@references), holds no files (@attachments), tells nobody of a mention (@mentions), is shared at no level (its @audience's levels) and is no table a reference may point at: mark it @references or @attachments (D154)", set.Name, typeName)
+		r.errorOn(set.Name, "", "%s: @rowFeatureOperations names %s, which keeps no references (@references), holds no files (@attachments), tells nobody of a mention (@mentions), is shared at no level (its @audience's levels) and is no table a reference may point at: mark it @references or @attachments (D154)", set.Name, typeName)
 		return false
 	}
 	ok := true
@@ -202,7 +202,7 @@ func rowFeatureTable(set *ir.OperationSet, db *ir.Schema, r *Result) bool {
 				ir.RowFeatureMentions:    "whose documents mention nobody: mark it @mentions",
 				ir.RowFeatureAccess:      "whose rows are shared at no level, so whoever reads one may write it: give its @audience levels",
 			}[ir.RowFeatureOf(op)]
-			r.errorf("", "%s: @rowFeatureOperations lists %s, and %s is a table %s (D154)", set.Name, op, typeName, why)
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations lists %s, and %s is a table %s (D154)", set.Name, op, typeName, why)
 			ok = false
 		}
 	}
@@ -229,19 +229,19 @@ func rowFeatureBucket(schema *ir.Schema, set *ir.OperationSet, db *ir.Schema, r 
 	switch {
 	case cfg.Bucket != "" && !slices.Contains(listed, cfg.Bucket):
 		if len(listed) == 0 {
-			r.errorf("", "%s: @rowFeatureOperations names the bucket %s, and %s lists no bucket: add it to the API's buckets", set.Name, cfg.Bucket, schema.Name)
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations names the bucket %s, and %s lists no bucket: add it to the API's buckets", set.Name, cfg.Bucket, schema.Name)
 		} else {
-			r.errorf("", "%s: @rowFeatureOperations names the bucket %s, which is none of %s's buckets (%s)", set.Name, cfg.Bucket, schema.Name, strings.Join(listed, ", "))
+			r.errorOn(set.Name, "", "%s: @rowFeatureOperations names the bucket %s, which is none of %s's buckets (%s)", set.Name, cfg.Bucket, schema.Name, strings.Join(listed, ", "))
 		}
 		return false
 	case !files && cfg.Bucket != "":
-		r.errorf("", "%s: @rowFeatureOperations names the bucket %s, and the set serves no operation that reads one: take bucket off its options", set.Name, cfg.Bucket)
+		r.errorOn(set.Name, "", "%s: @rowFeatureOperations names the bucket %s, and the set serves no operation that reads one: take bucket off its options", set.Name, cfg.Bucket)
 		return false
 	case files && cfg.Bucket == "" && len(listed) == 0:
-		r.errorf("", "%s: @rowFeatureOperations(%s) serves %s's files, which an upload puts in a bucket, and %s lists none: add the Bucket service that holds them to the API's buckets", set.Name, cfg.Type, cfg.Type, schema.Name)
+		r.errorOn(set.Name, "", "%s: @rowFeatureOperations(%s) serves %s's files, which an upload puts in a bucket, and %s lists none: add the Bucket service that holds them to the API's buckets", set.Name, cfg.Type, cfg.Type, schema.Name)
 		return false
 	case files && cfg.Bucket == "" && len(listed) > 1:
-		r.errorf("", "%s: @rowFeatureOperations(%s) serves %s's files, and %s lists %d buckets (%s): name the one that holds them, { bucket: %q }", set.Name, cfg.Type, cfg.Type, schema.Name, len(listed), strings.Join(listed, ", "), listed[0])
+		r.errorOn(set.Name, "", "%s: @rowFeatureOperations(%s) serves %s's files, and %s lists %d buckets (%s): name the one that holds them, { bucket: %q }", set.Name, cfg.Type, cfg.Type, schema.Name, len(listed), strings.Join(listed, ", "), listed[0])
 		return false
 	}
 	return true

@@ -145,13 +145,6 @@ func sinkValues(sink *ir.EventSink, payload *ir.TypeDef) []ir.EventSinkValue {
 
 // payloadRequires reports whether the event always holds field of payload.
 func payloadRequires(payload *ir.TypeDef, field string) bool {
-	if payload == nil {
-		return false
-	}
-	for _, fd := range payload.Fields {
-		if fd != nil && fd.Name == field {
-			return fd.Required
-		}
-	}
-	return false
+	fd := payload.Field(field)
+	return fd != nil && fd.Required
 }

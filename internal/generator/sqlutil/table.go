@@ -139,15 +139,7 @@ func ColumnNameIn(schema *ir.Schema, f *ir.FieldDef) string {
 
 // FieldNamed is td's field named name, or nil.
 func FieldNamed(td *ir.TypeDef, name string) *ir.FieldDef {
-	if td == nil {
-		return nil
-	}
-	for _, f := range td.Fields {
-		if f != nil && f.Name == name {
-			return f
-		}
-	}
-	return nil
+	return td.Field(name)
 }
 
 // KeyColumnIn is the column an @index key of td, a table of schema, names:
@@ -174,14 +166,7 @@ func AuditColumnIn(td *ir.TypeDef, name string) string {
 // id, else nil when the table declares neither and relies on the generated id
 // column.
 func KeyFieldOf(td *ir.TypeDef) *ir.FieldDef {
-	if td != nil {
-		for _, f := range td.Fields {
-			if f != nil && f.Key {
-				return f
-			}
-		}
-	}
-	return FieldNamed(td, "id")
+	return td.KeyOrID()
 }
 
 // KeyColumnOf is the column of td's primary key: its @key field's, else

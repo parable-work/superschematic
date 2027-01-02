@@ -33,22 +33,22 @@ func checkJobs(schema *ir.Schema, r *Result) {
 			continue
 		}
 		if err := registry.CheckJob(job); err != nil {
-			r.errorf("", "job %s: %v", job.Name, err)
+			r.errorOn(job.Name, "", "job %s: %v", job.Name, err)
 			continue
 		}
 		switch {
 		case seen[job.Name]:
-			r.errorf("", "job %s is declared twice", job.Name)
+			r.errorOn(job.Name, "", "job %s is declared twice", job.Name)
 			continue
 		case schema.Types[job.Name] != nil:
-			r.errorf("", "job %s takes the name of a type of the schema; a job's class is no type, so give one of them another name", job.Name)
+			r.errorOn(job.Name, "", "job %s takes the name of a type of the schema; a job's class is no type, so give one of them another name", job.Name)
 		case sets[job.Name]:
-			r.errorf("", "job %s takes the name of an operation set of the schema; give one of them another name", job.Name)
+			r.errorOn(job.Name, "", "job %s takes the name of an operation set of the schema; give one of them another name", job.Name)
 		}
 		seen[job.Name] = true
 		method := goutil.GoPublicIdentifier(job.Name)
 		if other, clash := methods[method]; clash {
-			r.errorf("", "jobs %s and %s are both the method %s of the API's Jobs interface; give one of them another name", other, job.Name, method)
+			r.errorOn(job.Name, "", "jobs %s and %s are both the method %s of the API's Jobs interface; give one of them another name", other, job.Name, method)
 			continue
 		}
 		methods[method] = job.Name

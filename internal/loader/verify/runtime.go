@@ -20,10 +20,10 @@ func checkRuntimeFields(schema *ir.Schema, r *Result) {
 				continue
 			}
 			if !td.EnvVars {
-				r.errorf(td.Owner, "%s.%s: Runtime<T> marks a field of an @envVars class; %s is not @envVars", td.Name, field.Name, td.Name)
+				r.fieldError(td, field.Name, "%s.%s: Runtime<T> marks a field of an @envVars class; %s is not @envVars", td.Name, field.Name, td.Name)
 			}
 			if field.Secret {
-				r.errorf(td.Owner, "%s.%s: a Secret<T> field cannot be Runtime<T>; a credential changes with a restart", td.Name, field.Name)
+				r.fieldError(td, field.Name, "%s.%s: a Secret<T> field cannot be Runtime<T>; a credential changes with a restart", td.Name, field.Name)
 			}
 		}
 	}

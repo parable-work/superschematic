@@ -186,17 +186,8 @@ func validateTenancy(td *TypeDef) []error {
 		if td.TenantGlobal {
 			errs = append(errs, fmt.Errorf("%s: @tenant cannot be combined with @tenantGlobal", td.Name))
 		}
-		if td.Tenant.HostField != "" {
-			found := false
-			for _, f := range td.Fields {
-				if f != nil && f.Name == td.Tenant.HostField {
-					found = true
-					break
-				}
-			}
-			if !found {
-				errs = append(errs, fmt.Errorf("%s: @tenant hostField %q does not name a field on %s", td.Name, td.Tenant.HostField, td.Name))
-			}
+		if td.Tenant.HostField != "" && td.Field(td.Tenant.HostField) == nil {
+			errs = append(errs, fmt.Errorf("%s: @tenant hostField %q does not name a field on %s", td.Name, td.Tenant.HostField, td.Name))
 		}
 	}
 	if td.TenantScoped && td.TenantGlobal {

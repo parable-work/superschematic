@@ -23,7 +23,7 @@ func ErasureOperationsMessage(set *ir.OperationSet, problem OperationsProblem) s
 // CheckErasureOperations runs the @erasureOperations checks alone so the
 // loader can verify before erasureops.Expand adds the operations and types.
 func CheckErasureOperations(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkErasureOperations(schema, in, r)
 	return r
 }
@@ -39,44 +39,44 @@ func checkErasureOperations(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		if schema.Kind != ir.SchemaKindAPI {
-			r.errorf("", "%s: @erasureOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
+			r.errorOn(set.Name, "", "%s: @erasureOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
 			continue
 		}
 		if set.Public {
-			r.errorf("", "%s: @publicRoute on an @erasureOperations class would expose cross-store erasure routes without authentication", set.Name)
+			r.errorOn(set.Name, "", "%s: @publicRoute on an @erasureOperations class would expose cross-store erasure routes without authentication", set.Name)
 		}
 		checkOperationClass(set, ErasureOperationsMessage, func(op *ir.FieldDef) bool {
 			return op.Origin == ir.OriginErasure
 		}, r)
 		rootName := set.ErasureOperations.Root
 		if prev, dup := seenRoots[rootName]; dup {
-			r.errorf("", "%s: @erasureOperations(%s) is already declared on %s", set.Name, rootName, prev)
+			r.errorOn(set.Name, "", "%s: @erasureOperations(%s) is already declared on %s", set.Name, rootName, prev)
 			continue
 		}
 		seenRoots[rootName] = set.Name
 
 		if in.Database == nil {
-			r.errorf("", "%s: @erasureOperations(%s) serves erasures of the API's database, and %s connects to none: set its authDb or give it one DB dependency", set.Name, rootName, schema.Name)
+			r.errorOn(set.Name, "", "%s: @erasureOperations(%s) serves erasures of the API's database, and %s connects to none: set its authDb or give it one DB dependency", set.Name, rootName, schema.Name)
 			continue
 		}
 		root := in.Database.Types[rootName]
 		if root == nil || root.ErasureRoot == nil {
-			r.errorf("", "%s: @erasureOperations(%s): %s declares no @erasureRoot table %s", set.Name, rootName, in.Database.Name, rootName)
+			r.errorOn(set.Name, "", "%s: @erasureOperations(%s): %s declares no @erasureRoot table %s", set.Name, rootName, in.Database.Name, rootName)
 			continue
 		}
 		for _, part := range ir.ErasureParts {
 			if in.Database.ErasurePart(part) == nil {
-				r.errorf("", "%s: @erasureOperations(%s): database %s is missing @erasure(%q)", set.Name, rootName, in.Database.Name, part)
+				r.errorOn(set.Name, "", "%s: @erasureOperations(%s): database %s is missing @erasure(%q)", set.Name, rootName, in.Database.Name, part)
 			}
 		}
 		for _, perm := range set.Permissions {
 			if !identityPermission.MatchString(perm) {
-				r.errorf("", "%s: @erasureOperations names invalid permission %q", set.Name, perm)
+				r.errorOn(set.Name, "", "%s: @erasureOperations names invalid permission %q", set.Name, perm)
 			}
 		}
 		plan, err := erasureops.PlanSet(set, in.Database, in.registry())
 		if err != nil {
-			r.errorf("", "%s: @erasureOperations: %v", set.Name, err)
+			r.errorOn(set.Name, "", "%s: @erasureOperations: %v", set.Name, err)
 			continue
 		}
 		planned = append(planned, operationPlan{

@@ -45,18 +45,8 @@ func ColumnOf(schema *ir.Schema, field *ir.FieldDef, scalarTypes map[string]stri
 // KeyColumnType is the SQL type of a table's key column, td of schema: its
 // @key field's, else its id field's, else the UUID of the id sqlgen adds.
 func KeyColumnType(schema *ir.Schema, td *ir.TypeDef, scalarTypes map[string]string) string {
-	if td == nil {
-		return "UUID"
-	}
-	for _, field := range td.Fields {
-		if field.Key {
-			return ColumnType(schema, field, scalarTypes)
-		}
-	}
-	for _, field := range td.Fields {
-		if field.Name == "id" {
-			return ColumnType(schema, field, scalarTypes)
-		}
+	if key := td.KeyOrID(); key != nil {
+		return ColumnType(schema, key, scalarTypes)
 	}
 	return "UUID"
 }
@@ -64,10 +54,5 @@ func KeyColumnType(schema *ir.Schema, td *ir.TypeDef, scalarTypes map[string]str
 // HasIDColumn reports whether a table has the id column sqlgen adds to a
 // table that declares no key: it has no @key field and no field named id.
 func HasIDColumn(td *ir.TypeDef) bool {
-	for _, field := range td.Fields {
-		if field.Key || field.Name == "id" {
-			return false
-		}
-	}
-	return true
+	return td.KeyOrID() == nil
 }

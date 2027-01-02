@@ -28,7 +28,7 @@ func checkDependenciesConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorR
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	switch workflows := workflowUses(td); len(workflows) {
 	case 0:

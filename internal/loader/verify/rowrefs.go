@@ -34,11 +34,11 @@ func checkRowFeatures(schema *ir.Schema, in Input, r *Result) {
 		for _, name := range td.RowReferences.Tables {
 			target := schema.Types[name]
 			if target == nil || !plainTable(target) || bases[name] {
-				r.errorf(td.Owner, "@references on %s: tables lists %s, which is no table of %s; list the tables of the database a reference may point at", td.Name, name, schema.Name)
+				r.typeError(td, "@references on %s: tables lists %s, which is no table of %s; list the tables of the database a reference may point at", td.Name, name, schema.Name)
 				continue
 			}
-			if oneKey(target) == nil {
-				r.errorf(td.Owner, "@references on %s: tables lists %s, whose key is not one field, so a reference cannot name a row of it by one key", td.Name, name)
+			if target.OneKey() == nil {
+				r.typeError(td, "@references on %s: tables lists %s, whose key is not one field, so a reference cannot name a row of it by one key", td.Name, name)
 			}
 		}
 		checkFilledQueue(schema, td, "@references", "cleared", td.RowReferences.Cleared, ir.OriginReferences, ir.RowReferencesClearedFields, r)
@@ -53,7 +53,7 @@ func checkRowFeatures(schema *ir.Schema, in Input, r *Result) {
 		checkFilledQueue(schema, td, "@attachments", "released", td.Attachments.Released, ir.OriginAttachments, ir.AttachmentsReleasedFields, r)
 		if td.Attachments.Derivatives != nil && td.Attachments.Derivatives.Queue != "" {
 			if td.Attachments.Derivatives.Queue == td.Attachments.Released {
-				r.errorf(td.Owner, "@attachments on %s: derivatives.queue names %s, the same queue as released; use a separate @queue class", td.Name, td.Attachments.Derivatives.Queue)
+				r.typeError(td, "@attachments on %s: derivatives.queue names %s, the same queue as released; use a separate @queue class", td.Name, td.Attachments.Derivatives.Queue)
 			} else {
 				checkFilledQueue(schema, td, "@attachments", "derivatives.queue", td.Attachments.Derivatives.Queue, ir.OriginAttachments, ir.AttachmentsProcessFields, r)
 			}
@@ -69,26 +69,12 @@ func plainTable(td *ir.TypeDef) bool {
 		td.GraphMember == nil && td.BehaviorTable == nil && td.BehaviorQueue == nil && td.RowTable == nil && !td.SearchIndex
 }
 
-// oneKey is td's one key field, or nil when it has none or several.
-func oneKey(td *ir.TypeDef) *ir.FieldDef {
-	var key *ir.FieldDef
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			if key != nil {
-				return nil
-			}
-			key = fd
-		}
-	}
-	return key
-}
-
 // checkRowFeatureTable checks the table a declaration is on, and that the
 // type its sub-table takes the name of is the expansion's own; it reports
 // whether the declaration's own checks may go on.
 func checkRowFeatureTable(schema *ir.Schema, in Input, td *ir.TypeDef, decorator, subName, origin string, bases map[string]bool, r *Result) bool {
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "%s on %s: %s", decorator, td.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "%s on %s: %s", decorator, td.Name, fmt.Sprintf(format, args...))
 	}
 	switch {
 	case schema.Kind != ir.SchemaKindDB:
@@ -100,7 +86,7 @@ func checkRowFeatureTable(schema *ir.Schema, in Input, td *ir.TypeDef, decorator
 	case !plainTable(td):
 		fail("%s is no plain table of the database, whose rows the generated repositories read with statements of their own", td.Name)
 		return false
-	case oneKey(td) == nil:
+	case td.OneKey() == nil:
 		fail("%s's key is not one field, and the sub-table's rows name their row by one key", td.Name)
 		return false
 	}
@@ -121,11 +107,11 @@ func checkFilledQueue(schema *ir.Schema, td *ir.TypeDef, decorator, option, queu
 	q := schema.Types[queue]
 	switch {
 	case q == nil || q.Queue == nil:
-		r.errorf(td.Owner, "%s on %s: %s names %s, which is no @queue class of %s", decorator, td.Name, option, queue, schema.Name)
+		r.typeError(td, "%s on %s: %s names %s, which is no @queue class of %s", decorator, td.Name, option, queue, schema.Name)
 	case len(q.Fields) == 0 || q.Fields[0].Origin != origin:
-		r.errorf(td.Owner, "%s on %s: %s names %s, which declares fields of its own; declare it with none, and the build fills them", decorator, td.Name, option, queue)
+		r.typeError(td, "%s on %s: %s names %s, which declares fields of its own; declare it with none, and the build fills them", decorator, td.Name, option, queue)
 	case !queueFieldNamesMatch(q.Fields, expectedFields):
-		r.errorf(td.Owner, "%s on %s: %s names %s, which is already filled for another queue role; declare a separate empty @queue class", decorator, td.Name, option, queue)
+		r.typeError(td, "%s on %s: %s names %s, which is already filled for another queue role; declare a separate empty @queue class", decorator, td.Name, option, queue)
 	}
 }
 

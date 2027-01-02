@@ -26,7 +26,7 @@ func checkCollaborativeConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.Behavior
 		return
 	}
 	if why := collaborativeProblem(schema, td, config.Fields); why != "" {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 

@@ -68,10 +68,10 @@ func TestAuditChainExpansionAndVerification(t *testing.T) {
 		t.Fatalf("expected tenant-scoped chained @accessLog to default scopeField to %q, got %q", ir.TenantIDField, ae.AccessLog.ScopeField)
 	}
 	for _, wantField := range ir.AuditChainFields {
-		if fieldNamed(ga, wantField) == nil {
+		if ga.Field(wantField) == nil {
 			t.Fatalf("GovernanceAudit missing expanded field %q", wantField)
 		}
-		if fieldNamed(ae, wantField) == nil {
+		if ae.Field(wantField) == nil {
 			t.Fatalf("AccessEntry missing expanded field %q", wantField)
 		}
 	}
@@ -309,7 +309,7 @@ func TestApprovalsFloorFromAndReceiptsValidation(t *testing.T) {
 	if dr.DecisionReceipt == nil {
 		t.Fatal("expected DecisionReceipt to be marked as DecisionReceiptDef")
 	}
-	if fieldNamed(dr, ir.DecisionReceiptDigestField) == nil || fieldNamed(dr, ir.DecisionReceiptSignatureField) == nil {
+	if dr.Field(ir.DecisionReceiptDigestField) == nil || dr.Field(ir.DecisionReceiptSignatureField) == nil {
 		t.Fatal("expected DecisionReceipt table fields to be auto-filled by audit.Expand")
 	}
 	res := Run(schema, Input{})

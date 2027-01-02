@@ -14,7 +14,7 @@ import (
 // other rule. A length or a pattern on an enum would hold in the validators
 // and not in the database, whose check is the enum's members.
 func checkEnumRules(schema *ir.Schema, in Input, r *Result) {
-	check := func(file, subject string, ref ir.TypeRef, rules ir.ValueRules, def *string, inJSON bool) {
+	check := func(file, path, subject string, ref ir.TypeRef, rules ir.ValueRules, def *string, inJSON bool) {
 		enum := schema.Enums[ref.Name]
 		if enum == nil {
 			enum = in.ExternalEnums[ref.Name]
@@ -23,7 +23,7 @@ func checkEnumRules(schema *ir.Schema, in Input, r *Result) {
 			if others := slices.DeleteFunc(rules.Names(), func(name string) bool {
 				return name == "in" || name == "listMin" || name == "listMax"
 			}); len(others) > 0 {
-				r.errorf(file, "%s: Validate's %s does not bound an enum; name the members the value may hold: Validate<%s, { in: [...] }>", subject, strings.Join(others, " and "), enum.Name)
+				r.errorOn(path, file, "%s: Validate's %s does not bound an enum; name the members the value may hold: Validate<%s, { in: [...] }>", subject, strings.Join(others, " and "), enum.Name)
 			}
 		}
 		if !rules.HasIn() {
@@ -31,27 +31,27 @@ func checkEnumRules(schema *ir.Schema, in Input, r *Result) {
 		}
 		switch {
 		case inJSON:
-			r.errorf(file, "%s: Validate's in names members of an enum, and the value is JSON (JsonField), which no check of the column holds to them; drop JsonField", subject)
+			r.errorOn(path, file, "%s: Validate's in names members of an enum, and the value is JSON (JsonField), which no check of the column holds to them; drop JsonField", subject)
 			return
 		case enum == nil && importsSymbol(schema, ref.Name):
-			r.errorf(file, "%s: Validate's in names members of %s, which %s imports and the build does not read as an enum; a dependency's enum is read from a TypeScript schema alone, so in a JSON or YAML schema file type the value by an enum of %s", subject, ref.Name, schema.Name, schema.Name)
+			r.errorOn(path, file, "%s: Validate's in names members of %s, which %s imports and the build does not read as an enum; a dependency's enum is read from a TypeScript schema alone, so in a JSON or YAML schema file type the value by an enum of %s", subject, ref.Name, schema.Name, schema.Name)
 			return
 		case enum == nil:
-			r.errorf(file, "%s: Validate's in names members of an enum, and the value is %s; a fixed set of words is an enum, and a set of numbers is a @check with in", subject, typeLabel(ref))
+			r.errorOn(path, file, "%s: Validate's in names members of an enum, and the value is %s; a fixed set of words is an enum, and a set of numbers is a @check with in", subject, typeLabel(ref))
 			return
 		}
 		for _, value := range rules.ValidateIn {
 			if enum.MemberSerializedAs(value) == nil {
-				r.errorf(file, "%s: Validate's in names %q, which is no member of %s; a member is one of %s", subject, value, enum.Name, memberValues(enum))
+				r.errorOn(path, file, "%s: Validate's in names %q, which is no member of %s; a member is one of %s", subject, value, enum.Name, memberValues(enum))
 			}
 		}
 		if def != nil && enum.MemberSerializedAs(*def) != nil && !slices.Contains(rules.ValidateIn, *def) {
-			r.errorf(file, "%s: its default is %q, which its in leaves out; the default is one of %s", subject, *def, strings.Join(quotedValues(rules.ValidateIn), ", "))
+			r.errorOn(path, file, "%s: its default is %q, which its in leaves out; the default is one of %s", subject, *def, strings.Join(quotedValues(rules.ValidateIn), ", "))
 		}
 	}
 	argument := func(file, owner string, arg *ir.ArgumentDef) {
 		if arg != nil {
-			check(file, owner+" argument "+arg.Name, arg.TypeRef, arg.ValueRules, arg.Default, false)
+			check(file, owner+"."+arg.Name, owner+" argument "+arg.Name, arg.TypeRef, arg.ValueRules, arg.Default, false)
 		}
 	}
 	for _, types := range []map[string]*ir.TypeDef{schema.Types, schema.Inputs} {
@@ -64,7 +64,7 @@ func checkEnumRules(schema *ir.Schema, in Input, r *Result) {
 				if fd == nil || fd.InheritedFrom != "" && fd.InheritedFrom != td.Name && types[fd.InheritedFrom] != nil {
 					continue
 				}
-				check(td.Owner, td.Name+"."+fd.Name, fd.TypeRef, fd.ValueRules, fd.Default, fd.JsonField)
+				check(td.Owner, td.Name+"."+fd.Name, td.Name+"."+fd.Name, fd.TypeRef, fd.ValueRules, fd.Default, fd.JsonField)
 				for _, arg := range fd.Arguments {
 					argument(td.Owner, td.Name+"."+fd.Name, arg)
 				}

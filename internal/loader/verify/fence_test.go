@@ -99,7 +99,7 @@ func TestFencesVerify(t *testing.T) {
 
 	for _, scalar := range []string{"Generic.Int32", "Generic.Int16"} {
 		schema, in = fenceSchema()
-		fieldNamed(jobOf(schema), "version").TypeRef.Name = scalar
+		jobOf(schema).Field("version").TypeRef.Name = scalar
 		wantFenceErrors(t, schema, in)
 	}
 }
@@ -112,7 +112,7 @@ func TestFenceRefusesAFieldTheTypeLacks(t *testing.T) {
 
 func TestFenceRefusesANullableField(t *testing.T) {
 	schema, in := fenceSchema()
-	fieldNamed(jobOf(schema), "version").Required = false
+	jobOf(schema).Field("version").Required = false
 	wantFenceErrors(t, schema, in, "@fenced on Job.version: version is nullable, and a null has no next value; make it required, as Default<Generic.Int64, 0>")
 }
 
@@ -122,15 +122,15 @@ func TestFenceRefusesANullableField(t *testing.T) {
 func TestFenceRefusesAFieldThatIsNoIntegerColumn(t *testing.T) {
 	const what = ", and a fence is a whole number each covered write adds one to; type it by a scalar whose column is SMALLINT, INTEGER or BIGINT, as Default<Generic.Int64, 0>"
 	schema, in := fenceSchema()
-	fieldNamed(jobOf(schema), "version").TypeRef.Name = "string"
+	jobOf(schema).Field("version").TypeRef.Name = "string"
 	wantFenceErrors(t, schema, in, "@fenced on Job.version: version's column is TEXT"+what)
 
 	schema, in = fenceSchema()
-	fieldNamed(jobOf(schema), "version").TypeRef.Name = "number"
+	jobOf(schema).Field("version").TypeRef.Name = "number"
 	wantFenceErrors(t, schema, in, "@fenced on Job.version: version's column is DOUBLE PRECISION"+what)
 
 	schema, in = fenceSchema()
-	fieldNamed(jobOf(schema), "version").TypeRef.IsArray = true
+	jobOf(schema).Field("version").TypeRef.IsArray = true
 	wantFenceErrors(t, schema, in, "@fenced on Job.version: version's column is BIGINT[]"+what)
 
 	// A nullable text field is refused for both.
@@ -144,7 +144,7 @@ func TestFenceRefusesAFieldThatIsNoIntegerColumn(t *testing.T) {
 	schema, in = fenceSchema()
 	job := oneFence(schema)
 	job.Fences[0].Field = "owner"
-	fieldNamed(job, "owner").Required = true
+	job.Field("owner").Required = true
 	wantFenceErrors(t, schema, in, "@fenced on Job.owner: owner is a relation to Owner, whose column holds a key and no count; name an integer field, as Default<Generic.Int64, 0>")
 
 	schema, in = fenceSchema()
@@ -181,7 +181,7 @@ func TestFenceRefusesACoveredColumnNoEqualityCompares(t *testing.T) {
 
 // ownerOnDelete gives the Job's owner the delete action given.
 func ownerOnDelete(schema *ir.Schema, action string) {
-	fieldNamed(jobOf(schema), "owner").Relation = &ir.RelationDef{Type: "Owner", OnDelete: action}
+	jobOf(schema).Field("owner").Relation = &ir.RelationDef{Type: "Owner", OnDelete: action}
 }
 
 // A SET NULL is an update the database itself makes of each row that

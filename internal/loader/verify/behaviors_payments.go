@@ -31,7 +31,7 @@ func checkPaymentsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, 
 	}
 	if behaviorconfig.OrZero(config.Amount.Holds) {
 		if why := holdsPlace(td, ref); why != "" {
-			r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+			r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 			return
 		}
 	}
@@ -41,7 +41,7 @@ func checkPaymentsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, 
 	link := config.RefundOf.Link
 	record := config.Record.Permission
 	if why := refundOfProblem(schema, td, link, record); why != "" {
-		r.errorf(td.Owner, "type %s: behavior %s config: refundOf.link %s%s", td.Name, ref.Name, link, why)
+		r.typeError(td, "type %s: behavior %s config: refundOf.link %s%s", td.Name, ref.Name, link, why)
 	}
 }
 
@@ -72,7 +72,7 @@ func holdsPlace(td *ir.TypeDef, ref ir.BehaviorRef) string {
 // refundOfProblem is why a refund's refundOf link cannot name what it
 // refunds, after the link's name ("" when it can).
 func refundOfProblem(schema *ir.Schema, td *ir.TypeDef, link, record string) string {
-	field := fieldNamedIn(td, link)
+	field := td.Field(link)
 	if field == nil || field.Owned() || field.TypeRef.IsArray || !sqlutil.IsTableRelation(schema, field) {
 		// The core refuses a link that is no to-one relation, in its
 		// words.

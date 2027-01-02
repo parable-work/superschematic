@@ -451,12 +451,7 @@ func operationName(set *OperationSet, op *FieldDef) string {
 
 // typeField finds a type's own field by its name or its JSON key.
 func typeField(td *TypeDef, name string) *FieldDef {
-	for _, f := range td.Fields {
-		if f != nil && (f.Name == name || f.JSONTag != "" && f.JSONTag == name) {
-			return f
-		}
-	}
-	return nil
+	return td.field(name, true)
 }
 
 // typeFieldList names a type's fields for a message, or nothing for a type
@@ -699,12 +694,8 @@ func ForeignKeyOf(source *TypeDef, field *FieldDef) (link *FieldDef, ok bool) {
 	if source == nil || field == nil || field.Virtual {
 		return nil, false
 	}
-	for _, f := range source.Fields {
-		if f != nil && f.Name == field.Name {
-			return f, f.IsForeignKey() && f.TypeRef == field.TypeRef && !f.TypeRef.IsArray && !f.TypeRef.IsMap
-		}
-	}
-	return nil, false
+	f := source.Field(field.Name)
+	return f, f != nil && f.IsForeignKey() && f.TypeRef == field.TypeRef && !f.TypeRef.IsArray && !f.TypeRef.IsMap
 }
 
 // referredField is the field of related whose value a plain ID holds: the one
@@ -762,20 +753,10 @@ func RelationKey(source *TypeDef, field *FieldDef) (relation *FieldDef, ok bool)
 // related type: its id, else its @key field; nil when related is nil or
 // has neither.
 func RelatedKeyField(related *TypeDef) *FieldDef {
-	if related == nil {
-		return nil
+	if id := related.Field("id"); id != nil {
+		return id
 	}
-	var key *FieldDef
-	for _, f := range related.Fields {
-		switch {
-		case f == nil:
-		case f.Name == "id":
-			return f
-		case f.Key && key == nil:
-			key = f
-		}
-	}
-	return key
+	return related.FirstKey()
 }
 
 // RelationKeyFits reports whether field, which [RelationKey] names a

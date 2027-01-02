@@ -294,11 +294,8 @@ func userModel(upstream *ir.Schema) *UserModel {
 		Login: table.User.Login,
 		Name:  table.User.NameField(),
 	}
-	for _, field := range table.Fields {
-		if field.Key {
-			model.Key, model.KeyType = field.Name, field.TypeRef.Name
-			break
-		}
+	if field := table.FirstKey(); field != nil {
+		model.Key, model.KeyType = field.Name, field.TypeRef.Name
 	}
 	if role := upstream.UserRoleTable(); role != nil {
 		model.RoleType = role.Name

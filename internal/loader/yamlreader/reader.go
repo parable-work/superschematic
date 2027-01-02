@@ -32,6 +32,10 @@ func Read(data []byte, source string) (*schemafile.Document, error) {
 // ReadWith is Read against a registry (nil for the core one): its kinds,
 // extensions and documents decide what the payload may carry.
 func ReadWith(data []byte, source string, reg *registry.Registry) (*schemafile.Document, error) {
+	return readWithLocations(data, source, reg, nil)
+}
+
+func readWithLocations(data []byte, source string, reg *registry.Registry, locate func(path string, line, col int)) (*schemafile.Document, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(data, &root); err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
@@ -58,7 +62,11 @@ func ReadWith(data []byte, source string, reg *registry.Registry) (*schemafile.D
 	}
 
 	payload, _ := raw.(map[string]any)
-	applyComments(&root, mapping, doc, schemafile.IsDocumentFormWith(payload, reg))
+	documentForm := schemafile.IsDocumentFormWith(payload, reg)
+	applyComments(&root, mapping, doc, documentForm)
+	if locate != nil {
+		recordLocations(mapping, documentForm, locate)
+	}
 	return doc, nil
 }
 
@@ -66,18 +74,21 @@ func ReadWith(data []byte, source string, reg *registry.Registry) (*schemafile.D
 // used in error messages and definition Owner stamps -- conventionally the
 // path relative to the service directory.
 func ReadFile(path, source string) (*schemafile.Document, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", source, err)
-	}
-	return Read(data, source)
+	return ReadFileWith(path, source, nil)
 }
 
 // ReadFileWith is ReadFile against a registry.
 func ReadFileWith(path, source string, reg *registry.Registry) (*schemafile.Document, error) {
+	return ReadFileWithLocations(path, source, reg, nil)
+}
+
+// ReadFileWithLocations is ReadFileWith, reporting the one-based line and
+// column of each named declaration and member in the parsed YAML tree.
+// Paths are declaration names or dotted member names, such as Order.id.
+func ReadFileWithLocations(path, source string, reg *registry.Registry, locate func(path string, line, col int)) (*schemafile.Document, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", source, err)
 	}
-	return ReadWith(data, source, reg)
+	return readWithLocations(data, source, reg, locate)
 }

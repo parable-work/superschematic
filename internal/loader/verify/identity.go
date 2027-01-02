@@ -138,7 +138,7 @@ func checkIdentityTableNaming(td *ir.TypeDef, trait, option, targetTable string,
 		return
 	}
 	if naming.Table != "" && !identitySQLIdent.MatchString(naming.Table) {
-		r.errorf(td.Owner, "%s: the %s trait's %s.table %q is not a SQL identifier", td.Name, trait, option, naming.Table)
+		r.typeError(td, "%s: the %s trait's %s.table %q is not a SQL identifier", td.Name, trait, option, naming.Table)
 	}
 	table := identityNamedTables[targetTable]
 	seen := map[string]string{}
@@ -149,20 +149,20 @@ func checkIdentityTableNaming(td *ir.TypeDef, trait, option, targetTable string,
 		}
 		if override, ok := naming.Columns[field]; ok {
 			if !identitySQLIdent.MatchString(override) {
-				r.errorf(td.Owner, "%s: the %s trait's %s.columns.%s %q is not a SQL identifier", td.Name, trait, option, field, override)
+				r.typeError(td, "%s: the %s trait's %s.columns.%s %q is not a SQL identifier", td.Name, trait, option, field, override)
 				continue
 			}
 			col = override
 		}
 		if prev, dup := seen[col]; dup {
-			r.errorf(td.Owner, "%s: the %s trait's %s maps both %s and %s to column %s", td.Name, trait, option, prev, field, col)
+			r.typeError(td, "%s: the %s trait's %s maps both %s and %s to column %s", td.Name, trait, option, prev, field, col)
 		} else {
 			seen[col] = field
 		}
 	}
 	for _, field := range slices.Sorted(maps.Keys(naming.Columns)) {
 		if !slices.Contains(table.fields, field) {
-			r.errorf(td.Owner, "%s: the %s trait's %s.columns names unknown field %q of %s", td.Name, trait, option, field, targetTable)
+			r.typeError(td, "%s: the %s trait's %s.columns names unknown field %q of %s", td.Name, trait, option, field, targetTable)
 		}
 	}
 }
@@ -180,7 +180,7 @@ func checkIdentity(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		if td.User != nil && td.UserRole != nil {
-			r.errorf(td.Owner, "%s: a table implements User or UserRole, not both", td.Name)
+			r.typeError(td, "%s: a table implements User or UserRole, not both", td.Name)
 			continue
 		}
 		trait := "User"
@@ -197,13 +197,13 @@ func checkIdentity(schema *ir.Schema, in Input, r *Result) {
 		}
 	}
 	for i := 1; i < len(users); i++ {
-		r.errorf(users[i].Owner, "%s: a schema has at most one User table, and %s is one", users[i].Name, users[0].Name)
+		r.typeError(users[i], "%s: a schema has at most one User table, and %s is one", users[i].Name, users[0].Name)
 	}
 	for i := 1; i < len(roles); i++ {
-		r.errorf(roles[i].Owner, "%s: a schema has at most one UserRole table, and %s is one", roles[i].Name, roles[0].Name)
+		r.typeError(roles[i], "%s: a schema has at most one UserRole table, and %s is one", roles[i].Name, roles[0].Name)
 	}
 	if len(roles) > 0 && schema.UserTable() == nil {
-		r.errorf(roles[0].Owner, "%s: the UserRole trait needs a User table in the same schema", roles[0].Name)
+		r.typeError(roles[0], "%s: the UserRole trait needs a User table in the same schema", roles[0].Name)
 	}
 	for _, td := range users {
 		checkUserTable(schema, td, r)
@@ -227,7 +227,7 @@ func checkIdentity(schema *ir.Schema, in Input, r *Result) {
 func checkExternalUsers(schema *ir.Schema, user *ir.TypeDef, in Input, opts identity.Options, r *Result) {
 	if !opts.ExternalUsers {
 		if user.User.ExternalIdentity != nil {
-			r.errorf(user.Owner, "%s: the User trait's externalIdentity names the table of %s, which only an auth provider that signs users in adds, such as oidc with users = \"login\" in [extension.oidc]; set it, or drop externalIdentity", user.Name, ir.IdentityExternalIdentityTable)
+			r.errorOn(user.Name, user.Owner, "%s: the User trait's externalIdentity names the table of %s, which only an auth provider that signs users in adds, such as oidc with users = \"login\" in [extension.oidc]; set it, or drop externalIdentity", user.Name, ir.IdentityExternalIdentityTable)
 		}
 		return
 	}
@@ -238,12 +238,12 @@ func checkExternalUsers(schema *ir.Schema, user *ir.TypeDef, in Input, opts iden
 	if naming := user.User.ExternalIdentity; naming != nil && !opts.DirectoryUsers {
 		for _, field := range []string{ir.IdentityExternalIdentityDeactivatedAtField, ir.IdentityExternalIdentityRemovedAtField} {
 			if _, named := naming.Columns[field]; named {
-				r.errorf(user.Owner, "%s: the User trait's externalIdentity.columns names %s, a column %s has only when the issuer's directory creates the users, such as oidc with users = \"directory\" in [extension.oidc]", user.Name, field, ir.IdentityExternalIdentityTable)
+				r.errorOn(user.Name, user.Owner, "%s: the User trait's externalIdentity.columns names %s, a column %s has only when the issuer's directory creates the users, such as oidc with users = \"directory\" in [extension.oidc]", user.Name, field, ir.IdentityExternalIdentityTable)
 			}
 		}
 	}
-	if login := fieldNamed(user, user.User.Login); login != nil && !ir.IsEmailScalar(login.TypeRef.Name) {
-		r.errorf(user.Owner, "%s.%s: the auth provider %s signs users in with their token's email claim as their login, so the User trait's login must be a %s, and it is %s", user.Name, login.Name, names.AuthProvider, ir.EmailScalar, login.TypeRef.Name)
+	if login := user.Field(user.User.Login); login != nil && !ir.IsEmailScalar(login.TypeRef.Name) {
+		r.errorOn(user.Name, user.Owner, "%s.%s: the auth provider %s signs users in with their token's email claim as their login, so the User trait's login must be a %s, and it is %s", user.Name, login.Name, names.AuthProvider, ir.EmailScalar, login.TypeRef.Name)
 	}
 	checkUserCreatable(schema, user, "First sign-ins through the auth provider "+names.AuthProvider, schema.Name, sqlutil.DDLPolicyOf(names), r)
 	if opts.DirectoryUsers {
@@ -258,10 +258,10 @@ func checkExternalUsers(schema *ir.Schema, user *ir.TypeDef, in Input, opts iden
 func checkDirectoryUsers(schema *ir.Schema, user *ir.TypeDef, names naming.Naming, r *Result) {
 	provider := names.AuthProvider
 	if schema.HasTenancy() {
-		r.errorf(user.Owner, "%s: the directory sync of the auth provider %s writes the users and teams of one directory, and names no tenant to write a tenant-scoped row in; it does not support a schema with tenancy (@tenant)", user.Name, provider)
+		r.errorOn(user.Name, user.Owner, "%s: the directory sync of the auth provider %s writes the users and teams of one directory, and names no tenant to write a tenant-scoped row in; it does not support a schema with tenancy (@tenant)", user.Name, provider)
 	}
 	if key := userKeyType(user); key != "Identity.UUID" && key != "Identity.UserID" {
-		r.errorf(user.Owner, "%s: the directory sync of the auth provider %s names a user by a UUID, so the table's key must be an Identity.UUID, and it is %s", user.Name, provider, key)
+		r.errorOn(user.Name, user.Owner, "%s: the directory sync of the auth provider %s names a user by a UUID, so the table's key must be an Identity.UUID, and it is %s", user.Name, provider, key)
 	}
 	team, members := schema.TeamTable(), schema.TeamMembersTable()
 	if team == nil || members == nil {
@@ -275,23 +275,23 @@ func checkDirectoryUsers(schema *ir.Schema, user *ir.TypeDef, names naming.Namin
 		for _, name := range fields {
 			for _, fd := range td.Fields {
 				if fd != nil && (fd.Name == name || sqlutil.ColumnName(fd) == sqlutil.ColumnNameOf(name)) {
-					r.errorf(td.Owner, "%s.%s: the directory sync of the auth provider %s adds a field named %s to the table; rename this one", td.Name, fd.Name, provider, name)
+					r.fieldError(td, fd.Name, "%s.%s: the directory sync of the auth provider %s adds a field named %s to the table; rename this one", td.Name, fd.Name, provider, name)
 				}
 			}
 		}
 	}
-	switch name := fieldNamed(team, ir.TeamNameField); {
+	switch name := team.Field(ir.TeamNameField); {
 	case name == nil:
-		r.errorf(team.Owner, "%s: the directory sync of the auth provider %s writes a group's display name to the @team table's %s field, and the table has none; add %s, a text field", team.Name, provider, ir.TeamNameField, ir.TeamNameField)
+		r.typeError(team, "%s: the directory sync of the auth provider %s writes a group's display name to the @team table's %s field, and the table has none; add %s, a text field", team.Name, provider, ir.TeamNameField, ir.TeamNameField)
 	case !isTextField(schema, name):
-		r.errorf(team.Owner, "%s.%s: the directory sync of the auth provider %s writes a group's display name to the field, so it must be text (a string, or a scalar whose values are strings), and %s is not", team.Name, name.Name, provider, typeRefString(name.TypeRef))
+		r.typeError(team, "%s.%s: the directory sync of the auth provider %s writes a group's display name to the field, so it must be text (a string, or a scalar whose values are strings), and %s is not", team.Name, name.Name, provider, typeRefString(name.TypeRef))
 	}
 	policy, scalarTypes := sqlutil.DDLPolicyOf(names), sqlutil.ScalarSQLTypes(schema)
 	for _, fd := range team.Fields {
 		if fd.Key || fd.Name == ir.TeamNameField || !needsValueOnCreate(schema, team, fd, scalarTypes, policy) {
 			continue
 		}
-		r.errorf(team.Owner, "%s.%s: the directory sync of the auth provider %s creates a team with its %s alone, and the field is required and has no default its column carries; make it optional or give it a default", team.Name, fd.Name, provider, ir.TeamNameField)
+		r.typeError(team, "%s.%s: the directory sync of the auth provider %s creates a team with its %s alone, and the field is required and has no default its column carries; make it optional or give it a default", team.Name, fd.Name, provider, ir.TeamNameField)
 	}
 }
 
@@ -300,17 +300,17 @@ func checkDirectoryUsers(schema *ir.Schema, user *ir.TypeDef, names naming.Namin
 func checkIdentityPlacement(schema *ir.Schema, td *ir.TypeDef, trait string, bases map[string]bool, r *Result) bool {
 	switch {
 	case schema.Kind != ir.SchemaKindDB:
-		r.errorf(td.Owner, "%s: the %s trait is only allowed in a DB schema (this schema has kind %s)", td.Name, trait, schema.Kind)
+		r.typeError(td, "%s: the %s trait is only allowed in a DB schema (this schema has kind %s)", td.Name, trait, schema.Kind)
 	case td.Role != ir.RoleDBTable:
-		r.errorf(td.Owner, "%s: the %s trait is only allowed on DB table types (this type has role %s)", td.Name, trait, td.Role)
+		r.typeError(td, "%s: the %s trait is only allowed on DB table types (this type has role %s)", td.Name, trait, td.Role)
 	case td.JsonField:
-		r.errorf(td.Owner, "%s: the %s trait is on a @jsonField type, which is stored as JSON and gets no table", td.Name, trait)
+		r.typeError(td, "%s: the %s trait is on a @jsonField type, which is stored as JSON and gets no table", td.Name, trait)
 	case bases[td.Name]:
 		on := ""
 		if tables := extendingTables(schema, td.Name, bases); len(tables) > 0 {
 			on = " (" + strings.Join(tables, ", ") + ")"
 		}
-		r.errorf(td.Owner, "%s: the %s trait is on a base class, which gets no table; implement it on the table that extends %s%s", td.Name, trait, td.Name, on)
+		r.typeError(td, "%s: the %s trait is on a base class, which gets no table; implement it on the table that extends %s%s", td.Name, trait, td.Name, on)
 	default:
 		return true
 	}
@@ -325,11 +325,11 @@ func checkUserTable(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	var login *ir.FieldDef
 	switch {
 	case cfg.Login == "":
-		r.errorf(td.Owner, "%s: the User trait needs login, the field users sign in with", td.Name)
-	case fieldNamed(td, cfg.Login) == nil:
-		r.errorf(td.Owner, "%s: the User trait's login %q is not a field of %s", td.Name, cfg.Login, td.Name)
+		r.typeError(td, "%s: the User trait needs login, the field users sign in with", td.Name)
+	case td.Field(cfg.Login) == nil:
+		r.typeError(td, "%s: the User trait's login %q is not a field of %s", td.Name, cfg.Login, td.Name)
 	default:
-		login = fieldNamed(td, cfg.Login)
+		login = td.Field(cfg.Login)
 		checkLoginField(schema, td, login, r)
 	}
 
@@ -338,17 +338,17 @@ func checkUserTable(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	}
 	checkUserGuest(td, r)
 	if cfg.Name != "" {
-		switch name := fieldNamed(td, cfg.Name); {
+		switch name := td.Field(cfg.Name); {
 		case name == nil:
-			r.errorf(td.Owner, "%s: the User trait's name %q is not a field of %s", td.Name, cfg.Name, td.Name)
+			r.typeError(td, "%s: the User trait's name %q is not a field of %s", td.Name, cfg.Name, td.Name)
 		case !isTextField(schema, name):
-			r.errorf(td.Owner, "%s.%s: the User trait's name must be text (a string, or a scalar whose values are strings), and %s is not", td.Name, name.Name, typeRefString(name.TypeRef))
+			r.typeError(td, "%s.%s: the User trait's name must be text (a string, or a scalar whose values are strings), and %s is not", td.Name, name.Name, typeRefString(name.TypeRef))
 		}
 		return
 	}
 	// Without a name, a principal's name is its login.
 	if login != nil && isCaseInsensitiveScalar(schema, login) && !isTextField(schema, login) {
-		r.errorf(td.Owner, "%s.%s: the User trait has no name, so a principal's name is the login, which must then be text (a string, or a scalar whose values are strings), and %s is not; set name", td.Name, login.Name, typeRefString(login.TypeRef))
+		r.typeError(td, "%s.%s: the User trait has no name, so a principal's name is the login, which must then be text (a string, or a scalar whose values are strings), and %s is not; set name", td.Name, login.Name, typeRefString(login.TypeRef))
 	}
 }
 
@@ -357,18 +357,18 @@ func checkUserTable(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 // and its column type carry the case rule; the model adds none.
 func checkLoginField(schema *ir.Schema, td *ir.TypeDef, login *ir.FieldDef, r *Result) {
 	if !login.Unique {
-		r.errorf(td.Owner, "%s.%s: the User trait's login must be @unique", td.Name, login.Name)
+		r.typeError(td, "%s.%s: the User trait's login must be @unique", td.Name, login.Name)
 	}
 	if !login.Required {
-		r.errorf(td.Owner, "%s.%s: the User trait's login must be required", td.Name, login.Name)
+		r.typeError(td, "%s.%s: the User trait's login must be required", td.Name, login.Name)
 	}
 	switch {
 	case login.TypeRef.IsMap:
-		r.errorf(td.Owner, "%s.%s: the User trait's login must be one value, not a map", td.Name, login.Name)
+		r.typeError(td, "%s.%s: the User trait's login must be one value, not a map", td.Name, login.Name)
 	case login.TypeRef.IsArray:
-		r.errorf(td.Owner, "%s.%s: the User trait's login must be one value, not a list", td.Name, login.Name)
+		r.typeError(td, "%s.%s: the User trait's login must be one value, not a list", td.Name, login.Name)
 	case !isCaseInsensitiveScalar(schema, login):
-		r.errorf(td.Owner, "%s.%s: the User trait's login must be typed by a scalar declared case-insensitive, and %s is not one", td.Name, login.Name, login.TypeRef.Name)
+		r.typeError(td, "%s.%s: the User trait's login must be typed by a scalar declared case-insensitive, and %s is not one", td.Name, login.Name, login.TypeRef.Name)
 	}
 }
 
@@ -376,29 +376,29 @@ func checkLoginField(schema *ir.Schema, td *ir.TypeDef, login *ir.FieldDef, r *R
 // text name and its list of permissions.
 func checkUserRoleTable(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	checkIdentityKey(td, "UserRole", r)
-	if name := fieldNamed(td, ir.IdentityRoleNameField); name == nil {
-		r.errorf(td.Owner, "%s: the UserRole trait needs a %s field, the role's @unique text name", td.Name, ir.IdentityRoleNameField)
+	if name := td.Field(ir.IdentityRoleNameField); name == nil {
+		r.typeError(td, "%s: the UserRole trait needs a %s field, the role's @unique text name", td.Name, ir.IdentityRoleNameField)
 	} else {
 		if !name.Unique {
-			r.errorf(td.Owner, "%s.%s: the UserRole trait's %s must be @unique", td.Name, name.Name, ir.IdentityRoleNameField)
+			r.typeError(td, "%s.%s: the UserRole trait's %s must be @unique", td.Name, name.Name, ir.IdentityRoleNameField)
 		}
 		if !isTextField(schema, name) {
-			r.errorf(td.Owner, "%s.%s: the UserRole trait's %s must be text (a string, or a scalar whose values are strings), and %s is not", td.Name, name.Name, ir.IdentityRoleNameField, typeRefString(name.TypeRef))
+			r.typeError(td, "%s.%s: the UserRole trait's %s must be text (a string, or a scalar whose values are strings), and %s is not", td.Name, name.Name, ir.IdentityRoleNameField, typeRefString(name.TypeRef))
 		}
 	}
-	switch perms := fieldNamed(td, ir.IdentityRolePermissionsField); {
+	switch perms := td.Field(ir.IdentityRolePermissionsField); {
 	case perms == nil:
-		r.errorf(td.Owner, "%s: the UserRole trait needs a %s field, a list of strings", td.Name, ir.IdentityRolePermissionsField)
+		r.typeError(td, "%s: the UserRole trait needs a %s field, a list of strings", td.Name, ir.IdentityRolePermissionsField)
 	case perms.TypeRef.Name != "string" || perms.TypeRef.IsMap || perms.TypeRef.ArrayDepth() != 1:
-		r.errorf(td.Owner, "%s.%s: the UserRole trait's %s must be a list of strings, and it is %s", td.Name, perms.Name, ir.IdentityRolePermissionsField, typeRefString(perms.TypeRef))
+		r.typeError(td, "%s.%s: the UserRole trait's %s must be a list of strings, and it is %s", td.Name, perms.Name, ir.IdentityRolePermissionsField, typeRefString(perms.TypeRef))
 	}
 	if td.UserRole != nil && td.UserRole.Review != nil {
 		perm := td.UserRole.Review.Permission
 		switch {
 		case perm == "":
-			r.errorf(td.Owner, "%s: the UserRole trait's review needs permission, the permission reviewers must hold", td.Name)
+			r.typeError(td, "%s: the UserRole trait's review needs permission, the permission reviewers must hold", td.Name)
 		case !identityPermission.MatchString(perm):
-			r.errorf(td.Owner, "%s: the UserRole trait's review.permission %q is not dotted segments of letters, digits, _ and -, such as identity.roles.review", td.Name, perm)
+			r.typeError(td, "%s: the UserRole trait's review.permission %q is not dotted segments of letters, digits, _ and -, such as identity.roles.review", td.Name, perm)
 		}
 	}
 	for _, o := range userRoleTableNamingOptions {
@@ -406,7 +406,7 @@ func checkUserRoleTable(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	}
 	// UserRoleProposal is added only beside review.
 	if td.UserRole != nil && td.UserRole.Proposal != nil && td.UserRole.Review == nil {
-		r.errorf(td.Owner, "%s: the UserRole trait's proposal names the table of %s, which only review adds; set review, or drop proposal", td.Name, ir.IdentityRoleProposalTable)
+		r.typeError(td, "%s: the UserRole trait's proposal names the table of %s, which only review adds; set review, or drop proposal", td.Name, ir.IdentityRoleProposalTable)
 	}
 }
 
@@ -420,7 +420,7 @@ func checkIdentityKey(td *ir.TypeDef, trait string, r *Result) {
 		}
 	}
 	if keys != 1 {
-		r.errorf(td.Owner, "%s: the %s trait requires exactly one @key field, found %d", td.Name, trait, keys)
+		r.typeError(td, "%s: the %s trait requires exactly one @key field, found %d", td.Name, trait, keys)
 	}
 }
 
@@ -453,7 +453,7 @@ func checkIdentityNames(schema *ir.Schema, user *ir.TypeDef, opts identity.Optio
 		}
 		sqlTable := identitySQLTableName(schema, user, table)
 		if td := dbTableNamed(schema, sqlTable); td != nil {
-			r.errorf(td.Owner, "%s: its table %s is the table of %s, which the User trait of %s adds; rename it, or give it another with @table", td.Name, sqlTable, table, user.Name)
+			r.typeError(td, "%s: its table %s is the table of %s, which the User trait of %s adds; rename it, or give it another with @table", td.Name, sqlTable, table, user.Name)
 		}
 	}
 	generated := identity.Indexes(schema, opts)
@@ -471,7 +471,7 @@ func checkIdentityNames(schema *ir.Schema, user *ir.TypeDef, opts identity.Optio
 		}
 		if owner, ok := authored[id]; ok {
 			td := schema.Types[owner]
-			r.errorf(td.Owner, "%s: index %s collides with the index the user model adds to %s; give it another name", td.Name, id, gen.Type)
+			r.typeError(td, "%s: index %s collides with the index the user model adds to %s; give it another name", td.Name, id, gen.Type)
 		}
 	}
 }

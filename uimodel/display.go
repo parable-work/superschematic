@@ -22,14 +22,15 @@ func Shown(field *ir.FieldDef) bool { return !field.UIHidden && !field.Secret }
 // FieldNamed is the type's own field a @display names, by its name or its
 // JSON key, or nil.
 func FieldNamed(typeDef *ir.TypeDef, name string) *ir.FieldDef {
-	for _, field := range typeDef.Fields {
-		if field.Name == name {
-			return field
-		}
+	if f := typeDef.Field(name); f != nil {
+		return f
 	}
-	for _, field := range typeDef.Fields {
-		if field.JSONTag != "" && field.JSONTag == name {
-			return field
+	if typeDef == nil || name == "" {
+		return nil
+	}
+	for _, f := range typeDef.Fields {
+		if f != nil && f.JSONTag == name {
+			return f
 		}
 	}
 	return nil

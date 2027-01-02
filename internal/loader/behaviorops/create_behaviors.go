@@ -151,7 +151,7 @@ func CreateBehaviorTargets(api, db *ir.Schema, reg *registry.Registry) []CreateB
 			if td == nil || td.Role != ir.RoleDBTable || td.JsonField || td.Projection != nil || td.ReleasedOf != "" {
 				continue
 			}
-			if key := keyField(td); key != nil && inPath[key.Name] {
+			if key := td.OneKey(); key != nil && inPath[key.Name] {
 				// A POST carrying the table's key is a merge or an invalid
 				// keyed POST, not a create.
 				continue

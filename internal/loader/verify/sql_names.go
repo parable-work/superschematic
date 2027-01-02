@@ -30,14 +30,14 @@ func checkSQLNames(schema *ir.Schema, r *Result) {
 		td := schema.Types[name]
 		if td.SQLName != "" {
 			if err := sqlutil.CheckOverrideName(td.SQLName); err != nil {
-				r.errorf(td.Owner, "%s: @table(%q): %v", td.Name, td.SQLName, err)
+				r.typeError(td, "%s: @table(%q): %v", td.Name, td.SQLName, err)
 			}
 			checkTableName(schema, td, bases, r)
 		}
 		for _, fd := range td.Fields {
 			if fd != nil && fd.SQLName != "" {
 				if err := sqlutil.CheckOverrideName(fd.SQLName); err != nil && td.Role != ir.RoleProjection {
-					r.errorf(td.Owner, "%s.%s: @column(%q): %v", td.Name, fd.Name, fd.SQLName, err)
+					r.fieldError(td, fd.Name, "%s.%s: @column(%q): %v", td.Name, fd.Name, fd.SQLName, err)
 				}
 				checkColumnName(schema, td, fd, bases, r)
 			}
@@ -47,7 +47,7 @@ func checkSQLNames(schema *ir.Schema, r *Result) {
 		}
 		table := sqlutil.TableName(td)
 		if other, taken := tables[table]; taken {
-			r.errorf(td.Owner, "%s: its table is %s, the table of %s; give one of them another name with @table", td.Name, table, other)
+			r.typeError(td, "%s: its table is %s, the table of %s; give one of them another name with @table", td.Name, table, other)
 		} else {
 			tables[table] = td.Name
 		}
@@ -55,7 +55,7 @@ func checkSQLNames(schema *ir.Schema, r *Result) {
 	}
 	for table, owner := range tables {
 		if other, taken := tables[table+"_history"]; taken && schema.Types[owner].Versioned {
-			r.errorf(schema.Types[other].Owner, "%s: its table is %s, the history table of %s; give it another name with @table", other, table+"_history", owner)
+			r.typeError(schema.Types[other], "%s: its table is %s, the history table of %s; give it another name with @table", other, table+"_history", owner)
 		}
 	}
 	checkGraphTableNames(schema, tables, r)
@@ -100,13 +100,13 @@ func checkDeclaredCheckNames(schema *ir.Schema, tables map[string]string, r *Res
 			if other, taken := declared[name]; taken {
 				// checkChecks refuses one name twice on a type.
 				if other != own {
-					r.errorf(td.Owner, "@check %s: its constraint is %s, as the one of the @check %s; give one of them another name", own, name, other)
+					r.typeError(td, "@check %s: its constraint is %s, as the one of the @check %s; give one of them another name", own, name, other)
 				}
 				continue
 			}
 			declared[name] = own
 			for _, other := range columns[name] {
-				r.errorf(td.Owner, "@check %s: its constraint is %s, the name of the check of a column of %s; give the @check another name", own, name, tables[other])
+				r.typeError(td, "@check %s: its constraint is %s, the name of the check of a column of %s; give the @check another name", own, name, tables[other])
 			}
 		}
 	}
@@ -146,7 +146,7 @@ func checkGraphTableNames(schema *ir.Schema, tables map[string]string, r *Result
 				}
 				for _, table := range names {
 					if owner, taken := renamed(table); taken {
-						r.errorf(schema.Types[owner].Owner, "%s: its table is %s, a table version graph %q adds; give it another name with @table", owner, table, graph)
+						r.typeError(schema.Types[owner], "%s: its table is %s, a table version graph %q adds; give it another name with @table", owner, table, graph)
 					}
 				}
 			}
@@ -156,7 +156,7 @@ func checkGraphTableNames(schema *ir.Schema, tables map[string]string, r *Result
 		}
 		released := sqlutil.ReleasedTableName(td)
 		if owner, taken := tables[released]; taken && (td.SQLName != "" || schema.Types[owner].SQLName != "") {
-			r.errorf(td.Owner, "%s: its released rows are kept in %s, the table of %s; give one of them another name with @table", td.Name, released, owner)
+			r.typeError(td, "%s: its released rows are kept in %s, the table of %s; give one of them another name with @table", td.Name, released, owner)
 		}
 	}
 }
@@ -185,9 +185,9 @@ func checkJoinTableNames(schema *ir.Schema, bases map[string]bool, tables map[st
 			list := td.Name + "." + fd.Name
 			switch {
 			case tables[join] != "":
-				r.errorf(td.Owner, "%s: its join table is %s, the table of %s; give %s another name with @table, or drop the list and keep %s as the join, with its two relations", list, join, tables[join], tables[join], tables[join])
+				r.typeError(td, "%s: its join table is %s, the table of %s; give %s another name with @table, or drop the list and keep %s as the join, with its two relations", list, join, tables[join], tables[join], tables[join])
 			case joins[join] != "":
-				r.errorf(td.Owner, "%s: its join table is %s, the join table of %s; a table keeps one @manyToMany list of another table, so declare the second join as a table of its own, with a relation to each", list, join, joins[join])
+				r.typeError(td, "%s: its join table is %s, the join table of %s; a table keeps one @manyToMany list of another table, so declare the second join as a table of its own, with a relation to each", list, join, joins[join])
 			default:
 				joins[join] = list
 			}
@@ -249,15 +249,15 @@ func columnOverrideRefusal(td *ir.TypeDef, fd *ir.FieldDef) string {
 func checkTableName(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, r *Result) {
 	switch {
 	case schema.Kind != ir.SchemaKindDB:
-		r.errorf(td.Owner, "%s: @table names a DB table, and %s is a schema of kind %s", td.Name, schema.Name, schema.Kind)
+		r.typeError(td, "%s: @table names a DB table, and %s is a schema of kind %s", td.Name, schema.Name, schema.Kind)
 	case td.Queue != nil:
 		// A queue's table takes @table's name whole, with no _queue.
 	case bases[td.Name]:
-		r.errorf(td.Owner, "%s: @table names a table, and %s is a base class, whose fields its subclasses' tables hold; name each subclass's table instead", td.Name, td.Name)
+		r.typeError(td, "%s: @table names a table, and %s is a base class, whose fields its subclasses' tables hold; name each subclass's table instead", td.Name, td.Name)
 	case overrideRefusal(td) != "":
-		r.errorf(td.Owner, "%s: @table names a table the ORMs keep, and %s: %s", td.Name, td.Name, overrideRefusal(td))
+		r.typeError(td, "%s: @table names a table the ORMs keep, and %s: %s", td.Name, td.Name, overrideRefusal(td))
 	case !hasTable(td, bases):
-		r.errorf(td.Owner, "%s: @table names a table, and %s is none: its value is stored whole with the row that holds it", td.Name, td.Name)
+		r.typeError(td, "%s: @table names a table, and %s is none: its value is stored whole with the row that holds it", td.Name, td.Name)
 	}
 }
 
@@ -265,20 +265,20 @@ func checkColumnName(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, bases m
 	owner := td.Name + "." + fd.Name
 	switch {
 	case schema.Kind != ir.SchemaKindDB:
-		r.errorf(td.Owner, "%s: @column names a DB table's column, and %s is a schema of kind %s", owner, schema.Name, schema.Kind)
+		r.typeError(td, "%s: @column names a DB table's column, and %s is a schema of kind %s", owner, schema.Name, schema.Kind)
 	case td.Role == ir.RoleProjection:
-		r.errorf(td.Owner, "%s: a projection column's @column names the alias.field it reads, such as base.%s", owner, fd.Name)
+		r.fieldError(td, fd.Name, "%s: a projection column's @column names the alias.field it reads, such as base.%s", owner, fd.Name)
 	case td.Queue != nil:
 		// A message's field is a column of the queue's table.
 	case isQueryType(schema, td.Name):
 		// A query's row field reads the result column @column names
 		// (D86); checkQueries refuses one on a params field.
 	case columnOverrideRefusal(td, fd) != "":
-		r.errorf(td.Owner, "%s: @column names a column the ORMs keep, and %s: %s", owner, td.Name, columnOverrideRefusal(td, fd))
+		r.typeError(td, "%s: @column names a column the ORMs keep, and %s: %s", owner, td.Name, columnOverrideRefusal(td, fd))
 	case !hasTable(td, bases) && !bases[td.Name]:
-		r.errorf(td.Owner, "%s: @column names a table's column, and %s is no table", owner, td.Name)
+		r.typeError(td, "%s: @column names a table's column, and %s is no table", owner, td.Name)
 	case sqlutil.IsTableRelation(schema, fd) && fd.TypeRef.IsArray:
-		r.errorf(td.Owner, "%s: @column names a column, and a list relation has none: its foreign key is a column of the other table", owner)
+		r.typeError(td, "%s: @column names a column, and a list relation has none: its foreign key is a column of the other table", owner)
 	}
 }
 
@@ -297,14 +297,14 @@ func checkColumnCollisions(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 		hasKey = hasKey || fd.Key
 		column := sqlutil.ColumnNameIn(schema, fd)
 		if other, taken := columns[column]; taken {
-			r.errorf(td.Owner, "%s.%s: its column is %s, the column of %s.%s; give one of them another name with @column", td.Name, fd.Name, column, td.Name, other)
+			r.fieldError(td, fd.Name, "%s.%s: its column is %s, the column of %s.%s; give one of them another name with @column", td.Name, fd.Name, column, td.Name, other)
 			continue
 		}
 		columns[column] = fd.Name
 	}
 	added := func(column, why string) {
 		if field, taken := columns[column]; taken {
-			r.errorf(td.Owner, "%s.%s: its column is %s, the column %s; give it another name with @column", td.Name, field, column, why)
+			r.typeError(td, "%s.%s: its column is %s, the column %s; give it another name with @column", td.Name, field, column, why)
 		}
 	}
 	if !hasKey && sqlutil.FieldNamed(td, "id") == nil {
@@ -319,7 +319,7 @@ func checkColumnCollisions(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 		}
 		bidxCol := sqlutil.ColumnName(fd) + "_bidx"
 		if other, taken := columns[bidxCol]; taken {
-			r.errorf(td.Owner, "%s.%s: its column is %s, the blind index column of %s.%s; give one of them another name with @column", td.Name, other, bidxCol, td.Name, fd.Name)
+			r.fieldError(td, fd.Name, "%s.%s: its column is %s, the blind index column of %s.%s; give one of them another name with @column", td.Name, other, bidxCol, td.Name, fd.Name)
 		} else {
 			columns[bidxCol] = fd.Name + " (blind index)"
 		}
@@ -353,7 +353,7 @@ func checkSQLText(schema *ir.Schema, r *Result) {
 		}
 		for _, v := range e.Values {
 			if strings.ContainsRune(v.Serialized(), 0) {
-				r.errorf(e.Owner, "enum %s: member %s's wire value %q holds a NUL, which no PostgreSQL text holds", e.Name, v.Name, v.Serialized())
+				r.errorOn(e.Name+"."+v.Name, e.Owner, "enum %s: member %s's wire value %q holds a NUL, which no PostgreSQL text holds", e.Name, v.Name, v.Serialized())
 			}
 		}
 	}
@@ -361,7 +361,7 @@ func checkSQLText(schema *ir.Schema, r *Result) {
 		td := schema.Types[name]
 		for _, fd := range td.Fields {
 			if fd != nil && fd.Default != nil && strings.ContainsRune(*fd.Default, 0) {
-				r.errorf(td.Owner, "%s.%s: its default %q holds a NUL, which no PostgreSQL text holds", td.Name, fd.Name, *fd.Default)
+				r.fieldError(td, fd.Name, "%s.%s: its default %q holds a NUL, which no PostgreSQL text holds", td.Name, fd.Name, *fd.Default)
 			}
 		}
 	}

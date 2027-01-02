@@ -2,7 +2,10 @@ package tsreader
 
 import (
 	"fmt"
+	"sort"
 	"strings"
+
+	"github.com/parable-work/superschematic/internal/loader/verify"
 )
 
 // SchemaError is the diagnostics contract for the TypeScript frontend: every
@@ -64,6 +67,40 @@ func locationOfNode(node *astNode) (string, int, int) {
 	pos := skipTrivia(file.Text(), node.Pos())
 	line, col := lineCol(file.Text(), pos)
 	return file.FileName(), line, col
+}
+
+// sourceLocation uses the same 1-based byte positions as locationOfNode.
+// Index newlines once per source file rather than scanning from the start
+// of the file for every field and operation.
+func (w *walker) sourceLocation(node *astNode) verify.SourceLocation {
+	file := getSourceFileOfNode(node)
+	if file == nil {
+		return verify.SourceLocation{}
+	}
+	text := file.Text()
+	starts := w.lineStarts[file]
+	if starts == nil {
+		starts = []int{0}
+		for i := 0; i < len(text); i++ {
+			if text[i] == '\n' {
+				starts = append(starts, i+1)
+			}
+		}
+		if w.lineStarts == nil {
+			w.lineStarts = make(map[*astSourceFile][]int)
+		}
+		w.lineStarts[file] = starts
+	}
+	pos := skipTrivia(text, node.Pos())
+	line := sort.Search(len(starts), func(i int) bool { return starts[i] > pos })
+	return verify.SourceLocation{File: file.FileName(), Line: line, Col: pos - starts[line-1] + 1}
+}
+
+// addDiagnostics retains the reader's error contract for standalone loads.
+func (w *walker) addDiagnostics(diagnostics []*verify.Diagnostic) {
+	for _, d := range diagnostics {
+		w.addErr(&SchemaError{File: d.File, Line: d.Line, Col: d.Col, Msg: d.Msg})
+	}
 }
 
 // fromDiagnostics converts compiler diagnostics into schema errors.

@@ -40,20 +40,20 @@ func checkHTTPBinaryStreams(schema *ir.Schema, r *Result) {
 				r.errorf("", "%v", err)
 			}
 			if !op.ManualRouteRegistration {
-				r.errorf("", "%s: @httpBinaryStream on an operation without @manualRouteRegistration; the generated route answers the JSON envelope, so declare it and write the stream in the route's handler", owner)
+				r.errorOn(owner, "", "%s: @httpBinaryStream on an operation without @manualRouteRegistration; the generated route answers the JSON envelope, so declare it and write the stream in the route's handler", owner)
 			}
 			if op.Webhook {
-				r.errorf("", "%s: @httpBinaryStream on a @webhook, which no SDK calls", owner)
+				r.errorOn(owner, "", "%s: @httpBinaryStream on a @webhook, which no SDK calls", owner)
 			}
 			if set.Encrypted || op.Encrypted {
-				r.errorf("", "%s: @httpBinaryStream on an encrypted operation; its SDK methods send a plain JSON body", owner)
+				r.errorOn(owner, "", "%s: @httpBinaryStream on an encrypted operation; its SDK methods send a plain JSON body", owner)
 			}
 			if op.Filter != nil {
-				r.errorf("", "%s: @httpBinaryStream on an operation with a FilterBy; its SDK methods send no filter", owner)
+				r.errorOn(owner, "", "%s: @httpBinaryStream on an operation with a FilterBy; its SDK methods send no filter", owner)
 			}
 			for _, arg := range op.Arguments {
 				if arg != nil && uploads[arg.TypeRef.Name] {
-					r.errorf("", "%s: @httpBinaryStream on an operation whose input %s holds a file; its SDK methods send a JSON body, not a multipart one", owner, arg.TypeRef.Name)
+					r.errorOn(owner, "", "%s: @httpBinaryStream on an operation whose input %s holds a file; its SDK methods send a JSON body, not a multipart one", owner, arg.TypeRef.Name)
 				}
 			}
 		}

@@ -29,6 +29,7 @@ package verify
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/batchops"
@@ -112,10 +113,21 @@ type ImportSite struct {
 	Col  int
 }
 
+// SourceLocation points to a declaration. Lines and columns are one-based.
+// A data reader can supply just the file when it has no token positions.
+type SourceLocation struct {
+	File      string
+	Line, Col int
+}
+
 // Input is the reader-supplied context the pass needs beyond the schema
 // itself. Every field is optional; missing context narrows what the pass
 // can check rather than failing it.
 type Input struct {
+	// Locations maps declaration paths (Type, Type.field, Set, Set.method)
+	// to their authored positions. Generated members fall back to the class.
+	Locations map[string]SourceLocation
+
 	// Dependencies maps dependency service names to their schema kinds, from
 	// the service's schema.config. The cross-kind type-reference rules key
 	// off this.
@@ -280,11 +292,54 @@ func (in Input) registry() *registry.Registry {
 
 // Result aggregates the diagnostics of one verification run.
 type Result struct {
+	locations map[string]SourceLocation
+
 	// Errors lists the findings that fail the build.
 	Errors []*Diagnostic
 
 	// Warnings lists the findings that are reported without failing the build.
 	Warnings []*Diagnostic
+}
+
+func newResult(in Input) *Result {
+	return &Result{locations: in.Locations}
+}
+
+// location falls back through enclosing declarations. In a reader without
+// positions the original file or owner is still the best available anchor.
+func (r *Result) location(path, fallback string) SourceLocation {
+	for path != "" && len(r.locations) > 0 {
+		if at, ok := r.locations[path]; ok {
+			return at
+		}
+		i := strings.LastIndexByte(path, '.')
+		if i < 0 {
+			break
+		}
+		path = path[:i]
+	}
+	return SourceLocation{File: fallback}
+}
+
+func (r *Result) errorOn(path, file, format string, args ...any) {
+	at := r.location(path, file)
+	r.errorAt(at.File, at.Line, at.Col, format, args...)
+}
+
+func (r *Result) typeError(td *ir.TypeDef, format string, args ...any) {
+	r.errorOn(td.Name, td.Owner, format, args...)
+}
+
+func (r *Result) fieldError(td *ir.TypeDef, field string, format string, args ...any) {
+	r.errorOn(td.Name+"."+field, td.Owner, format, args...)
+}
+
+func (r *Result) warnOn(path, file, format string, args ...any) {
+	at := r.location(path, file)
+	r.Warnings = append(r.Warnings, &Diagnostic{
+		Severity: SeverityWarning, File: at.File, Line: at.Line, Col: at.Col,
+		Msg: fmt.Sprintf(format, args...),
+	})
 }
 
 // Err joins all error diagnostics into a single error, or nil when the
@@ -324,11 +379,7 @@ func (r *Result) Warnf(file string, format string, args ...any) {
 }
 
 func (r *Result) warnf(file string, format string, args ...any) {
-	r.Warnings = append(r.Warnings, &Diagnostic{
-		Severity: SeverityWarning,
-		File:     file,
-		Msg:      fmt.Sprintf(format, args...),
-	})
+	r.warnOn("", file, format, args...)
 }
 
 // CheckBehaviors runs the behaviors' checks alone (checkBehaviors), which
@@ -340,7 +391,7 @@ func (r *Result) warnf(file string, format string, args ...any) {
 // @enqueueOnChange) reads the fields a behavior owns as the table's own
 // (D103).
 func CheckBehaviors(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkBehaviors(schema, in.registry(), r)
 	return r
 }
@@ -353,7 +404,7 @@ func CheckBehaviors(schema *ir.Schema, in Input) *Result {
 // The kind's own KindSpec.Verify, when it has one, runs after the core
 // checks, then every registered CheckSpec for the kind.
 func Run(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	// A nil registry is the core's, which has no profile.
 	if in.Registry != nil {
 		checkCapabilityProfile(schema, in, in.Registry, r)

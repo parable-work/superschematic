@@ -39,12 +39,12 @@ func checkTraits(schema *ir.Schema, r *Result) {
 				if td.EnvVars && trait.TraitConfig == nil && len(tr.ConfigArgs) == 0 {
 					continue
 				}
-				r.errorf(td.Owner, "%s implements %s, which is not a trait", td.Name, tr.Name)
+				r.typeError(td, "%s implements %s, which is not a trait", td.Name, tr.Name)
 				continue
 			}
 			if trait.TraitConfig == nil {
 				if len(tr.ConfigArgs) > 0 {
-					r.errorf(td.Owner, "trait %s takes no configuration but %s supplies config arguments", tr.Name, td.Name)
+					r.typeError(td, "trait %s takes no configuration but %s supplies config arguments", tr.Name, td.Name)
 				}
 				continue
 			}
@@ -61,7 +61,7 @@ func checkTraitConfigArgs(td *ir.TypeDef, tr *ir.TraitRef, trait *ir.TypeDef, r 
 		declared[cf.Name] = cf
 		if cf.Required {
 			if _, supplied := tr.ConfigArgs[cf.Name]; !supplied {
-				r.errorf(td.Owner, "%s implements %s without required config %q", td.Name, tr.Name, cf.Name)
+				r.typeError(td, "%s implements %s without required config %q", td.Name, tr.Name, cf.Name)
 			}
 		}
 	}
@@ -74,12 +74,12 @@ func checkTraitConfigArgs(td *ir.TypeDef, tr *ir.TraitRef, trait *ir.TypeDef, r 
 		cf, known := declared[key]
 		if !known {
 			if !open {
-				r.errorf(td.Owner, "%s supplies unknown config %q to trait %s", td.Name, key, tr.Name)
+				r.typeError(td, "%s supplies unknown config %q to trait %s", td.Name, key, tr.Name)
 			}
 			continue
 		}
 		if !configValueMatches(cf.TypeRef, tr.ConfigArgs[key]) {
-			r.errorf(td.Owner, "%s config %q for trait %s must be a %s",
+			r.typeError(td, "%s config %q for trait %s must be a %s",
 				td.Name, key, tr.Name, typeRefString(cf.TypeRef))
 		}
 	}

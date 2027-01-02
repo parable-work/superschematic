@@ -30,7 +30,7 @@ func checkMCPTasksDB(schema *ir.Schema, r *Result) {
 		}
 	}
 	if schema.Kind != ir.SchemaKindDB {
-		r.errorf(first.Owner, "%s: @mcpTasks backing tables belong in a DB service, and %s is a %s service", first.Name, schema.Name, schema.Kind)
+		r.typeError(first, "%s: @mcpTasks backing tables belong in a DB service, and %s is a %s service", first.Name, schema.Name, schema.Kind)
 		return
 	}
 	parts := map[string]*ir.TypeDef{}
@@ -41,16 +41,16 @@ func checkMCPTasksDB(schema *ir.Schema, r *Result) {
 		}
 		decorator := `@mcpTasks("` + td.MCPTasks.Part + `")`
 		if other := parts[td.MCPTasks.Part]; other != nil {
-			r.errorf(td.Owner, "%s marks %s and %s; a schema has one", decorator, other.Name, td.Name)
+			r.typeError(td, "%s marks %s and %s; a schema has one", decorator, other.Name, td.Name)
 			continue
 		}
 		parts[td.MCPTasks.Part] = td
 		isQueue := td.MCPTasks.Part == ir.MCPTasksPartWork
 		switch {
 		case isQueue && td.Queue == nil:
-			r.errorf(td.Owner, "%s on %s: the work part is a transactional queue; mark the class @queue() too", decorator, td.Name)
+			r.typeError(td, "%s on %s: the work part is a transactional queue; mark the class @queue() too", decorator, td.Name)
 		case !isQueue && (td.Role != ir.RoleDBTable || td.Queue != nil):
-			r.errorf(td.Owner, "%s on %s: the tasks part is a database table, not a queue", decorator, td.Name)
+			r.typeError(td, "%s on %s: the tasks part is a database table, not a queue", decorator, td.Name)
 		}
 		checkMCPTasksFields(td, decorator, r)
 	}
@@ -61,7 +61,7 @@ func checkMCPTasksDB(schema *ir.Schema, r *Result) {
 		}
 	}
 	if len(missing) > 0 {
-		r.errorf(first.Owner, "%s uses MCP Tasks (SEP-2663) and declares no %s: declare a class for each required part", schema.Name, strings.Join(missing, ", "))
+		r.typeError(first, "%s uses MCP Tasks (SEP-2663) and declares no %s: declare a class for each required part", schema.Name, strings.Join(missing, ", "))
 	}
 }
 
@@ -80,7 +80,7 @@ func checkMCPTasksFields(td *ir.TypeDef, decorator string, r *Result) {
 			continue
 		}
 		if fd.TypeRef.Name != want.TypeRef.Name || fd.TypeRef.IsArray != want.TypeRef.IsArray {
-			r.errorf(td.Owner, "%s on %s: %s is an MCP Tasks field of type %s; declare it with that type or leave it to the build", decorator, td.Name, fd.Name, want.TypeRef.Name)
+			r.fieldError(td, fd.Name, "%s on %s: %s is an MCP Tasks field of type %s; declare it with that type or leave it to the build", decorator, td.Name, fd.Name, want.TypeRef.Name)
 		}
 	}
 }
@@ -96,7 +96,7 @@ func checkMCPTasksAPI(schema *ir.Schema, in Input, r *Result) {
 				continue
 			}
 			if err := ir.ValidateMCPTaskConfig(op.MCP.Task); err != nil {
-				r.errorf("", "%s.%s: invalid @mcp task config: %s", set.Name, op.Name, err)
+				r.errorOn(set.Name+"."+op.Name, "", "%s.%s: invalid @mcp task config: %s", set.Name, op.Name, err)
 			}
 			taskOps = append(taskOps, set.Name+"."+op.Name)
 		}

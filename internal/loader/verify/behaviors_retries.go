@@ -49,7 +49,7 @@ func (checks *behaviorChecks) checkRetriesConfig(td *ir.TypeDef, ref ir.Behavior
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	fields := checks.tableFieldsOf(td, uses)
 	if config.LimitsField != nil {

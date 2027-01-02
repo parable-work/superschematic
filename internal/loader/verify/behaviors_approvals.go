@@ -47,7 +47,7 @@ func (checks *behaviorChecks) checkApprovalsConfig(td *ir.TypeDef, ref ir.Behavi
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	workflow, why := flowOf(td, config.Status)
 	if why != "" {
@@ -246,7 +246,7 @@ func approvalsRowsProblemNamed(schema *ir.Schema, td *ir.TypeDef, sourceName, ta
 	if len(rows.TableBehaviors()) == 0 {
 		return fmt.Sprintf("%s names %s, which composes no behavior, so the behaviors' core holds none of its rows: a gate reads its requirements from a table that composes one, Revisions among them (D103)", sourceName, table)
 	}
-	field := fieldNamedIn(rows, link)
+	field := rows.Field(link)
 	if field == nil || field.Owned() || !sqlutil.IsTableRelation(schema, field) || field.TypeRef.IsArray || (in == "" && field.TypeRef.Name != td.Name) {
 		target := td.Name
 		if in != "" {

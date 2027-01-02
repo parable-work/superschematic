@@ -11,7 +11,7 @@ import (
 // which it does before Run, so the operations meet every check an authored
 // one meets.
 func CheckBatchOperations(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkBatchOperations(schema, in, r)
 	return r
 }

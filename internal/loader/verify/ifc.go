@@ -63,9 +63,9 @@ func checkIFC(schema *ir.Schema, r *Result) {
 
 	// Validate optional default value of ifcMode on @agents("definitions").
 	if defs := schema.AgentsTable(ir.AgentDefinitions); defs != nil {
-		if fd := fieldNamed(defs, "ifcMode"); fd != nil && fd.Default != nil {
+		if fd := defs.Field("ifcMode"); fd != nil && fd.Default != nil {
 			if mode := strings.TrimSpace(*fd.Default); mode != "" && !ir.IsIfcMode(mode) {
-				r.errorf(defs.Owner, `@agents("definitions") on %s: ifcMode default %q is none of %v (#924)`, defs.Name, mode, ir.IfcModes)
+				r.typeError(defs, `@agents("definitions") on %s: ifcMode default %q is none of %v (#924)`, defs.Name, mode, ir.IfcModes)
 			}
 		}
 	}
@@ -73,7 +73,7 @@ func checkIFC(schema *ir.Schema, r *Result) {
 
 func checkTableClassification(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, r *Result) {
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "@classification on %s: %s", td.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "@classification on %s: %s", td.Name, fmt.Sprintf(format, args...))
 	}
 	switch {
 	case schema.Kind != ir.SchemaKindDB:
@@ -114,7 +114,7 @@ func checkTableClassification(schema *ir.Schema, td *ir.TypeDef, bases map[strin
 		}
 		return
 	}
-	field := fieldNamed(td, c.Field)
+	field := td.Field(c.Field)
 	if field == nil {
 		fail("field %q is not a field of %s", c.Field, td.Name)
 		return

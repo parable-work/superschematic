@@ -150,15 +150,8 @@ func versionGraphKind(schema *ir.Schema, member graphdesc.Member, described grap
 
 // keyFieldName is a table's @key field, else its field named id, or "".
 func keyFieldName(td *ir.TypeDef) string {
-	for _, fd := range td.Fields {
-		if fd.Key {
-			return fd.Name
-		}
-	}
-	for _, fd := range td.Fields {
-		if fd.Name == "id" {
-			return fd.Name
-		}
+	if key := td.KeyOrID(); key != nil {
+		return key.Name
 	}
 	return ""
 }

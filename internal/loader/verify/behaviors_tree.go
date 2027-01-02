@@ -28,7 +28,7 @@ func checkTreeConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *R
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	parent := treeParent(schema, td, config.Parent)
 	kept := ownFieldNamed(td, sqlutil.AuditDeletedAt) != nil

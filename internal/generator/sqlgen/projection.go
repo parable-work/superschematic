@@ -730,16 +730,7 @@ func projectionFieldByColumn(schema *ir.Schema, aliases *projectionAliases, ref 
 	if table == nil {
 		return nil
 	}
-	td := schema.Types[table.OriginalName]
-	if td == nil {
-		return nil
-	}
-	for _, fd := range td.Fields {
-		if fd.Name == fieldName {
-			return fd
-		}
-	}
-	return nil
+	return schema.Types[table.OriginalName].Field(fieldName)
 }
 
 // literalSQL renders a typed equals literal: quoted text, a bare number, or

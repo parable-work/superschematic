@@ -26,7 +26,7 @@ func AccessGrantsOperationsMessage(set *ir.OperationSet, problem OperationsProbl
 // (accessgrantsops.Expand), which it runs before Run, so the operation it
 // adds meets every check an authored operation meets.
 func CheckAccessGrantsOperations(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkAccessGrantsOperations(schema, in, r)
 	return r
 }
@@ -50,12 +50,12 @@ func checkAccessGrantsOperations(schema *ir.Schema, in Input, r *Result) {
 	}
 	if schema.Kind != ir.SchemaKindAPI {
 		for _, set := range sets {
-			r.errorf("", "%s: @accessGrantsOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
+			r.errorOn(set.Name, "", "%s: @accessGrantsOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
 		}
 		return
 	}
 	for _, set := range sets[1:] {
-		r.errorf("", "%s: @accessGrantsOperations appears on %s too: an API lists its active grants from one set, at /api/%s", set.Name, sets[0].Name, ir.AccessGrantsActivePath)
+		r.errorOn(set.Name, "", "%s: @accessGrantsOperations appears on %s too: an API lists its active grants from one set, at /api/%s", set.Name, sets[0].Name, ir.AccessGrantsActivePath)
 	}
 	set := sets[0]
 	failed := len(r.Errors)
@@ -63,17 +63,17 @@ func checkAccessGrantsOperations(schema *ir.Schema, in Input, r *Result) {
 		return op.AccessGrantsOperation != nil
 	}, r)
 	if set.Public {
-		r.errorf("", "%s: @publicRoute on an @accessGrantsOperations class would list the active grants to anyone: its route needs a caller, the holder of %s, a target's owner or a grant's holder", set.Name, set.AccessGrantsOperations.AdminPermission())
+		r.errorOn(set.Name, "", "%s: @publicRoute on an @accessGrantsOperations class would list the active grants to anyone: its route needs a caller, the holder of %s, a target's owner or a grant's holder", set.Name, set.AccessGrantsOperations.AdminPermission())
 	}
 	if permission := set.AccessGrantsOperations.Permission; permission != "" && !identityPermission.MatchString(permission) {
-		r.errorf("", "%s: @accessGrantsOperations names the permission %q, which is no permission name: dotted words of letters, digits, _ and -, as access.admin is", set.Name, permission)
+		r.errorOn(set.Name, "", "%s: @accessGrantsOperations names the permission %q, which is no permission name: dotted words of letters, digits, _ and -, as access.admin is", set.Name, permission)
 	}
 	if len(r.Errors) > failed {
 		return
 	}
 	db, _, ok := schema.Database()
 	if !ok {
-		r.errorf("", "%s: @accessGrantsOperations lists the grants of the API's database, and %s connects to none: set its authDb, or give it one DB dependency, the DB service that declares the @accessGrants table", set.Name, schema.Name)
+		r.errorOn(set.Name, "", "%s: @accessGrantsOperations lists the grants of the API's database, and %s connects to none: set its authDb, or give it one DB dependency, the DB service that declares the @accessGrants table", set.Name, schema.Name)
 		return
 	}
 	if in.Database == nil {
@@ -82,12 +82,12 @@ func checkAccessGrantsOperations(schema *ir.Schema, in Input, r *Result) {
 		return
 	}
 	if in.Database.AccessGrantsTable() == nil {
-		r.errorf("", "%s: @accessGrantsOperations lists the grants of %s, which declares no @accessGrants table (D156): mark the class whose rows are the grants @accessGrants()", set.Name, db)
+		r.errorOn(set.Name, "", "%s: @accessGrantsOperations lists the grants of %s, which declares no @accessGrants table (D156): mark the class whose rows are the grants @accessGrants()", set.Name, db)
 		return
 	}
 	plan, err := accessgrantsops.PlanSet(set, in.Database, in.registry())
 	if err != nil {
-		r.errorf("", "%s: @accessGrantsOperations: %v", set.Name, err)
+		r.errorOn(set.Name, "", "%s: @accessGrantsOperations: %v", set.Name, err)
 		return
 	}
 	planned := []operationPlan{{set: set, decorator: "@accessGrantsOperations", Plan: plan.Expansion()}}

@@ -24,7 +24,7 @@ func checkCommentsConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 	}
 	for _, refused := range registry.TableRefusesMembers(ref.Name) {
 		if _, given := members[refused.Member]; given {
-			r.errorf(td.Owner, "type %s: behavior %s config: %s: %s", td.Name, ref.Name, refused.Member, refused.Why)
+			r.typeError(td, "type %s: behavior %s config: %s: %s", td.Name, ref.Name, refused.Member, refused.Why)
 			return
 		}
 	}

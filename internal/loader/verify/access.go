@@ -55,14 +55,14 @@ func checkAccess(schema *ir.Schema, in Input, r *Result) {
 			continue
 		}
 		if _, ofSource := sqlutil.ViewKeyOfSource(schema, td); !ofSource {
-			r.errorf(td.Owner, "projection %s reads %s, an @audience table, and holds no field that reads its key, so a read of it could not keep to the rows the caller sees (D156); project %s's key", td.Name, source.Name, source.Name)
+			r.typeError(td, "projection %s reads %s, an @audience table, and holds no field that reads its key, so a read of it could not keep to the rows the caller sees (D156); project %s's key", td.Name, source.Name, source.Name)
 		}
 	}
 }
 
 func checkAudience(schema *ir.Schema, in Input, td *ir.TypeDef, bases map[string]bool, r *Result) {
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "@audience on %s: %s", td.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "@audience on %s: %s", td.Name, fmt.Sprintf(format, args...))
 	}
 	switch {
 	case schema.Kind != ir.SchemaKindDB:
@@ -86,13 +86,13 @@ func checkAudience(schema *ir.Schema, in Input, td *ir.TypeDef, bases map[string
 	}
 	a := td.Audience
 	if a.Owner == "" {
-		if f := fieldNamed(td, sqlutil.AuditCreatedBy); f == nil || f.TypeRef.Name != "Identity.UUID" || f.TypeRef.IsArray {
+		if f := td.Field(sqlutil.AuditCreatedBy); f == nil || f.TypeRef.Name != "Identity.UUID" || f.TypeRef.IsArray {
 			fail("names no owner, so its owner is createdBy, which %s does not declare as an Identity.UUID; declare createdBy, or name the owner's field (owner: \"ownerId\")", td.Name)
 		}
 	} else {
-		owner := fieldNamed(td, strings.TrimSuffix(a.Owner, "Id"))
+		owner := td.Field(strings.TrimSuffix(a.Owner, "Id"))
 		if owner == nil || !owner.IsRelation() {
-			owner = fieldNamed(td, a.Owner)
+			owner = td.Field(a.Owner)
 		}
 		switch {
 		case owner == nil:
@@ -109,7 +109,7 @@ func checkAudience(schema *ir.Schema, in Input, td *ir.TypeDef, bases map[string
 		}
 	}
 	if a.InheritFrom != "" {
-		parent := fieldNamed(td, a.InheritFrom)
+		parent := td.Field(a.InheritFrom)
 		switch {
 		case parent == nil || !parent.IsRelation() || parent.TypeRef.IsArray:
 			fail("inheritFrom %s is no to-one relation of %s; name the relation to the row whose audience a row inherits", a.InheritFrom, td.Name)
@@ -188,18 +188,18 @@ func checkAccessTable(schema *ir.Schema, in Input, decorator string, is func(*ir
 		for i, td := range marked {
 			names[i] = td.Name
 		}
-		r.errorf(marked[1].Owner, "%s marks %s; a schema has one", decorator, strings.Join(names, " and "))
+		r.typeError(marked[1], "%s marks %s; a schema has one", decorator, strings.Join(names, " and "))
 	}
 	for _, td := range marked {
 		switch {
 		case schema.Kind != ir.SchemaKindDB || td.Role != ir.RoleDBTable:
-			r.errorf(td.Owner, "%s on %s: the class is a table of a DB service", decorator, td.Name)
+			r.typeError(td, "%s on %s: the class is a table of a DB service", decorator, td.Name)
 		case td.Audience != nil:
-			r.errorf(td.Owner, "%s on %s: the class is the access tables' own, and takes no @audience", decorator, td.Name)
+			r.typeError(td, "%s on %s: the class is the access tables' own, and takes no @audience", decorator, td.Name)
 		}
 		for _, fd := range td.Fields {
 			if fd != nil && fd.Origin != ir.OriginAccess && fd.Origin != ir.OriginAudit {
-				r.errorf(td.Owner, "%s on %s: the class declares %s, and the build fills its fields; leave the class empty", decorator, td.Name, fd.Name)
+				r.fieldError(td, fd.Name, "%s on %s: the class declares %s, and the build fills its fields; leave the class empty", decorator, td.Name, fd.Name)
 				break
 			}
 		}
@@ -212,10 +212,8 @@ func checkAccessTable(schema *ir.Schema, in Input, decorator string, is func(*ir
 
 // keyScalar is the scalar of td's key field, or "".
 func keyScalar(td *ir.TypeDef) string {
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			return fd.TypeRef.Name
-		}
+	if key := td.FirstKey(); key != nil {
+		return key.TypeRef.Name
 	}
 	return ""
 }

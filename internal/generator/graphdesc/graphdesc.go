@@ -351,7 +351,7 @@ func ScalarClass(schema *ir.Schema, name string) (string, error) {
 func valueClass(schema *ir.Schema, fd *ir.FieldDef, sqlTypes map[string]string) (string, error) {
 	ref := fd.TypeRef
 	if target := schema.Types[ref.Name]; target != nil && isTable(target) && !fd.JsonField && !ref.IsArray && !ref.IsMap {
-		key := keyField(target)
+		key := target.KeyOrID()
 		if key == nil {
 			return "", fmt.Errorf("the relation to %s needs a key field", target.Name)
 		}
@@ -537,24 +537,9 @@ func isTable(td *ir.TypeDef) bool {
 	return td.Role == ir.RoleDBTable && !td.JsonField
 }
 
-// keyField is a table's @key field, else its field named id.
-func keyField(td *ir.TypeDef) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd.Key {
-			return fd
-		}
-	}
-	for _, fd := range td.Fields {
-		if fd.Name == "id" {
-			return fd
-		}
-	}
-	return nil
-}
-
 // keyColumn is the column of a table's key.
 func keyColumn(schema *ir.Schema, td *ir.TypeDef) string {
-	if key := keyField(td); key != nil {
+	if key := td.KeyOrID(); key != nil {
 		return Column(schema, key)
 	}
 	return "id"

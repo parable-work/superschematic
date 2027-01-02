@@ -28,7 +28,7 @@ func checkParties(schema *ir.Schema, in Input, r *Result) {
 		}
 	}
 	if schema.Kind != ir.SchemaKindDB {
-		r.errorf(first.Owner, "%s: parties, conversations and run requests are a DB service's, and %s is a %s service (D157)", first.Name, schema.Name, schema.Kind)
+		r.typeError(first, "%s: parties, conversations and run requests are a DB service's, and %s is a %s service (D157)", first.Name, schema.Name, schema.Kind)
 		return
 	}
 	parts := map[string]*ir.TypeDef{}
@@ -44,27 +44,27 @@ func checkParties(schema *ir.Schema, in Input, r *Result) {
 		case td.Conversations != nil:
 			decorator := `@conversations("` + td.Conversations.Part + `")`
 			if other := parts[td.Conversations.Part]; other != nil {
-				r.errorf(td.Owner, "%s marks %s and %s; a schema has one", decorator, other.Name, td.Name)
+				r.typeError(td, "%s marks %s and %s; a schema has one", decorator, other.Name, td.Name)
 				continue
 			}
 			parts[td.Conversations.Part] = td
 			switch {
 			case td.Role != ir.RoleDBTable || td.Queue != nil:
-				r.errorf(td.Owner, "%s on %s: the class is a table of the database, and no queue", decorator, td.Name)
+				r.typeError(td, "%s on %s: the class is a table of the database, and no queue", decorator, td.Name)
 			case td.Audience != nil || len(td.TableBehaviors()) > 0 || len(td.Events) > 0:
-				r.errorf(td.Owner, "%s on %s: the class is the core's own, and takes no @audience, @event or behavior", decorator, td.Name)
+				r.typeError(td, "%s on %s: the class is the core's own, and takes no @audience, @event or behavior", decorator, td.Name)
 			case td.Conversations.Part == ir.ConversationsPart && (td.RowReferences != nil || td.Attachments != nil):
-				r.errorf(td.Owner, "%s on %s: a conversation's references and files are its messages'; put @references and @attachments on the @conversations(\"messages\") class", decorator, td.Name)
+				r.typeError(td, "%s on %s: a conversation's references and files are its messages'; put @references and @attachments on the @conversations(\"messages\") class", decorator, td.Name)
 			}
 			ownFields(td, decorator, r)
 		case td.RunRequests != nil:
 			if runs != nil {
-				r.errorf(td.Owner, "@runRequests marks %s and %s; a schema has one", runs.Name, td.Name)
+				r.typeError(td, "@runRequests marks %s and %s; a schema has one", runs.Name, td.Name)
 				continue
 			}
 			runs = td
 			if td.Queue == nil {
-				r.errorf(td.Owner, "@runRequests on %s: the class is a queue; mark it @queue() too", td.Name)
+				r.typeError(td, "@runRequests on %s: the class is a queue; mark it @queue() too", td.Name)
 			}
 			ownFields(td, "@runRequests", r)
 		}
@@ -72,15 +72,15 @@ func checkParties(schema *ir.Schema, in Input, r *Result) {
 	if len(parts) > 0 {
 		for _, part := range ir.ConversationParts {
 			if parts[part] == nil {
-				r.errorf(first.Owner, "%s declares the conversations (D157), and no @conversations(%q): an inbound message writes both; declare an empty class for each", schema.Name, part)
+				r.typeError(first, "%s declares the conversations (D157), and no @conversations(%q): an inbound message writes both; declare an empty class for each", schema.Name, part)
 			}
 		}
 		if schema.ChannelIdentitiesTable() == nil {
-			r.errorf(first.Owner, "%s declares the conversations (D157), and no @channelIdentities table, which a sender resolves through (D153)", schema.Name)
+			r.typeError(first, "%s declares the conversations (D157), and no @channelIdentities table, which a sender resolves through (D153)", schema.Name)
 		}
 	}
 	if len(schema.PartyTables()) > 0 && schema.AccessGrantsTable() == nil {
-		r.errorf(first.Owner, "%s declares a @party table, and no @accessGrants table: a party acts through grants alone (D156, D157)", schema.Name)
+		r.typeError(first, "%s declares a @party table, and no @accessGrants table: a party acts through grants alone (D156, D157)", schema.Name)
 	}
 }
 
@@ -88,7 +88,7 @@ func checkParties(schema *ir.Schema, in Input, r *Result) {
 // database with one UUID key, which grants and channel identities name.
 func checkParty(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "@party on %s: "+format, append([]any{td.Name}, args...)...)
+		r.typeError(td, "@party on %s: "+format, append([]any{td.Name}, args...)...)
 	}
 	if td.Role != ir.RoleDBTable || td.Queue != nil || td.Projection != nil {
 		fail("a party is a row of a table of the database, and %s is none", td.Name)
@@ -108,7 +108,7 @@ func checkParty(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 		fail("%s's key is no UUID; a grant's holder and a channel identity's principal name a party by one", td.Name)
 	}
 	if title := td.Party.Title; title != "" {
-		switch fd := fieldNamed(td, title); {
+		switch fd := td.Field(title); {
 		case fd == nil:
 			fail("title %s is no field of %s", title, td.Name)
 		case fd.Secret:
@@ -122,7 +122,7 @@ func checkParty(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 func ownFields(td *ir.TypeDef, decorator string, r *Result) {
 	for _, fd := range td.Fields {
 		if fd != nil && fd.Origin != ir.OriginConversations {
-			r.errorf(td.Owner, "%s on %s: the class declares %s, and the build fills its fields; leave the class empty", decorator, td.Name, fd.Name)
+			r.fieldError(td, fd.Name, "%s on %s: the class declares %s, and the build fills its fields; leave the class empty", decorator, td.Name, fd.Name)
 			return
 		}
 	}

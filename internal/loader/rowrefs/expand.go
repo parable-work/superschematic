@@ -111,21 +111,6 @@ func fill(schema *ir.Schema, queue, origin string, fields []*ir.FieldDef) bool {
 	return true
 }
 
-// keyOf is the table's one key field, or nil for a table with none or
-// several.
-func keyOf(td *ir.TypeDef) *ir.FieldDef {
-	var key *ir.FieldDef
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			if key != nil {
-				return nil
-			}
-			key = fd
-		}
-	}
-	return key
-}
-
 // RowField is the relation field of the sub-table of td to its row: the
 // row type's name with its first letter in lower case (ticket), which
 // holds the row's key in <name>_id.
@@ -163,7 +148,7 @@ func empty() *string {
 // index on the target that referencedBy and a target's delete read
 // through.
 func referencesTable(td *ir.TypeDef) *ir.TypeDef {
-	if keyOf(td) == nil {
+	if td.OneKey() == nil {
 		return nil
 	}
 	rowField := RowField(td)
@@ -199,7 +184,7 @@ func referencesTable(td *ir.TypeDef) *ir.TypeDef {
 // of a row, naming the object that holds its bytes, with an index on the
 // object that a release counts the files that name it through.
 func attachmentsTable(td *ir.TypeDef) *ir.TypeDef {
-	if keyOf(td) == nil {
+	if td.OneKey() == nil {
 		return nil
 	}
 	rowField := RowField(td)
@@ -258,7 +243,7 @@ func attachmentsTable(td *ir.TypeDef) *ir.TypeDef {
 // mention (#1348): one row per person, kept a while after the mention is
 // taken out, so putting it back tells nobody.
 func mentionsTable(td *ir.TypeDef) *ir.TypeDef {
-	if keyOf(td) == nil {
+	if td.OneKey() == nil {
 		return nil
 	}
 	rowField := RowField(td)

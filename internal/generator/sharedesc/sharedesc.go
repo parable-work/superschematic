@@ -14,7 +14,6 @@ package sharedesc
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/graphdesc"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -239,11 +238,11 @@ func (c *columns) of(td *ir.TypeDef) func(field string) string {
 }
 
 func (c *columns) optional(td *ir.TypeDef, field string) string {
-	i := slices.IndexFunc(td.Fields, func(fd *ir.FieldDef) bool { return fd != nil && fd.Name == field })
-	if i < 0 {
+	fd := td.Field(field)
+	if fd == nil {
 		return ""
 	}
-	return graphdesc.Column(c.schema, td.Fields[i])
+	return graphdesc.Column(c.schema, fd)
 }
 
 func (c *columns) tenant(td *ir.TypeDef) string {

@@ -27,7 +27,7 @@ func TriageOperationsMessage(set *ir.OperationSet, problem OperationsProblem) st
 // before Run, so the operations it adds meet every check an authored
 // operation meets.
 func CheckTriageOperations(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkTriageOperations(schema, in, r)
 	return r
 }
@@ -51,12 +51,12 @@ func checkTriageOperations(schema *ir.Schema, in Input, r *Result) {
 	}
 	if schema.Kind != ir.SchemaKindAPI {
 		for _, set := range sets {
-			r.errorf("", "%s: @triageOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
+			r.errorOn(set.Name, "", "%s: @triageOperations is only allowed in an API schema (this schema has kind %s)", set.Name, schema.Kind)
 		}
 		return
 	}
 	for _, set := range sets[1:] {
-		r.errorf("", "%s: @triageOperations appears on %s too: an API serves its triage from one set, at /api/%s", set.Name, sets[0].Name, ir.TriagePath)
+		r.errorOn(set.Name, "", "%s: @triageOperations appears on %s too: an API serves its triage from one set, at /api/%s", set.Name, sets[0].Name, ir.TriagePath)
 	}
 	set := sets[0]
 	failed := len(r.Errors)
@@ -64,15 +64,15 @@ func checkTriageOperations(schema *ir.Schema, in Input, r *Result) {
 		return op.TriageOperation != nil
 	}, r)
 	if set.Public {
-		r.errorf("", "%s: @publicRoute on a @triageOperations class would open the inbound path's triage to anyone: its routes need the triage permission (%s unless the class's @requirePermission names another)", set.Name, ir.TriagePermission)
+		r.errorOn(set.Name, "", "%s: @publicRoute on a @triageOperations class would open the inbound path's triage to anyone: its routes need the triage permission (%s unless the class's @requirePermission names another)", set.Name, ir.TriagePermission)
 	}
 	if cfg := set.TriageOperations; cfg.RefersTo != "" {
 		td := schema.Types[cfg.RefersTo]
 		switch {
 		case td == nil:
-			r.errorf("", "%s: @triageOperations' refersTo names %s, which is no type of %s: name the API's type one of its operations lists the %s rows as", set.Name, cfg.RefersTo, schema.Name, cfg.Party)
+			r.errorOn(set.Name, "", "%s: @triageOperations' refersTo names %s, which is no type of %s: name the API's type one of its operations lists the %s rows as", set.Name, cfg.RefersTo, schema.Name, cfg.Party)
 		case td.Origin == ir.OriginTriage:
-			r.errorf("", "%s: @triageOperations' refersTo names %s, a type the set adds: name the API's type one of its operations lists the %s rows as", set.Name, cfg.RefersTo, cfg.Party)
+			r.errorOn(set.Name, "", "%s: @triageOperations' refersTo names %s, a type the set adds: name the API's type one of its operations lists the %s rows as", set.Name, cfg.RefersTo, cfg.Party)
 		}
 	}
 	if len(r.Errors) > failed {
@@ -80,7 +80,7 @@ func checkTriageOperations(schema *ir.Schema, in Input, r *Result) {
 	}
 	db, _, ok := schema.Database()
 	if !ok {
-		r.errorf("", "%s: @triageOperations(%s) runs the inbound path of the API's database, and %s connects to none: set its authDb, or give it one DB dependency, the DB service that declares %s and the @conversations tables", set.Name, set.TriageOperations.Party, schema.Name, set.TriageOperations.Party)
+		r.errorOn(set.Name, "", "%s: @triageOperations(%s) runs the inbound path of the API's database, and %s connects to none: set its authDb, or give it one DB dependency, the DB service that declares %s and the @conversations tables", set.Name, set.TriageOperations.Party, schema.Name, set.TriageOperations.Party)
 		return
 	}
 	if !importedFromDatabase(schema, db, set.Name, "@triageOperations", set.TriageOperations.Party, tableImport, r) || in.Database == nil {
@@ -93,7 +93,7 @@ func checkTriageOperations(schema *ir.Schema, in Input, r *Result) {
 	}
 	plan, err := triageops.PlanSet(set, in.Database, in.registry())
 	if err != nil {
-		r.errorf("", "%s: @triageOperations(%s): %v", set.Name, set.TriageOperations.Party, strings.TrimPrefix(err.Error(), "triageops: "+set.Name+": "))
+		r.errorOn(set.Name, "", "%s: @triageOperations(%s): %v", set.Name, set.TriageOperations.Party, strings.TrimPrefix(err.Error(), "triageops: "+set.Name+": "))
 		return
 	}
 	planned := []operationPlan{{set: set, decorator: "@triageOperations", Plan: plan.Expansion()}}
@@ -108,13 +108,13 @@ func triageTables(set *ir.OperationSet, db *ir.Schema, r *Result) bool {
 	td := db.Types[party]
 	switch {
 	case td == nil:
-		r.errorf("", "%s: @triageOperations names %s, which %s does not declare", set.Name, party, db.Name)
+		r.errorOn(set.Name, "", "%s: @triageOperations names %s, which %s does not declare", set.Name, party, db.Name)
 		return false
 	case td.Party == nil:
-		r.errorf("", "%s: @triageOperations names %s, which is no @party table of %s: a held message is settled onto a party row (D157)", set.Name, party, db.Name)
+		r.errorOn(set.Name, "", "%s: @triageOperations names %s, which is no @party table of %s: a held message is settled onto a party row (D157)", set.Name, party, db.Name)
 		return false
 	case db.ConversationsTable(ir.MessagesPart) == nil:
-		r.errorf("", "%s: @triageOperations(%s) serves the inbound path's triage, and %s declares no @conversations(%q) table, whose messages it holds (D157)", set.Name, party, db.Name, ir.MessagesPart)
+		r.errorOn(set.Name, "", "%s: @triageOperations(%s) serves the inbound path's triage, and %s declares no @conversations(%q) table, whose messages it holds (D157)", set.Name, party, db.Name, ir.MessagesPart)
 		return false
 	}
 	return true

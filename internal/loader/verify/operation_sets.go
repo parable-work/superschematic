@@ -21,16 +21,76 @@ const (
 	OperationsEncrypted
 )
 
-// checkOperationClass also runs after expansion. Its own generated
-// operations do not count as authored members.
-func checkOperationClass(set *ir.OperationSet, message func(*ir.OperationSet, OperationsProblem) string, own func(*ir.FieldDef) bool, r *Result) {
-	if set.Encrypted {
-		r.errorf("", "%s", message(set, OperationsEncrypted))
+// OperationClassSource carries syntax that an empty operation set loses.
+// The reader can report each authored member without parsing it as a method.
+type OperationClassSource struct {
+	Class, Authenticated, Encrypted, ServiceClause SourceLocation
+	Members                                        []SourceLocation
+}
+
+func (r *Result) classError(at SourceLocation, msg string) {
+	r.errorAt(at.File, at.Line, at.Col, "%s", msg)
+}
+
+// CheckOperationClass applies the class rules before the TypeScript reader
+// discards the syntax of an empty class. This keeps standalone reader errors
+// at the original tokens even for members that cannot be operations.
+func CheckOperationClass(set *ir.OperationSet, message func(*ir.OperationSet, OperationsProblem) string, source OperationClassSource) []*Diagnostic {
+	r := &Result{}
+	checkClassSource(set, message, source, r)
+	return r.Errors
+}
+
+func checkClassSource(set *ir.OperationSet, message func(*ir.OperationSet, OperationsProblem) string, source OperationClassSource, r *Result) {
+	if source.Authenticated != (SourceLocation{}) {
+		r.classError(source.Authenticated, message(set, OperationsAuthenticated))
 	}
+	if set.Encrypted {
+		r.classError(source.Encrypted, message(set, OperationsEncrypted))
+	}
+	for _, member := range source.Members {
+		r.classError(member, message(set, OperationsMember))
+	}
+}
+
+// The verifier also runs after expansion. Only authored members count,
+// and an IR-only reader reports the first one.
+func (r *Result) classSource(set *ir.OperationSet, own func(*ir.FieldDef) bool) OperationClassSource {
+	at := r.location(set.Name, "")
+	source := OperationClassSource{Class: at, Encrypted: at, ServiceClause: at}
 	for _, op := range set.Operations {
 		if op != nil && !own(op) {
-			r.errorf("", "%s", message(set, OperationsMember))
+			source.Members = []SourceLocation{r.location(set.Name+"."+op.Name, "")}
 			break
+		}
+	}
+	return source
+}
+
+func checkOperationClass(set *ir.OperationSet, message func(*ir.OperationSet, OperationsProblem) string, own func(*ir.FieldDef) bool, r *Result) {
+	checkClassSource(set, message, r.classSource(set, own), r)
+}
+
+// CheckSetClauses reports each occurrence of a user clause on a class
+// whose clauses belong on its methods. The IR collapses repeated decorators.
+func CheckSetClauses(set *ir.OperationSet, decorators map[string][]SourceLocation) []*Diagnostic {
+	r := &Result{}
+	checkSetClauses(set, decorators, r)
+	return r.Errors
+}
+
+func checkSetClauses(set *ir.OperationSet, decorators map[string][]SourceLocation, r *Result) {
+	for _, rule := range []struct {
+		name    string
+		present bool
+	}{
+		{"@auth", set.Auth}, {"@requirePermission", len(set.Permissions) > 0}, {"@publicRoute", set.Public},
+	} {
+		if decorators == nil && rule.present {
+			r.errorOn(set.Name, "", "%s", SetClauseMessage(set, rule.name))
+		}
+		for _, at := range decorators[rule.name] {
+			r.classError(at, SetClauseMessage(set, rule.name))
 		}
 	}
 }
@@ -43,11 +103,11 @@ func checkPublicOperationSet(set *ir.OperationSet, r *Result) {
 	}
 	switch {
 	case set.Auth:
-		r.errorf("", "%s: @publicRoute contradicts @auth on the class: a public route needs no caller", set.Name)
+		r.errorOn(set.Name, "", "%s: @publicRoute contradicts @auth on the class: a public route needs no caller", set.Name)
 	case len(set.Permissions) > 0:
-		r.errorf("", "%s: @publicRoute contradicts @requirePermission on the class: a public route needs no caller", set.Name)
+		r.errorOn(set.Name, "", "%s: @publicRoute contradicts @requirePermission on the class: a public route needs no caller", set.Name)
 	case set.ServiceCallers != nil:
-		r.errorf("", "%s: @publicRoute contradicts @%s on the class: a public route needs no caller", set.Name, serviceClauseDecorator(set.ServiceCallers.Mode))
+		r.errorOn(set.Name, "", "%s: @publicRoute contradicts @%s on the class: a public route needs no caller", set.Name, serviceClauseDecorator(set.ServiceCallers.Mode))
 	}
 }
 
@@ -66,9 +126,9 @@ func apiDatabase[T any](schema *ir.Schema, classes []T, decorator, feature strin
 	for _, class := range classes {
 		owner, table := name(class)
 		if deps > 1 {
-			r.errorf("", "%s: %s(%s) runs %s's %s on the API's database, and %s names %d DB dependencies and no authDb: set its authDb to the one that declares %s", owner, decorator, table, table, feature, schema.Name, deps, table)
+			r.errorOn(owner, "", "%s: %s(%s) runs %s's %s on the API's database, and %s names %d DB dependencies and no authDb: set its authDb to the one that declares %s", owner, decorator, table, table, feature, schema.Name, deps, table)
 		} else {
-			r.errorf("", "%s: %s(%s) runs %s's %s on the API's database, and %s connects to none: set its authDb, or give it one DB dependency, the DB service that declares %s", owner, decorator, table, table, feature, schema.Name, table)
+			r.errorOn(owner, "", "%s: %s(%s) runs %s's %s on the API's database, and %s connects to none: set its authDb, or give it one DB dependency, the DB service that declares %s", owner, decorator, table, table, feature, schema.Name, table)
 		}
 	}
 	return "", false
@@ -94,12 +154,12 @@ func importedFromDatabase(schema *ir.Schema, db, owner, decorator, table string,
 		suffix = " (#931)"
 	}
 	if from == "" {
-		r.errorf("", "%s: %s names %s, which %s does not import; import it from %s, its database%s", owner, decorator, table, schema.Name, db, suffix)
+		r.errorOn(owner, "", "%s: %s names %s, which %s does not import; import it from %s, its database%s", owner, decorator, table, schema.Name, db, suffix)
 	} else {
 		if diagnostic == tableImport {
 			suffix = " (its authDb, or its one DB dependency)"
 		}
-		r.errorf("", "%s: %s names %s, which %s imports from %s, not from %s, its database%s", owner, decorator, table, schema.Name, from, db, suffix)
+		r.errorOn(owner, "", "%s: %s names %s, which %s imports from %s, not from %s, its database%s", owner, decorator, table, schema.Name, from, db, suffix)
 	}
 	return false
 }

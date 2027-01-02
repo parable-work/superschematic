@@ -29,21 +29,21 @@ func checkLocalDateTime(schema *ir.Schema, r *Result) {
 				}
 				where := td.Name + "." + fd.Name
 				if fd.Default != nil && *fd.Default == codegen.DefaultNow {
-					r.errorf(td.Owner, "%s: Default<T, \"now\"> is the time of the insert, an instant, and %s is a wall date-time, which has no zone to read that instant in; give it a Temporal.DateTime or no default", where, fd.TypeRef.Name)
+					r.typeError(td, "%s: Default<T, \"now\"> is the time of the insert, an instant, and %s is a wall date-time, which has no zone to read that instant in; give it a Temporal.DateTime or no default", where, fd.TypeRef.Name)
 				}
 				switch {
 				case td.Queue != nil:
-					r.errorf(td.Owner, "%s: a queue's message does not carry a wall date-time (%s) yet; give it a string or a Temporal.DateTime", where, fd.TypeRef.Name)
+					r.typeError(td, "%s: a queue's message does not carry a wall date-time (%s) yet; give it a string or a Temporal.DateTime", where, fd.TypeRef.Name)
 				case schema.Kind != ir.SchemaKindDB || !isTableColumn(td, fd) || fd.TypeRef.IsMap:
 					// A payload's field, or a value held in JSON, is its text.
 				case td.GraphMember != nil:
-					r.errorf(td.Owner, "%s: a version graph's entity does not carry a wall date-time (%s) yet", where, fd.TypeRef.Name)
+					r.typeError(td, "%s: a version graph's entity does not carry a wall date-time (%s) yet", where, fd.TypeRef.Name)
 				case td.Projection != nil:
-					r.errorf(td.Owner, "%s: a projection does not carry a wall date-time (%s) yet", where, fd.TypeRef.Name)
+					r.typeError(td, "%s: a projection does not carry a wall date-time (%s) yet", where, fd.TypeRef.Name)
 				case fd.TypeRef.IsArray:
-					r.errorf(td.Owner, "%s: a table does not hold a list of wall date-times (%s) yet; hold one, or a @jsonField list", where, fd.TypeRef.Name)
+					r.typeError(td, "%s: a table does not hold a list of wall date-times (%s) yet; hold one, or a @jsonField list", where, fd.TypeRef.Name)
 				case fd.Key:
-					r.errorf(td.Owner, "%s: a wall date-time (%s) is not a table's key yet", where, fd.TypeRef.Name)
+					r.typeError(td, "%s: a wall date-time (%s) is not a table's key yet", where, fd.TypeRef.Name)
 				}
 			}
 		}

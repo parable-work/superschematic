@@ -17,7 +17,7 @@ func (checks *behaviorChecks) checkChecklistConfig(td *ir.TypeDef, ref ir.Behavi
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	workflow, why := flowOf(td, config.Status)
 	if why != "" {
@@ -69,7 +69,7 @@ func checkEvidenceConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, 
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	if len(config.Schemas) == 0 || len(config.GatedStates) == 0 || behaviorconfig.OrZero(config.ReviewPermission) == "" {
 		fail("a review needs schemas, gatedStates and reviewPermission together")

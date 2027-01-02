@@ -40,7 +40,7 @@ func (checks *behaviorChecks) checkDerivedConfig(td *ir.TypeDef, ref ir.Behavior
 	}
 	names := sortedKeys(config.Fields)
 	if why := checks.derivedProblem(td, names, config.Fields); why != "" {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 
@@ -171,7 +171,7 @@ func (checks *behaviorChecks) checkProvenanceConfig(td *ir.TypeDef, ref ir.Behav
 		return
 	}
 	fail := func(format string, args ...any) {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
+		r.typeError(td, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	own := checks.specFieldNames(td)
 	recorded := own

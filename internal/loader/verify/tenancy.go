@@ -39,7 +39,7 @@ func checkNonDBTenancyMarkers(schema *ir.Schema, r *Result) {
 			continue
 		}
 		if td.Tenant != nil || td.TenantMembers != nil || td.TenantScoped || td.TenantGlobal {
-			r.errorf(td.Owner, "%s: @tenant, @tenantMembers, @tenantScoped and @tenantGlobal are only allowed in DB schemas (this schema has kind %s)", td.Name, schema.Kind)
+			r.typeError(td, "%s: @tenant, @tenantMembers, @tenantScoped and @tenantGlobal are only allowed in DB schemas (this schema has kind %s)", td.Name, schema.Kind)
 		}
 	}
 }
@@ -68,14 +68,14 @@ func checkDBTenancy(schema *ir.Schema, r *Result) {
 		for i, td := range tenants {
 			names[i] = td.Name
 		}
-		r.errorf(tenants[1].Owner, "@tenant marks %s; at most one @tenant table per DB schema", strings.Join(names, " and "))
+		r.typeError(tenants[1], "@tenant marks %s; at most one @tenant table per DB schema", strings.Join(names, " and "))
 	}
 	if len(members) > 1 {
 		names := make([]string, len(members))
 		for i, td := range members {
 			names[i] = td.Name
 		}
-		r.errorf(members[1].Owner, "@tenantMembers marks %s; at most one @tenantMembers table per DB schema", strings.Join(names, " and "))
+		r.typeError(members[1], "@tenantMembers marks %s; at most one @tenantMembers table per DB schema", strings.Join(names, " and "))
 	}
 
 	if len(tenants) == 0 && (len(scoped) > 0 || len(members) > 0 || schema.Tenancy != nil) {
@@ -90,7 +90,7 @@ func checkDBTenancy(schema *ir.Schema, r *Result) {
 	}
 
 	if schema.Tenancy != nil && schema.Tenancy.Table != "" && len(tenants) == 1 && tenants[0].Name != schema.Tenancy.Table {
-		r.errorf(tenants[0].Owner, "tenancy.table is %q, which does not match the @tenant table %s", schema.Tenancy.Table, tenants[0].Name)
+		r.typeError(tenants[0], "tenancy.table is %q, which does not match the @tenant table %s", schema.Tenancy.Table, tenants[0].Name)
 	}
 
 	for _, td := range tenants {
@@ -130,7 +130,7 @@ func checkDBTenancy(schema *ir.Schema, r *Result) {
 			}
 			target := schema.Types[targetName]
 			if target != nil && target.Role == ir.RoleDBTable && !target.JsonField && target.TenantScoped {
-				r.errorf(td.Owner, "%s.%s: non-tenant-scoped table %s may not reference @tenantScoped table %s; mark %s @tenantScoped or remove the cross-tenant relation", td.Name, fd.Name, td.Name, target.Name, td.Name)
+				r.fieldError(td, fd.Name, "%s.%s: non-tenant-scoped table %s may not reference @tenantScoped table %s; mark %s @tenantScoped or remove the cross-tenant relation", td.Name, fd.Name, td.Name, target.Name, td.Name)
 			}
 		}
 	}
@@ -140,14 +140,14 @@ func checkDBTenancy(schema *ir.Schema, r *Result) {
 	// tenants and hold per-tenant role grants.
 	if user := schema.UserTable(); user != nil && user.TenantScoped {
 		if len(members) > 0 || (len(tenants) > 0 && schema.UserRoleTable() != nil) {
-			r.errorf(user.Owner, "%s: User table must not be @tenantScoped when @tenantMembers or UserRole is declared; global user identity is required for multi-tenant membership", user.Name)
+			r.errorOn(user.Name, user.Owner, "%s: User table must not be @tenantScoped when @tenantMembers or UserRole is declared; global user identity is required for multi-tenant membership", user.Name)
 		}
 	}
 }
 
 func checkTenantTable(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, r *Result) {
 	if td.Role != ir.RoleDBTable || td.JsonField || td.Projection != nil || bases[td.Name] {
-		r.errorf(td.Owner, "@tenant on %s: @tenant must mark a concrete DB table class", td.Name)
+		r.typeError(td, "@tenant on %s: @tenant must mark a concrete DB table class", td.Name)
 		return
 	}
 	var keys []*ir.FieldDef
@@ -158,40 +158,40 @@ func checkTenantTable(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, 
 	}
 	switch len(keys) {
 	case 0:
-		if idField := fieldNamed(td, "id"); idField != nil && !isUUIDKeyField(schema, idField) {
-			r.errorf(td.Owner, "@tenant on %s: key field %s has type %s; a @tenant table's key must be UUID or Identity.UUID for Postgres RLS", td.Name, idField.Name, typeRefString(idField.TypeRef))
+		if idField := td.Field("id"); idField != nil && !isUUIDKeyField(schema, idField) {
+			r.typeError(td, "@tenant on %s: key field %s has type %s; a @tenant table's key must be UUID or Identity.UUID for Postgres RLS", td.Name, idField.Name, typeRefString(idField.TypeRef))
 		}
 	case 1:
 		if !isUUIDKeyField(schema, keys[0]) {
-			r.errorf(td.Owner, "@tenant on %s: key field %s has type %s; a @tenant table's key must be UUID or Identity.UUID for Postgres RLS", td.Name, keys[0].Name, typeRefString(keys[0].TypeRef))
+			r.typeError(td, "@tenant on %s: key field %s has type %s; a @tenant table's key must be UUID or Identity.UUID for Postgres RLS", td.Name, keys[0].Name, typeRefString(keys[0].TypeRef))
 		}
 	default:
-		r.errorf(td.Owner, "@tenant on %s: a @tenant table requires a single UUID key, found %d @key fields", td.Name, len(keys))
+		r.typeError(td, "@tenant on %s: a @tenant table requires a single UUID key, found %d @key fields", td.Name, len(keys))
 	}
 
 	if td.Tenant.HostField != "" {
-		hf := fieldNamed(td, td.Tenant.HostField)
+		hf := td.Field(td.Tenant.HostField)
 		if hf == nil {
-			r.errorf(td.Owner, "@tenant on %s: hostField %q is not a field of %s", td.Name, td.Tenant.HostField, td.Name)
+			r.typeError(td, "@tenant on %s: hostField %q is not a field of %s", td.Name, td.Tenant.HostField, td.Name)
 			return
 		}
 		if !isHostTextField(schema, hf) {
-			r.errorf(td.Owner, "@tenant on %s: hostField %s has type %s; hostField must be string or a string-backed scalar", td.Name, hf.Name, typeRefString(hf.TypeRef))
+			r.typeError(td, "@tenant on %s: hostField %s has type %s; hostField must be string or a string-backed scalar", td.Name, hf.Name, typeRefString(hf.TypeRef))
 		}
 		if !hf.Unique && !hasSingleColumnUniqueIndex(td, hf.Name) {
-			r.errorf(td.Owner, "@tenant on %s: hostField %s must be @unique or covered by a single-column unique @index", td.Name, hf.Name)
+			r.typeError(td, "@tenant on %s: hostField %s must be @unique or covered by a single-column unique @index", td.Name, hf.Name)
 		}
 	}
 }
 
 func checkTenantMembersTable(td *ir.TypeDef, bases map[string]bool, r *Result) {
 	if td.Role != ir.RoleDBTable || td.JsonField || td.Projection != nil || bases[td.Name] {
-		r.errorf(td.Owner, "@tenantMembers on %s: @tenantMembers must mark a concrete DB table class", td.Name)
+		r.typeError(td, "@tenantMembers on %s: @tenantMembers must mark a concrete DB table class", td.Name)
 		return
 	}
 	for _, fd := range td.Fields {
 		if fd != nil && fd.Origin != ir.OriginTenancy {
-			r.errorf(td.Owner, "@tenantMembers on %s: the class declares %s, and the build fills its fields; leave the class empty", td.Name, fd.Name)
+			r.fieldError(td, fd.Name, "@tenantMembers on %s: the class declares %s, and the build fills its fields; leave the class empty", td.Name, fd.Name)
 			break
 		}
 	}

@@ -34,7 +34,7 @@ func ShareOperationsMessage(set *ir.OperationSet, problem OperationsProblem) str
 // loader runs it before it fills the sets (shareops.Expand), so the
 // operations it adds meet every check an authored operation meets.
 func CheckShareOperations(schema *ir.Schema, in Input) *Result {
-	r := &Result{}
+	r := newResult(in)
 	checkShareOperations(schema, in, r)
 	return r
 }
@@ -48,20 +48,20 @@ func checkShareOperations(schema *ir.Schema, in Input, r *Result) {
 		}
 		decorator, typeName := shareDecorator(set), shareops.TypeOf(set)
 		if schema.Kind != ir.SchemaKindAPI {
-			r.errorf("", "%s: %s is only allowed in an API schema (this schema has kind %s)", set.Name, decorator, schema.Kind)
+			r.errorOn(set.Name, "", "%s: %s is only allowed in an API schema (this schema has kind %s)", set.Name, decorator, schema.Kind)
 			continue
 		}
 		if !checkShareForm(set, decorator, r) {
 			continue
 		}
 		if other := served[decorator+typeName]; other != "" {
-			r.errorf("", "%s: %s names %s, which %s names too: an API serves them from one set", set.Name, decorator, typeName, other)
+			r.errorOn(set.Name, "", "%s: %s names %s, which %s names too: an API serves them from one set", set.Name, decorator, typeName, other)
 			continue
 		}
 		served[decorator+typeName] = set.Name
 		db, _, ok := schema.Database()
 		if !ok {
-			r.errorf("", "%s: %s(%s) reads the API's database, and %s connects to none, or to several and names no authDb: set its authDb to the DB service that declares %s", set.Name, decorator, typeName, schema.Name, typeName)
+			r.errorOn(set.Name, "", "%s: %s(%s) reads the API's database, and %s connects to none, or to several and names no authDb: set its authDb to the DB service that declares %s", set.Name, decorator, typeName, schema.Name, typeName)
 			continue
 		}
 		if !importedFromDatabase(schema, db, set.Name, decorator, typeName, shareImport, r) || in.Database == nil {
@@ -74,7 +74,7 @@ func checkShareOperations(schema *ir.Schema, in Input, r *Result) {
 		}
 		plan, err := shareops.PlanSet(set, in.Database, in.registry())
 		if err != nil {
-			r.errorf("", "%s: %s: %v", set.Name, decorator, err)
+			r.errorOn(set.Name, "", "%s: %s: %v", set.Name, decorator, err)
 			continue
 		}
 		planned = append(planned, operationPlan{
@@ -94,12 +94,12 @@ func checkShareForm(set *ir.OperationSet, decorator string, r *Result) bool {
 	}, r)
 	switch {
 	case set.Public:
-		r.errorf("", "%s: @publicRoute on a %s class would let anyone decide who may see a row: its routes need a caller; write @auth", set.Name, decorator)
+		r.errorOn(set.Name, "", "%s: @publicRoute on a %s class would let anyone decide who may see a row: its routes need a caller; write @auth", set.Name, decorator)
 	case !set.Auth && len(set.Permissions) == 0:
-		r.errorf("", "%s: a %s class needs @auth or @requirePermission: whoever may change whom a row is shared with runs its operations", set.Name, decorator)
+		r.errorOn(set.Name, "", "%s: a %s class needs @auth or @requirePermission: whoever may change whom a row is shared with runs its operations", set.Name, decorator)
 	}
 	if set.ServiceCallers != nil && set.ServiceCallers.Mode == ir.ServiceCallersRequire {
-		r.errorf("", "%s: @requireService on a %s class would admit no person, and a person decides whom a row is shared with; write @allowService to admit services beside people", set.Name, decorator)
+		r.errorOn(set.Name, "", "%s: @requireService on a %s class would admit no person, and a person decides whom a row is shared with; write @allowService to admit services beside people", set.Name, decorator)
 	}
 	return len(r.Errors) == failed
 }
@@ -109,36 +109,36 @@ func checkShareTable(set *ir.OperationSet, decorator, typeName string, db *ir.Sc
 	td := db.Types[typeName]
 	switch {
 	case td == nil:
-		r.errorf("", "%s: %s names %s, which %s does not declare", set.Name, decorator, typeName, db.Name)
+		r.errorOn(set.Name, "", "%s: %s names %s, which %s does not declare", set.Name, decorator, typeName, db.Name)
 		return false
 	case td.Audience == nil || len(td.Audience.Levels) == 0:
-		r.errorf("", "%s: %s names %s, whose rows are shared at no level: give its @audience levels", set.Name, decorator, typeName)
+		r.errorOn(set.Name, "", "%s: %s names %s, whose rows are shared at no level: give its @audience levels", set.Name, decorator, typeName)
 		return false
-	case oneKey(td) == nil || oneKey(td).TypeRef.Name != "Identity.UUID":
-		r.errorf("", "%s: %s names %s, whose key is not one Identity.UUID, by which a link and an invitation name their row", set.Name, decorator, typeName)
+	case td.OneKey() == nil || td.OneKey().TypeRef.Name != "Identity.UUID":
+		r.errorOn(set.Name, "", "%s: %s names %s, whose key is not one Identity.UUID, by which a link and an invitation name their row", set.Name, decorator, typeName)
 		return false
 	}
 	if set.IsShareLinkOperations() {
 		if td.Audience.Links == "" || db.ShareLinksTable() == nil {
-			r.errorf("", "%s: %s names %s, which no link opens: give its @audience links, the @shareLinks class of %s", set.Name, decorator, typeName, db.Name)
+			r.errorOn(set.Name, "", "%s: %s names %s, which no link opens: give its @audience links, the @shareLinks class of %s", set.Name, decorator, typeName, db.Name)
 			return false
 		}
 		return true
 	}
 	if db.InvitationsTable() == nil {
-		r.errorf("", "%s: %s names %s, and %s declares no @invitations class to keep them in: mark an empty class @invitations()", set.Name, decorator, typeName, db.Name)
+		r.errorOn(set.Name, "", "%s: %s names %s, and %s declares no @invitations class to keep them in: mark an empty class @invitations()", set.Name, decorator, typeName, db.Name)
 		return false
 	}
 	if !td.Audience.Members() {
 		// There a row that is everyone's keeps no list, and a guest is not
 		// among everyone, so whom the invitation names would see nothing.
-		r.errorf("", "%s: %s names %s, whose rows that are for everyone keep no list of whom they name, so a guest invited to one would see nothing: give its @audience links, or public: true (#1360)", set.Name, decorator, typeName)
+		r.errorOn(set.Name, "", "%s: %s names %s, whose rows that are for everyone keep no list of whom they name, so a guest invited to one would see nothing: give its @audience links, or public: true (#1360)", set.Name, decorator, typeName)
 		return false
 	}
 	if td.Audience.InheritFrom != "" && td.Audience.Links == "" {
 		// Without links a row that inherits ignores its own lists, so an
 		// invitation to it would open nothing and say it did.
-		r.errorf("", "%s: %s names %s, a row of which that inherits its audience ignores its own lists, so an invitation to one would open nothing: give its @audience links, with which it adds them to its parent's (#1360)", set.Name, decorator, typeName)
+		r.errorOn(set.Name, "", "%s: %s names %s, a row of which that inherits its audience ignores its own lists, so an invitation to one would open nothing: give its @audience links, with which it adds them to its parent's (#1360)", set.Name, decorator, typeName)
 		return false
 	}
 	return true
@@ -160,13 +160,13 @@ func checkLinkAccess(schema *ir.Schema, r *Result) {
 			callers := ir.EffectiveServiceCallers(set, op)
 			switch {
 			case op.Public:
-				r.errorf("", "%s.%s: @linkAccess contradicts @publicRoute: a public route admits a request with a link, as one with no caller", set.Name, op.Name)
+				r.errorOn(set.Name+"."+op.Name, "", "%s.%s: @linkAccess contradicts @publicRoute: a public route admits a request with a link, as one with no caller", set.Name, op.Name)
 			case len(op.Permissions) > 0:
-				r.errorf("", "%s.%s: @linkAccess contradicts @requirePermission: a link holds no permission, so it could not reach the operation", set.Name, op.Name)
+				r.errorOn(set.Name+"."+op.Name, "", "%s.%s: @linkAccess contradicts @requirePermission: a link holds no permission, so it could not reach the operation", set.Name, op.Name)
 			case callers != nil && callers.Mode == ir.ServiceCallersRequire:
-				r.errorf("", "%s.%s: @linkAccess contradicts @requireService: a link is no service, so it could not reach the operation", set.Name, op.Name)
+				r.errorOn(set.Name+"."+op.Name, "", "%s.%s: @linkAccess contradicts @requireService: a link is no service, so it could not reach the operation", set.Name, op.Name)
 			case op.TableOperation != nil:
-				r.errorf("", "%s.%s: @linkAccess is for a hand-written operation: a @tableOperation is open to a link when its table's @audience has links and it reads", set.Name, op.Name)
+				r.errorOn(set.Name+"."+op.Name, "", "%s.%s: @linkAccess is for a hand-written operation: a @tableOperation is open to a link when its table's @audience has links and it reads", set.Name, op.Name)
 			}
 		}
 	}

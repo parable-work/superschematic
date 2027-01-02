@@ -110,7 +110,7 @@ func checkGoTables(schema *ir.Schema, where string, r *Result) {
 				continue
 			}
 			if marks := orchestrationMarks(td); len(marks) > 0 {
-				r.errorf(td.Owner, "%s serves %s on %s through the notifier's host (D190, D192), and the database declares no @notifier(\"dispatch\") queue: declare the notifier's tables, or serve the API in TypeScript (outputs.api.language: \"TYPESCRIPT\")", where, marks[0], td.Name)
+				r.typeError(td, "%s serves %s on %s through the notifier's host (D190, D192), and the database declares no @notifier(\"dispatch\") queue: declare the notifier's tables, or serve the API in TypeScript (outputs.api.language: \"TYPESCRIPT\")", where, marks[0], td.Name)
 				return
 			}
 		}

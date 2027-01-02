@@ -53,11 +53,11 @@ func (checks *behaviorChecks) checkWorkflowConfig(td *ir.TypeDef, ref ir.Behavio
 		if strings.Contains(reason, workflowOutcomeLeft) {
 			reason += "; a table's Workflow names a state a transition leaves that still counts as finished in finished (D113)"
 		}
-		r.errorf(td.Owner, "type %s: field %s: behavior Workflow config: %s", td.Name, ref.Field, reason)
+		r.typeError(td, "type %s: field %s: behavior Workflow config: %s", td.Name, ref.Field, reason)
 		return
 	}
 	if reason := workflowNamedProblem(schema, td, ref); reason != "" {
-		r.errorf(td.Owner, "type %s: field %s: behavior Workflow config: %s", td.Name, ref.Field, reason)
+		r.typeError(td, "type %s: field %s: behavior Workflow config: %s", td.Name, ref.Field, reason)
 		return
 	}
 	config, ok := behaviorconfig.Read[behaviorconfig.Workflow](ref)
@@ -76,7 +76,7 @@ func (checks *behaviorChecks) checkWorkflowConfig(td *ir.TypeDef, ref ir.Behavio
 		}
 		for _, entry := range transition.By {
 			if reason := workflowByProblem(schema, td, fields, entry); reason != "" {
-				r.errorf(td.Owner, "type %s: field %s: behavior Workflow config: the transition from %q to %q names %q in by, %s", td.Name, ref.Field, transition.From, transition.To, entry, reason)
+				r.typeError(td, "type %s: field %s: behavior Workflow config: the transition from %q to %q names %q in by, %s", td.Name, ref.Field, transition.From, transition.To, entry, reason)
 				return
 			}
 		}
@@ -86,7 +86,7 @@ func (checks *behaviorChecks) checkWorkflowConfig(td *ir.TypeDef, ref ir.Behavio
 		for _, entry := range transition.By {
 			if seat, takeless := takelessSeat(td, entry); takeless && !warned[entry] {
 				warned[entry] = true
-				r.warnf(td.Owner, "type %s: field %s: behavior Workflow config: the transition from %q to %q names %q in by, and Seats' %s names no take permission: any caller may take it and so make the move; name a take permission for %s (D104)", td.Name, ref.Field, transition.From, transition.To, entry, seat, seat)
+				r.warnOn(td.Name, td.Owner, "type %s: field %s: behavior Workflow config: the transition from %q to %q names %q in by, and Seats' %s names no take permission: any caller may take it and so make the move; name a take permission for %s (D104)", td.Name, ref.Field, transition.From, transition.To, entry, seat, seat)
 			}
 		}
 	}
@@ -348,11 +348,11 @@ func checkWritableBy(schema *ir.Schema, in Input, r *Result) {
 							if len(moves) > 1 {
 								verb = "freeze"
 							}
-							r.warnf("", "%s: %s.%s takes %s.%s (%s is @source(%s)), and %s's StateRules names %s in by for %s%s: a caller who may call %s can set %s to itself%s and then change the fields %s %s. Keep %s out of the operation's input, or freeze it: list it in the fields of %s's Constants (D104)",
+							r.warnOn(set.Name+"."+op.Name, "", "%s: %s.%s takes %s.%s (%s is @source(%s)), and %s's StateRules names %s in by for %s%s: a caller who may call %s can set %s to itself%s and then change the fields %s %s. Keep %s out of the operation's input, or freeze it: list it in the fields of %s's Constants (D104)",
 								schema.Name, set.Name, op.Name, td.Name, field, view.Name, td.Name, td.Name, named, joinAnd(moves), seats, op.Name, field, entry.seated(), joinAnd(moves), verb, field, td.Name)
 							continue
 						}
-						r.warnf("", "%s: %s.%s takes %s.%s (%s is @source(%s)), and the Workflow on %s.%s names %s in by for %s%s: a caller who may call %s can set %s to itself%s and then make that move. Keep %s out of the operation's input, or freeze it: list it in the fields of %s's Constants (D104)",
+						r.warnOn(set.Name+"."+op.Name, "", "%s: %s.%s takes %s.%s (%s is @source(%s)), and the Workflow on %s.%s names %s in by for %s%s: a caller who may call %s can set %s to itself%s and then make that move. Keep %s out of the operation's input, or freeze it: list it in the fields of %s's Constants (D104)",
 							schema.Name, set.Name, op.Name, td.Name, field, view.Name, td.Name, td.Name, use.id, named, joinAnd(moves), seats, op.Name, field, entry.seated(), field, td.Name)
 					}
 				}
@@ -541,7 +541,7 @@ func warnOverrideCovered(set *ir.OperationSet, td *ir.TypeDef, r *Result) {
 		if len(set.Permissions) > 1 {
 			held = "one of " + strings.Join(set.Permissions, ", ") + ", each of which covers"
 		}
-		r.warnf("", "%s: every caller its routes admit holds %s %s, the overridePermission of the Workflow on %s.%s, so each moves its rows past every transition's by, which names no one for them; require a permission that does not cover %s, or name another overridePermission (D104)",
+		r.warnOn(set.Name, "", "%s: every caller its routes admit holds %s %s, the overridePermission of the Workflow on %s.%s, so each moves its rows past every transition's by, which names no one for them; require a permission that does not cover %s, or name another overridePermission (D104)",
 			set.Name, held, override, td.Name, ref.Field, override)
 	}
 }

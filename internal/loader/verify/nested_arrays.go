@@ -30,21 +30,21 @@ func checkArraysOfArrays(schema *ir.Schema, r *Result) {
 			owner := td.Name + "." + fd.Name
 			switch {
 			case td.EnvVars:
-				r.errorf(td.Owner, "%s: env config fields cannot be arrays of arrays", owner)
+				r.typeError(td, "%s: env config fields cannot be arrays of arrays", owner)
 			case fd.HasMany || fd.ManyToMany || fd.Relation != nil:
-				r.errorf(td.Owner, "%s: a relation (hasMany, manyToMany or relation) cannot be an array of arrays", owner)
+				r.typeError(td, "%s: a relation (hasMany, manyToMany or relation) cannot be an array of arrays", owner)
 			case fd.Key || fd.Unique || fd.SearchField:
-				r.errorf(td.Owner, "%s: an indexed field (@key, @unique or @searchField) cannot be an array of arrays", owner)
+				r.typeError(td, "%s: an indexed field (@key, @unique or @searchField) cannot be an array of arrays", owner)
 			case isTableColumn(td, fd) && isTable(schema.Types[fd.TypeRef.Name]):
 				// A list of table rows is a relation, and a relation cannot
 				// nest. sqlgen and ormgen refuse it too, as a backstop.
-				r.errorf(td.Owner, "%s: an array of arrays of table type %s cannot be a relation; store a list of lists of its keys or of a @jsonField type", owner, fd.TypeRef.Name)
+				r.typeError(td, "%s: an array of arrays of table type %s cannot be a relation; store a list of lists of its keys or of a @jsonField type", owner, fd.TypeRef.Name)
 			}
 		}
 		for _, idx := range td.Indexes {
 			for _, key := range idx.Reads() {
 				if nested[key] && hasTable(td, bases) {
-					r.errorf(td.Owner, "%s: @index key %q is an array of arrays, which cannot be an index column", td.Name, key)
+					r.typeError(td, "%s: @index key %q is an array of arrays, which cannot be an index column", td.Name, key)
 				}
 			}
 		}
@@ -75,11 +75,11 @@ func checkOperationArraysOfArrays(set *ir.OperationSet, op *ir.FieldDef, r *Resu
 		owner := set.Name + "." + op.Name
 		switch {
 		case arg.IsQuery || op.ParamType == "query":
-			r.errorf("", "%s: query parameter %q cannot be an array of arrays", owner, arg.Name)
+			r.errorOn(owner, "", "%s: query parameter %q cannot be an array of arrays", owner, arg.Name)
 		case pathParams[arg.Name]:
-			r.errorf("", "%s: path parameter %q cannot be an array of arrays", owner, arg.Name)
+			r.errorOn(owner, "", "%s: path parameter %q cannot be an array of arrays", owner, arg.Name)
 		case method == "" || method == "GET":
-			r.errorf("", "%s: argument %q is an array of arrays, which only a request body carries; declare a POST, PUT, PATCH or DELETE method, or move it into an input type", owner, arg.Name)
+			r.errorOn(owner, "", "%s: argument %q is an array of arrays, which only a request body carries; declare a POST, PUT, PATCH or DELETE method, or move it into an input type", owner, arg.Name)
 		}
 	}
 }
