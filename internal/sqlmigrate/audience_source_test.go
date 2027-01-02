@@ -23,7 +23,7 @@ type sourceAudiences map[string]string
 func sourceSchema(audiences sourceAudiences, levels []string, changes ...func(*ir.Schema)) *ir.Schema {
 	s := ir.NewSchema("pages", ir.SchemaKindDB)
 	uuid := ir.TypeRef{Name: "Identity.UUID"}
-	s.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID"}
+	s.Scalars[uuid.Name] = &ir.ScalarDef{Name: uuid.Name, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
 	for name, parents := range map[string][]string{"Space": nil, "Folder": nil, "Page": {"Folder", "Space"}, "Note": {"Page"}, "Other": {"Space"}} {
 		td := &ir.TypeDef{Name: name, Role: ir.RoleDBTable, Fields: []*ir.FieldDef{
 			{Name: "id", TypeRef: uuid, Required: true, Key: true},
