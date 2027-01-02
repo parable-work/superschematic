@@ -165,10 +165,11 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Heard, Hook, Row,
-    SchemaIssue, Stop, SubRow, UseSpec, Veto, View, WriteKind,
+    SchemaIssue, Stop, SubRow, Veto, View, WriteKind,
 };
 
 use crate::declared;
+use crate::flow::{Flow, Status};
 use crate::schema::{self, Issues};
 use crate::workflow;
 
@@ -266,40 +267,8 @@ impl TimersConfig {
         if !issues.is_empty() {
             return Err(ConfigError::Schema(issues.into_issues()));
         }
-        let workflows: Vec<&UseSpec> = target
-            .uses()
-            .iter()
-            .filter(|entry| entry.behavior == workflow::NAME)
-            .collect();
-        let ids = || -> String {
-            let ids: Vec<&str> = workflows.iter().map(|entry| entry.id()).collect();
-            if ids.is_empty() {
-                "none".to_owned()
-            } else {
-                ids.join(", ")
-            }
-        };
-        let status = match raw.get("status").and_then(Value::as_str) {
-            Some(named) => match workflows.iter().find(|entry| entry.id() == named) {
-                Some(entry) => Status::Of(entry),
-                None => {
-                    return Err(format!(
-                        "status \"{named}\" is not a Workflow of the type (its Workflows: {})",
-                        ids()
-                    )
-                    .into())
-                }
-            },
-            None => match workflows.as_slice() {
-                [] => Status::None,
-                [entry] => Status::Of(entry),
-                _ => Status::Several(ids()),
-            },
-        };
-        let flow = match &status {
-            Status::Of(entry) => flow_of(&entry.config_or_empty()),
-            _ => None,
-        };
+        let status = Status::named(target.uses(), raw.get("status").and_then(Value::as_str))?;
+        let flow = status.entry().and_then(Flow::complete);
         let empty = Map::new();
         let deadlines = raw
             .get("deadlines")
@@ -795,17 +764,6 @@ fn snooze_timer(cx: &Cx<'_, TimersConfig>, params: &Value) -> Hook<Value> {
     Ok(json!({ "dueAt": due_at }))
 }
 
-/// The Workflow the deadlines read, as the config's `status` and the
-/// type's uses resolve it.
-enum Status<'a> {
-    /// The type lists no Workflow.
-    None,
-    /// The Workflow use the config names, or the type's one.
-    Of(&'a UseSpec),
-    /// The type lists several, by id, and the config names none.
-    Several(String),
-}
-
 /// What a deadline starts from, read from the row as it is: the status of
 /// the Workflow the config reads, and when it was entered.
 #[derive(Default)]
@@ -1064,46 +1022,6 @@ fn millis(value: Option<&Value>) -> Option<i64> {
     })
 }
 
-/// A Workflow config as the type holds it: what `parse_config` checks a
-/// deadline's states against.
-struct Flow {
-    states: Vec<String>,
-    initial: Option<String>,
-    transitions: Vec<(String, String)>,
-}
-
-// flow_of reads a Workflow config, when it has the shape Workflow takes;
-// one of another shape is Workflow's to refuse.
-fn flow_of(raw: &Value) -> Option<Flow> {
-    let states = raw.get("states")?.as_array()?;
-    if !states.iter().all(Value::is_string) {
-        return None;
-    }
-    let transitions = raw.get("transitions")?.as_array()?;
-    let states: Vec<String> = states
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
-    let initial = match raw.get("initial") {
-        Some(Value::String(initial)) => Some(initial.clone()),
-        _ => states.first().cloned(),
-    };
-    Some(Flow {
-        states,
-        initial,
-        transitions: transitions
-            .iter()
-            .filter_map(|edge| {
-                Some((
-                    edge.get("from")?.as_str()?.to_owned(),
-                    edge.get("to")?.as_str()?.to_owned(),
-                ))
-            })
-            .collect(),
-    })
-}
-
 // check_field holds a field start to an own field of the type whose values
 // are instants, as the type's spec lists its fields.
 fn check_field(target: &ConfigTarget<'_>, at: &str, field: &str) -> Result<(), ConfigError> {
@@ -1136,7 +1054,12 @@ fn check_field(target: &ConfigTarget<'_>, at: &str, field: &str) -> Result<(), C
 
 // check_move holds a then to the type's Workflow: its transition and every
 // from state are states of it, and a transition leads from each to it.
-fn check_move(flow: &Flow, at: &str, transition: &str, from: &[String]) -> Result<(), ConfigError> {
+fn check_move(
+    flow: &Flow<Option<String>>,
+    at: &str,
+    transition: &str,
+    from: &[String],
+) -> Result<(), ConfigError> {
     let states = flow.states.join(", ");
     if !flow.states.iter().any(|state| state == transition) {
         return Err(format!(
@@ -1184,24 +1107,12 @@ fn strings(value: Option<&Value>) -> Vec<String> {
 fn parse_deadline(
     target: &ConfigTarget<'_>,
     status: &Status<'_>,
-    flow: Option<&Flow>,
+    flow: Option<&Flow<Option<String>>>,
     name: &str,
     raw: &Value,
 ) -> Result<TimersDeadline, ConfigError> {
     let at = format!("deadlines.{name}");
-    let needs_flow = |place: &str| -> Result<(), ConfigError> {
-        match status {
-            Status::Of(_) => Ok(()),
-            Status::None => Err(format!(
-                "{at}.{place} reads the status of Workflow, which the type does not list"
-            )
-            .into()),
-            Status::Several(ids) => Err(format!(
-                "{at}.{place} reads the status of Workflow, and the type has several ({ids}): status names the field whose Workflow it reads"
-            )
-            .into()),
-        }
-    };
+    let needs_flow = |place: &str| status.reads(&format!("{at}.{place}")).map(|_| ());
     let is_state = |place: &str, state: &str| -> Result<(), ConfigError> {
         match flow {
             Some(flow) if !flow.states.iter().any(|known| known == state) => Err(format!(

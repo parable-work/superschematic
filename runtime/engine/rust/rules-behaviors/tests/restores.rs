@@ -8,8 +8,10 @@ mod soft;
 
 use serde_json::{json, Map, Value};
 use soft::{object, vetoed, Soft};
-use superschematic_rules::{Action, Caller, Code, Core, FieldSpec, TypeSpec, UseSpec};
-use superschematic_rules_behaviors::{core, core_declaring, NAMES};
+use superschematic_rules::{
+    Action, Caller, Code, Core, FieldSpec, LockKey, ReadRequest, Step, TypeSpec, UseSpec,
+};
+use superschematic_rules_behaviors::{core, core_declaring, supply, NAMES};
 
 const T0: i64 = 1_792_573_200_000;
 const HOUR: i64 = 3_600_000;
@@ -620,4 +622,74 @@ fn a_live_row_is_not_restored() {
         .restore("Checkout", &alice(), T0, "c1", json!({}))
         .unwrap_err();
     assert_eq!(refused.code, Code::NotFound);
+}
+
+#[test]
+fn a_claim_locks_and_releases_supplies_together() {
+    let mut host = shop();
+    host.update(
+        "Checkout",
+        &alice(),
+        T0,
+        "c1",
+        json!({"lines":[
+            {"skuId":"rope","quantity":1},
+            {"skuId":"anvil","quantity":1},
+            {"skuId":"anvil","quantity":1}
+        ]}),
+    )
+    .unwrap();
+    let (steps, outcome) = host.steps(
+        "Checkout",
+        &alice(),
+        T0,
+        Action::Operation {
+            key: "c1".into(),
+            use_id: "status".into(),
+            operation: "transition".into(),
+            params: json!({"to":"held"}),
+        },
+    );
+    // Take and release both lock the distinct supplies in sorted order,
+    // refresh the claim under lock, then read supplies in claim order.
+    let supplies = |steps: &[Step]| {
+        assert_eq!(steps[0].reads(), [ReadRequest::row("Checkout", "c1")]);
+        assert_eq!(
+            steps[1].reads(),
+            [ReadRequest::sub_rows("Checkout", "c1", "Holds", "items")]
+        );
+        assert_eq!(
+            steps[2].locks(),
+            ["anvil", "rope"].map(|key| LockKey::new(supply::lock_key("Sku", key)))
+        );
+        assert_eq!(steps[..2], steps[3..5]);
+        assert_eq!(steps[5].reads(), [ReadRequest::spec("Sku")]);
+        assert_eq!(
+            steps[6].reads(),
+            ["rope", "anvil"].map(|key| ReadRequest::row("Sku", key))
+        );
+        assert_eq!(
+            steps[7].reads(),
+            ["rope", "anvil"].map(|key| ReadRequest::sub_rows("Sku", key, "Stock", "holds"))
+        );
+    };
+    assert_eq!(steps.len(), 9, "{steps:?}");
+    supplies(&steps);
+    assert!(outcome.into_result().is_ok());
+
+    go(&mut host, "c1", "held").unwrap();
+    assert_eq!(counts(&host, "anvil"), (3, 2));
+    assert_eq!(counts(&host, "rope"), (3, 1));
+    let (steps, outcome) = host.steps(
+        "Checkout",
+        &alice(),
+        T0,
+        Action::Delete { key: "c1".into() },
+    );
+    assert_eq!(steps.len(), 8, "{steps:?}");
+    supplies(&steps);
+    assert!(outcome.into_result().is_ok());
+    host.delete("Checkout", &alice(), T0, "c1").unwrap();
+    assert_eq!(counts(&host, "anvil"), (3, 0));
+    assert_eq!(counts(&host, "rope"), (3, 0));
 }

@@ -22,8 +22,10 @@ func writeRulesCheckout(t *testing.T, checkout string) {
 		t.Fatal(err)
 	}
 	for name, content := range map[string]string{
-		rulesSourcesFile:                                                 string(sources),
-		"tools.env":                                                      "# The toolchain pins.\nGO_VERSION=1.27.3\nRUST_VERSION=1.99.0\n",
+		rulesSourcesFile: string(sources),
+		"tools.env":      "# The toolchain pins.\nGO_VERSION=1.27.3\nRUST_VERSION=1.99.0\n",
+		"runtime/versiongraph/rust/order-keys/Cargo.toml":                "[package]\nname = \"superschematic-order-keys\"\n",
+		"runtime/versiongraph/rust/order-keys/src/lib.rs":                "pub fn keys() {}\n",
 		"runtime/engine/rust/Cargo.toml":                                 "[workspace]\nmembers = [\"ifc\", \"rules\", \"rules-behaviors\", \"rules-wasm\"]\n",
 		"runtime/engine/rust/Cargo.lock":                                 "version = 4\n",
 		"runtime/engine/rust/ifc/Cargo.toml":                             "[package]\nname = \"superschematic-ifc\"\n",
@@ -62,13 +64,13 @@ func TestRulesPrebuiltWorkflowPaths(t *testing.T) {
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	members, ok := rulesPrebuiltSources(root)
+	base, members, ok := rulesPrebuiltSources(root)
 	if !ok {
 		t.Fatalf("cannot read %s", rulesSourcesFile)
 	}
 	want := []string{rulesSourcesFile, "tools.env"}
 	for _, member := range members {
-		name := "runtime/engine/rust/" + member
+		name := filepath.ToSlash(filepath.Join(base, member))
 		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)
@@ -142,6 +144,14 @@ func TestRulesPrebuiltKeyMatchesTheScript(t *testing.T) {
 		if !ok || got != want {
 			t.Errorf("rulesPrebuiltKey = %q, %v; scripts/prebuilt_deps.py key rules = %q", got, ok, want)
 		}
+		// A change to the shared crate must invalidate the rules key too.
+		order := filepath.Join(checkout, "runtime/versiongraph/rust/order-keys/src/lib.rs")
+		if err := os.WriteFile(order, []byte("pub fn keys() { todo!() }"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if changed, ok := rulesPrebuiltKey(checkout); !ok || changed == got || changed != scriptKey(t, copied) {
+			t.Errorf("changing the order keys gave %q, %v after %q", changed, ok, got)
+		}
 		// Both readers must follow this checkout's list, even when the
 		// checkout that built the generator uses a different one.
 		if err := os.WriteFile(filepath.Join(checkout, rulesSourcesFile), []byte("rules/README.md\n"), 0o644); err != nil {
@@ -164,7 +174,7 @@ func TestRulesPrebuiltKeyRequiresSourceList(t *testing.T) {
 	if _, ok := rulesPrebuiltKey(checkout); ok {
 		t.Fatal("missing source list produced a key")
 	}
-	for _, text := range []string{"# empty\n", "../outside\n", "/absolute\n", "rules/*\n"} {
+	for _, text := range []string{"# empty\n", "@checkout\n", "@checkout\n../outside\n", "../outside\n", "/absolute\n", "rules/*\n"} {
 		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
