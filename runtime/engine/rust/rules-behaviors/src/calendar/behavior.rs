@@ -74,21 +74,18 @@
 //! type that has rows, and leaves only one that has none.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use jiff::tz::TimeZone;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, ConfigCx, ConfigError, ConfigTarget, ContractQuery, Cx, Declaration, GuardRequest,
-    Hook, Refusal, Row, SchemaIssue, Stop, SubRow, TableRef, Veto, View,
+    Behavior, ConfigCx, ConfigError, ConfigTarget, ContractQuery, Cx, GuardRequest, Hook, Refusal,
+    Row, SchemaIssue, Stop, SubRow, TableRef, Veto, View,
 };
 
 use super::time::{
     full_until, grid, inside, merge, on_grid, opening, peak, peak_at, wall_text, zone, Offsets,
     WeekHours, DAY_MS, EARLIEST_MS, LATEST_MS, MINUTE_MS,
 };
-use crate::ajv;
-use crate::declared;
 use crate::paging;
 use crate::supply::{
     self, Ask, Begun, CheckAnswer, Interval, ItemState, RowRef, SupplyCall, SupplyKind,
@@ -98,9 +95,7 @@ use crate::supply::{
 /// The behavior's name.
 pub const NAME: &str = "Calendar";
 
-/// Calendar's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../../declarations/Calendar.behavior.json");
+crate::declared::embed!("Calendar");
 
 /// The sub-table of the contract's records: one per holder's item.
 pub const BOOKINGS: &str = "bookings";
@@ -159,11 +154,6 @@ pub const FILTER_TYPES: [&str; 7] = [
     "Generic.Int32",
     "Generic.Float64",
 ];
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 /// How many holds may overlap.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,10 +232,7 @@ impl CalendarConfig {
     /// field to an integer field, and the bounds to each other, each a
     /// rule's reason the core prefixes with the type and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<CalendarConfig, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let time_zone = raw
             .get("timeZone")
             .and_then(Value::as_str)
@@ -1434,19 +1421,7 @@ fn peak_from(taken: &[Taken], now: i64) -> i64 {
 pub struct Calendar;
 
 impl Behavior for Calendar {
-    type Config = CalendarConfig;
-
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<CalendarConfig, ConfigError> {
-        CalendarConfig::parse(raw, target)
-    }
+    crate::declared::declare!(CalendarConfig);
 
     // See the module's header: any change but a new time zone, or a
     // capacity that may fall, on a type with rows; Calendar leaves only a
@@ -1483,14 +1458,7 @@ impl Behavior for Calendar {
         Ok(None)
     }
 
-    fn check_params(
-        &self,
-        _config: &CalendarConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), operation, params)
-    }
+    crate::declared::check_params!();
 
     fn guard(
         &self,

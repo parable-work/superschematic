@@ -155,22 +155,19 @@
 //! declaration's configSchema holds it, each issue at its path in the
 //! schema loader's words ([`ConfigError::Schema`]), then each deadline held
 //! to the type, its own fields and its Workflow, in Timers' own words
-//! ([`ConfigError::Rule`]). The core runs no JSON Schema, so the schema's
-//! checks are written here, held to the declaration file by this crate's
-//! tests. Messages name the row `{type} {key}`, where the engine's named
-//! `{schema} {id}`.
+//! ([`ConfigError::Rule`]). Messages name the row `{type} {key}`, where the
+//! engine's named `{schema} {id}`.
 
 use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Heard, Hook, Row,
-    SchemaIssue, Stop, SubRow, Veto, View, WriteKind,
+    Behavior, Change, Code, ConfigError, ConfigTarget, Cx, Heard, Hook, Row, Stop, SubRow, Veto,
+    View, WriteKind,
 };
 
-use crate::declared;
 use crate::flow::{Flow, Status};
-use crate::schema::{self, Issues};
+use crate::values::{row as target, strings};
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
@@ -189,18 +186,7 @@ pub const RESET_TIMER: &str = "resetTimer";
 /// The operation that moves a started deadline's due time.
 pub const SNOOZE_TIMER: &str = "snoozeTimer";
 
-/// Timers' declaration, read in place: the copy `make behaviors` writes of the
-/// one the compiler registers, what a host describes the behavior with.
-pub const DECLARATION: &str = include_str!("../declarations/Timers.behavior.json");
-
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 4] = ["deadlines", "permission", "status", "sweepMs"];
-const DEADLINE_KEYS: [&str; 4] = ["afterMs", "start", "then", "until"];
-const THEN_KEYS: [&str; 2] = ["from", "transition"];
-
-// The bounds the configSchema holds afterMs and sweepMs to.
-const AFTER_MS_LIMIT: i64 = 3_153_600_000_000;
-const SWEEP_MS_MINIMUM: i64 = 1000;
+crate::declared::embed!("Timers");
 
 /// What a deadline starts from: the create, each entry of the status into
 /// a state, an own date-time field, or each write of the row (#813).
@@ -263,10 +249,7 @@ impl TimersConfig {
     /// Workflow, a rule's reason in the engine's words, which the core
     /// prefixes with the type and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<TimersConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let status = Status::named(target.uses(), raw.get("status").and_then(Value::as_str))?;
         let flow = status.entry().and_then(Flow::complete);
         let empty = Map::new();
@@ -350,41 +333,15 @@ pub fn deadlines_field(config: &TimersConfig, rows: &[SubRow]) -> Value {
 pub struct Timers;
 
 impl Behavior for Timers {
-    type Config = TimersConfig;
-
     // The declaration file names its deadlines sub-table and says it arms
     // deadlines and hears its row's writes (D103).
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<TimersConfig, ConfigError> {
-        TimersConfig::parse(raw, target)
-    }
+    crate::declared::declare!(TimersConfig);
 
     // Any change: Timers joins and leaves a type with rows, and a row's
     // deadlines reconcile at its next write.
-    fn config_change(
-        &self,
-        _cx: &ConfigCx<'_>,
-        _before: Option<&TimersConfig>,
-        _after: Option<&TimersConfig>,
-    ) -> Hook<Option<String>> {
-        Ok(None)
-    }
+    crate::declared::config_change!(any);
 
-    fn check_params(
-        &self,
-        _config: &TimersConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        params_issues(operation, params).into_issues()
-    }
+    crate::declared::check_params!();
 
     fn operation(&self, cx: &Cx<'_, TimersConfig>, name: &str, params: &Value) -> Hook<Value> {
         match name {
@@ -977,14 +934,6 @@ fn permitted(view: &View<'_, TimersConfig>, verb: &str, name: &str) -> Hook<()> 
     }
 }
 
-// target names the row a message is about: its type and its key.
-fn target<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
 fn deadline_param(params: &Value) -> &str {
     params
         .get("deadline")
@@ -1089,17 +1038,6 @@ fn check_move(
         }
     }
     Ok(())
-}
-
-// strings reads a list of strings the configSchema let through.
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
 }
 
 // parse_deadline holds one deadline to the type, its fields and its
@@ -1235,268 +1173,6 @@ fn parse_deadline(
         then,
         until,
     })
-}
-
-// ---- the configSchema and the paramsSchemas, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    if !config.contains_key("deadlines") {
-        issues.push("", "required", "must have required property 'deadlines'");
-    }
-    for key in ["permission", "status"] {
-        if let Some(value) = config.get(key) {
-            schema::text_issues(&schema::member("", key), value, &mut issues);
-        }
-    }
-    if let Some(sweep) = config.get("sweepMs") {
-        schema::integer_issues("/sweepMs", sweep, Some(SWEEP_MS_MINIMUM), None, &mut issues);
-    }
-    if let Some(deadlines) = config.get("deadlines") {
-        deadlines_issues(deadlines, &mut issues);
-    }
-    issues
-}
-
-fn deadlines_issues(deadlines: &Value, issues: &mut Issues) {
-    let at = "/deadlines";
-    let Some(named) = deadlines.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if named.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    for (name, deadline) in named {
-        // A name that is no deadline's fails the object's propertyNames,
-        // which ajv reports at the object, after the name's own failures.
-        let broken = schema::name_issues(name);
-        if !broken.is_empty() {
-            for (keyword, message) in broken {
-                issues.push(at, keyword, message);
-            }
-            issues.push(at, "propertyNames", "property name must be valid");
-        }
-        deadline_issues(&schema::member(at, name), deadline, issues);
-    }
-}
-
-fn deadline_issues(at: &str, deadline: &Value, issues: &mut Issues) {
-    let Some(members) = deadline.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &DEADLINE_KEYS, issues);
-    if !members.contains_key("start") {
-        issues.push(at, "required", "must have required property 'start'");
-    }
-    if let Some(after) = members.get("afterMs") {
-        schema::integer_issues(
-            &schema::member(at, "afterMs"),
-            after,
-            Some(-AFTER_MS_LIMIT),
-            Some(AFTER_MS_LIMIT),
-            issues,
-        );
-    }
-    if let Some(start) = members.get("start") {
-        one_of(
-            &schema::member(at, "start"),
-            start,
-            &[start_create, start_enters, start_field, start_write],
-            issues,
-        );
-    }
-    if let Some(then) = members.get("then") {
-        then_issues(&schema::member(at, "then"), then, issues);
-    }
-    if let Some(until) = members.get("until") {
-        one_of(
-            &schema::member(at, "until"),
-            until,
-            &[until_leaves, until_enters],
-            issues,
-        );
-    }
-}
-
-// The branches of start's oneOf and of until's: each a closed object of
-// one required member.
-fn start_create(at: &str, value: &Value, issues: &mut Issues) {
-    closed(at, value, "create", is_true, issues);
-}
-
-fn start_enters(at: &str, value: &Value, issues: &mut Issues) {
-    closed(at, value, "enters", schema::text_issues, issues);
-}
-
-fn start_field(at: &str, value: &Value, issues: &mut Issues) {
-    closed(at, value, "field", schema::text_issues, issues);
-}
-
-fn start_write(at: &str, value: &Value, issues: &mut Issues) {
-    closed(at, value, "write", is_true, issues);
-}
-
-fn until_leaves(at: &str, value: &Value, issues: &mut Issues) {
-    closed(at, value, "leaves", schema::text_issues, issues);
-}
-
-fn until_enters(at: &str, value: &Value, issues: &mut Issues) {
-    closed(at, value, "enters", state_list_issues, issues);
-}
-
-fn then_issues(at: &str, then: &Value, issues: &mut Issues) {
-    let Some(members) = then.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &THEN_KEYS, issues);
-    match members.get("transition") {
-        None => issues.push(at, "required", "must have required property 'transition'"),
-        Some(transition) => {
-            schema::text_issues(&schema::member(at, "transition"), transition, issues);
-        }
-    }
-    if let Some(from) = members.get("from") {
-        state_list_issues(&schema::member(at, "from"), from, issues);
-    }
-}
-
-// state_list_issues lists what a list of states breaks of `{ type: array,
-// minItems: 1, uniqueItems: true, items: { type: string, minLength: 1 } }`.
-fn state_list_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(items) = value.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    for (i, item) in items.iter().enumerate() {
-        schema::text_issues(&format!("{at}/{i}"), item, issues);
-    }
-    if let Some((j, i)) = schema::duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// A check of one branch of a oneOf, at a pointer, into issues.
-type Branch = fn(&str, &Value, &mut Issues);
-
-// one_of lists what a value breaks of a oneOf, as ajv reports it: nothing
-// when exactly one branch holds; else every branch's issues and the oneOf's
-// own.
-fn one_of(at: &str, value: &Value, branches: &[Branch], issues: &mut Issues) {
-    let mut held = 0;
-    let mut found = Issues::default();
-    for branch in branches {
-        let mut own = Issues::default();
-        branch(at, value, &mut own);
-        if own.is_empty() {
-            held += 1;
-        } else {
-            found.extend(own);
-        }
-    }
-    if held == 1 {
-        return;
-    }
-    issues.extend(found);
-    issues.push(at, "oneOf", "must match exactly one schema in oneOf");
-}
-
-// closed lists what a value breaks of a closed object of one required
-// member, whose value `member` checks.
-fn closed(
-    at: &str,
-    value: &Value,
-    key: &str,
-    member: fn(&str, &Value, &mut Issues),
-    issues: &mut Issues,
-) {
-    let Some(members) = value.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &[key], issues);
-    match members.get(key) {
-        None => issues.push(
-            at,
-            "required",
-            format!("must have required property '{key}'"),
-        ),
-        Some(found) => member(&schema::member(at, key), found, issues),
-    }
-}
-
-// is_true lists what a value breaks of `{ const: true }`.
-fn is_true(at: &str, value: &Value, issues: &mut Issues) {
-    if value != &Value::Bool(true) {
-        issues.push(at, "const", "must be equal to constant");
-    }
-}
-
-// unknown_keys lists the members a closed object does not take, in the
-// schema loader's words.
-fn unknown_keys(at: &str, members: &Map<String, Value>, known: &[&str], issues: &mut Issues) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-}
-
-// params_issues lists what an operation's parameters break of its closed
-// paramsSchema, in the behavior registry's words: each names its deadline,
-// and snoozeTimer the time it moves it to.
-fn params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    let keys: &[&str] = if operation == SNOOZE_TIMER {
-        &["deadline", "dueAt"]
-    } else {
-        &["deadline"]
-    };
-    for key in given.keys().filter(|key| !keys.contains(&key.as_str())) {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    for key in keys {
-        if !given.contains_key(*key) {
-            issues.push(
-                "",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(deadline) = given.get("deadline") {
-        schema::text_issues("/deadline", deadline, &mut issues);
-    }
-    if let (true, Some(due_at)) = (operation == SNOOZE_TIMER, given.get("dueAt")) {
-        schema::integer_issues("/dueAt", due_at, Some(0), None, &mut issues);
-    }
-    issues
 }
 
 /// The time a date-time string holds, in epoch milliseconds, as

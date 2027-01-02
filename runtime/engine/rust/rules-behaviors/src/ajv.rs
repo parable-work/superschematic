@@ -1,18 +1,13 @@
-//! A value held to a schema of a behavior's declaration, in ajv's words
-//! (D58, D103): what the engine's registry told a client of an operation's
-//! parameters, and the schema loader of a config, for the keywords the
-//! commerce behaviors' declarations use (Stock, Holds, Calendar and
-//! Payments, D70). The core runs no JSON Schema, so a behavior holds its
-//! parameters to its declaration in its own code; the commerce behaviors
-//! read the schema from the declaration they embed and walk it here, so a
-//! paramsSchema and the check of it are one text.
+//! Check a behavior against the config and parameter schemas embedded
+//! in its declaration (D58, D103). Keep the diagnostics of the two
+//! callers, the schema loader and the operation registry, distinct.
 //!
 //! The keywords: `type` (a name or a list), `properties`, `required`,
 //! `additionalProperties` (false or a schema), `minProperties`,
-//! `maxProperties`, `propertyNames`, `minimum`, `maximum`, `minLength` and
+//! `maxProperties`, `propertyNames`, `minimum`, `maximum`, `multipleOf`, `minLength` and
 //! `maxLength` (in code points), `pattern` ([`matches`], the subset of
 //! ECMAScript patterns the declarations write), `format` (`uri`, checked
-//! for a scheme), `enum`, `const`, `oneOf`, `allOf`, `if` with `then` and `else`,
+//! for a scheme), `enum`, `const`, `oneOf`, `anyOf`, `allOf`, `not`, `if` with `then` and `else`,
 //! `items`, `prefixItems`, `minItems`, `maxItems` and `uniqueItems`. Every
 //! failure is reported, as `allErrors` has ajv do: a `oneOf` that no branch
 //! matches lists each branch's failures before its own, and a `then` its
@@ -20,8 +15,8 @@
 //! sorts them: by pointer, keyword and message, each by code point.
 //!
 //! A keyword outside the list is passed over, as ajv's `strict: false`
-//! passes over one it does not know; a test of each behavior holds its
-//! declaration to the list.
+//! passes over one it does not know. A test walks the embedded schemas
+//! and checks that the walker covers their keywords and patterns.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -44,6 +39,60 @@ pub(crate) enum Words {
     Config,
 }
 
+// Validation always follows the schema. Keep earlier diagnostic conventions
+// for duplicate indexes, mistyped array elements and enum wording. They are
+// observable in refusals and recordings across hosts.
+#[derive(Clone, Copy)]
+struct Diagnostics<'a> {
+    words: Words,
+    behavior: Option<&'a str>,
+}
+
+impl<'a> Diagnostics<'a> {
+    fn for_file(file: &'a Value, words: Words) -> Self {
+        Self {
+            words,
+            behavior: file.get("name").and_then(Value::as_str),
+        }
+    }
+
+    fn duplicates(
+        self,
+        keywords: &serde_json::Map<String, Value>,
+        items: &[Value],
+    ) -> Option<(usize, usize)> {
+        let kind = keywords
+            .get("items")
+            .and_then(|item| item.get("type"))
+            .and_then(Value::as_str);
+        match (self.behavior, kind) {
+            // These untyped enums were checked pairwise, from the end.
+            (Some("Dependencies" | "Rollups"), None) => schema::duplicate_pair(items),
+            // The untyped outcomes in Reactions compare raw JSON values.
+            (Some("Reactions"), None) => schema::duplicate_by(items, PartialEq::eq),
+            // Revisions reports the earlier index first even for typed lists.
+            (Some("Revisions"), kind) => {
+                let pair = if kind == Some("string") {
+                    schema::duplicate(items)
+                } else {
+                    schema::duplicate_value(items)
+                };
+                pair.map(|(j, i)| (i, j))
+            }
+            // The string-only checks skip non-strings. Their type failures are
+            // emitted by the item schema, without a second duplicate issue.
+            (
+                Some(
+                    "Budget" | "Constants" | "Derived" | "Formulas" | "Lease" | "Presence"
+                    | "Provenance" | "Retries" | "Rollups" | "StateRules" | "Timers" | "Workflow",
+                ),
+                Some("string"),
+            ) => schema::duplicate(items),
+            _ => schema::duplicate_value(items),
+        }
+    }
+}
+
 /// A declaration file's text read once as JSON, which a behavior keeps in a
 /// `OnceLock` of its own; null for text that is no JSON.
 pub(crate) fn file(text: &str) -> Value {
@@ -64,37 +113,119 @@ pub(crate) fn params_schema<'f>(file: &'f Value, operation: &str) -> Option<&'f 
 /// declaration file, in the registry's words; none for an operation with
 /// no schema.
 pub(crate) fn params_issues(file: &Value, operation: &str, params: &Value) -> Vec<SchemaIssue> {
-    match params_schema(file, operation) {
-        Some(schema) => issues(schema, params, Words::Params),
-        None => Vec::new(),
+    let mut found = Issues::default();
+    params_issues_into(file, operation, params, &mut found);
+    found.into_issues()
+}
+
+/// Collect the schema and any additional, configuration-dependent issues
+/// together so they can be sorted once by path, keyword and message.
+pub(crate) fn params_issues_into(
+    file: &Value,
+    operation: &str,
+    params: &Value,
+    found: &mut Issues,
+) {
+    if let Some(schema) = params_schema(file, operation) {
+        params_member_issues_into(file, schema, params, "", found);
+    } else if !params.is_object()
+        && matches!(
+            file.get("name").and_then(Value::as_str),
+            Some("Derived" | "Formulas" | "Provenance" | "Revisions")
+        )
+    {
+        // These four check the parameter envelope even for a direct trait
+        // call with an unknown operation. Dispatch rejects the name first.
+        found.push("", "type", "must be object");
     }
+}
+
+/// Check a parameter or nested member in the same context as the operation.
+pub(crate) fn params_member_issues_into(
+    file: &Value,
+    schema: &Value,
+    value: &Value,
+    at: &str,
+    found: &mut Issues,
+) {
+    check(
+        schema,
+        value,
+        at,
+        Diagnostics::for_file(file, Words::Params),
+        found,
+    );
 }
 
 /// The issues a config breaks of a declaration file's configSchema, in
 /// the schema loader's words.
 pub(crate) fn config_issues(file: &Value, config: &Value) -> Vec<SchemaIssue> {
-    match file.get("configSchema") {
-        Some(schema) => issues(schema, config, Words::Config),
-        None => Vec::new(),
+    let mut found = Issues::default();
+    if let Some(schema) = file.get("configSchema") {
+        check(
+            schema,
+            config,
+            "",
+            Diagnostics::for_file(file, Words::Config),
+            &mut found,
+        );
+    }
+    found.into_issues()
+}
+
+/// Refuse a malformed config before any behavior-specific checks.
+pub(crate) fn check_config(
+    file: &Value,
+    raw: &Value,
+) -> Result<(), superschematic_rules::ConfigError> {
+    let issues = config_issues(file, raw);
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(superschematic_rules::ConfigError::Schema(issues))
     }
 }
 
 /// The issues a value breaks of a schema, in the engine's order.
 pub(crate) fn issues(schema: &Value, value: &Value, words: Words) -> Vec<SchemaIssue> {
     let mut found = Issues::default();
-    check(schema, value, "", words, &mut found);
+    check(
+        schema,
+        value,
+        "",
+        Diagnostics {
+            words,
+            behavior: None,
+        },
+        &mut found,
+    );
     found.into_issues()
 }
 
 /// Whether a value meets a schema.
 pub(crate) fn valid(schema: &Value, value: &Value) -> bool {
     let mut found = Issues::default();
-    check(schema, value, "", Words::Params, &mut found);
+    check(
+        schema,
+        value,
+        "",
+        Diagnostics {
+            words: Words::Params,
+            behavior: None,
+        },
+        &mut found,
+    );
     found.is_empty()
 }
 
 // check adds what a value at `at` breaks of a schema.
-fn check(schema: &Value, value: &Value, at: &str, words: Words, found: &mut Issues) {
+fn check(
+    schema: &Value,
+    value: &Value,
+    at: &str,
+    diagnostics: Diagnostics<'_>,
+    found: &mut Issues,
+) {
     let Some(keywords) = schema.as_object() else {
         if schema == &Value::Bool(false) {
             found.push(at, "false schema", "boolean schema is false");
@@ -116,35 +247,24 @@ fn check(schema: &Value, value: &Value, at: &str, words: Words, found: &mut Issu
         }
     }
     if let Some(Value::Array(allowed)) = keywords.get("enum") {
-        if !allowed
-            .iter()
-            .any(|one| crate::values::equal(Some(one), Some(value)))
-        {
-            let listed = allowed
-                .iter()
-                .map(|one| serde_json::to_string(one).unwrap_or_default())
-                .collect::<Vec<_>>()
-                .join(", ");
-            match words {
-                Words::Params => found.push(
-                    at,
-                    "enum",
-                    format!("must be equal to one of the allowed values: {listed}"),
-                ),
-                Words::Config => found.push(at, "enum", format!("must be one of {listed}")),
-            }
-        }
+        check_enum(allowed, value, at, diagnostics, found);
     }
     match value {
         Value::Number(number) => number_keywords(keywords, number, at, found),
-        Value::String(text) => string_keywords(keywords, text, at, found),
-        Value::Array(items) => array_keywords(keywords, items, at, words, found),
-        Value::Object(members) => object_keywords(keywords, members, at, words, found),
+        Value::String(text) => string_keywords(keywords, text, at, diagnostics, found),
+        Value::Array(items) => array_keywords(keywords, items, at, diagnostics, found),
+        Value::Object(members) => object_keywords(keywords, members, at, diagnostics, found),
         _ => {}
+    }
+    if keywords
+        .get("not")
+        .is_some_and(|schema| valid(schema, value))
+    {
+        found.push(at, "not", "must NOT be valid");
     }
     if let Some(Value::Array(branches)) = keywords.get("allOf") {
         for branch in branches {
-            check(branch, value, at, words, found);
+            check(branch, value, at, diagnostics, found);
         }
     }
     if let Some(Value::Array(branches)) = keywords.get("oneOf") {
@@ -152,7 +272,7 @@ fn check(schema: &Value, value: &Value, at: &str, words: Words, found: &mut Issu
         let mut passing = 0;
         for branch in branches {
             let mut branch_found = Issues::default();
-            check(branch, value, at, words, &mut branch_found);
+            check(branch, value, at, diagnostics, &mut branch_found);
             if branch_found.is_empty() {
                 passing += 1;
             } else {
@@ -169,7 +289,7 @@ fn check(schema: &Value, value: &Value, at: &str, words: Words, found: &mut Issu
         }
     }
     if let Some(Value::Array(branches)) = keywords.get("anyOf") {
-        check_any_of(branches, value, at, words, found);
+        check_any_of(branches, value, at, diagnostics, found);
     }
     if let Some(condition) = keywords.get("if") {
         let (branch, name) = if valid(condition, value) {
@@ -179,7 +299,7 @@ fn check(schema: &Value, value: &Value, at: &str, words: Words, found: &mut Issu
         };
         if let Some(branch) = branch {
             let mut branch_found = Issues::default();
-            check(branch, value, at, words, &mut branch_found);
+            check(branch, value, at, diagnostics, &mut branch_found);
             if !branch_found.is_empty() {
                 found.extend(branch_found);
                 found.push(at, "if", format!("must match \"{name}\" schema"));
@@ -188,11 +308,52 @@ fn check(schema: &Value, value: &Value, at: &str, words: Words, found: &mut Issu
     }
 }
 
-fn check_any_of(branches: &[Value], value: &Value, at: &str, words: Words, found: &mut Issues) {
+fn check_enum(
+    allowed: &[Value],
+    value: &Value,
+    at: &str,
+    diagnostics: Diagnostics<'_>,
+    found: &mut Issues,
+) {
+    if !allowed
+        .iter()
+        .any(|one| crate::values::equal(Some(one), Some(value)))
+    {
+        let listed = allowed
+            .iter()
+            .map(|one| serde_json::to_string(one).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join(", ");
+        match diagnostics.words {
+            // listProposals reports just the type for a non-string state.
+            Words::Params
+                if diagnostics.behavior == Some("Revisions")
+                    && at == "/state"
+                    && !value.is_string() => {}
+            Words::Params => found.push(
+                at,
+                "enum",
+                format!("must be equal to one of the allowed values: {listed}"),
+            ),
+            Words::Config if diagnostics.behavior == Some("Formulas") && at.ends_with("/fold") => {
+                found.push(at, "enum", "must be equal to one of the allowed values")
+            }
+            Words::Config => found.push(at, "enum", format!("must be one of {listed}")),
+        }
+    }
+}
+
+fn check_any_of(
+    branches: &[Value],
+    value: &Value,
+    at: &str,
+    diagnostics: Diagnostics<'_>,
+    found: &mut Issues,
+) {
     let mut failures = Vec::new();
     for branch in branches {
         let mut branch_found = Issues::default();
-        check(branch, value, at, words, &mut branch_found);
+        check(branch, value, at, diagnostics, &mut branch_found);
         if branch_found.is_empty() {
             return;
         }
@@ -253,12 +414,31 @@ fn number_keywords(
             found.push(at, "maximum", format!("must be <= {}", limit(maximum)));
         }
     }
+    if let Some(step) = keywords.get("multipleOf").filter(|n| n.is_number()) {
+        if let Some(by) = step.as_f64().filter(|by| *by > 0.0) {
+            // Budget uses a whole number of milliseconds. Preserve the
+            // remainder check even when n / by rounds to an integer.
+            let multiple = if by.fract() == 0.0 {
+                n % by == 0.0
+            } else {
+                (n / by).fract() == 0.0
+            };
+            if !multiple {
+                found.push(
+                    at,
+                    "multipleOf",
+                    format!("must be multiple of {}", limit(step)),
+                );
+            }
+        }
+    }
 }
 
 fn string_keywords(
     keywords: &serde_json::Map<String, Value>,
     text: &str,
     at: &str,
+    diagnostics: Diagnostics<'_>,
     found: &mut Issues,
 ) {
     let length = schema::length(text);
@@ -281,7 +461,12 @@ fn string_keywords(
         }
     }
     if let Some(pattern) = keywords.get("pattern").and_then(Value::as_str) {
-        if !matches(pattern, text) {
+        let whitespace = if diagnostics.behavior == Some("Comments") {
+            Whitespace::Unicode
+        } else {
+            Whitespace::Ecma
+        };
+        if !matches_with(pattern, text, whitespace) {
             found.push(at, "pattern", format!("must match pattern \"{pattern}\""));
         }
     }
@@ -307,7 +492,7 @@ fn array_keywords(
     keywords: &serde_json::Map<String, Value>,
     items: &[Value],
     at: &str,
-    words: Words,
+    diagnostics: Diagnostics<'_>,
     found: &mut Issues,
 ) {
     if let Some(min) = keywords.get("minItems").and_then(Value::as_u64) {
@@ -329,7 +514,7 @@ fn array_keywords(
         }
     }
     if keywords.get("uniqueItems") == Some(&Value::Bool(true)) {
-        if let Some((j, i)) = schema::duplicate_value(items) {
+        if let Some((j, i)) = diagnostics.duplicates(keywords, items) {
             found.push(
                 at,
                 "uniqueItems",
@@ -347,7 +532,7 @@ fn array_keywords(
             None => keywords.get("items"),
         };
         if let Some(schema) = schema {
-            check(schema, item, &format!("{at}/{index}"), words, found);
+            check(schema, item, &format!("{at}/{index}"), diagnostics, found);
         }
     }
 }
@@ -356,7 +541,7 @@ fn object_keywords(
     keywords: &serde_json::Map<String, Value>,
     members: &serde_json::Map<String, Value>,
     at: &str,
-    words: Words,
+    diagnostics: Diagnostics<'_>,
     found: &mut Issues,
 ) {
     if let Some(Value::Array(required)) = keywords.get("required") {
@@ -395,7 +580,7 @@ fn object_keywords(
                 names,
                 &Value::from(name.as_str()),
                 at,
-                words,
+                diagnostics,
                 &mut name_found,
             );
             if !name_found.is_empty() {
@@ -408,9 +593,9 @@ fn object_keywords(
     for (name, member) in members {
         let path = schema::member(at, name);
         match properties.and_then(|properties| properties.get(name)) {
-            Some(schema) => check(schema, member, &path, words, found),
+            Some(schema) => check(schema, member, &path, diagnostics, found),
             None => match keywords.get("additionalProperties") {
-                Some(Value::Bool(false)) => match words {
+                Some(Value::Bool(false)) => match diagnostics.words {
                     Words::Params => found.push(
                         at,
                         "additionalProperties",
@@ -422,14 +607,14 @@ fn object_keywords(
                         format!("unknown key {}", schema::quoted(name)),
                     ),
                 },
-                Some(schema @ Value::Object(_)) => check(schema, member, &path, words, found),
+                Some(schema @ Value::Object(_)) => check(schema, member, &path, diagnostics, found),
                 _ => {}
             },
         }
     }
 }
 
-// A pattern's text alone determines its parse, including a failed one.
+// A pattern and the interpretation of whitespace determine its parse.
 // Keep the working set local to a thread (one instance on hostless Wasm).
 // Bound both the entry count and the source bytes: Collaborative field
 // schemas can supply arbitrary patterns. Neither a value being checked nor
@@ -437,7 +622,16 @@ fn object_keywords(
 const MAX_PATTERNS: usize = 64;
 const MAX_PATTERN_BYTES: usize = 256;
 
+// Comments has historically matched `char::is_whitespace`. All other
+// patterns use ECMAScript WhiteSpace and LineTerminator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Whitespace {
+    Ecma,
+    Unicode,
+}
+
 struct CachedPattern {
+    whitespace: Whitespace,
     source: String,
     parsed: Option<Rc<Node>>,
 }
@@ -446,13 +640,17 @@ thread_local! {
     static PATTERNS: RefCell<VecDeque<CachedPattern>> = const { RefCell::new(VecDeque::new()) };
 }
 
-fn compiled(pattern: &str) -> Option<Rc<Node>> {
-    let parse = || Parser::new(pattern).parse().map(Rc::new);
+fn compiled(pattern: &str, whitespace: Whitespace) -> Option<Rc<Node>> {
+    let parse = || Parser::new(pattern, whitespace).parse().map(Rc::new);
     if pattern.len() > MAX_PATTERN_BYTES {
         return parse();
     }
     PATTERNS.with_borrow_mut(|patterns| {
-        if let Some(entry) = patterns.iter().rev().find(|entry| entry.source == pattern) {
+        if let Some(entry) = patterns
+            .iter()
+            .rev()
+            .find(|entry| entry.source == pattern && entry.whitespace == whitespace)
+        {
             return entry.parsed.clone();
         }
         let parsed = parse();
@@ -460,6 +658,7 @@ fn compiled(pattern: &str) -> Option<Rc<Node>> {
             patterns.pop_front();
         }
         patterns.push_back(CachedPattern {
+            whitespace,
             source: pattern.to_owned(),
             parsed: parsed.clone(),
         });
@@ -481,8 +680,13 @@ fn compiled(pattern: &str) -> Option<Rc<Node>> {
 /// built-in scalar holds against it, and `check` refuses a `Collaborative`
 /// field whose schema has one (tests/patterns.json holds its copy of the
 /// subset to this one).
-pub(crate) fn matches(pattern: &str, text: &str) -> bool {
-    let Some(node) = compiled(pattern) else {
+#[cfg(test)]
+fn matches(pattern: &str, text: &str) -> bool {
+    matches_with(pattern, text, Whitespace::Ecma)
+}
+
+fn matches_with(pattern: &str, text: &str, whitespace: Whitespace) -> bool {
+    let Some(node) = compiled(pattern, whitespace) else {
         return false;
     };
     let chars: Vec<char> = text.chars().collect();
@@ -496,7 +700,7 @@ pub(crate) fn matches(pattern: &str, text: &str) -> bool {
 /// Whether a pattern is in the subset [`matches`] runs.
 #[cfg(test)]
 fn runs(pattern: &str) -> bool {
-    Parser::new(pattern).parse().is_some()
+    Parser::new(pattern, Whitespace::Ecma).parse().is_some()
 }
 
 /// `\d`.
@@ -506,18 +710,26 @@ const WORD: &[(char, char)] = &[('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z')];
 /// `\s`: ECMAScript's WhiteSpace and LineTerminator, tab, line feed, line
 /// tabulation, form feed and carriage return among them, and the space
 /// separators of Unicode's category Zs.
-const SPACE: &[(char, char)] = &[
-    ('\t', '\r'),
-    (' ', ' '),
-    ('\u{a0}', '\u{a0}'),
-    ('\u{1680}', '\u{1680}'),
-    ('\u{2000}', '\u{200a}'),
-    ('\u{2028}', '\u{2029}'),
-    ('\u{202f}', '\u{202f}'),
-    ('\u{205f}', '\u{205f}'),
-    ('\u{3000}', '\u{3000}'),
-    ('\u{feff}', '\u{feff}'),
-];
+const fn spaces(unicode: bool) -> [(char, char); 10] {
+    [
+        ('\t', '\r'),
+        (' ', ' '),
+        ('\u{a0}', '\u{a0}'),
+        ('\u{1680}', '\u{1680}'),
+        ('\u{2000}', '\u{200a}'),
+        ('\u{2028}', '\u{2029}'),
+        ('\u{202f}', '\u{202f}'),
+        ('\u{205f}', '\u{205f}'),
+        ('\u{3000}', '\u{3000}'),
+        if unicode {
+            ('\u{85}', '\u{85}')
+        } else {
+            ('\u{feff}', '\u{feff}')
+        },
+    ]
+}
+const UNICODE_SPACE: &[(char, char)] = &spaces(true);
+const SPACE: &[(char, char)] = &spaces(false);
 /// What `.` does not match: ECMAScript's line terminators.
 const LINE_TERMINATORS: &[(char, char)] = &[('\n', '\n'), ('\r', '\r'), ('\u{2028}', '\u{2029}')];
 
@@ -665,13 +877,18 @@ fn sequence_ends(sequence: &[Node], chars: &[char], at: usize, out: &mut Vec<usi
 }
 
 struct Parser {
+    space: &'static [(char, char)],
     chars: Vec<char>,
     at: usize,
 }
 
 impl Parser {
-    fn new(pattern: &str) -> Self {
+    fn new(pattern: &str, whitespace: Whitespace) -> Self {
         Parser {
+            space: match whitespace {
+                Whitespace::Ecma => SPACE,
+                Whitespace::Unicode => UNICODE_SPACE,
+            },
             chars: pattern.chars().collect(),
             at: 0,
         }
@@ -748,8 +965,8 @@ impl Parser {
             'D' => Escaped::Set(DIGIT, true),
             'w' => Escaped::Set(WORD, false),
             'W' => Escaped::Set(WORD, true),
-            's' => Escaped::Set(SPACE, false),
-            'S' => Escaped::Set(SPACE, true),
+            's' => Escaped::Set(self.space, false),
+            'S' => Escaped::Set(self.space, true),
             't' => Escaped::Char('\t'),
             'n' => Escaped::Char('\n'),
             'v' => Escaped::Char('\u{b}'),
@@ -857,6 +1074,92 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn negation_and_multiples_report_only_the_failing_keywords() {
+        let schema = json!({"type":"number","multipleOf":60000, "not": {"enum": [0, 1]}});
+        assert!(valid(&schema, &json!(60000.0)));
+        assert!(valid(&schema, &json!(-120000)));
+        assert_eq!(
+            issues(&schema, &json!(1), Words::Config),
+            vec![
+                SchemaIssue::new("", "must be multiple of 60000"),
+                SchemaIssue::new("", "must NOT be valid"),
+            ]
+        );
+        assert_eq!(
+            issues(&schema, &json!("wrong"), Words::Params),
+            vec![SchemaIssue::new("", "must be number"),]
+        );
+        assert!(valid(&json!({"not":false}), &Value::Null));
+        assert!(!valid(&json!({"not":{}}), &Value::Null));
+    }
+
+    #[test]
+    fn embedded_schemas_use_supported_keywords_and_patterns() {
+        fn visit(name: &str, schema: &Value) {
+            if schema.is_boolean() {
+                return;
+            }
+            let object = schema
+                .as_object()
+                .unwrap_or_else(|| panic!("{name}: {schema}"));
+            for (key, value) in object {
+                match key.as_str() {
+                    "properties" => {
+                        for child in value.as_object().expect("properties").values() {
+                            visit(name, child);
+                        }
+                    }
+                    "allOf" | "anyOf" | "oneOf" | "prefixItems" => {
+                        for child in value.as_array().expect("schema list") {
+                            visit(name, child);
+                        }
+                    }
+                    "items"
+                    | "additionalProperties"
+                    | "propertyNames"
+                    | "if"
+                    | "then"
+                    | "else"
+                    | "not" => visit(name, value),
+                    "pattern" => assert!(runs(value.as_str().expect("pattern")), "{name}: {value}"),
+                    "format" => assert_eq!(value, "uri", "{name}"),
+                    "type"
+                    | "const"
+                    | "enum"
+                    | "required"
+                    | "minProperties"
+                    | "maxProperties"
+                    | "minimum"
+                    | "maximum"
+                    | "multipleOf"
+                    | "minLength"
+                    | "maxLength"
+                    | "minItems"
+                    | "maxItems"
+                    | "uniqueItems"
+                    | "description"
+                    | "x-superschematic-scalar" => {}
+                    _ => panic!("{name}: unhandled schema keyword {key}"),
+                }
+            }
+        }
+        for text in crate::DECLARATIONS {
+            let declaration = file(text);
+            let name = declaration["name"].as_str().expect("name");
+            for (key, schema) in declaration.as_object().unwrap() {
+                if key.ends_with("Schema") {
+                    visit(name, schema);
+                }
+            }
+            for operation in declaration["operations"].as_array().into_iter().flatten() {
+                if let Some(params) = operation.get("paramsSchema") {
+                    visit(name, params);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn repeated_checks_reuse_only_the_parse_of_the_same_pattern() {
         let pattern = "^\u{1f642}.$";
         let mut schema = json!({"type": "string", "pattern": pattern});
@@ -864,12 +1167,15 @@ mod tests {
         let parsed = PATTERNS.with_borrow(|patterns| {
             patterns
                 .iter()
-                .find(|entry| entry.source == pattern)
+                .find(|entry| entry.source == pattern && entry.whitespace == Whitespace::Ecma)
                 .and_then(|entry| entry.parsed.clone())
                 .expect("cached by validation")
         });
         assert!(!valid(&schema, &json!("\u{1f642}ab")));
-        assert!(Rc::ptr_eq(&parsed, &compiled(pattern).unwrap()));
+        assert!(Rc::ptr_eq(
+            &parsed,
+            &compiled(pattern, Whitespace::Ecma).unwrap()
+        ));
 
         // The same schema node can be edited. Failed parses are reusable
         // as well, and must keep refusing every value.
@@ -891,12 +1197,15 @@ mod tests {
     #[test]
     fn patterns_are_bounded_and_large_patterns_still_run() {
         PATTERNS.with_borrow_mut(VecDeque::clear);
-        let first = compiled("^first$").unwrap();
+        let first = compiled("^first$", Whitespace::Ecma).unwrap();
         for n in 0..MAX_PATTERNS {
             assert!(matches(&format!("^{n}$"), &n.to_string()));
         }
         PATTERNS.with_borrow(|patterns| assert_eq!(patterns.len(), MAX_PATTERNS));
-        assert!(!Rc::ptr_eq(&first, &compiled("^first$").unwrap()));
+        assert!(!Rc::ptr_eq(
+            &first,
+            &compiled("^first$", Whitespace::Ecma).unwrap()
+        ));
 
         let text = "\u{1f680}".repeat(MAX_PATTERN_BYTES / 4);
         let pattern = format!("^{text}$");
@@ -994,6 +1303,17 @@ mod tests {
 
     // The five rows of #1168: Text.Markdown's pattern, `\s` alone and
     // between letters, and Git.PathPattern's class of escapes.
+    #[test]
+    fn comment_whitespace_does_not_change_the_cached_ecmascript_pattern() {
+        for pattern in [r"\S", r"[^\s]"] {
+            for (text, non_space) in [("\u{85}", true), ("\u{feff}", false)] {
+                assert_eq!(matches(pattern, text), non_space);
+                assert_eq!(matches_with(pattern, text, Whitespace::Unicode), !non_space);
+                assert_eq!(matches(pattern, text), non_space);
+            }
+        }
+    }
+
     #[test]
     fn a_pattern_with_white_space_matches_as_a_regexp_does() {
         assert!(matches("^[\\s\\S]*$", "Hello, world."));

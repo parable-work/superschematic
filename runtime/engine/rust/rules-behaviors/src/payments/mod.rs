@@ -105,20 +105,18 @@ mod operations;
 pub mod rows;
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook,
-    Row, SchemaIssue, SubRow, Veto, View,
+    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, GuardRequest, Hook, Row, SubRow,
+    Veto, View,
 };
 
-use crate::ajv;
 use crate::currency;
-use crate::declared;
 use crate::flow::{self, Status};
 use crate::holds;
 use crate::supply::{self, integer, RowRef};
+use crate::values::strings;
 use crate::workflow;
 
 use rows::{
@@ -129,9 +127,7 @@ use rows::{
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Payments";
 
-/// Payments' declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../../declarations/Payments.behavior.json");
+crate::declared::embed!("Payments");
 
 /// How many attempts `Payments.attempts` shows, newest first.
 pub const ATTEMPTS_SHOWN: usize = 20;
@@ -180,11 +176,6 @@ const SUMMARY_FIELDS: [&str; 8] = [
     "currency",
     "state",
 ];
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 /// Where the amount due comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -292,10 +283,7 @@ impl PaymentsConfig {
     /// record.permission) is the build's to check, since a type's define
     /// check sees its own spec alone.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<PaymentsConfig, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let uses = target.uses();
         let position = |behavior: &str| uses.iter().position(|entry| entry.behavior == behavior);
         let amount = match raw.get("amount") {
@@ -479,19 +467,6 @@ impl PaymentsConfig {
             holds,
         })
     }
-}
-
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -1119,19 +1094,7 @@ fn guard_update(
 pub struct Payments;
 
 impl Behavior for Payments {
-    type Config = PaymentsConfig;
-
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<PaymentsConfig, ConfigError> {
-        PaymentsConfig::parse(raw, target)
-    }
+    crate::declared::declare!(PaymentsConfig);
 
     // See the module's header.
     fn config_change(
@@ -1164,14 +1127,7 @@ impl Behavior for Payments {
         ))
     }
 
-    fn check_params(
-        &self,
-        _config: &PaymentsConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), operation, params)
-    }
+    crate::declared::check_params!();
 
     // A create starts owing what its source says.
     fn initialize(&self, cx: &Cx<'_, PaymentsConfig>, _params: &Value) -> Hook<()> {

@@ -4,31 +4,24 @@
 //! called listStale. Nothing depends on an asynchronous change notification.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Answer, Behavior, Change, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook,
-    ReadRequest, SchemaIssue, SubRow, Veto, View,
+    Answer, Behavior, Change, ConfigError, ConfigTarget, Cx, GuardRequest, Hook, ReadRequest,
+    SubRow, Veto, View,
 };
 
 use crate::{
-    ajv, declared,
-    derived::strings,
     flow,
     subjects::{uuid_value, uuid_wire},
     supply::integer,
+    values::strings,
     workflow,
 };
 
 pub const NAME: &str = "Evidence";
-pub const DECLARATION: &str = include_str!("../declarations/Evidence.behavior.json");
+crate::declared::embed!("Evidence");
 const REVIEWS: &str = "reviews";
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 /// An empty configuration marks a source. A reviewing type names its
 /// permitted source types and the transitions that depend on their reviews.
@@ -69,15 +62,10 @@ pub struct Evidence;
 impl Behavior for Evidence {
     type Config = Config;
 
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
+    crate::declared::declare!();
 
     fn parse_config(&self, raw: &Value, target: &ConfigTarget<'_>) -> Result<Config, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         if target.field().is_some() {
             return Err("Evidence is anchored on the type".into());
         }
@@ -109,9 +97,7 @@ impl Behavior for Evidence {
         }))
     }
 
-    fn check_params(&self, _: &Config, operation: &str, params: &Value) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), operation, params)
-    }
+    crate::declared::check_params!();
 
     fn initialize(&self, cx: &Cx<'_, Config>, _: &Value) -> Hook<()> {
         // An id may be reused and its version may start at one again.

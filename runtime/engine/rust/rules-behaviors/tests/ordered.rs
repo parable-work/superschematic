@@ -16,7 +16,7 @@ use superschematic_rules::{
     UseSpec,
 };
 use superschematic_rules_behaviors::{core, ordered};
-use support::{caller, changed, define, refused, result, shape, undescribed, Host, START};
+use support::{caller, changed, define, refused, result, shape, Host, START};
 
 // A sheet's row: its place on a field, the sheet it is of by a to-one
 // relation, and a title.
@@ -113,54 +113,9 @@ fn the_declaration_names_its_value_its_ends_and_its_operations() {
     assert!(table.writes && table.table);
 }
 
-/// The checks Ordered writes by hand are the declaration's configSchema and
-/// its operations' paramsSchemas, keyword for keyword.
+/// The declaration supplies both config and operation diagnostics.
 #[test]
 fn the_config_and_parameter_checks_are_the_declarations_schemas() {
-    let file: Value = serde_json::from_str(ordered::DECLARATION).expect("it parses");
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {"within": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"}}
-        })
-    );
-    let params = |name: &str| {
-        let operation = file["operations"]
-            .as_array()
-            .and_then(|operations| {
-                operations
-                    .iter()
-                    .find(|operation| operation["name"] == name)
-            })
-            .expect(name);
-        undescribed(&operation["paramsSchema"])
-    };
-    let id = json!({"type": "string", "minLength": 1, "maxLength": 256});
-    for name in ["moveBefore", "moveAfter"] {
-        assert_eq!(
-            params(name),
-            json!({"type": "object", "additionalProperties": false, "required": ["id"], "properties": {"id": id}})
-        );
-    }
-    for name in ["moveToStart", "moveToEnd"] {
-        assert_eq!(
-            params(name),
-            json!({"type": "object", "additionalProperties": false, "properties": {}})
-        );
-    }
-    assert_eq!(
-        params("place"),
-        json!({"type": "object", "additionalProperties": false, "required": ["position"],
-               "properties": {"position": {"type": "string", "pattern": "^[0-9A-Za-z]+$"}}})
-    );
-    assert_eq!(
-        params("arrange"),
-        json!({"type": "object", "additionalProperties": false, "required": ["ids"],
-               "properties": {"ids": {"type": "array", "maxItems": 10000, "items": id}, "within": {}}})
-    );
-
     let core = core();
     assert_eq!(
         shape(&core, &row_type(json!({"within": "sheet-id", "by": "x"}))),

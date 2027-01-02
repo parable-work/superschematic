@@ -106,31 +106,27 @@
 //! since what they hold would stay held.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, ContractQuery, Cx, Declaration,
-    GuardRequest, Hook, Row, SchemaIssue, SubRow, TypeSpec, Veto, View,
+    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, ContractQuery, Cx, GuardRequest,
+    Hook, Row, SubRow, TypeSpec, Veto, View,
 };
 
-use crate::ajv;
 use crate::asked::Asked;
-use crate::declared;
 use crate::flow::{Flow, Status};
 use crate::supply::{
     self, Ask, CheckAnswer, Free, HolderItem, Interval, ItemState, Price, Refusal, RowRef,
     SupplyOperation, Unavailable, EARLIEST_MS, LATEST_MS, MAX_SAFE_INTEGER,
 };
 use crate::timers::parse_date_time;
+use crate::values::strings;
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = supply::HOLDS;
 
-/// Holds' declaration, read in place: the copy `make behaviors` writes of the
-/// one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Holds.behavior.json");
+crate::declared::embed!("Holds");
 
 /// The sub-table of the items the claim has taken.
 pub const ITEMS: &str = "items";
@@ -159,11 +155,6 @@ pub const TOO_MANY_ITEMS: &str = "too_many_items";
 pub const NOT_TAKING: &str = "not_taking";
 /// An item whose supply does not exist or implements no Supply.
 pub const NO_SUPPLY: &str = "no_supply";
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 /// Where a hold's items come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -319,10 +310,7 @@ impl HoldsConfig {
     /// Supply (D103: the loader checks that a hold names a type that
     /// implements it), since a type's define check sees its own spec alone.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<HoldsConfig, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let status = Status::named(target.uses(), raw.get("status").and_then(Value::as_str))?
             .require(
                 || "Holds moves with the status of Workflow, which the type does not list".to_owned(),
@@ -409,19 +397,6 @@ impl HoldsConfig {
             initial: flow.and_then(|flow| flow.initial),
         })
     }
-}
-
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 fn field_of(value: Option<&Value>) -> Option<String> {
@@ -1499,19 +1474,7 @@ fn list_holds(view: &View<'_, HoldsConfig>) -> Hook<Value> {
 pub struct Holds;
 
 impl Behavior for Holds {
-    type Config = HoldsConfig;
-
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<HoldsConfig, ConfigError> {
-        HoldsConfig::parse(raw, target)
-    }
+    crate::declared::declare!(HoldsConfig);
 
     // Holds joins a type with rows, which take at their next entry; it
     // leaves only one with none.
@@ -1527,14 +1490,7 @@ impl Behavior for Holds {
         Ok(None)
     }
 
-    fn check_params(
-        &self,
-        _config: &HoldsConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), operation, params)
-    }
+    crate::declared::check_params!();
 
     fn initialize(&self, cx: &Cx<'_, HoldsConfig>, _params: &Value) -> Hook<()> {
         write_summary(cx, &plan(cx.config(), &cx.own()))

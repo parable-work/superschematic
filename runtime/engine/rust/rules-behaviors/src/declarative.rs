@@ -75,11 +75,10 @@ use crate::ajv;
 use crate::constants::{Constants, ConstantsConfig};
 use crate::declared;
 use crate::flow::{self, flow_of};
-use crate::rollups::number_json;
 use crate::schema::{self, Issues};
 use crate::staterules::{StateRules, StateRulesConfig};
 use crate::subjects::{holds_subject, names_subject};
-use crate::values::equal;
+use crate::values::{equal, integer_operand, number_json};
 use crate::workflow;
 
 mod calls;
@@ -1666,19 +1665,10 @@ pub(crate) fn number_of(value: &Value) -> Option<f64> {
     }
 }
 
-// whole reads an integer exactly: a JSON integer, or a string of one.
-fn whole(value: &Value) -> Option<i64> {
-    match value {
-        Value::Number(number) => number.as_i64(),
-        Value::String(text) => text.trim().parse::<i64>().ok(),
-        _ => None,
-    }
-}
-
 // added is the sum of two numbers: exact for two integers, JavaScript's
 // double otherwise.
 fn added(a: &Value, b: &Value) -> Option<Value> {
-    if let (Some(a), Some(b)) = (whole(a), whole(b)) {
+    if let (Some(a), Some(b)) = (integer_operand(a), integer_operand(b)) {
         if let Some(sum) = a.checked_add(b) {
             return Some(Value::from(sum));
         }
@@ -2460,7 +2450,7 @@ impl Aggregate {
 // decimal read as the number.
 fn normal_number(value: &Value) -> Value {
     match value {
-        Value::String(_) => match whole(value) {
+        Value::String(_) => match integer_operand(value) {
             Some(whole) => Value::from(whole),
             None => number_of(value).map_or(Value::Null, number_json),
         },

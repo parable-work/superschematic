@@ -1,8 +1,7 @@
 //! The issues a declaration's configSchema and paramsSchema find, in the
-//! words the engine gave them (D58). The core runs no JSON Schema (D103),
-//! so a behavior holds a config and an operation's parameters to its
-//! declaration's schemas in its own code, and words what it finds as ajv
-//! does: a keyword's message at a JSON pointer, ordered by pointer, then
+//! words the engine gave them (D58). The shared walker and any extra
+//! checks a behavior makes collect a keyword's message at a JSON
+//! pointer, ordered by pointer, then
 //! keyword, then message, each by code point, as the engine sorts ajv's
 //! errors. A config's issues take the schema loader's words for an unknown
 //! key and a value outside an enum (`unknown key "terminal"`); an
@@ -45,79 +44,6 @@ impl Issues {
     }
 }
 
-/// What a declaration's schemas hold a name to (a Workflow state's, a
-/// Timers deadline's): a letter, then letters, digits, underscores and
-/// hyphens, ASCII alone, and no more than [`NAME_MAX_LENGTH`] characters.
-pub(crate) const NAME_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]*$";
-pub(crate) const NAME_MAX_LENGTH: usize = 64;
-
-/// What a name breaks of [`NAME_PATTERN`] and [`NAME_MAX_LENGTH`], each a
-/// keyword of its own.
-pub(crate) fn name_issues(name: &str) -> Vec<(&'static str, String)> {
-    let mut broken = Vec::new();
-    if length(name) > NAME_MAX_LENGTH {
-        broken.push((
-            "maxLength",
-            format!("must NOT have more than {NAME_MAX_LENGTH} characters"),
-        ));
-    }
-    if !is_name(name) {
-        broken.push(("pattern", format!("must match pattern \"{NAME_PATTERN}\"")));
-    }
-    broken
-}
-
-/// Whether a name matches [`NAME_PATTERN`].
-pub(crate) fn is_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
-/// What a value breaks of `{ "type": "string", "minLength": 1 }`.
-pub(crate) fn text_issues(at: &str, value: &Value, issues: &mut Issues) {
-    match value {
-        Value::String(text) if length(text) < 1 => {
-            issues.push(at, "minLength", "must NOT have fewer than 1 characters");
-        }
-        Value::String(_) => {}
-        _ => issues.push(at, "type", "must be string"),
-    }
-}
-
-/// What a value breaks of `{ "type": "integer" }` with an inclusive
-/// minimum and maximum, as ajv checks them: a number that is not whole
-/// fails its type, and the bounds hold any number.
-pub(crate) fn integer_issues(
-    at: &str,
-    value: &Value,
-    minimum: Option<i64>,
-    maximum: Option<i64>,
-    issues: &mut Issues,
-) {
-    let Some(number) = value.as_number() else {
-        issues.push(at, "type", "must be integer");
-        return;
-    };
-    let whole = number.is_i64()
-        || number.is_u64()
-        || number
-            .as_f64()
-            .is_some_and(|n| n.is_finite() && n.fract() == 0.0);
-    if !whole {
-        issues.push(at, "type", "must be integer");
-    }
-    let n = number.as_f64().unwrap_or_default();
-    if let Some(minimum) = minimum.filter(|minimum| n < *minimum as f64) {
-        issues.push(at, "minimum", format!("must be >= {minimum}"));
-    }
-    if let Some(maximum) = maximum.filter(|maximum| n > *maximum as f64) {
-        issues.push(at, "maximum", format!("must be <= {maximum}"));
-    }
-}
-
 /// A member's JSON pointer under an object's: `~` and `/` escaped.
 pub(crate) fn member(at: &str, key: &str) -> String {
     format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"))
@@ -154,21 +80,35 @@ pub(crate) fn duplicate(items: &[Value]) -> Option<(usize, usize)> {
 /// them (deeply, a number by its value), named as [`duplicate`] names
 /// them: `(j, i)`, from the first pair it meets reading from the end.
 pub(crate) fn duplicate_value(items: &[Value]) -> Option<(usize, usize)> {
+    duplicate_by(items, |a, b| crate::values::equal(Some(a), Some(b)))
+}
+
+pub(crate) fn duplicate_by(
+    items: &[Value],
+    equal: impl Fn(&Value, &Value) -> bool,
+) -> Option<(usize, usize)> {
     for i in (0..items.len()).rev() {
-        if let Some(j) =
-            (i + 1..items.len()).find(|j| crate::values::equal(Some(&items[i]), Some(&items[*j])))
-        {
+        if let Some(j) = (i + 1..items.len()).find(|j| equal(&items[i], &items[*j])) {
             return Some((j, i));
         }
     }
     None
 }
 
-/// What a value breaks of `{ "type": "boolean" }`.
-pub(crate) fn boolean_issues(at: &str, value: &Value, issues: &mut Issues) {
-    if !value.is_boolean() {
-        issues.push(at, "type", "must be boolean");
+/// Two equal items of a list whose items name no type, as ajv's
+/// `uniqueItems` names them when it compares pair by pair: `(j, i)`, the
+/// earlier and the later, from the first later item, reading from the end,
+/// that equals an earlier one.
+pub(crate) fn duplicate_pair(items: &[Value]) -> Option<(usize, usize)> {
+    for i in (0..items.len()).rev() {
+        if let Some(j) = (0..i)
+            .rev()
+            .find(|j| crate::values::equal(Some(&items[i]), Some(&items[*j])))
+        {
+            return Some((j, i));
+        }
     }
+    None
 }
 
 #[cfg(test)]
@@ -221,23 +161,24 @@ mod tests {
 
     #[test]
     fn a_name_matches_the_pattern() {
+        let workflow = crate::ajv::file(crate::workflow::DECLARATION);
+        let rule = &workflow["configSchema"]["properties"]["states"]["items"];
+        let is_name = |name: &str| crate::ajv::valid(rule, &json!(name));
         for name in ["draft", "in-review", "step_2", "A"] {
             assert!(is_name(name), "{name}");
         }
         for name in ["", "in review", "2nd", "_x", "é"] {
             assert!(!is_name(name), "{name}");
         }
-        assert_eq!(name_issues(&"a".repeat(65)).len(), 1);
+        assert!(!is_name(&"a".repeat(65)));
     }
 
     #[test]
     fn an_integer_is_held_to_its_type_and_bounds() {
         // found lists the issues as `<pointer>: <message>`, in order.
         let found = |value: Value| -> Vec<String> {
-            let mut issues = Issues::default();
-            integer_issues("/n", &value, Some(0), Some(10), &mut issues);
-            issues
-                .into_issues()
+            let rule = json!({"properties": {"n": {"type":"integer","minimum":0,"maximum":10}}});
+            crate::ajv::issues(&rule, &json!({"n":value}), crate::ajv::Words::Params)
                 .into_iter()
                 .map(|issue| format!("{}: {}", issue.path, issue.message))
                 .collect()

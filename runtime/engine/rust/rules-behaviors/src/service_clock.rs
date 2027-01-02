@@ -6,30 +6,24 @@
 
 mod calendar;
 
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Heard, Hook,
-    SchemaIssue, View,
+    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Heard, Hook, View,
 };
 
 use self::calendar::Policy;
-use crate::{ajv, declared, flow::Status, supply::integer, timers::parse_date_time, workflow};
+use crate::{flow::Status, supply::integer, timers::parse_date_time, workflow};
 
 pub const NAME: &str = "ServiceClock";
-pub const DECLARATION: &str = include_str!("../declarations/ServiceClock.behavior.json");
+crate::declared::embed!("ServiceClock");
 pub const GET_SERVICE_CLOCK: &str = "getServiceClock";
 pub const WARNING: &str = "warning";
 pub const BREACH: &str = "breach";
 const CLOCKS: &str = "clocks";
 const CURRENT: &str = "current";
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,10 +44,7 @@ pub struct ServiceClockConfig {
 
 impl ServiceClockConfig {
     fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<Self, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let named = raw.get("status").and_then(Value::as_str);
         let use_spec = Status::matching(target.uses(), named).require(
             || "status must name a Workflow of the type",
@@ -110,19 +101,7 @@ impl ServiceClockConfig {
 pub struct ServiceClock;
 
 impl Behavior for ServiceClock {
-    type Config = ServiceClockConfig;
-
-    fn declaration(&self) -> Declaration {
-        declared::declaration_of(file())
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<Self::Config, ConfigError> {
-        ServiceClockConfig::parse(raw, target)
-    }
+    crate::declared::declare!(ServiceClockConfig);
 
     fn config_change(
         &self,
@@ -140,14 +119,7 @@ impl Behavior for ServiceClock {
         Ok(None)
     }
 
-    fn check_params(
-        &self,
-        _config: &Self::Config,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), operation, params)
-    }
+    crate::declared::check_params!();
 
     fn operation(&self, cx: &Cx<'_, Self::Config>, name: &str, _params: &Value) -> Hook<Value> {
         if name != GET_SERVICE_CLOCK {

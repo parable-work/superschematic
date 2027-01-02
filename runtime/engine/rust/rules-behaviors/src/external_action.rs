@@ -2,29 +2,21 @@
 //! second acknowledges it. Silence between them can never prove failure.
 //! Only the adapter performs I/O, always with the original intent's key.
 
-use std::sync::OnceLock;
-
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use superschematic_rules::{
-    Behavior, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook, Refusal, SchemaIssue,
-    Veto, View,
+    Behavior, ConfigError, ConfigTarget, Cx, GuardRequest, Hook, Refusal, Veto, View,
 };
 
-use crate::{ajv, declared, supply::integer, values::normalize_numbers};
+use crate::{supply::integer, values::normalize_numbers};
 
 pub const NAME: &str = "ExternalAction";
-pub const DECLARATION: &str = include_str!("../declarations/ExternalAction.behavior.json");
+crate::declared::embed!("ExternalAction");
 const TABLE: &str = "actions";
 const CURRENT: &str = "current";
 const LEASE: &str = "lease";
 const MAX_ATTEMPTS: usize = 16;
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExternalAction;
@@ -51,15 +43,10 @@ type Config = ExternalActionConfig;
 impl Behavior for ExternalAction {
     type Config = Config;
 
-    fn declaration(&self) -> Declaration {
-        declared::declaration_of(file())
-    }
+    crate::declared::declare!();
 
     fn parse_config(&self, raw: &Value, target: &ConfigTarget<'_>) -> Result<Config, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         if target.field().is_some() {
             return Err("ExternalAction is anchored on the type".into());
         }
@@ -73,9 +60,7 @@ impl Behavior for ExternalAction {
         })
     }
 
-    fn check_params(&self, _: &Config, name: &str, params: &Value) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), name, params)
-    }
+    crate::declared::check_params!();
 
     fn guard(&self, view: &View<'_, Config>, request: &GuardRequest<'_>) -> Hook<Option<Veto>> {
         if matches!(request, GuardRequest::Delete)

@@ -62,8 +62,7 @@
 //! schema loader's words ([`ConfigError::Schema`]), then each field held to
 //! the type's own, in the engine's words ([`ConfigError::Rule`]): a field
 //! in both `fields` and `oneWay`, and a `oneWay` field of another type, are
-//! refused. The core runs no JSON Schema, so the schema's checks are
-//! written here, held to the declaration file by this crate's tests.
+//! refused.
 //! Messages name the row `{type} {key}`, where the engine's named `{schema}
 //! {id}`.
 //!
@@ -79,15 +78,13 @@ use superschematic_rules::{
     ConfigError, ConfigTarget, GuardRequest, Hook, ValidationIssue, ValidationRequest, Veto, View,
 };
 
-use crate::schema::{self, Issues};
-use crate::values::{date_time_text, equal, one_way_order};
+use crate::ajv;
+use crate::values::{date_time_text, equal, one_way_order, row, strings};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Constants";
 
-/// Constants' declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers, what a host describes the behavior with.
-pub const DECLARATION: &str = include_str!("../declarations/Constants.behavior.json");
+crate::declared::embed!("Constants");
 
 /// The IR types a oneWay field may have that hold a boolean (D104).
 pub const ONE_WAY_BOOLEANS: [&str; 1] = ["boolean"];
@@ -97,12 +94,6 @@ pub const ONE_WAY_NUMBERS: [&str; 3] = ["number", "Generic.Int64", "Generic.Floa
 
 // The veto an update that moves a oneWay field the other way meets.
 const ONE_WAY: &str = "one_way";
-
-// The members the configSchema's closed object takes.
-const CONFIG_KEYS: [&str; 3] = ["fields", "oneWay", "permission"];
-
-// The bounds the configSchema holds fields and oneWay to.
-const MAX_FIELDS: usize = 64;
 
 /// The way a oneWay field moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,10 +161,7 @@ impl ConstantsConfig {
     /// engine's words, which the core prefixes with the type and the
     /// behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<ConstantsConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         Self::of(raw, target)
     }
 
@@ -427,120 +415,4 @@ fn text(value: Option<&Value>) -> String {
         || "none".to_owned(),
         |value| serde_json::to_string(value).unwrap_or_default(),
     )
-}
-
-// row names the row a refusal is about: its type and its key.
-fn row<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
-// strings reads a list of strings the configSchema let through.
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
-}
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in config
-        .keys()
-        .filter(|key| !CONFIG_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-    // fields is left out beside a table's oneWay, and the config names one
-    // member at least.
-    if config.is_empty() {
-        issues.push("", "minProperties", "must NOT have fewer than 1 properties");
-    }
-    if let Some(fields) = config.get("fields") {
-        fields_issues(fields, &mut issues);
-    }
-    if let Some(permission) = config.get("permission") {
-        schema::text_issues("/permission", permission, &mut issues);
-    }
-    if let Some(moves) = config.get("oneWay") {
-        one_way_issues(moves, &mut issues);
-    }
-    issues
-}
-
-fn fields_issues(fields: &Value, issues: &mut Issues) {
-    let at = "/fields";
-    let Some(items) = fields.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    if items.len() > MAX_FIELDS {
-        issues.push(
-            at,
-            "maxItems",
-            format!("must NOT have more than {MAX_FIELDS} items"),
-        );
-    }
-    for (i, item) in items.iter().enumerate() {
-        schema::text_issues(&format!("{at}/{i}"), item, issues);
-    }
-    if let Some((j, i)) = schema::duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-fn one_way_issues(moves: &Value, issues: &mut Issues) {
-    let at = "/oneWay";
-    let Some(members) = moves.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if members.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    if members.len() > MAX_FIELDS {
-        issues.push(
-            at,
-            "maxProperties",
-            format!("must NOT have more than {MAX_FIELDS} properties"),
-        );
-    }
-    for (field, direction) in members {
-        let known = direction
-            .as_str()
-            .and_then(OneWayDirection::parse)
-            .is_some();
-        if !known {
-            issues.push(
-                schema::member(at, field),
-                "enum",
-                format!(
-                    "must be one of {}",
-                    ["up", "down"].map(schema::quoted).join(", ")
-                ),
-            );
-        }
-    }
 }

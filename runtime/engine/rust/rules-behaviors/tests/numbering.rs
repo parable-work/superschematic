@@ -18,7 +18,7 @@ use superschematic_rules::{
     Action, Caller, Command, FieldSpec, Outcome, SharedRowChange, TypeSpec, UseSpec,
 };
 use superschematic_rules_behaviors::{core, numbering};
-use support::{caller, changed, define, object, refused, result, shape, undescribed, Host};
+use support::{caller, changed, define, object, refused, result, shape, Host};
 
 // 2026-03-01T00:00:00Z and 2027-01-01T00:00:00Z, in epoch milliseconds.
 const MARCH_2026: i64 = 1_772_323_200_000;
@@ -110,33 +110,8 @@ fn the_declaration_names_its_value_and_its_shared_counts() {
     );
 }
 
-/// The checks Numbering writes by hand are the declaration's configSchema
-/// and assignNumber's paramsSchema, keyword for keyword.
 #[test]
-fn the_config_and_parameter_checks_are_the_declarations_schemas() {
-    let file: Value = serde_json::from_str(numbering::DECLARATION).expect("it parses");
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["format"],
-            "properties": {
-                "format": {"type": "string", "minLength": 1, "maxLength": 128},
-                "scope": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["link"],
-                    "properties": {"link": {"type": "string", "pattern": "^[a-z][A-Za-z0-9]{0,63}$"}}
-                },
-                "reset": {"enum": ["yearly"]}
-            }
-        })
-    );
-    assert_eq!(
-        undescribed(&file["operations"][0]["paramsSchema"]),
-        json!({"type": "object", "additionalProperties": false, "properties": {}})
-    );
+fn config_and_parameter_issues_follow_the_declaration() {
     let core = core();
     assert_eq!(
         shape(&core, &invoice(json!({"start": 1}))),

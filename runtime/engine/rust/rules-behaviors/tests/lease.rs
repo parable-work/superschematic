@@ -28,8 +28,7 @@ use superschematic_rules::{
 };
 use superschematic_rules_behaviors::{lease, Lease, HOLD_TYPES};
 use support::{
-    caller, changed, define, object, refused, result, rule, shape, undescribed, veto_of, Host,
-    START,
+    caller, changed, define, object, refused, result, rule, shape, veto_of, Host, START,
 };
 
 // A job is queued, run, done or failed.
@@ -302,69 +301,9 @@ fn the_declaration_is_the_files() {
     assert_eq!(HOLD_TYPES, ["Generic.Int64"]);
 }
 
-/// The checks Lease writes by hand are the declaration's configSchema,
-/// keyword for keyword, and the shape refusals come out in the schema
-/// loader's words.
+/// Lease reports invalid config at the schema loader's paths.
 #[test]
 fn the_config_checks_are_the_config_schema() {
-    let file: Value = serde_json::from_str(lease::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    let status_move = json!({
-        "additionalProperties": false,
-        "properties": {
-            "from": {"items": text, "minItems": 1, "type": "array", "uniqueItems": true},
-            "transition": text
-        },
-        "required": ["transition", "from"],
-        "type": "object"
-    });
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "acquirePermission": text,
-                "directOn": {
-                    "items": {
-                        "additionalProperties": false,
-                        "properties": {
-                            "data": {"type": "object"},
-                            "name": {"pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,63}$", "type": "string"},
-                            "revised": {
-                                "additionalProperties": false,
-                                "properties": {"link": {"pattern": "^[a-z][A-Za-z0-9]{0,63}$", "type": "string"}},
-                                "required": ["link"],
-                                "type": "object"
-                            }
-                        },
-                        "required": ["revised", "name"],
-                        "type": "object"
-                    },
-                    "maxItems": 16,
-                    "minItems": 1,
-                    "type": "array"
-                },
-                "directPermission": text,
-                "escalate": status_move,
-                "exempt": {
-                    "items": {"pattern": "^([A-Za-z][A-Za-z0-9_-]*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9]*$", "type": "string"},
-                    "type": "array",
-                    "uniqueItems": true
-                },
-                "heartbeatMs": {"minimum": 1, "type": "integer"},
-                "maxExpiries": {"minimum": 1, "type": "integer"},
-                "maxHoldField": text,
-                "maxHoldMs": {"minimum": 1000, "type": "integer"},
-                "onExpiry": status_move,
-                "overridePermission": text,
-                "requireToken": {"type": "boolean"},
-                "status": text,
-                "sweepMs": {"minimum": 1000, "type": "integer"},
-                "ttlMs": {"minimum": 1000, "type": "integer"}
-            },
-            "type": "object"
-        })
-    );
     let shaped = |config: Value| shape(&core(), &job(config));
     // The recorded scenario's.
     assert_eq!(
@@ -428,55 +367,6 @@ fn the_config_checks_are_the_config_schema() {
 /// behavior registry's words.
 #[test]
 fn the_operations_parameters_are_held_to_their_params_schemas() {
-    let file: Value = serde_json::from_str(lease::DECLARATION).expect("it parses");
-    let schema_of = |name: &str| {
-        file["operations"]
-            .as_array()
-            .expect("operations")
-            .iter()
-            .find(|operation| operation["name"] == name)
-            .map(|operation| undescribed(&operation["paramsSchema"]))
-            .expect("the operation")
-    };
-    let ids = |required: bool| {
-        let mut ids = json!({"items": {"minimum": 1, "type": "integer"}, "maxItems": 500, "type": "array", "uniqueItems": true});
-        if required {
-            ids["minItems"] = json!(1);
-        }
-        ids
-    };
-    assert_eq!(
-        schema_of("acquire"),
-        json!({"additionalProperties": false, "properties": {"ttlMs": {"minimum": 1000, "type": "integer"}}, "type": "object"})
-    );
-    assert_eq!(
-        schema_of("heartbeat"),
-        json!({"additionalProperties": false, "properties": {"acknowledge": ids(false)}, "type": "object"})
-    );
-    assert_eq!(
-        schema_of("release"),
-        json!({"additionalProperties": false, "properties": {"abandon": {"type": "boolean"}}, "type": "object"})
-    );
-    assert_eq!(
-        schema_of("expire"),
-        json!({"additionalProperties": false, "properties": {"holder": {"minLength": 1, "type": "string"}, "notRenewedAfter": {"minimum": 0, "type": "integer"}}, "type": "object"})
-    );
-    assert_eq!(
-        schema_of("direct"),
-        json!({"additionalProperties": false, "properties": {
-            "data": {"type": "object"},
-            "dedupeKey": {"maxLength": 128, "minLength": 1, "type": "string"},
-            "name": {"pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,63}$", "type": "string"}
-        }, "required": ["name"], "type": "object"})
-    );
-    assert_eq!(
-        schema_of("acknowledge"),
-        json!({"additionalProperties": false, "properties": {"ids": ids(true)}, "required": ["ids"], "type": "object"})
-    );
-    assert_eq!(
-        schema_of("resetExpiries"),
-        json!({"additionalProperties": false, "type": "object"})
-    );
     let mut host = hosting(job(json!({})));
     let issues = |host: &mut Host, operation: &str, params: Value| -> Vec<String> {
         let error = refused(invoke(host, &wren(), START, operation, params, None));
@@ -583,11 +473,6 @@ fn the_operations_parameters_are_held_to_their_params_schemas() {
 /// preconditionSchema before the row is read, each issue under its entry.
 #[test]
 fn the_precondition_is_held_to_its_schema() {
-    let file: Value = serde_json::from_str(lease::DECLARATION).expect("it parses");
-    assert_eq!(
-        undescribed(&file["preconditionSchema"]),
-        json!({"additionalProperties": false, "properties": {"token": {"minimum": 0, "type": "integer"}}, "required": ["token"], "type": "object"})
-    );
     let mut host = hosting(job(json!({})));
     let presenting = |host: &mut Host, preconditions: Value| {
         refused(host.run_presenting(

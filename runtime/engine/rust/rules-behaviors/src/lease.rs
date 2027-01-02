@@ -143,15 +143,14 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest,
-    Hook, Refusal, Row, SchemaIssue, Stop, SubRow, Veto, View,
+    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, GuardRequest, Hook, Refusal,
+    Row, SchemaIssue, Stop, SubRow, Veto, View,
 };
 
-use crate::declared;
+use crate::ajv;
 use crate::moves::{self, StatusMove};
-use crate::schema::{self, Issues};
 use crate::subjects::canonical_subject;
-use crate::values::{date_time_text, equal};
+use crate::values::{date_time_text, equal, key_of, number_of, row as target, whole};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Lease";
@@ -183,44 +182,7 @@ pub const DEFAULT_TTL_MS: i64 = 60_000;
 /// build's list by its test.
 pub const HOLD_TYPES: [&str; 1] = ["Generic.Int64"];
 
-/// Lease's declaration, read in place: the copy `make behaviors` writes of the
-/// one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Lease.behavior.json");
-
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 15] = [
-    "acquirePermission",
-    "directOn",
-    "directPermission",
-    "escalate",
-    "exempt",
-    "heartbeatMs",
-    "maxExpiries",
-    "maxHoldField",
-    "maxHoldMs",
-    "onExpiry",
-    "overridePermission",
-    "requireToken",
-    "status",
-    "sweepMs",
-    "ttlMs",
-];
-const MOVE_KEYS: [&str; 2] = ["from", "transition"];
-const DIRECT_ON_KEYS: [&str; 3] = ["data", "name", "revised"];
-const REVISED_KEYS: [&str; 1] = ["link"];
-
-// What a directive's name and a directOn link's name are held to.
-const DIRECTIVE_NAME: &str = "^[A-Za-z][A-Za-z0-9_.:-]{0,63}$";
-const LINK_NAME: &str = "^[a-z][A-Za-z0-9]{0,63}$";
-const EXEMPT_NAME: &str = "^([A-Za-z][A-Za-z0-9_-]*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9]*$";
-
-// The bounds the paramsSchemas give.
-const MAX_IDS: usize = 500;
-const MAX_DEDUPE_KEY: usize = 128;
-const MAX_DIRECT_ON: usize = 16;
-
-/// A directive's key is its number in this many digits, zero-padded.
-const NUMBER_WIDTH: usize = 10;
+crate::declared::embed!("Lease");
 
 /// Lease's config, parsed: the defaults filled in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,10 +214,7 @@ impl LeaseConfig {
     /// words, then the engine's rules in its order and words, then what a
     /// table's Lease refuses.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<LeaseConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let number = |name: &str| raw.get(name).and_then(whole);
         let text = |name: &str| raw.get(name).and_then(Value::as_str).map(str::to_owned);
         let ttl_ms = number("ttlMs").unwrap_or(DEFAULT_TTL_MS);
@@ -289,7 +248,7 @@ impl LeaseConfig {
                     .into(),
             );
         }
-        let exempt = moves::strings(raw.get("exempt"));
+        let exempt = crate::values::strings(raw.get("exempt"));
         let mut listed: Vec<&str> = Vec::new();
         for entry in target.uses() {
             if !listed.contains(&entry.behavior.as_str()) {
@@ -381,16 +340,17 @@ impl Held {
     // of reads the fields as a use's owned fields hold them.
     fn of(get: impl Fn(&str) -> Option<Value>) -> Held {
         let millis = |field: &str| get(field).as_ref().and_then(whole);
+        let count = |field: &str| get(field).as_ref().and_then(crate::values::bigint);
         Held {
             holder: get("holder")
                 .and_then(|holder| holder.as_str().map(str::to_owned))
                 .filter(|holder| !holder.is_empty()),
-            token: millis("token").unwrap_or(0),
+            token: count("token").unwrap_or(0),
             acquired_at: millis("acquiredAt"),
             renewed_at: millis("renewedAt"),
             expires_at: millis("expiresAt"),
-            ttl_ms: millis("ttlMs"),
-            expiries: millis("expiries").unwrap_or(0),
+            ttl_ms: count("ttlMs"),
+            expiries: count("expiries").unwrap_or(0),
         }
     }
 
@@ -435,11 +395,7 @@ fn held(view: &View<'_, LeaseConfig>) -> Held {
 // maxHoldMs; `None` for no limit.
 fn hold_limit(config: &LeaseConfig, own: &Map<String, Value>) -> Option<i64> {
     if let Some(field) = &config.max_hold_field {
-        let held = match own.get(field) {
-            Some(value @ Value::Number(_)) => whole(value),
-            Some(Value::String(text)) => text.parse::<i64>().ok(),
-            _ => None,
-        };
+        let held = own.get(field).and_then(crate::values::bigint);
         if let Some(limit) = held.filter(|limit| *limit > 0 && *limit <= 9_007_199_254_740_991) {
             return Some(limit);
         }
@@ -488,14 +444,6 @@ fn stale(token: i64, lease: &Held) -> Veto {
 fn lapsed(lease: &Held, limit: Option<i64>, reason: impl Fn(&str) -> String) -> Veto {
     let at = lease.deadline(limit);
     said(reason(&iso(at)), "lapsed", Some(json!({ "expiredAt": at })))
-}
-
-// target names the row a message is about: its type and its key.
-fn target<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
 }
 
 fn forbidden<C>(view: &View<'_, C>, what: &str, permission: &str) -> Stop {
@@ -708,19 +656,9 @@ fn operation_params<C>(view: &View<'_, C>, operation: &str, path: &str, message:
     .into()
 }
 
-// number_of is a directive's number, from its key.
-fn number_of(row: &SubRow) -> Option<i64> {
-    row.key.parse().ok()
-}
-
-// key_of is a directive's key: its number in ten digits, zero-padded.
-fn key_of(number: i64) -> String {
-    format!("{number:0NUMBER_WIDTH$}")
-}
-
 // token_of is the token a directive was sent under.
 fn token_of(row: &SubRow) -> Option<i64> {
-    row.value("token").and_then(whole)
+    row.value("token").and_then(crate::values::bigint)
 }
 
 // directive_of reads a directive as heartbeat returns it, as the engine
@@ -806,39 +744,16 @@ fn acknowledge_directives(
     Ok(marked)
 }
 
-// whole reads a whole number a schema let through: 2 or 2.0.
-fn whole(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    number.as_i64().or_else(|| {
-        number
-            .as_f64()
-            .filter(|n| n.is_finite() && n.fract() == 0.0)
-            .map(|n| n as i64)
-    })
-}
-
 /// Lease: an exclusive, time-bounded lease on each row.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Lease;
 
 impl Behavior for Lease {
-    type Config = LeaseConfig;
-
     // The declaration file names its owned fields, the computed active,
     // its directives sub-table, that it arms deadlines and takes a
     // precondition (D103, D104), and expireHolder, an operation of the
     // table as a whole (D104).
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<LeaseConfig, ConfigError> {
-        LeaseConfig::parse(raw, target)
-    }
+    crate::declared::declare!(LeaseConfig);
 
     // Any config may change; Lease joins a type with rows and does not
     // leave one, whose leases and directives would stay behind.
@@ -852,34 +767,11 @@ impl Behavior for Lease {
             .then(|| "the leases and directives its instances hold would stay behind".to_owned()))
     }
 
-    fn check_params(
-        &self,
-        _config: &LeaseConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        params_issues(operation, params).into_issues()
-    }
+    crate::declared::check_params!();
 
     // The preconditionSchema: `{ token }`, a whole number at least 0.
     fn check_precondition(&self, _config: &LeaseConfig, entry: &Value) -> Vec<SchemaIssue> {
-        let mut issues = Issues::default();
-        let Some(members) = entry.as_object() else {
-            issues.push("", "type", "must be object");
-            return issues.into_issues();
-        };
-        for key in members.keys().filter(|key| key.as_str() != "token") {
-            issues.push(
-                "",
-                "additionalProperties",
-                format!("must NOT have additional properties: {key}"),
-            );
-        }
-        match members.get("token") {
-            None => issues.push("", "required", "must have required property 'token'"),
-            Some(token) => schema::integer_issues("/token", token, Some(0), None, &mut issues),
-        }
-        issues.into_issues()
+        ajv::issues(&file()["preconditionSchema"], entry, ajv::Words::Params)
     }
 
     fn initialize(&self, cx: &Cx<'_, LeaseConfig>, _params: &Value) -> Hook<()> {
@@ -1479,409 +1371,27 @@ fn check_hold_field(target: &ConfigTarget<'_>, field: &str) -> Result<(), Config
     Ok(())
 }
 
-// ---- the configSchema and the paramsSchemas, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    for key in [
-        "acquirePermission",
-        "directPermission",
-        "maxHoldField",
-        "overridePermission",
-        "status",
-    ] {
-        if let Some(value) = config.get(key) {
-            schema::text_issues(&schema::member("", key), value, &mut issues);
-        }
-    }
-    for (key, minimum) in [
-        ("heartbeatMs", 1),
-        ("maxExpiries", 1),
-        ("maxHoldMs", 1000),
-        ("sweepMs", 1000),
-        ("ttlMs", 1000),
-    ] {
-        if let Some(value) = config.get(key) {
-            schema::integer_issues(
-                &schema::member("", key),
-                value,
-                Some(minimum),
-                None,
-                &mut issues,
-            );
-        }
-    }
-    if let Some(flag) = config.get("requireToken") {
-        schema::boolean_issues("/requireToken", flag, &mut issues);
-    }
-    for key in ["onExpiry", "escalate"] {
-        if let Some(rule) = config.get(key) {
-            move_issues(&schema::member("", key), rule, &mut issues);
-        }
-    }
-    if let Some(exempt) = config.get("exempt") {
-        exempt_issues(exempt, &mut issues);
-    }
-    if let Some(direct_on) = config.get("directOn") {
-        direct_on_issues(direct_on, &mut issues);
-    }
-    issues
-}
-
-// move_issues lists what a status move breaks of `{ transition, from }`.
-pub(crate) fn move_issues(at: &str, rule: &Value, issues: &mut Issues) {
-    let Some(members) = rule.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &MOVE_KEYS, issues);
-    for key in ["transition", "from"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(transition) = members.get("transition") {
-        schema::text_issues(&schema::member(at, "transition"), transition, issues);
-    }
-    if let Some(from) = members.get("from") {
-        state_list_issues(&schema::member(at, "from"), from, issues);
-    }
-}
-
-// state_list_issues lists what a list of states breaks of `{ type: array,
-// minItems: 1, uniqueItems: true, items: { type: string, minLength: 1 } }`.
-pub(crate) fn state_list_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(items) = value.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    for (i, item) in items.iter().enumerate() {
-        schema::text_issues(&format!("{at}/{i}"), item, issues);
-    }
-    if let Some((j, i)) = schema::duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-fn exempt_issues(exempt: &Value, issues: &mut Issues) {
-    let at = "/exempt";
-    let Some(items) = exempt.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    for (i, item) in items.iter().enumerate() {
-        let at = format!("{at}/{i}");
-        match item {
-            Value::String(name) if !is_exempt_name(name) => issues.push(
-                at,
-                "pattern",
-                format!("must match pattern \"{EXEMPT_NAME}\""),
-            ),
-            Value::String(_) => {}
-            _ => issues.push(at, "type", "must be string"),
-        }
-    }
-    if let Some((j, i)) = schema::duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-fn direct_on_issues(direct_on: &Value, issues: &mut Issues) {
-    let at = "/directOn";
-    let Some(entries) = direct_on.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if entries.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    if entries.len() > MAX_DIRECT_ON {
-        issues.push(
-            at,
-            "maxItems",
-            format!("must NOT have more than {MAX_DIRECT_ON} items"),
-        );
-    }
-    for (i, entry) in entries.iter().enumerate() {
-        let at = format!("{at}/{i}");
-        let Some(members) = entry.as_object() else {
-            issues.push(&at, "type", "must be object");
-            continue;
-        };
-        unknown_keys(&at, members, &DIRECT_ON_KEYS, issues);
-        for key in ["revised", "name"] {
-            if !members.contains_key(key) {
-                issues.push(
-                    &at,
-                    "required",
-                    format!("must have required property '{key}'"),
-                );
-            }
-        }
-        if members.get("data").is_some_and(|data| !data.is_object()) {
-            issues.push(schema::member(&at, "data"), "type", "must be object");
-        }
-        if let Some(name) = members.get("name") {
-            pattern_issues(
-                &schema::member(&at, "name"),
-                name,
-                DIRECTIVE_NAME,
-                is_directive_name,
-                issues,
-            );
-        }
-        if let Some(revised) = members.get("revised") {
-            let at = schema::member(&at, "revised");
-            let Some(revised) = revised.as_object() else {
-                issues.push(&at, "type", "must be object");
-                continue;
-            };
-            unknown_keys(&at, revised, &REVISED_KEYS, issues);
-            match revised.get("link") {
-                None => issues.push(&at, "required", "must have required property 'link'"),
-                Some(link) => pattern_issues(
-                    &schema::member(&at, "link"),
-                    link,
-                    LINK_NAME,
-                    is_link_name,
-                    issues,
-                ),
-            }
-        }
-    }
-}
-
-// pattern_issues lists what a value breaks of `{ type: string, pattern }`.
-fn pattern_issues(
-    at: &str,
-    value: &Value,
-    pattern: &str,
-    matches: fn(&str) -> bool,
-    issues: &mut Issues,
-) {
-    match value {
-        Value::String(text) if !matches(text) => {
-            issues.push(at, "pattern", format!("must match pattern \"{pattern}\""));
-        }
-        Value::String(_) => {}
-        _ => issues.push(at, "type", "must be string"),
-    }
-}
-
-// is_directive_name says whether a name matches DIRECTIVE_NAME.
-fn is_directive_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && name.chars().count() <= 64
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
-}
-
-// is_link_name says whether a name matches LINK_NAME.
-fn is_link_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && name.chars().count() <= 64
-        && chars.all(|c| c.is_ascii_alphanumeric())
-}
-
-// is_exempt_name says whether a name matches EXEMPT_NAME: an optional
-// package, a behavior and an operation, joined by dots.
-fn is_exempt_name(name: &str) -> bool {
-    let word = |part: &str, first: fn(char) -> bool, rest: fn(char) -> bool| {
-        let mut chars = part.chars();
-        chars.next().is_some_and(first) && chars.all(rest)
-    };
-    let behavior = |part: &str| {
-        word(
-            part,
-            |c| c.is_ascii_uppercase(),
-            |c| c.is_ascii_alphanumeric(),
-        )
-    };
-    let operation = |part: &str| {
-        word(
-            part,
-            |c| c.is_ascii_lowercase(),
-            |c| c.is_ascii_alphanumeric(),
-        )
-    };
-    let parts: Vec<&str> = name.split('.').collect();
-    match parts.as_slice() {
-        [b, o] => behavior(b) && operation(o),
-        [p, b, o] => {
-            word(
-                p,
-                |c| c.is_ascii_alphabetic(),
-                |c| c.is_ascii_alphanumeric() || c == '_' || c == '-',
-            ) && behavior(b)
-                && operation(o)
-        }
-        _ => false,
-    }
-}
-
-// unknown_keys lists the members a closed object does not take, in the
-// schema loader's words.
-fn unknown_keys(at: &str, members: &Map<String, Value>, known: &[&str], issues: &mut Issues) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-}
-
-// params_issues lists what an operation's parameters break of its closed
-// paramsSchema, in the behavior registry's words.
-fn params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    let keys: &[&str] = match operation {
-        ACQUIRE => &["ttlMs"],
-        HEARTBEAT => &["acknowledge"],
-        RELEASE => &["abandon"],
-        EXPIRE | EXPIRE_HOLDER => &["holder", "notRenewedAfter"],
-        DIRECT => &["data", "dedupeKey", "name"],
-        ACKNOWLEDGE => &["ids"],
-        RESET_EXPIRIES => &[],
-        _ => return issues,
-    };
-    for key in given.keys().filter(|key| !keys.contains(&key.as_str())) {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    match operation {
-        ACQUIRE => {
-            if let Some(ttl) = given.get("ttlMs") {
-                schema::integer_issues("/ttlMs", ttl, Some(1000), None, &mut issues);
-            }
-        }
-        HEARTBEAT => {
-            if let Some(ids) = given.get("acknowledge") {
-                ids_issues("/acknowledge", ids, false, &mut issues);
-            }
-        }
-        RELEASE => {
-            if let Some(abandon) = given.get("abandon") {
-                schema::boolean_issues("/abandon", abandon, &mut issues);
-            }
-        }
-        EXPIRE | EXPIRE_HOLDER => {
-            match given.get("holder") {
-                Some(holder) => schema::text_issues("/holder", holder, &mut issues),
-                None if operation == EXPIRE_HOLDER => {
-                    issues.push("", "required", "must have required property 'holder'");
-                }
-                None => {}
-            }
-            if let Some(after) = given.get("notRenewedAfter") {
-                schema::integer_issues("/notRenewedAfter", after, Some(0), None, &mut issues);
-            }
-        }
-        DIRECT => {
-            match given.get("name") {
-                None => issues.push("", "required", "must have required property 'name'"),
-                Some(name) => pattern_issues(
-                    "/name",
-                    name,
-                    DIRECTIVE_NAME,
-                    is_directive_name,
-                    &mut issues,
-                ),
-            }
-            if given.get("data").is_some_and(|data| !data.is_object()) {
-                issues.push("/data", "type", "must be object");
-            }
-            match given.get("dedupeKey") {
-                Some(Value::String(key)) if key.is_empty() => {
-                    issues.push(
-                        "/dedupeKey",
-                        "minLength",
-                        "must NOT have fewer than 1 characters",
-                    );
-                }
-                Some(Value::String(key)) if schema::length(key) > MAX_DEDUPE_KEY => {
-                    issues.push(
-                        "/dedupeKey",
-                        "maxLength",
-                        format!("must NOT have more than {MAX_DEDUPE_KEY} characters"),
-                    );
-                }
-                Some(Value::String(_)) | None => {}
-                Some(_) => issues.push("/dedupeKey", "type", "must be string"),
-            }
-        }
-        ACKNOWLEDGE => match given.get("ids") {
-            None => issues.push("", "required", "must have required property 'ids'"),
-            Some(ids) => ids_issues("/ids", ids, true, &mut issues),
-        },
-        _ => {}
-    }
-    issues
-}
-
-// ids_issues lists what a list of directive ids breaks of `{ type: array,
-// minItems?: 1, maxItems: 500, uniqueItems: true, items: { type: integer,
-// minimum: 1 } }`.
-fn ids_issues(at: &str, value: &Value, required: bool, issues: &mut Issues) {
-    let Some(items) = value.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if required && items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    if items.len() > MAX_IDS {
-        issues.push(
-            at,
-            "maxItems",
-            format!("must NOT have more than {MAX_IDS} items"),
-        );
-    }
-    for (i, item) in items.iter().enumerate() {
-        schema::integer_issues(&format!("{at}/{i}"), item, Some(1), None, issues);
-    }
-    if let Some((j, i)) = schema::duplicate_value(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapter_bigints_are_read_without_relaxing_dates_or_preconditions() {
+        let fields = serde_json::json!({
+            "token": "9007199254740993", "expiries": "4", "ttlMs": "2000",
+            "acquiredAt":"3000", "renewedAt":4000
+        });
+        let held = Held::of(|key| fields.get(key).cloned());
+        assert_eq!(held.token, 9_007_199_254_740_993);
+        assert_eq!(held.expiries, 4);
+        assert_eq!(held.ttl_ms, Some(2000));
+        assert_eq!(held.acquired_at, None);
+        assert_eq!(held.renewed_at, Some(4000));
+        assert!(!crate::ajv::valid(
+            &file()["preconditionSchema"],
+            &serde_json::json!({"token":"17"})
+        ));
+    }
 
     #[test]
     fn a_directives_key_is_its_number_in_ten_digits() {
@@ -1891,6 +1401,13 @@ mod tests {
 
     #[test]
     fn the_names_match_their_patterns() {
+        let properties = &file()["configSchema"]["properties"];
+        let direct = &properties["directOn"]["items"]["properties"];
+        let is_directive_name = |name: &str| ajv::valid(&direct["name"], &Value::from(name));
+        let is_link_name =
+            |name: &str| ajv::valid(&direct["revised"]["properties"]["link"], &Value::from(name));
+        let is_exempt_name =
+            |name: &str| ajv::valid(&properties["exempt"]["items"], &Value::from(name));
         for name in ["rebase", "a.b:c-d_e", "X"] {
             assert!(is_directive_name(name), "{name}");
         }

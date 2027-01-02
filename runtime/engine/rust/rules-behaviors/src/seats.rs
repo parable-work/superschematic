@@ -86,9 +86,7 @@
 //! point against the rules ([`ConfigError::Rule`]): an `onFull` needs a
 //! `max`, and a `fromField` names an own field that holds a subject. The
 //! operations' parameters are held to their closed paramsSchemas in the
-//! behavior registry's words. The core runs no JSON Schema, so the schemas'
-//! checks are written here, held to the declaration file by this crate's
-//! tests.
+//! behavior registry's words.
 //!
 //! configChange: any change is allowed, and Seats joins and leaves a type
 //! with rows: it keeps no owned field. A seat the config drops keeps its
@@ -98,20 +96,18 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook,
-    Refusal, SchemaIssue, Stop, SubRow, Veto, View,
+    Behavior, Change, ConfigError, ConfigTarget, Cx, GuardRequest, Hook, Refusal, SchemaIssue,
+    Stop, SubRow, Veto, View,
 };
 
-use crate::declared;
-use crate::schema::{self, Issues};
+use crate::ajv;
 use crate::subjects::{canonical_subject, holds_subject, names_subject};
+use crate::values::{key_of, number_of, row, whole};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Seats";
 
-/// Seats' declaration, read in place: the copy `make behaviors` writes of the
-/// one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Seats.behavior.json");
+crate::declared::embed!("Seats");
 
 /// The sub-table of a row's occupants.
 pub const OCCUPANTS: &str = "occupants";
@@ -127,16 +123,6 @@ pub const LIST_SEATS: &str = "listSeats";
 
 /// What a by entry that names a seat starts with (D104).
 pub const SEAT_PREFIX: &str = "seat:";
-
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 1] = ["seats"];
-const SEAT_KEYS: [&str; 5] = ["assign", "fromField", "max", "onFull", "take"];
-
-// The values of onFull the configSchema's enum takes, in its order.
-const ON_FULL: [&str; 2] = ["refuse", "displace"];
-
-// The width of an occupant's number in its key.
-const NUMBER_WIDTH: usize = 10;
 
 /// What a take of a full seat does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -179,10 +165,7 @@ impl SeatsConfig {
     /// words, then each seat, by code point, against the rules, a rule's
     /// reason which the core prefixes with the type and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<SeatsConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let empty = Map::new();
         let named = raw
             .get("seats")
@@ -295,7 +278,7 @@ pub(crate) fn seat_of(target: &ConfigTarget<'_>, name: &str) -> Result<SeatRef, 
     };
     let raw = entry.config_or_empty();
     let seats: Vec<String> = match raw.get("seats").and_then(Value::as_object) {
-        Some(named) if config_issues(&raw).is_empty() => {
+        Some(named) if ajv::config_issues(file(), &raw).is_empty() => {
             let mut names: Vec<String> = named.keys().cloned().collect();
             names.sort();
             names
@@ -420,42 +403,16 @@ fn occupies(row: &SubRow, seat: &str, subject: &str) -> bool {
 pub struct Seats;
 
 impl Behavior for Seats {
-    type Config = SeatsConfig;
-
     // The declaration file names its occupants sub-table, its three
     // operations and its two vetoes.
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<SeatsConfig, ConfigError> {
-        SeatsConfig::parse(raw, target)
-    }
+    crate::declared::declare!(SeatsConfig);
 
     // Any change, an added and a removed use included: Seats keeps no owned
     // field, a dropped seat's occupants are inert until the row's next take
     // or leave, and a lowered max unseats no one.
-    fn config_change(
-        &self,
-        _cx: &ConfigCx<'_>,
-        _before: Option<&SeatsConfig>,
-        _after: Option<&SeatsConfig>,
-    ) -> Hook<Option<String>> {
-        Ok(None)
-    }
+    crate::declared::config_change!(any);
 
-    fn check_params(
-        &self,
-        _config: &SeatsConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        params_issues(operation, params).into_issues()
-    }
+    crate::declared::check_params!();
 
     // settle answers its own operations before any use's guard is asked
     // (D104): a seat the config lacks and a caller with no subject who
@@ -1011,146 +968,6 @@ fn bad_param<C>(view: &View<'_, C>, operation: &str, at: &str, message: String) 
         vec![SchemaIssue::new(at, message)],
     )
     .into()
-}
-
-// row names the row a refusal is about: its type and its key.
-fn row<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
-// number_of is an occupant's number, from its key.
-fn number_of(row: &SubRow) -> Option<i64> {
-    row.key.parse().ok()
-}
-
-// key_of is an occupant's key: its number in ten digits, zero-padded.
-fn key_of(number: i64) -> String {
-    format!("{number:0NUMBER_WIDTH$}")
-}
-
-// whole reads a whole number a schema let through: 2 or 2.0.
-fn whole(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    number.as_i64().or_else(|| {
-        number
-            .as_f64()
-            .filter(|n| n.is_finite() && n.fract() == 0.0)
-            .map(|n| n as i64)
-    })
-}
-
-// ---- the configSchema and the paramsSchemas, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    match config.get("seats") {
-        None => issues.push("", "required", "must have required property 'seats'"),
-        Some(seats) => seats_issues(seats, &mut issues),
-    }
-    issues
-}
-
-fn seats_issues(seats: &Value, issues: &mut Issues) {
-    let at = "/seats";
-    let Some(named) = seats.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if named.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    for (name, seat) in named {
-        // A key that is no seat's name fails the object's propertyNames,
-        // which ajv reports at the object, after the name's own failures.
-        let broken = schema::name_issues(name);
-        if !broken.is_empty() {
-            for (keyword, message) in broken {
-                issues.push(at, keyword, message);
-            }
-            issues.push(at, "propertyNames", "property name must be valid");
-        }
-        seat_issues(&schema::member(at, name), seat, issues);
-    }
-}
-
-fn seat_issues(at: &str, seat: &Value, issues: &mut Issues) {
-    let Some(members) = seat.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &SEAT_KEYS, issues);
-    if let Some(max) = members.get("max") {
-        schema::integer_issues(&schema::member(at, "max"), max, Some(1), None, issues);
-    }
-    if members
-        .get("onFull")
-        .is_some_and(|on_full| !on_full.as_str().is_some_and(|text| ON_FULL.contains(&text)))
-    {
-        issues.push(
-            schema::member(at, "onFull"),
-            "enum",
-            format!("must be one of {}", ON_FULL.map(schema::quoted).join(", ")),
-        );
-    }
-    for key in ["take", "assign", "fromField"] {
-        if let Some(value) = members.get(key) {
-            schema::text_issues(&schema::member(at, key), value, issues);
-        }
-    }
-}
-
-// unknown_keys lists the members a closed object does not take, in the
-// schema loader's words.
-fn unknown_keys(at: &str, members: &Map<String, Value>, known: &[&str], issues: &mut Issues) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-}
-
-// params_issues lists what an operation's parameters break of its closed
-// paramsSchema, in the behavior registry's words: takeSeat and leaveSeat
-// name their seat, and a subject they may; listSeats a seat it may.
-fn params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let keys: &[&str] = match operation {
-        TAKE_SEAT | LEAVE_SEAT => &["seat", "subject"],
-        LIST_SEATS => &["seat"],
-        _ => return issues,
-    };
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in given.keys().filter(|key| !keys.contains(&key.as_str())) {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    if operation != LIST_SEATS && !given.contains_key("seat") {
-        issues.push("", "required", "must have required property 'seat'");
-    }
-    for key in keys {
-        if let Some(value) = given.get(*key) {
-            schema::text_issues(&schema::member("", key), value, &mut issues);
-        }
-    }
-    issues
 }
 
 #[cfg(test)]

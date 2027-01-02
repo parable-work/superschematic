@@ -73,24 +73,21 @@
 //! raises none of them again.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Heard, Hook, Refusal,
-    SchemaIssue, Stop, SubRow, Veto, View,
+    Behavior, Change, ConfigError, ConfigTarget, Cx, Heard, Hook, Refusal, SchemaIssue, Stop,
+    SubRow, Veto, View,
 };
 
 use super::expand::{expand, span, wall, wall_text, weekdays, zone_of, ExpandInput, Occurrence};
 use crate::ajv;
-use crate::declared;
+use crate::values::{bigint, row};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Recurrence";
 
-/// Recurrence's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../../declarations/Recurrence.behavior.json");
+crate::declared::embed!("Recurrence");
 
 /// The sub-table of a row's occurrences, keyed by nominal wall date-time.
 pub const OCCURRENCES: &str = "occurrences";
@@ -135,11 +132,6 @@ const MAX_LISTED: usize = 500;
 
 /// How many pages of holidays a plan reads at most.
 const MAX_HOLIDAY_PAGES: usize = 20;
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 /// The holiday table a config names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,10 +182,7 @@ impl RecurrenceConfig {
     /// lie ahead, a relative config with the relative anchor and none
     /// without, and the fields it names among the type's.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<RecurrenceConfig, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
         let anchors: Vec<String> = raw["anchors"]
             .as_array()
@@ -353,8 +342,8 @@ impl Spec {
             offset: text("offset"),
             time_zone: text("timeZone").unwrap_or_else(|| "UTC".to_owned()),
             adjust: text("adjust").unwrap_or_else(|| "none".to_owned()),
-            set_at: value.get("setAt").and_then(whole).unwrap_or(0),
-            revision: value.get("revision").and_then(whole).unwrap_or(0),
+            set_at: value.get("setAt").and_then(bigint).unwrap_or(0),
+            revision: value.get("revision").and_then(bigint).unwrap_or(0),
         })
     }
 
@@ -444,7 +433,7 @@ impl Occ {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         };
-        let number = |key: &str| row.values.get(key).and_then(whole);
+        let number = |key: &str| row.values.get(key).and_then(bigint);
         Occ {
             key: row.key.clone(),
             due: text("due").unwrap_or_default(),
@@ -547,12 +536,12 @@ impl Plan {
             .map(Occ::of)
             .map(|occ| (occ.key.clone(), occ))
             .collect();
-        let next_due = view.get(NEXT_DUE_AT).as_ref().and_then(whole);
+        let next_due = view.get(NEXT_DUE_AT).as_ref().and_then(bigint);
         Ok(Plan {
             read: occs.clone(),
             occs,
             spec: Spec::of(view.get(RECURRENCE)),
-            last_done: view.get(LAST_DONE_AT).as_ref().and_then(whole),
+            last_done: view.get(LAST_DONE_AT).as_ref().and_then(bigint),
             next_due,
         })
     }
@@ -935,7 +924,7 @@ fn holidays_of(view: &View<'_, RecurrenceConfig>, config: &RecurrenceConfig) -> 
             match row.row.own.get(&h.date_field) {
                 Some(Value::String(text)) if text.len() >= 10 => dates.push(text[..10].to_owned()),
                 Some(value) if !value.is_null() => {
-                    if let Some(ms) = whole(value) {
+                    if let Some(ms) = bigint(value) {
                         if let Some(text) = crate::values::date_time_text(ms) {
                             dates.push(text[..10].to_owned());
                         }
@@ -969,39 +958,13 @@ fn holidays_of(view: &View<'_, RecurrenceConfig>, config: &RecurrenceConfig) -> 
 pub struct Recurrence;
 
 impl Behavior for Recurrence {
-    type Config = RecurrenceConfig;
-
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<RecurrenceConfig, ConfigError> {
-        RecurrenceConfig::parse(raw, target)
-    }
+    crate::declared::declare!(RecurrenceConfig);
 
     // Any change: the next plan reads the new config, and what has opened
     // stays as it is.
-    fn config_change(
-        &self,
-        _cx: &ConfigCx<'_>,
-        _before: Option<&RecurrenceConfig>,
-        _after: Option<&RecurrenceConfig>,
-    ) -> Hook<Option<String>> {
-        Ok(None)
-    }
+    crate::declared::config_change!(any);
 
-    fn check_params(
-        &self,
-        _config: &RecurrenceConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), operation, params)
-    }
+    crate::declared::check_params!();
 
     fn check_create_params(&self, _config: &RecurrenceConfig, params: &Value) -> Vec<SchemaIssue> {
         match file().get("createParamsSchema") {
@@ -1556,8 +1519,8 @@ fn move_one(cx: &Cx<'_, RecurrenceConfig>, params: &Value) -> Hook<Value> {
 fn list_occurrences(cx: &Cx<'_, RecurrenceConfig>, params: &Value) -> Hook<Value> {
     let mut plan = Plan::load(cx)?;
     plan.catch_up(cx.now());
-    let from = params.get("from").and_then(whole).unwrap_or(i64::MIN);
-    let to = params.get("to").and_then(whole).unwrap_or(i64::MAX);
+    let from = params.get("from").and_then(bigint).unwrap_or(i64::MIN);
+    let to = params.get("to").and_then(bigint).unwrap_or(i64::MAX);
     let states: Vec<&str> = params
         .get("states")
         .and_then(Value::as_array)
@@ -1594,34 +1557,12 @@ fn flagged(mut view: Map<String, Value>) -> Value {
     Value::Object(view)
 }
 
-fn row<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
 fn text_of<'p>(params: &'p Value, key: &str) -> &'p str {
     params.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 fn instant(ms: i64) -> String {
     crate::values::date_time_text(ms).unwrap_or_else(|| ms.to_string())
-}
-
-// whole reads a whole number as an adapter gives it: a number, or the
-// decimal string a BIGINT is read as.
-fn whole(value: &Value) -> Option<i64> {
-    match value {
-        Value::Number(number) => number.as_i64().or_else(|| {
-            number
-                .as_f64()
-                .filter(|f| f.fract() == 0.0)
-                .map(|f| f as i64)
-        }),
-        Value::String(text) => text.parse().ok(),
-        _ => None,
-    }
 }
 
 // key_text is a relation field's key as text.

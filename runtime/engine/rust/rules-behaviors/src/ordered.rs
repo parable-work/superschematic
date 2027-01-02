@@ -68,21 +68,18 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    key_of, Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration,
-    GuardRequest, Hook, Refusal, SchemaIssue, Veto, View,
+    key_of, Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, GuardRequest, Hook,
+    Refusal, SchemaIssue, Veto, View,
 };
 
-use crate::declared;
+use crate::ajv;
 use crate::order_keys::{self, is_order_key, keys, rearrange};
-use crate::schema::{self, Issues};
 use crate::subjects::{holds_uuid, row_key};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Ordered";
 
-/// Ordered's declaration, read in place: the copy `make behaviors` writes
-/// of the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Ordered.behavior.json");
+crate::declared::embed!("Ordered");
 
 /// The value field: the row's position, an order key.
 pub const POSITION: &str = "position";
@@ -107,12 +104,6 @@ pub const NONE: &str = "-";
 /// The most rows one `arrange` takes.
 pub const MAX_ARRANGE: usize = 10_000;
 
-/// What the configSchema holds `within` to.
-const WITHIN_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_]{0,63}$";
-
-/// The longest id a parameter names a row by.
-const MAX_ID_LENGTH: usize = 256;
-
 /// Ordered's config, parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderedConfig {
@@ -135,10 +126,7 @@ impl OrderedConfig {
     /// configSchema holds it, then `within` against the type's own fields
     /// and to-one relations.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<OrderedConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         let within = raw.get("within").and_then(Value::as_str).map(str::to_owned);
         let within_field = match &within {
             Some(named) => Some(within_field(target, named)?),
@@ -194,21 +182,9 @@ fn within_field(target: &ConfigTarget<'_>, named: &str) -> Result<String, Config
 pub struct Ordered;
 
 impl Behavior for Ordered {
-    type Config = OrderedConfig;
-
     // The declaration file names the value field, position, and the shared
     // table ends (D103's step 4).
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<OrderedConfig, ConfigError> {
-        OrderedConfig::parse(raw, target)
-    }
+    crate::declared::declare!(OrderedConfig);
 
     // See the module's header: it joins and leaves a table with rows, and
     // within stays while there are rows.
@@ -243,7 +219,14 @@ impl Behavior for Ordered {
         operation: &str,
         params: &Value,
     ) -> Vec<SchemaIssue> {
-        params_issues(operation, params).into_issues()
+        // An unknown operation historically takes the same closed, empty
+        // object as a move to the start or end.
+        let operation = if ajv::params_schema(file(), operation).is_some() {
+            operation
+        } else {
+            MOVE_TO_START
+        };
+        ajv::params_issues(file(), operation, params)
     }
 
     // place is arrange's own: a caller moves a row with the moves.
@@ -784,126 +767,6 @@ fn arrange(cx: &Cx<'_, OrderedConfig>, params: &Value) -> Hook<Value> {
     Ok(json!({ "moved": moved }))
 }
 
-// ---- the configSchema and the paramsSchemas, in ajv's words ----
-
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in config.keys().filter(|key| key.as_str() != "within") {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-    match config.get("within") {
-        None => {}
-        Some(Value::String(within)) => {
-            if !is_within(within) {
-                issues.push(
-                    "/within",
-                    "pattern",
-                    format!("must match pattern \"{WITHIN_PATTERN}\""),
-                );
-            }
-        }
-        Some(_) => issues.push("/within", "type", "must be string"),
-    }
-    issues
-}
-
-// is_within holds a within's name to WITHIN_PATTERN: an ASCII letter, then
-// at most 63 letters, digits and underscores.
-fn is_within(within: &str) -> bool {
-    let mut chars = within.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && within.len() <= 64
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-// params_issues lists what an operation's parameters break of its closed
-// paramsSchema, in the behavior registry's words.
-fn params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    let allowed: &[&str] = match operation {
-        MOVE_BEFORE | MOVE_AFTER => &["id"],
-        PLACE => &["position"],
-        ARRANGE => &["ids", "within"],
-        _ => &[],
-    };
-    for key in given.keys().filter(|key| !allowed.contains(&key.as_str())) {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    match operation {
-        MOVE_BEFORE | MOVE_AFTER => match given.get("id") {
-            None => issues.push("", "required", "must have required property 'id'"),
-            Some(id) => id_issues("/id", id, &mut issues),
-        },
-        PLACE => match given.get("position") {
-            None => issues.push("", "required", "must have required property 'position'"),
-            Some(Value::String(position)) => {
-                if !is_order_key(position) {
-                    issues.push(
-                        "/position",
-                        "pattern",
-                        "must match pattern \"^[0-9A-Za-z]+$\"",
-                    );
-                }
-            }
-            Some(_) => issues.push("/position", "type", "must be string"),
-        },
-        ARRANGE => match given.get("ids") {
-            None => issues.push("", "required", "must have required property 'ids'"),
-            Some(Value::Array(ids)) => {
-                if ids.len() > MAX_ARRANGE {
-                    issues.push(
-                        "/ids",
-                        "maxItems",
-                        format!("must NOT have more than {MAX_ARRANGE} items"),
-                    );
-                }
-                for (index, id) in ids.iter().enumerate() {
-                    id_issues(&format!("/ids/{index}"), id, &mut issues);
-                }
-            }
-            Some(_) => issues.push("/ids", "type", "must be array"),
-        },
-        _ => {}
-    }
-    issues
-}
-
-fn id_issues(at: &str, id: &Value, issues: &mut Issues) {
-    match id {
-        Value::String(id) => {
-            if schema::length(id) < 1 {
-                issues.push(at, "minLength", "must NOT have fewer than 1 characters");
-            }
-            if schema::length(id) > MAX_ID_LENGTH {
-                issues.push(
-                    at,
-                    "maxLength",
-                    format!("must NOT have more than {MAX_ID_LENGTH} characters"),
-                );
-            }
-        }
-        _ => issues.push(at, "type", "must be string"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -958,6 +821,12 @@ mod tests {
 
     #[test]
     fn a_within_is_held_to_its_pattern() {
+        let is_within = |text: &str| {
+            ajv::valid(
+                &file()["configSchema"]["properties"]["within"],
+                &json!(text),
+            )
+        };
         for within in ["sheet", "sheetId", "sheet_id", "S"] {
             assert!(is_within(within), "{within}");
         }

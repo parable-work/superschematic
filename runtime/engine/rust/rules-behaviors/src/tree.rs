@@ -80,27 +80,23 @@
 //! these rules. A cycle it leaves ends every walk.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     key_of, Along, AlongOf, AlongRow, Behavior, Change, ConfigCx, ConfigError, ConfigTarget,
-    Cursor, Cx, Declaration, GuardRequest, Hook, KeyedRow, Refusal, SchemaIssue, Stop, Veto, View,
-    Walk,
+    Cursor, Cx, GuardRequest, Hook, KeyedRow, Refusal, Stop, Veto, View, Walk,
 };
 use superschematic_rules_document::{Block, Body, Doc, Inline, MarkKey, Piece, Spec};
 
 use crate::asked::Asked;
 use crate::blueprint::child_key;
 use crate::subjects::{holds_uuid, row_key};
-use crate::{ajv, declared, ordered, richtext};
+use crate::{ordered, richtext};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Tree";
 
-/// Tree's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Tree.behavior.json");
+crate::declared::embed!("Tree");
 
 /// The field that names, on a deleted row, the row whose delete took it.
 pub const DELETED_WITH: &str = "deletedWith";
@@ -140,11 +136,6 @@ const EVERY_LEVEL: u32 = 1_000_000;
 
 const DAY_MS: i64 = 86_400_000;
 
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
-
 /// Tree's config, parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeConfig {
@@ -170,10 +161,7 @@ impl TreeConfig {
     /// configSchema holds it, then the fields it names against the type's
     /// own fields and uses.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<TreeConfig, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let text = |name: &str| raw.get(name).and_then(Value::as_str).map(str::to_owned);
         let count = |name: &str, or: usize| {
             raw.get(name)
@@ -255,19 +243,7 @@ impl TreeConfig {
 pub struct Tree;
 
 impl Behavior for Tree {
-    type Config = TreeConfig;
-
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<TreeConfig, ConfigError> {
-        TreeConfig::parse(raw, target)
-    }
+    crate::declared::declare!(TreeConfig);
 
     // See the module's header: it joins and leaves a table with rows, and
     // parent stays while there are rows.
@@ -289,14 +265,7 @@ impl Behavior for Tree {
         )))
     }
 
-    fn check_params(
-        &self,
-        _config: &TreeConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), operation, params)
-    }
+    crate::declared::check_params!();
 
     // One guard holds every write of a parent: a create's, an update's,
     // moveTo's own among them, and the one a restore's caller names. What a

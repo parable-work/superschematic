@@ -72,17 +72,14 @@
 //! none, since its movements would be lost.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, ContractQuery, Cx, Declaration,
-    GuardRequest, Hook, Refusal, Row, SchemaIssue, SubRow, Veto, View,
+    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, ContractQuery, Cx, GuardRequest, Hook,
+    Refusal, Row, SchemaIssue, SubRow, Veto, View,
 };
 
-use crate::ajv;
 use crate::currency;
-use crate::declared;
 use crate::paging;
 use crate::supply::{
     self, Ask, Begun, CheckAnswer, Free, Price, RowRef, SupplyCall, SupplyKind, SupplyOperation,
@@ -92,9 +89,7 @@ use crate::supply::{
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Stock";
 
-/// Stock's declaration, read in place: the copy `make behaviors` writes of the
-/// one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Stock.behavior.json");
+crate::declared::embed!("Stock");
 
 /// The operations, by their declared names.
 pub const RECEIVE_STOCK: &str = "receiveStock";
@@ -125,11 +120,6 @@ pub const MONEY_TYPES: [&str; 4] = ["Finance.Money", "Generic.Int64", "Generic.I
 
 /// The IR types an own field that holds a currency may be.
 pub const CURRENCY_TYPES: [&str; 2] = ["Finance.Currency", "string"];
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 /// Where a price's currency comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,10 +165,7 @@ impl StockConfig {
     /// currency against ISO 4217, each a rule's reason the core prefixes
     /// with the type and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<StockConfig, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let price = match raw.get("price") {
             Some(price) => {
                 let field = field_of(price).unwrap_or_default();
@@ -880,19 +867,7 @@ fn held_records(rows: &[SubRow]) -> usize {
 pub struct Stock;
 
 impl Behavior for Stock {
-    type Config = StockConfig;
-
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<StockConfig, ConfigError> {
-        StockConfig::parse(raw, target)
-    }
+    crate::declared::declare!(StockConfig);
 
     // See the module's header: Stock joins a type with rows, each at zero;
     // it leaves one with none; backorder turns off on one with none.
@@ -920,14 +895,7 @@ impl Behavior for Stock {
         Ok(None)
     }
 
-    fn check_params(
-        &self,
-        _config: &StockConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), operation, params)
-    }
+    crate::declared::check_params!();
 
     // A create starts at zero.
     fn initialize(&self, cx: &Cx<'_, StockConfig>, _params: &Value) -> Hook<()> {

@@ -106,17 +106,15 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, Code, Condition, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration,
-    GuardRequest, Hook, Refusal, SchemaIssue, Stop, SubRow, Veto, View,
+    Behavior, Change, Code, Condition, ConfigCx, ConfigError, ConfigTarget, Cx, GuardRequest, Hook,
+    Refusal, SchemaIssue, Stop, SubRow, Veto, View,
 };
 
-use crate::declared;
 use crate::flow::{flow_of, leads};
 use crate::lease;
 use crate::moves::{self, StatusMove};
-use crate::schema::{self, Issues};
 use crate::subjects::canonical_subject;
-use crate::values::{date_time_text, equal};
+use crate::values::{date_time_text, equal, row as target, whole};
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
@@ -135,49 +133,7 @@ pub const RETRY: &str = "retry";
 /// list by its test.
 pub const LIMITS_TYPES: [&str; 1] = ["Generic.JSON"];
 
-/// Retries' declaration, read in place: the copy `make behaviors` writes of the
-/// one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Retries.behavior.json");
-
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 16] = [
-    "classes",
-    "exhaustedState",
-    "from",
-    "giveUpAfterMs",
-    "keepBest",
-    "keyField",
-    "limitsField",
-    "limitsPermission",
-    "permission",
-    "resultField",
-    "retryInto",
-    "status",
-    "stuckAfter",
-    "then",
-    "totalAttempts",
-    "window",
-];
-const CLASS_KEYS: [&str; 3] = ["attempts", "backoff", "hint"];
-const BACKOFF_KEYS: [&str; 3] = ["factor", "firstMs", "maxMs"];
-const KEEP_BEST_KEYS: [&str; 2] = ["minDelta", "neverRegress"];
-const WINDOW_KEYS: [&str; 2] = ["attempts", "ms"];
-const PARAMS_KEYS: [&str; 6] = [
-    "detail",
-    "failure",
-    "predicates",
-    "result",
-    "score",
-    "signature",
-];
-
-// What a class's name and a predicate's name are held to.
-const CLASS_NAME: &str = "^[A-Za-z][A-Za-z0-9_.-]{0,63}$";
-const MAX_HINT: usize = 2000;
-const MAX_SIGNATURE: usize = 512;
-
-/// An attempt's key is its number in this many digits, zero-padded.
-const NUMBER_WIDTH: usize = 10;
+crate::declared::embed!("Retries");
 
 /// The operations an exhausted row refuses besides a transition: taking it
 /// again.
@@ -283,10 +239,7 @@ impl RetriesConfig {
     /// words, then the engine's rules in its order and words, then the
     /// waits' (D104).
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<RetriesConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let text = |name: &str| raw.get(name).and_then(Value::as_str).map(str::to_owned);
         let type_name = target.type_name();
         let field_of = |at: &str, field: &str| -> Result<String, ConfigError> {
@@ -338,7 +291,7 @@ impl RetriesConfig {
                 .cloned()
                 .collect(),
             Some(given) => {
-                let given = moves::strings(Some(given));
+                let given = crate::values::strings(Some(given));
                 for state in &given {
                     if flow.lacks(state) {
                         return Err(format!(
@@ -408,7 +361,7 @@ impl RetriesConfig {
             };
             classes.push((name.clone(), class));
         }
-        let retry_into = moves::strings(raw.get("retryInto"));
+        let retry_into = crate::values::strings(raw.get("retryInto"));
         for state in &retry_into {
             if flow.lacks(state) {
                 return Err(format!(
@@ -472,7 +425,7 @@ impl RetriesConfig {
             result_field,
             keep_best: raw.get("keepBest").map(|keep| RetriesKeepBest {
                 min_delta: keep.get("minDelta").and_then(Value::as_f64).unwrap_or(0.0),
-                never_regress: moves::strings(keep.get("neverRegress")),
+                never_regress: crate::values::strings(keep.get("neverRegress")),
             }),
             stuck_after: raw.get("stuckAfter").and_then(whole),
             exhausted_state,
@@ -770,14 +723,6 @@ fn said(reason: impl Into<String>, code: &str, details: Option<Value>) -> Veto {
     }
 }
 
-// target names the row a message is about: its type and its key.
-fn target<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
 // limits_guard holds a change of limitsField to limitsPermission, and keeps
 // it from the holder of the row's active lease, read from Lease's owned
 // fields. An update that leaves the field as it was passes.
@@ -887,17 +832,6 @@ fn status_of(view: &View<'_, RetriesConfig>) -> Option<String> {
         .and_then(|status| status.as_str().map(str::to_owned))
 }
 
-// whole reads a whole number a schema let through: 2 or 2.0.
-fn whole(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    number.as_i64().or_else(|| {
-        number
-            .as_f64()
-            .filter(|n| n.is_finite() && n.fract() == 0.0)
-            .map(|n| n as i64)
-    })
-}
-
 // score_value is a double as JavaScript writes it: a whole number by its
 // digits.
 fn score_value(score: f64) -> Value {
@@ -913,21 +847,9 @@ fn score_value(score: f64) -> Value {
 pub struct Retries;
 
 impl Behavior for Retries {
-    type Config = RetriesConfig;
-
     // The declaration file names its owned fields, its attempts sub-table
     // and that it arms deadlines (D103, D104).
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<RetriesConfig, ConfigError> {
-        RetriesConfig::parse(raw, target)
-    }
+    crate::declared::declare!(RetriesConfig);
 
     // Any config may change; Retries joins a type with rows and does not
     // leave one, whose attempts would stay behind.
@@ -941,17 +863,7 @@ impl Behavior for Retries {
             .then(|| "the attempts its instances recorded would stay behind".to_owned()))
     }
 
-    fn check_params(
-        &self,
-        _config: &RetriesConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        if operation != RECORD_ATTEMPT {
-            return Vec::new();
-        }
-        params_issues(params).into_issues()
-    }
+    crate::declared::check_params!();
 
     fn initialize(&self, cx: &Cx<'_, RetriesConfig>, _params: &Value) -> Hook<()> {
         let config = cx.config();
@@ -1373,7 +1285,7 @@ fn record_attempt(cx: &Cx<'_, RetriesConfig>, params: &Value) -> Hook<Value> {
         .unwrap_or(0)
         + 1;
     let values = attempt_row(cx, params, history.key.as_deref(), kept);
-    cx.insert_row(ATTEMPTS, &format!("{number:0NUMBER_WIDTH$}"), values)?;
+    cx.insert_row(ATTEMPTS, &crate::values::key_of(number), values)?;
     if config.then.is_some() {
         match retry_at {
             Some(at) => cx.arm(RETRY, at, Value::Null)?,
@@ -1415,337 +1327,6 @@ fn record_attempt(cx: &Cx<'_, RetriesConfig>, params: &Value) -> Hook<Value> {
         out["retryAt"] = Value::from(retry_at);
     }
     Ok(out)
-}
-
-// ---- the configSchema and the paramsSchemas, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    for key in ["classes", "totalAttempts", "exhaustedState"] {
-        if !config.contains_key(key) {
-            issues.push(
-                "",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    for key in [
-        "exhaustedState",
-        "keyField",
-        "limitsField",
-        "limitsPermission",
-        "permission",
-        "resultField",
-        "status",
-    ] {
-        if let Some(value) = config.get(key) {
-            schema::text_issues(&schema::member("", key), value, &mut issues);
-        }
-    }
-    for (key, minimum) in [
-        ("giveUpAfterMs", 1000),
-        ("stuckAfter", 1),
-        ("totalAttempts", 1),
-    ] {
-        if let Some(value) = config.get(key) {
-            schema::integer_issues(
-                &schema::member("", key),
-                value,
-                Some(minimum),
-                None,
-                &mut issues,
-            );
-        }
-    }
-    for key in ["from", "retryInto"] {
-        if let Some(states) = config.get(key) {
-            lease::state_list_issues(&schema::member("", key), states, &mut issues);
-        }
-    }
-    if let Some(then) = config.get("then") {
-        lease::move_issues("/then", then, &mut issues);
-    }
-    if let Some(window) = config.get("window") {
-        window_issues(window, &mut issues);
-    }
-    if let Some(keep_best) = config.get("keepBest") {
-        keep_best_issues(keep_best, &mut issues);
-    }
-    if let Some(classes) = config.get("classes") {
-        classes_issues(classes, &mut issues);
-    }
-    issues
-}
-
-fn classes_issues(classes: &Value, issues: &mut Issues) {
-    let at = "/classes";
-    let Some(named) = classes.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if named.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    for (name, class) in named {
-        // A key that is no class's name fails the object's propertyNames,
-        // which ajv reports at the object, after the name's own failures.
-        let mut broken = false;
-        if name == "totalAttempts" {
-            issues.push(at, "not", "must NOT be valid");
-            broken = true;
-        }
-        if !is_class_name(name) {
-            issues.push(
-                at,
-                "pattern",
-                format!("must match pattern \"{CLASS_NAME}\""),
-            );
-            broken = true;
-        }
-        if broken {
-            issues.push(at, "propertyNames", "property name must be valid");
-        }
-        class_issues(&schema::member(at, name), class, issues);
-    }
-}
-
-// class_issues lists what a class breaks of its oneOf, as ajv reports it:
-// nothing when exactly one branch holds; else every branch's issues and the
-// oneOf's own.
-fn class_issues(at: &str, class: &Value, issues: &mut Issues) {
-    let mut capped = Issues::default();
-    capped_issues(at, class, &mut capped);
-    let terminal = class == &Value::String("terminal".to_owned());
-    if capped.is_empty() != terminal {
-        return;
-    }
-    issues.extend(capped);
-    if !terminal {
-        issues.push(at, "const", "must be equal to constant");
-    }
-    issues.push(at, "oneOf", "must match exactly one schema in oneOf");
-}
-
-fn capped_issues(at: &str, class: &Value, issues: &mut Issues) {
-    let Some(members) = class.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &CLASS_KEYS, issues);
-    match members.get("attempts") {
-        None => issues.push(at, "required", "must have required property 'attempts'"),
-        Some(attempts) => {
-            schema::integer_issues(
-                &schema::member(at, "attempts"),
-                attempts,
-                Some(1),
-                None,
-                issues,
-            );
-        }
-    }
-    match members.get("hint") {
-        Some(Value::String(hint)) if hint.is_empty() => issues.push(
-            schema::member(at, "hint"),
-            "minLength",
-            "must NOT have fewer than 1 characters",
-        ),
-        Some(Value::String(hint)) if schema::length(hint) > MAX_HINT => issues.push(
-            schema::member(at, "hint"),
-            "maxLength",
-            format!("must NOT have more than {MAX_HINT} characters"),
-        ),
-        Some(Value::String(_)) | None => {}
-        Some(_) => issues.push(schema::member(at, "hint"), "type", "must be string"),
-    }
-    if let Some(backoff) = members.get("backoff") {
-        let at = schema::member(at, "backoff");
-        let Some(members) = backoff.as_object() else {
-            issues.push(&at, "type", "must be object");
-            return;
-        };
-        unknown_keys(&at, members, &BACKOFF_KEYS, issues);
-        for key in ["firstMs", "maxMs"] {
-            match members.get(key) {
-                None => issues.push(
-                    &at,
-                    "required",
-                    format!("must have required property '{key}'"),
-                ),
-                Some(ms) => {
-                    schema::integer_issues(&schema::member(&at, key), ms, Some(1), None, issues);
-                }
-            }
-        }
-        if let Some(factor) = members.get("factor") {
-            number_issues(&schema::member(&at, "factor"), factor, 1.0, issues);
-        }
-    }
-}
-
-fn window_issues(window: &Value, issues: &mut Issues) {
-    let at = "/window";
-    let Some(members) = window.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &WINDOW_KEYS, issues);
-    for (key, minimum) in [("attempts", 1), ("ms", 1000)] {
-        match members.get(key) {
-            None => issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            ),
-            Some(value) => {
-                schema::integer_issues(&schema::member(at, key), value, Some(minimum), None, issues)
-            }
-        }
-    }
-}
-
-fn keep_best_issues(keep_best: &Value, issues: &mut Issues) {
-    let at = "/keepBest";
-    let Some(members) = keep_best.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &KEEP_BEST_KEYS, issues);
-    if let Some(delta) = members.get("minDelta") {
-        number_issues("/keepBest/minDelta", delta, 0.0, issues);
-    }
-    if let Some(names) = members.get("neverRegress") {
-        let at = "/keepBest/neverRegress";
-        let Some(items) = names.as_array() else {
-            issues.push(at, "type", "must be array");
-            return;
-        };
-        for (i, item) in items.iter().enumerate() {
-            let at = format!("{at}/{i}");
-            match item {
-                Value::String(name) if !is_class_name(name) => issues.push(
-                    at,
-                    "pattern",
-                    format!("must match pattern \"{CLASS_NAME}\""),
-                ),
-                Value::String(_) => {}
-                _ => issues.push(at, "type", "must be string"),
-            }
-        }
-        if let Some((j, i)) = schema::duplicate(items) {
-            issues.push(
-                at,
-                "uniqueItems",
-                format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-            );
-        }
-    }
-}
-
-// number_issues lists what a value breaks of `{ type: number, minimum }`.
-fn number_issues(at: &str, value: &Value, minimum: f64, issues: &mut Issues) {
-    match value.as_f64() {
-        None => issues.push(at, "type", "must be number"),
-        Some(n) if n < minimum => {
-            issues.push(
-                at,
-                "minimum",
-                format!("must be >= {}", score_value(minimum)),
-            );
-        }
-        Some(_) => {}
-    }
-}
-
-// is_class_name says whether a name matches CLASS_NAME.
-fn is_class_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && name.chars().count() <= 64
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
-}
-
-// unknown_keys lists the members a closed object does not take, in the
-// schema loader's words.
-fn unknown_keys(at: &str, members: &Map<String, Value>, known: &[&str], issues: &mut Issues) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-}
-
-// params_issues lists what recordAttempt's parameters break of its closed
-// paramsSchema, in the behavior registry's words.
-fn params_issues(params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in given
-        .keys()
-        .filter(|key| !PARAMS_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    if let Some(failure) = given.get("failure") {
-        schema::text_issues("/failure", failure, &mut issues);
-    }
-    if given.get("score").is_some_and(|score| !score.is_number()) {
-        issues.push("/score", "type", "must be number");
-    }
-    match given.get("signature") {
-        Some(Value::String(signature)) if signature.is_empty() => issues.push(
-            "/signature",
-            "minLength",
-            "must NOT have fewer than 1 characters",
-        ),
-        Some(Value::String(signature)) if schema::length(signature) > MAX_SIGNATURE => issues.push(
-            "/signature",
-            "maxLength",
-            format!("must NOT have more than {MAX_SIGNATURE} characters"),
-        ),
-        Some(Value::String(_)) | None => {}
-        Some(_) => issues.push("/signature", "type", "must be string"),
-    }
-    if given
-        .get("detail")
-        .is_some_and(|detail| !detail.is_object())
-    {
-        issues.push("/detail", "type", "must be object");
-    }
-    if let Some(predicates) = given.get("predicates") {
-        match predicates.as_object() {
-            None => issues.push("/predicates", "type", "must be object"),
-            Some(members) => {
-                for (name, held) in members {
-                    if !held.is_boolean() {
-                        issues.push(
-                            schema::member("/predicates", name),
-                            "type",
-                            "must be boolean",
-                        );
-                    }
-                }
-            }
-        }
-    }
-    issues
 }
 
 #[cfg(test)]
@@ -1791,6 +1372,8 @@ mod tests {
 
     #[test]
     fn a_class_name_matches_its_pattern() {
+        let names = &file()["configSchema"]["properties"]["classes"]["propertyNames"];
+        let is_class_name = |name: &str| crate::ajv::valid(names, &Value::from(name));
         for name in ["timeout", "a.b-c_d", "X"] {
             assert!(is_class_name(name), "{name}");
         }

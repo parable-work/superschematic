@@ -25,7 +25,7 @@ use superschematic_rules::{
     GuardRequest, Hook, Outcome, TypeSpec, UseSpec, Veto, View,
 };
 use superschematic_rules_behaviors::{core, presence, Presence};
-use support::{changed, define, refused, result, rule, shape, undescribed, veto_of};
+use support::{changed, define, refused, result, rule, shape, veto_of};
 use tables::Host;
 
 const T0: i64 = 1_000_000;
@@ -155,6 +155,7 @@ fn the_declaration_is_the_files() {
             .veto("not_principal")
             .veto("principal_fixed")
     );
+    assert_eq!(file.get("createParamsSchema"), None);
     let types: Vec<&str> = file["fields"]
         .as_array()
         .expect("fields")
@@ -172,50 +173,9 @@ fn the_declaration_is_the_files() {
     );
 }
 
-/// The checks Presence writes by hand are the declaration's configSchema,
-/// keyword for keyword, so a keyword the file gains fails this test until
-/// the checks take it; each keyword's refusal comes out in the schema
-/// loader's words.
+/// Presence reports invalid config in the schema loader's words and order.
 #[test]
 fn the_config_checks_are_the_config_schema() {
-    let file: Value = serde_json::from_str(presence::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    let movement = json!({
-        "additionalProperties": false,
-        "properties": {
-            "from": {"items": text, "minItems": 1, "type": "array", "uniqueItems": true},
-            "transition": text
-        },
-        "required": ["transition", "from"],
-        "type": "object"
-    });
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "onBeat": movement,
-                "onMissed": movement,
-                "principalField": text,
-                "releaseLeases": {
-                    "items": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"},
-                    "type": "array",
-                    "uniqueItems": true
-                },
-                "status": text,
-                "sweepMs": {"minimum": 1000, "type": "integer"},
-                "ttlByState": {
-                    "additionalProperties": {"minimum": 1000, "type": "integer"},
-                    "minProperties": 1,
-                    "type": "object"
-                },
-                "ttlMs": {"minimum": 1000, "type": "integer"}
-            },
-            "required": ["ttlMs", "principalField"],
-            "type": "object"
-        })
-    );
-    assert_eq!(file.get("createParamsSchema"), None);
     let shaped = |config: Value| shape(&core(), &session(config, "string"));
     assert_eq!(
         shaped(json!({})),
@@ -302,15 +262,6 @@ fn the_config_checks_are_the_config_schema() {
 /// words.
 #[test]
 fn the_operations_parameters_are_held_to_their_params_schemas() {
-    let file: Value = serde_json::from_str(presence::DECLARATION).expect("it parses");
-    for operation in file["operations"].as_array().expect("operations") {
-        assert_eq!(
-            undescribed(&operation["paramsSchema"]),
-            json!({"additionalProperties": false, "type": "object"}),
-            "{}",
-            operation["name"]
-        );
-    }
     let mut host = hosting(moves());
     for operation in ["beat", "miss"] {
         let error = refused(host.invoke(

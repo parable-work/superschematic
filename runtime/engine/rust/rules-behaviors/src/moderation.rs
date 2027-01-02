@@ -28,20 +28,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, ConfigError, ConfigTarget, Cx, Declaration, Hook, Row, SchemaIssue, SubRow, Veto,
-    View,
+    Behavior, ConfigError, ConfigTarget, Cx, Hook, Row, SchemaIssue, SubRow, Veto, View,
 };
 
-use crate::declared;
-use crate::schema::{self, Issues};
+use crate::ajv;
 use crate::subjects::canonical_subject;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Moderation";
 
-/// Moderation's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Moderation.behavior.json");
+crate::declared::embed!("Moderation");
 
 /// Owned field holding when the row was removed, in epoch milliseconds.
 pub const REMOVED_AT: &str = "removedAt";
@@ -75,22 +71,6 @@ pub const DUPLICATE_REPORT: &str = "duplicate_report";
 pub const PERMISSION_DENIED: &str = "permission_denied";
 pub const NOT_REMOVED: &str = "not_removed";
 
-const CONFIG_KEYS: [&str; 6] = [
-    "authorField",
-    "escalatePermission",
-    "moderatorPermission",
-    "ownerPermission",
-    "reasons",
-    "tombstoneField",
-];
-
-const REPORT_PARAM_KEYS: [&str; 2] = ["note", "reason"];
-const REMOVE_PARAM_KEYS: [&str; 2] = ["reason", "reportIds"];
-const RESTORE_PARAM_KEYS: [&str; 1] = ["reason"];
-
-const MAX_NOTE_LENGTH: usize = 2000;
-const MAX_REASON_LENGTH: usize = 500;
-
 /// Moderation's parsed config.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModerationConfig {
@@ -104,113 +84,44 @@ pub struct ModerationConfig {
 
 impl ModerationConfig {
     pub fn parse(raw: &Value) -> Result<Self, ConfigError> {
-        let mut issues = Issues::default();
-        let Some(obj) = raw.as_object() else {
-            issues.push("", "type", "must be object");
-            return Err(ConfigError::Schema(issues.into_issues()));
-        };
-        for key in obj.keys() {
-            if !CONFIG_KEYS.contains(&key.as_str()) {
-                issues.push(
-                    "",
-                    "additionalProperties",
-                    format!("unknown key {}", schema::quoted(key)),
-                );
-            }
+        let mut issues = ajv::config_issues(file(), raw);
+        let reasons: Vec<String> = raw
+            .get("reasons")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        // Moderation reports each repeated non-empty reason, without
+        // indexes. Keep these diagnostics in the walker's uniqueItems slot.
+        if let Some(i) = issues.iter().position(|issue| {
+            issue.path == "/reasons" && issue.message.starts_with("must NOT have duplicate items")
+        }) {
+            let mut seen = BTreeSet::new();
+            let duplicates = reasons
+                .iter()
+                .filter(|reason| !reason.is_empty() && !seen.insert(reason.as_str()));
+            issues.splice(
+                i..=i,
+                duplicates.map(|_| SchemaIssue::new("/reasons", "must NOT have duplicate items")),
+            );
         }
-
-        let mut reasons = Vec::new();
-        match obj.get("reasons") {
-            None => issues.push("", "required", "must have required property 'reasons'"),
-            Some(Value::Array(items)) => {
-                if items.is_empty() {
-                    issues.push("/reasons", "minItems", "must NOT have fewer than 1 items");
-                }
-                let mut seen = BTreeSet::new();
-                for (i, item) in items.iter().enumerate() {
-                    let path = format!("/reasons/{i}");
-                    match item.as_str() {
-                        Some(s) if !s.is_empty() => {
-                            if !seen.insert(s.to_owned()) {
-                                issues.push(
-                                    "/reasons",
-                                    "uniqueItems",
-                                    "must NOT have duplicate items",
-                                );
-                            } else {
-                                reasons.push(s.to_owned());
-                            }
-                        }
-                        Some(_) => {
-                            issues.push(&path, "minLength", "must NOT have fewer than 1 characters")
-                        }
-                        None => issues.push(&path, "type", "must be string"),
-                    }
-                }
-            }
-            Some(_) => issues.push("/reasons", "type", "must be array"),
-        }
-
-        let moderator_permission = required_non_empty(obj, "moderatorPermission", &mut issues);
-        let escalate_permission = optional_non_empty(obj, "escalatePermission", &mut issues);
-        let owner_permission = optional_non_empty(obj, "ownerPermission", &mut issues);
-        let tombstone_field = required_non_empty(obj, "tombstoneField", &mut issues);
-        let author_field = required_non_empty(obj, "authorField", &mut issues);
-
         if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
+            return Err(ConfigError::Schema(issues));
         }
 
-        let moderator_permission = moderator_permission.unwrap_or_default();
-        let escalate_permission =
-            escalate_permission.unwrap_or_else(|| moderator_permission.clone());
+        let text = |key: &str| raw.get(key).and_then(Value::as_str).map(str::to_owned);
+        let moderator_permission = text("moderatorPermission").unwrap_or_default();
         Ok(Self {
             reasons,
+            escalate_permission: text("escalatePermission")
+                .unwrap_or_else(|| moderator_permission.clone()),
             moderator_permission,
-            escalate_permission,
-            owner_permission,
-            tombstone_field: tombstone_field.unwrap_or_default(),
-            author_field: author_field.unwrap_or_default(),
+            owner_permission: text("ownerPermission"),
+            tombstone_field: text("tombstoneField").unwrap_or_default(),
+            author_field: text("authorField").unwrap_or_default(),
         })
-    }
-}
-
-fn required_non_empty(obj: &Map<String, Value>, key: &str, issues: &mut Issues) -> Option<String> {
-    let path = format!("/{key}");
-    match obj.get(key) {
-        None => {
-            issues.push(
-                "",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-            None
-        }
-        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-        Some(Value::String(_)) => {
-            issues.push(&path, "minLength", "must NOT have fewer than 1 characters");
-            None
-        }
-        Some(_) => {
-            issues.push(&path, "type", "must be string");
-            None
-        }
-    }
-}
-
-fn optional_non_empty(obj: &Map<String, Value>, key: &str, issues: &mut Issues) -> Option<String> {
-    let path = format!("/{key}");
-    match obj.get(key) {
-        None => None,
-        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-        Some(Value::String(_)) => {
-            issues.push(&path, "minLength", "must NOT have fewer than 1 characters");
-            None
-        }
-        Some(_) => {
-            issues.push(&path, "type", "must be string");
-            None
-        }
     }
 }
 
@@ -219,88 +130,6 @@ fn details_map(value: Value) -> Map<String, Value> {
         Value::Object(map) => map,
         _ => Map::new(),
     }
-}
-
-fn check_params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(obj) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    let allowed: &[&str] = match operation {
-        REPORT => &REPORT_PARAM_KEYS,
-        REMOVE => &REMOVE_PARAM_KEYS,
-        RESTORE => &RESTORE_PARAM_KEYS,
-        _ => return issues,
-    };
-    for key in obj.keys() {
-        if !allowed.contains(&key.as_str()) {
-            issues.push(
-                "",
-                "additionalProperties",
-                format!("must NOT have additional properties: {key}"),
-            );
-        }
-    }
-    match operation {
-        REPORT => {
-            required_non_empty(obj, "reason", &mut issues);
-            if let Some(note) = obj.get("note") {
-                match note.as_str() {
-                    Some(s) if s.chars().count() > MAX_NOTE_LENGTH => issues.push(
-                        "/note",
-                        "maxLength",
-                        format!("must NOT have more than {MAX_NOTE_LENGTH} characters"),
-                    ),
-                    Some(_) => {}
-                    None => issues.push("/note", "type", "must be string"),
-                }
-            }
-        }
-        REMOVE => {
-            if let Some(r) = required_non_empty(obj, "reason", &mut issues) {
-                if r.chars().count() > MAX_REASON_LENGTH {
-                    issues.push(
-                        "/reason",
-                        "maxLength",
-                        format!("must NOT have more than {MAX_REASON_LENGTH} characters"),
-                    );
-                }
-            }
-            if let Some(ids) = obj.get("reportIds") {
-                match ids.as_array() {
-                    Some(list) => {
-                        for (i, item) in list.iter().enumerate() {
-                            let path = format!("/reportIds/{i}");
-                            match item.as_str() {
-                                Some(s) if !s.is_empty() => {}
-                                Some(_) => issues.push(
-                                    &path,
-                                    "minLength",
-                                    "must NOT have fewer than 1 characters",
-                                ),
-                                None => issues.push(&path, "type", "must be string"),
-                            }
-                        }
-                    }
-                    None => issues.push("/reportIds", "type", "must be array"),
-                }
-            }
-        }
-        RESTORE => {
-            if let Some(r) = required_non_empty(obj, "reason", &mut issues) {
-                if r.chars().count() > MAX_REASON_LENGTH {
-                    issues.push(
-                        "/reason",
-                        "maxLength",
-                        format!("must NOT have more than {MAX_REASON_LENGTH} characters"),
-                    );
-                }
-            }
-        }
-        _ => {}
-    }
-    issues
 }
 
 /// Returns the sanitized tombstone reason when a row is moderated-removed and the
@@ -336,9 +165,7 @@ pub struct Moderation;
 impl Behavior for Moderation {
     type Config = ModerationConfig;
 
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
+    crate::declared::declare!();
 
     fn parse_config(
         &self,
@@ -373,7 +200,10 @@ impl Behavior for Moderation {
         operation: &str,
         params: &Value,
     ) -> Vec<SchemaIssue> {
-        check_params_issues(operation, params).into_issues()
+        if !params.is_object() {
+            return vec![SchemaIssue::new("", "must be object")];
+        }
+        ajv::params_issues(file(), operation, params)
     }
 
     fn operation(&self, cx: &Cx<'_, Self::Config>, name: &str, params: &Value) -> Hook<Value> {
@@ -616,6 +446,26 @@ mod tests {
         assert_eq!(cfg.owner_permission, None);
         assert_eq!(cfg.tombstone_field, "body");
         assert_eq!(cfg.author_field, "createdBy");
+    }
+
+    #[test]
+    fn duplicate_reason_diagnostics_count_only_non_empty_strings() {
+        let error = ModerationConfig::parse(&json!({
+            "reasons": ["spam", "", "", "spam", "spam"],
+            "moderatorPermission": "moderation.act",
+            "tombstoneField": "body",
+            "authorField": "createdBy"
+        }))
+        .unwrap_err();
+        assert_eq!(
+            error,
+            ConfigError::Schema(vec![
+                SchemaIssue::new("/reasons", "must NOT have duplicate items"),
+                SchemaIssue::new("/reasons", "must NOT have duplicate items"),
+                SchemaIssue::new("/reasons/1", "must NOT have fewer than 1 characters"),
+                SchemaIssue::new("/reasons/2", "must NOT have fewer than 1 characters"),
+            ])
+        );
     }
 
     #[test]

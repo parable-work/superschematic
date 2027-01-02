@@ -108,25 +108,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 use superschematic_rules::{
-    diff_patch, merge_patch, Answer, Behavior, Change, Condition, ConfigCx, ConfigError,
-    ConfigTarget, Cx, Declaration, FieldSpec, GuardRequest, Hook, ReadRequest, Refusal, Row,
-    SchemaIssue, Stop, SubRow, SubRowsPage, UseSpec, Veto, View,
+    diff_patch, merge_patch, Answer, Behavior, Change, Condition, ConfigError, ConfigTarget, Cx,
+    FieldSpec, GuardRequest, Hook, ReadRequest, Refusal, Row, SchemaIssue, Stop, SubRow,
+    SubRowsPage, UseSpec, Veto, View,
 };
 
+use crate::ajv;
 use crate::asked::Asked;
-use crate::declared;
 use crate::paging::{
     page, page_in, page_request, page_request_in, Page, PageRequest, NEWEST_FIRST, OLDEST_FIRST,
 };
 use crate::schema::{self, Issues};
-use crate::values;
+use crate::values::{self, key_of, number_of, row, whole};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Revisions";
 
-/// Revisions' declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Revisions.behavior.json");
+crate::declared::embed!("Revisions");
 
 /// The owned field that holds the row's latest revision.
 pub const REVISION: &str = "revision";
@@ -149,17 +147,7 @@ const LIST_PROPOSALS: &str = "listProposals";
 /// The operations of the review step.
 const REVIEW_OPERATIONS: [&str; 4] = [PROPOSE, APPROVE, REJECT, LIST_PROPOSALS];
 
-/// The states a proposal is in.
-const STATES: [&str; 3] = ["pending", "approved", "rejected"];
-
-// The paramsSchema's bounds.
-const MAX_LIMIT: i64 = 500;
-const MAX_TEXT: usize = 10_000;
-const MAX_EVIDENCE: usize = 64;
-const NUMBER_WIDTH: usize = 10;
 const MAX_NAME: usize = 200;
-const MAX_FIELDS: usize = 500;
-const MAX_FIELD_NAME: usize = 128;
 
 const MINUTE_MS: i64 = 60_000;
 const DAY_MS: i64 = 86_400_000;
@@ -202,10 +190,7 @@ pub struct RevisionsConfig {
 impl RevisionsConfig {
     /// Reads a config held to the declaration's configSchema, in its words.
     pub fn parse(raw: &Value) -> Result<RevisionsConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         let review = raw
             .get("review")
             .and_then(|review| review.get("permission"))
@@ -246,9 +231,7 @@ impl Behavior for Revisions {
 
     // The declaration file names the owned field revision, the computed
     // pendingProposals and the sub-tables revisions and proposals.
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
+    crate::declared::declare!();
 
     fn parse_config(
         &self,
@@ -269,20 +252,7 @@ impl Behavior for Revisions {
 
     // See the module's header: removed from a table with rows, its history
     // would stay behind.
-    fn config_change(
-        &self,
-        cx: &ConfigCx<'_>,
-        before: Option<&RevisionsConfig>,
-        after: Option<&RevisionsConfig>,
-    ) -> Hook<Option<String>> {
-        if before.is_none() || after.is_some() || !cx.has_rows()? {
-            return Ok(None);
-        }
-        Ok(Some(
-            "the revisions and proposals its instances have would stay behind with nothing to delete them"
-                .to_owned(),
-        ))
-    }
+    crate::declared::config_change!(keep_with_rows, "the revisions and proposals its instances have would stay behind with nothing to delete them");
 
     fn check_params(
         &self,
@@ -290,7 +260,29 @@ impl Behavior for Revisions {
         operation: &str,
         params: &Value,
     ) -> Vec<SchemaIssue> {
-        params_issues(operation, params).into_issues()
+        let mut issues = Issues::default();
+        ajv::params_issues_into(file(), operation, params, &mut issues);
+        if operation == NAME_REVISION {
+            // A name is stored trimmed. The schema rejects the empty input;
+            // also apply the naming rules after removing surrounding spaces.
+            if let Some(name) = params.get("name").and_then(Value::as_str) {
+                let trimmed = name.trim();
+                if trimmed.is_empty() && !name.is_empty() {
+                    issues.push(
+                        "/name",
+                        "minLength",
+                        "must NOT have fewer than 1 characters",
+                    );
+                } else if schema::length(trimmed) > MAX_NAME {
+                    issues.push(
+                        "/name",
+                        "maxLength",
+                        format!("must NOT have more than {MAX_NAME} characters"),
+                    );
+                }
+            }
+        }
+        issues.into_issues()
     }
 
     // The review step's operations need review in the config, and approve
@@ -1353,364 +1345,6 @@ fn params_refusal<C>(view: &View<'_, C>, operation: &str, issue: SchemaIssue) ->
     Refusal::operation_params(view.behavior(), view.use_id(), operation, vec![issue]).into()
 }
 
-// row names the row a message is about: its type and its key.
-fn row<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
-// number_of is a revision's or a proposal's number, from its key.
-fn number_of(row: &SubRow) -> Option<i64> {
-    row.key.parse().ok()
-}
-
-// key_of is a revision's or a proposal's key: its number in ten digits,
-// zero-padded.
-fn key_of(number: i64) -> String {
-    format!("{number:0NUMBER_WIDTH$}")
-}
-
-// whole reads a whole number a schema let through: 2 or 2.0.
-fn whole(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    if let Some(whole) = number.as_i64() {
-        return Some(whole);
-    }
-    number
-        .as_f64()
-        .filter(|n| n.is_finite() && n.fract() == 0.0)
-        .map(|n| n as i64)
-}
-
-// The configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    let known = ["fold", "keep", "review"];
-    for key in config.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-    for (of, member, most) in [("fold", "quietMinutes", 60), ("keep", "days", 3650)] {
-        number_issues(config, of, member, most, &mut issues);
-    }
-    let Some(review) = config.get("review") else {
-        return issues;
-    };
-    let Some(review) = review.as_object() else {
-        issues.push("/review", "type", "must be object");
-        return issues;
-    };
-    for key in review.keys().filter(|key| key.as_str() != "permission") {
-        issues.push(
-            "/review",
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-    match review.get("permission") {
-        None => issues.push(
-            "/review",
-            "required",
-            "must have required property 'permission'",
-        ),
-        Some(permission) => schema::text_issues("/review/permission", permission, &mut issues),
-    }
-    issues
-}
-
-// What a member of the config that is an object of one number, from 1 to a
-// most, breaks of its schema.
-fn number_issues(
-    config: &Map<String, Value>,
-    of: &str,
-    member: &str,
-    most: i64,
-    issues: &mut Issues,
-) {
-    let at = format!("/{of}");
-    let Some(given) = config.get(of) else {
-        return;
-    };
-    let Some(given) = given.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    for key in given.keys().filter(|key| key.as_str() != member) {
-        issues.push(
-            at.clone(),
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-    match given.get(member) {
-        None => issues.push(
-            at,
-            "required",
-            format!("must have required property '{member}'"),
-        ),
-        Some(number) => schema::integer_issues(
-            &format!("{at}/{member}"),
-            number,
-            Some(1),
-            Some(most),
-            issues,
-        ),
-    }
-}
-
-// The operations' paramsSchemas, in the behavior registry's words.
-fn params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    let (keys, required): (&[&str], &[&str]) = match operation {
-        LIST_REVISIONS => (&["cursor", "data", "limit", "named", "newest"], &[]),
-        GET_REVISION => (&["revision"], &["revision"]),
-        NAME_REVISION => (&["name", "revision"], &["name", "revision"]),
-        RESTORE_REVISION => (&["fields", "revision"], &["revision"]),
-        PROPOSE => (&["evidence", "note", "patch"], &["patch"]),
-        APPROVE => (&["proposal"], &["proposal"]),
-        REJECT => (&["proposal", "reason"], &["proposal"]),
-        LIST_PROPOSALS => (&["cursor", "limit", "state"], &[]),
-        _ => return issues,
-    };
-    let extra: Vec<&String> = given
-        .keys()
-        .filter(|key| !keys.contains(&key.as_str()))
-        .collect();
-    for key in extra {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    for required in required.iter().filter(|name| !given.contains_key(**name)) {
-        issues.push(
-            "",
-            "required",
-            format!("must have required property '{required}'"),
-        );
-    }
-    // A member the operation does not take is refused for that alone.
-    let member = |name: &str| given.get(name).filter(|_| keys.contains(&name));
-    if let Some(limit) = member("limit") {
-        schema::integer_issues("/limit", limit, Some(1), Some(MAX_LIMIT), &mut issues);
-    }
-    if member("cursor").is_some_and(|cursor| !cursor.is_string()) {
-        issues.push("/cursor", "type", "must be string");
-    }
-    for name in ["data", "named", "newest"] {
-        if let Some(value) = member(name) {
-            schema::boolean_issues(&format!("/{name}"), value, &mut issues);
-        }
-    }
-    match member("name") {
-        Some(Value::String(name)) if name.trim().is_empty() => issues.push(
-            "/name",
-            "minLength",
-            "must NOT have fewer than 1 characters",
-        ),
-        Some(Value::String(name)) if schema::length(name.trim()) > MAX_NAME => issues.push(
-            "/name",
-            "maxLength",
-            format!("must NOT have more than {MAX_NAME} characters"),
-        ),
-        Some(Value::String(_) | Value::Null) | None => {}
-        Some(_) => issues.push("/name", "type", "must be string,null"),
-    }
-    if let Some(fields) = member("fields") {
-        fields_issues(fields, &mut issues);
-    }
-    for name in ["revision", "proposal"] {
-        if let Some(value) = member(name) {
-            schema::integer_issues(&format!("/{name}"), value, Some(1), None, &mut issues);
-        }
-    }
-    for name in ["note", "reason"] {
-        match member(name) {
-            Some(Value::String(text)) if schema::length(text) > MAX_TEXT => issues.push(
-                format!("/{name}"),
-                "maxLength",
-                format!("must NOT have more than {MAX_TEXT} characters"),
-            ),
-            Some(Value::String(_)) | None => {}
-            Some(_) => issues.push(format!("/{name}"), "type", "must be string"),
-        }
-    }
-    if let Some(state) = member("state") {
-        match state.as_str() {
-            Some(state) if STATES.contains(&state) => {}
-            Some(_) => issues.push(
-                "/state",
-                "enum",
-                "must be equal to one of the allowed values: \"pending\", \"approved\", \"rejected\"",
-            ),
-            None => issues.push("/state", "type", "must be string"),
-        }
-    }
-    match member("patch") {
-        Some(Value::Object(patch)) if patch.is_empty() => {
-            issues.push(
-                "/patch",
-                "minProperties",
-                "must NOT have fewer than 1 properties",
-            );
-        }
-        Some(Value::Object(_)) | None => {}
-        Some(_) => issues.push("/patch", "type", "must be object"),
-    }
-    if let Some(evidence) = member("evidence") {
-        evidence_issues(evidence, &mut issues);
-    }
-    issues
-}
-
-// What the fields a restore names break of their schema: a list of 1 to 500
-// distinct names.
-fn fields_issues(fields: &Value, issues: &mut Issues) {
-    let Some(names) = fields.as_array() else {
-        issues.push("/fields", "type", "must be array");
-        return;
-    };
-    if names.is_empty() {
-        issues.push("/fields", "minItems", "must NOT have fewer than 1 items");
-    }
-    if names.len() > MAX_FIELDS {
-        issues.push(
-            "/fields",
-            "maxItems",
-            format!("must NOT have more than {MAX_FIELDS} items"),
-        );
-        return;
-    }
-    if let Some((j, i)) = schema::duplicate(names) {
-        issues.push(
-            "/fields",
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {i} and {j} are identical)"),
-        );
-    }
-    for (index, name) in names.iter().enumerate() {
-        let at = format!("/fields/{index}");
-        schema::text_issues(&at, name, issues);
-        if name
-            .as_str()
-            .is_some_and(|name| schema::length(name) > MAX_FIELD_NAME)
-        {
-            issues.push(
-                at,
-                "maxLength",
-                format!("must NOT have more than {MAX_FIELD_NAME} characters"),
-            );
-        }
-    }
-}
-
-// What the evidence breaks of its schema: a list of 1 to 64 distinct
-// entries, each `{ schema, id, revision? }`.
-fn evidence_issues(evidence: &Value, issues: &mut Issues) {
-    let Some(entries) = evidence.as_array() else {
-        issues.push("/evidence", "type", "must be array");
-        return;
-    };
-    if entries.is_empty() {
-        issues.push("/evidence", "minItems", "must NOT have fewer than 1 items");
-    }
-    if entries.len() > MAX_EVIDENCE {
-        issues.push(
-            "/evidence",
-            "maxItems",
-            format!("must NOT have more than {MAX_EVIDENCE} items"),
-        );
-    }
-    if let Some((j, i)) = schema::duplicate_value(entries) {
-        issues.push(
-            "/evidence",
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {i} and {j} are identical)"),
-        );
-    }
-    for (index, entry) in entries.iter().enumerate() {
-        let at = format!("/evidence/{index}");
-        let Some(entry) = entry.as_object() else {
-            issues.push(at, "type", "must be object");
-            continue;
-        };
-        for key in entry
-            .keys()
-            .filter(|key| !["id", "revision", "schema"].contains(&key.as_str()))
-        {
-            issues.push(
-                at.clone(),
-                "additionalProperties",
-                format!("must NOT have additional properties: {key}"),
-            );
-        }
-        for (member, max) in [("schema", 128usize), ("id", 256)] {
-            match entry.get(member) {
-                None => issues.push(
-                    at.clone(),
-                    "required",
-                    format!("must have required property '{member}'"),
-                ),
-                Some(Value::String(text)) => {
-                    if !pattern_holds(member, text, max) {
-                        issues.push(
-                            format!("{at}/{member}"),
-                            "pattern",
-                            format!("must match pattern \"{}\"", pattern_of(member)),
-                        );
-                    }
-                }
-                Some(_) => issues.push(format!("{at}/{member}"), "type", "must be string"),
-            }
-        }
-        if let Some(revision) = entry.get("revision") {
-            schema::integer_issues(&format!("{at}/revision"), revision, Some(1), None, issues);
-        }
-    }
-}
-
-fn pattern_of(member: &str) -> &'static str {
-    if member == "schema" {
-        "^[A-Za-z][A-Za-z0-9_-]{0,127}$"
-    } else {
-        "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$"
-    }
-}
-
-// pattern_holds is whether an evidence entry's schema or id matches its
-// pattern: a letter (a letter or a digit for an id) and then at most
-// `max - 1` more of the characters it allows.
-fn pattern_holds(member: &str, text: &str, max: usize) -> bool {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    let (first_ok, rest): (bool, fn(char) -> bool) = if member == "schema" {
-        (first.is_ascii_alphabetic(), |c: char| {
-            c.is_ascii_alphanumeric() || c == '_' || c == '-'
-        })
-    } else {
-        (first.is_ascii_alphanumeric(), |c: char| {
-            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-')
-        })
-    };
-    first_ok && schema::length(text) <= max && chars.all(rest)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1723,10 +1357,14 @@ mod tests {
 
     #[test]
     fn an_evidence_entrys_schema_and_id_are_held_to_their_patterns() {
-        assert!(pattern_holds("schema", "Note", 128));
-        assert!(!pattern_holds("schema", "1Note", 128));
-        assert!(pattern_holds("id", "n1:a.b-c_d", 256));
-        assert!(!pattern_holds("id", "-n1", 256));
-        assert!(!pattern_holds("id", "", 256));
+        let schema = ajv::params_schema(file(), PROPOSE).expect("a proposal schema");
+        let evidence = &schema["properties"]["evidence"]["items"]["properties"];
+        let pattern_holds =
+            |field: &str, value: &str| ajv::valid(&evidence[field], &serde_json::json!(value));
+        assert!(pattern_holds("schema", "Note"));
+        assert!(!pattern_holds("schema", "1Note"));
+        assert!(pattern_holds("id", "n1:a.b-c_d"));
+        assert!(!pattern_holds("id", "-n1"));
+        assert!(!pattern_holds("id", ""));
     }
 }

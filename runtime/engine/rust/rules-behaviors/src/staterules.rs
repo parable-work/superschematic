@@ -87,9 +87,8 @@
 //! declaration's configSchema holds it, each issue at its path in the
 //! schema loader's words ([`ConfigError::Schema`]), then each state held to
 //! the Workflow and each field to the type's own, in the engine's words
-//! ([`ConfigError::Rule`]). The core runs no JSON Schema, so the schema's
-//! checks are written here, held to the declaration file by this crate's
-//! tests. Messages name the row `{type} {key}`, where the engine's named
+//! ([`ConfigError::Rule`]).
+//! Messages name the row `{type} {key}`, where the engine's named
 //! `{schema} {id}`.
 //!
 //! configChange: any change of the rules is allowed, and the behavior can
@@ -102,26 +101,17 @@ use superschematic_rules::{
     ConfigError, ConfigTarget, GuardRequest, Hook, ValidationIssue, ValidationRequest, Veto, View,
 };
 
+use crate::ajv;
 use crate::flow::{self, flow_of, Flow};
-use crate::schema::{self, Issues};
 use crate::seats::{self, SeatRef};
 use crate::subjects::{holds_subject, names_subject};
-use crate::values::{equal, held};
+use crate::values::{equal, held, row, strings};
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "StateRules";
 
-/// StateRules' declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers, what a host describes the behavior with.
-pub const DECLARATION: &str = include_str!("../declarations/StateRules.behavior.json");
-
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 3] = ["permission", "states", "status"];
-const RULE_KEYS: [&str; 3] = ["by", "frozen", "required"];
-
-// The bound the configSchema holds a rule's lists to.
-const MAX_FIELDS: usize = 64;
+crate::declared::embed!("StateRules");
 
 /// One state's rules, parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,10 +158,7 @@ impl StateRulesConfig {
     /// engine's words, which the core prefixes with the type and the
     /// behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<StateRulesConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         Self::of(raw, target)
     }
 
@@ -581,157 +568,5 @@ fn list(names: &[&str], conjunction: &str) -> String {
         [] => String::new(),
         [one] => (*one).to_owned(),
         [rest @ .., last] => format!("{} {conjunction} {last}", rest.join(", ")),
-    }
-}
-
-// row names the row a refusal is about: its type and its key.
-fn row<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
-// strings reads a list of strings the configSchema let through.
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
-}
-
-// ---- the configSchema, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    if !config.contains_key("states") {
-        issues.push("", "required", "must have required property 'states'");
-    }
-    for key in ["permission", "status"] {
-        if let Some(value) = config.get(key) {
-            schema::text_issues(&schema::member("", key), value, &mut issues);
-        }
-    }
-    if let Some(states) = config.get("states") {
-        states_issues(states, &mut issues);
-    }
-    issues
-}
-
-fn states_issues(states: &Value, issues: &mut Issues) {
-    let at = "/states";
-    let Some(named) = states.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if named.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    for (state, rule) in named {
-        // A key that is no state's name fails the object's propertyNames,
-        // which ajv reports at the object, after the name's own failures.
-        let broken = schema::name_issues(state);
-        if !broken.is_empty() {
-            for (keyword, message) in broken {
-                issues.push(at, keyword, message);
-            }
-            issues.push(at, "propertyNames", "property name must be valid");
-        }
-        rule_issues(&schema::member(at, state), rule, issues);
-    }
-}
-
-fn rule_issues(at: &str, rule: &Value, issues: &mut Issues) {
-    let Some(members) = rule.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &RULE_KEYS, issues);
-    if members.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    if let Some(required) = members.get("required") {
-        field_list_issues(
-            &schema::member(at, "required"),
-            required,
-            Some(MAX_FIELDS),
-            issues,
-        );
-    }
-    if let Some(frozen) = members.get("frozen") {
-        frozen_issues(&schema::member(at, "frozen"), frozen, issues);
-    }
-    if let Some(by) = members.get("by") {
-        field_list_issues(&schema::member(at, "by"), by, None, issues);
-    }
-}
-
-// frozen_issues lists what frozen breaks of its oneOf, as ajv reports it:
-// nothing when exactly one branch holds (a list of fields, or "all"); else
-// every branch's issues and the oneOf's own.
-fn frozen_issues(at: &str, frozen: &Value, issues: &mut Issues) {
-    let mut listed = Issues::default();
-    field_list_issues(at, frozen, Some(MAX_FIELDS), &mut listed);
-    let mut all = Issues::default();
-    if frozen != &Value::from("all") {
-        all.push(at, "const", "must be equal to constant");
-    }
-    if listed.is_empty() != all.is_empty() {
-        return;
-    }
-    issues.extend(listed);
-    issues.extend(all);
-    issues.push(at, "oneOf", "must match exactly one schema in oneOf");
-}
-
-// field_list_issues lists what a list of fields breaks of `{ type: array,
-// minItems: 1, maxItems, uniqueItems: true, items: { type: string,
-// minLength: 1 } }`.
-fn field_list_issues(at: &str, value: &Value, max: Option<usize>, issues: &mut Issues) {
-    let Some(items) = value.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    if let Some(max) = max.filter(|max| items.len() > *max) {
-        issues.push(
-            at,
-            "maxItems",
-            format!("must NOT have more than {max} items"),
-        );
-    }
-    for (i, item) in items.iter().enumerate() {
-        schema::text_issues(&format!("{at}/{i}"), item, issues);
-    }
-    if let Some((j, i)) = schema::duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// unknown_keys lists the members a closed object does not take, in the
-// schema loader's words.
-fn unknown_keys(at: &str, members: &Map<String, Value>, known: &[&str], issues: &mut Issues) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
     }
 }

@@ -29,8 +29,7 @@ use superschematic_rules::{
 };
 use superschematic_rules_behaviors::{retries, Retries, LIMITS_TYPES};
 use support::{
-    caller, changed, define, object, refused, result, rule, shape, undescribed, veto_of, Host,
-    START,
+    caller, changed, define, object, refused, result, rule, shape, veto_of, Host, START,
 };
 
 // A job is queued, run, waits, and is done or failed; a failed one may be
@@ -221,91 +220,14 @@ fn the_declaration_is_the_files() {
             .require("Workflow")
     );
     assert_eq!(LIMITS_TYPES, ["Generic.JSON"]);
+    let file: Value = serde_json::from_str(retries::DECLARATION).expect("it parses");
+    let operation = &file["operations"][0];
+    assert_eq!(operation["name"], "recordAttempt");
 }
 
-/// The checks Retries writes by hand are the declaration's configSchema,
-/// keyword for keyword, and the shape refusals come out in the schema
-/// loader's words, a class's oneOf as ajv reports it.
+/// Config refusals include every failing branch of a class's oneOf.
 #[test]
 fn the_config_checks_are_the_config_schema() {
-    let file: Value = serde_json::from_str(retries::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    let states = json!({"items": text, "minItems": 1, "type": "array", "uniqueItems": true});
-    let name = "^[A-Za-z][A-Za-z0-9_.-]{0,63}$";
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "classes": {
-                    "additionalProperties": {
-                        "oneOf": [
-                            {
-                                "additionalProperties": false,
-                                "properties": {
-                                    "attempts": {"minimum": 1, "type": "integer"},
-                                    "backoff": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                            "factor": {"minimum": 1, "type": "number"},
-                                            "firstMs": {"minimum": 1, "type": "integer"},
-                                            "maxMs": {"minimum": 1, "type": "integer"}
-                                        },
-                                        "required": ["firstMs", "maxMs"],
-                                        "type": "object"
-                                    },
-                                    "hint": {"maxLength": 2000, "minLength": 1, "type": "string"}
-                                },
-                                "required": ["attempts"],
-                                "type": "object"
-                            },
-                            {"const": "terminal"}
-                        ]
-                    },
-                    "minProperties": 1,
-                    "propertyNames": {"not": {"const": "totalAttempts"}, "pattern": name},
-                    "type": "object"
-                },
-                "exhaustedState": text,
-                "from": states,
-                "giveUpAfterMs": {"minimum": 1000, "type": "integer"},
-                "keepBest": {
-                    "additionalProperties": false,
-                    "properties": {
-                        "minDelta": {"minimum": 0, "type": "number"},
-                        "neverRegress": {"items": {"pattern": name, "type": "string"}, "type": "array", "uniqueItems": true}
-                    },
-                    "type": "object"
-                },
-                "keyField": text,
-                "limitsField": text,
-                "limitsPermission": text,
-                "permission": text,
-                "resultField": text,
-                "retryInto": states,
-                "status": text,
-                "stuckAfter": {"minimum": 1, "type": "integer"},
-                "then": {
-                    "additionalProperties": false,
-                    "properties": {"from": states, "transition": text},
-                    "required": ["transition", "from"],
-                    "type": "object"
-                },
-                "totalAttempts": {"minimum": 1, "type": "integer"},
-                "window": {
-                    "additionalProperties": false,
-                    "properties": {
-                        "attempts": {"minimum": 1, "type": "integer"},
-                        "ms": {"minimum": 1000, "type": "integer"}
-                    },
-                    "required": ["attempts", "ms"],
-                    "type": "object"
-                }
-            },
-            "required": ["classes", "totalAttempts", "exhaustedState"],
-            "type": "object"
-        })
-    );
     let shaped = |config: Value| shape(&core(), &job(config));
     // The recorded scenario's.
     assert_eq!(
@@ -380,20 +302,6 @@ fn the_config_checks_are_the_config_schema() {
 /// behavior registry's words.
 #[test]
 fn the_operations_parameters_are_held_to_their_params_schemas() {
-    let file: Value = serde_json::from_str(retries::DECLARATION).expect("it parses");
-    let operation = &file["operations"][0];
-    assert_eq!(operation["name"], "recordAttempt");
-    assert_eq!(
-        undescribed(&operation["paramsSchema"]),
-        json!({"additionalProperties": false, "properties": {
-            "detail": {"type": "object"},
-            "failure": {"minLength": 1, "type": "string"},
-            "predicates": {"additionalProperties": {"type": "boolean"}, "type": "object"},
-            "result": {},
-            "score": {"type": "number"},
-            "signature": {"maxLength": 512, "minLength": 1, "type": "string"}
-        }, "type": "object"})
-    );
     let mut host = hosting(job(base(json!({}))), json!({"title": "Build"}));
     let issues = |host: &mut Host, params: Value| -> Vec<String> {
         refused(attempt(host, START, params))["details"]["issues"]

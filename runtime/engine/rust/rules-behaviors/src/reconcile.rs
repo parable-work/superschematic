@@ -64,8 +64,7 @@
 //! `unreachable` is a state of that Workflow, which every state but a
 //! terminal one reaches and from which every state is reached, each read
 //! along transitions, as the stale move and an observation each take the
-//! fewest. The core runs no JSON Schema, so the schema's checks are written
-//! here, held to the declaration file by this crate's tests.
+//! fewest.
 //!
 //! configChange: any change is allowed, and Reconcile joins and leaves a
 //! type with rows: every owned field is optional, a row starts unobserved,
@@ -75,22 +74,18 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Hook, Refusal,
-    SchemaIssue, Stop, View,
+    Behavior, Change, Code, ConfigError, ConfigTarget, Cx, Hook, Refusal, SchemaIssue, Stop, View,
 };
 
-use crate::declared;
+use crate::ajv;
 use crate::flow::{self, flow_of};
-use crate::schema::{self, Issues};
-use crate::values::date_time_text;
+use crate::values::{date_time_text, target, whole};
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Reconcile";
 
-/// Reconcile's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Reconcile.behavior.json");
+crate::declared::embed!("Reconcile");
 
 /// The value field: the state the last observation reported.
 pub const OBSERVED: &str = "observed";
@@ -109,14 +104,6 @@ pub const OBSERVE: &str = "observe";
 
 /// The deadline that moves a row no observation reached for staleAfterMs.
 pub const STALE: &str = "stale";
-
-// The members the configSchema's closed object and observe's closed
-// paramsSchema take.
-const CONFIG_KEYS: [&str; 4] = ["observePermission", "staleAfterMs", "status", "unreachable"];
-const PARAMS_KEYS: [&str; 2] = ["at", "state"];
-
-// The least staleAfterMs the configSchema takes.
-const MIN_STALE_AFTER_MS: i64 = 1000;
 
 /// Reconcile's config, parsed: the Workflow it moves, as the type holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,10 +129,7 @@ impl ReconcileConfig {
     /// it, a rule's reason which the core prefixes with the type, the field
     /// and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<ReconcileConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         let text = |key: &str| raw.get(key).and_then(Value::as_str).map(str::to_owned);
         let status = text("status").unwrap_or_default();
         let flow = flow_of(target, Some(&status))?;
@@ -223,44 +207,15 @@ impl ReconcileConfig {
 pub struct Reconcile;
 
 impl Behavior for Reconcile {
-    type Config = ReconcileConfig;
-
     // The declaration file names the value field, observed (D103).
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<ReconcileConfig, ConfigError> {
-        ReconcileConfig::parse(raw, target)
-    }
+    crate::declared::declare!(ReconcileConfig);
 
     // Any change, an added and a removed use included: every owned field is
     // optional, a row added to starts unobserved, and a removed use loses a
     // cache of what a provider says.
-    fn config_change(
-        &self,
-        _cx: &ConfigCx<'_>,
-        _before: Option<&ReconcileConfig>,
-        _after: Option<&ReconcileConfig>,
-    ) -> Hook<Option<String>> {
-        Ok(None)
-    }
+    crate::declared::config_change!(any);
 
-    fn check_params(
-        &self,
-        _config: &ReconcileConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        if operation != OBSERVE {
-            return Vec::new();
-        }
-        params_issues(params).into_issues()
-    }
+    crate::declared::check_params!();
 
     // settle answers observe before any use's guard is asked (D104): an at
     // after the command's time and a state the Workflow lacks are bad
@@ -521,114 +476,8 @@ fn status(view: &View<'_, ReconcileConfig>) -> Option<String> {
         .and_then(|status| status.as_str().map(str::to_owned))
 }
 
-// target names the row a refusal is about: its type and its key, and on a
-// field anchor the field (`Sandbox s1's observed`).
-fn target<C>(view: &View<'_, C>) -> String {
-    let row = match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    };
-    match view.field() {
-        Some(field) => format!("{row}'s {field}"),
-        None => row,
-    }
-}
-
 // instant is a time in epoch milliseconds as ISO 8601 text, or its digits
 // past the range toISOString writes.
 fn instant(ms: i64) -> String {
     date_time_text(ms).unwrap_or_else(|| ms.to_string())
-}
-
-// whole reads a whole number a schema let through: 2 or 2.0.
-fn whole(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    number.as_i64().or_else(|| {
-        number
-            .as_f64()
-            .filter(|n| n.is_finite() && n.fract() == 0.0)
-            .map(|n| n as i64)
-    })
-}
-
-// ---- the configSchema and the paramsSchema, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in config
-        .keys()
-        .filter(|key| !CONFIG_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-    for key in ["status", "observePermission"] {
-        if !config.contains_key(key) {
-            issues.push(
-                "",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    for key in ["status", "unreachable", "observePermission"] {
-        if let Some(value) = config.get(key) {
-            schema::text_issues(&schema::member("", key), value, &mut issues);
-        }
-    }
-    if let Some(stale_after_ms) = config.get("staleAfterMs") {
-        schema::integer_issues(
-            "/staleAfterMs",
-            stale_after_ms,
-            Some(MIN_STALE_AFTER_MS),
-            None,
-            &mut issues,
-        );
-    }
-    issues
-}
-
-// params_issues lists what observe's parameters break of its closed
-// paramsSchema, in the behavior registry's words.
-fn params_issues(params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in given
-        .keys()
-        .filter(|key| !PARAMS_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    for key in ["state", "at"] {
-        if !given.contains_key(key) {
-            issues.push(
-                "",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(state) = given.get("state") {
-        schema::text_issues("/state", state, &mut issues);
-    }
-    if let Some(at) = given.get("at") {
-        schema::integer_issues("/at", at, Some(0), None, &mut issues);
-    }
-    issues
 }

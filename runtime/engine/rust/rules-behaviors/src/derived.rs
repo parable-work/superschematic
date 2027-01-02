@@ -72,27 +72,24 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use superschematic_rules::{
-    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec,
-    GuardRequest, Hook, ReadRequest, Refusal, Row, SchemaIssue, Stop, SubRow, TableRef,
-    ValidationIssue, Veto, View,
+    Behavior, Change, Code, ConfigError, ConfigTarget, Cx, FieldSpec, GuardRequest, Hook,
+    ReadRequest, Refusal, Row, SchemaIssue, Stop, SubRow, TableRef, ValidationIssue, Veto, View,
 };
 
-use crate::computed::{self, bounded_text, fields_issues, row_of};
-use crate::declared;
+use crate::ajv;
+use crate::computed;
 use crate::flow;
 use crate::linked;
 use crate::overrides::Write;
 use crate::paging::{base64url_decode, base64url_encode, DEFAULT_PAGE_SIZE};
 use crate::schema::{self, Issues};
-use crate::values;
+use crate::values::{self, js_keys, row as row_of, stringify, strings, whole};
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Derived";
 
-/// Derived's declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Derived.behavior.json");
+crate::declared::embed!("Derived");
 
 /// The sub-table of a row's derived fields, keyed by the field's name.
 pub const DERIVATIONS: &str = "derivations";
@@ -120,21 +117,6 @@ const ATTEMPT: &str = "attempt";
 const EXISTING: &str = "existing";
 
 const DEFAULT_MAX_ATTEMPTS: i64 = 3;
-
-// The configSchema's and the paramsSchemas' bounds.
-const MAX_FIELDS: usize = 16;
-const MAX_FROM: usize = 16;
-const MAX_INSTRUCTION: usize = 4000;
-const MAX_MODEL: usize = 200;
-const MAX_ATTEMPTS_BOUND: i64 = 10;
-const MAX_LIMIT: i64 = 100;
-const MAX_ITEMS: usize = 100;
-const MAX_CLASS: usize = 64;
-const MAX_MESSAGE: usize = 2000;
-const MAX_MODEL_ID: usize = 200;
-
-const CONFIG_KEYS: [&str; 3] = ["fields", "maxAttempts", "permission"];
-const FIELD_KEYS: [&str; 4] = ["from", "instruction", "model", "states"];
 
 /// One input a derived field reads: an own field of the row, or a field
 /// reached through one or more to-one relations (`customer.tier`,
@@ -228,10 +210,7 @@ impl DerivedConfig {
     /// path, no field derived from itself or from another derived field,
     /// none Constants keeps, and each field's states the type's Workflow's.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<DerivedConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         let empty = Map::new();
         let given = raw
             .get("fields")
@@ -334,43 +313,47 @@ fn parse_input(
     })
 }
 
+// settleDerivations records failed attempts through a private variant of
+// an applyDerived entry. Only those entries change shape. The public
+// schema still checks the envelope and all other entries, and the guard
+// below refuses attempts from any caller other than this use.
+fn with_attempts(params: &Value) -> Option<Value> {
+    let fields = params.get("fields")?.as_object()?;
+    let mut attempts = Map::new();
+    for (name, entry) in fields {
+        if entry.get(ATTEMPT).is_some() {
+            attempts.insert(
+                name.clone(),
+                json!({
+                    "additionalProperties": false,
+                    "properties": {ATTEMPT: {"type": "object"}, "sourceHash": {}}
+                }),
+            );
+        }
+    }
+    if attempts.is_empty() {
+        return None;
+    }
+    let mut schema = ajv::params_schema(file(), APPLY_DERIVED)?.clone();
+    schema["properties"]["fields"]["properties"] = Value::Object(attempts);
+    Some(schema)
+}
+
 /// Derived: own fields a model outside the core fills.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Derived;
 
 impl Behavior for Derived {
-    type Config = DerivedConfig;
-
     // The declaration file names the computed fields and stale and the
     // sub-table derivations.
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<DerivedConfig, ConfigError> {
-        DerivedConfig::parse(raw, target)
-    }
+    crate::declared::declare!(DerivedConfig);
 
     // See the module's header: any config may change, and the behavior may
     // be added to a table with rows, not removed from one.
-    fn config_change(
-        &self,
-        cx: &ConfigCx<'_>,
-        before: Option<&DerivedConfig>,
-        after: Option<&DerivedConfig>,
-    ) -> Hook<Option<String>> {
-        if before.is_none() || after.is_some() || !cx.has_rows()? {
-            return Ok(None);
-        }
-        Ok(Some(
-            "the derivations its instances have would stay behind with nothing to delete them"
-                .to_owned(),
-        ))
-    }
+    crate::declared::config_change!(
+        keep_with_rows,
+        "the derivations its instances have would stay behind with nothing to delete them"
+    );
 
     fn check_params(
         &self,
@@ -378,7 +361,30 @@ impl Behavior for Derived {
         operation: &str,
         params: &Value,
     ) -> Vec<SchemaIssue> {
-        params_issues(operation, params).into_issues()
+        if operation == APPLY_DERIVED {
+            if let Some(schema) = with_attempts(params) {
+                return ajv::issues(&schema, params, ajv::Words::Params);
+            }
+        }
+        let mut issues = Issues::default();
+        ajv::params_issues_into(file(), operation, params, &mut issues);
+        // Both lists historically checked an offered field, even though
+        // failedDerivations also rejects it as an extra property.
+        if operation == FAILED_DERIVATIONS {
+            if let (Some(field), Some(stale)) = (
+                params.get("field"),
+                ajv::params_schema(file(), STALE_DERIVATIONS),
+            ) {
+                ajv::params_member_issues_into(
+                    file(),
+                    &stale["properties"]["field"],
+                    field,
+                    "/field",
+                    &mut issues,
+                );
+            }
+        }
+        issues.into_issues()
     }
 
     fn initialize(&self, cx: &Cx<'_, DerivedConfig>, _params: &Value) -> Hook<()> {
@@ -1791,465 +1797,6 @@ fn text_of<'v>(value: &'v Value, member: &str) -> &'v str {
         .get(member)
         .and_then(Value::as_str)
         .unwrap_or_default()
-}
-
-// strings reads a list of strings a schema let through.
-pub(crate) fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
-}
-
-// whole reads a whole number a schema let through: 2 or 2.0.
-pub(crate) fn whole(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    if let Some(whole) = number.as_i64() {
-        return Some(whole);
-    }
-    number
-        .as_f64()
-        .filter(|n| n.is_finite() && n.fract() == 0.0)
-        .map(|n| n as i64)
-}
-
-/// An object's keys in the order a JavaScript object iterates them: the
-/// keys that are array indexes (`0` to 2^32 - 2, with no leading zero)
-/// ascending, then the rest in the order they were inserted.
-pub(crate) fn js_keys(members: &Map<String, Value>) -> Vec<&str> {
-    let index = |key: &str| -> Option<u32> {
-        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        if key.len() > 1 && key.starts_with('0') {
-            return None;
-        }
-        key.parse::<u32>().ok().filter(|index| *index != u32::MAX)
-    };
-    let mut indexes: Vec<(u32, &str)> = Vec::new();
-    let mut rest: Vec<&str> = Vec::new();
-    for key in members.keys() {
-        match index(key) {
-            Some(at) => indexes.push((at, key)),
-            None => rest.push(key),
-        }
-    }
-    indexes.sort_unstable();
-    indexes
-        .into_iter()
-        .map(|(_, key)| key)
-        .chain(rest)
-        .collect()
-}
-
-/// `JSON.stringify(value)`, compact: an object's members in the order
-/// [`js_keys`] gives, a number as JavaScript writes the double it reads.
-pub(crate) fn stringify(value: &Value) -> String {
-    let mut out = String::new();
-    write_js(value, &mut out);
-    out
-}
-
-fn write_js(value: &Value, out: &mut String) {
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
-        Value::Number(number) => {
-            let double = match number.as_i64() {
-                Some(whole) => whole as f64,
-                None => number.to_string().parse::<f64>().unwrap_or(f64::NAN),
-            };
-            if !double.is_finite() {
-                out.push_str("null");
-            } else if double == 0.0 {
-                out.push('0');
-            } else {
-                out.push_str(ryu_js::Buffer::new().format(double));
-            }
-        }
-        Value::String(text) => quote_into(text, out),
-        Value::Array(items) => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                write_js(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(members) => {
-            out.push('{');
-            for (index, key) in js_keys(members).into_iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                quote_into(key, out);
-                out.push(':');
-                write_js(&members[key], out);
-            }
-            out.push('}');
-        }
-    }
-}
-
-// quote_into writes a string literal with JavaScript's escapes.
-fn quote_into(text: &str, out: &mut String) {
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-// The configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    for key in ["fields", "permission"] {
-        if !config.contains_key(key) {
-            issues.push(
-                "",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(permission) = config.get("permission") {
-        schema::text_issues("/permission", permission, &mut issues);
-    }
-    if let Some(max) = config.get("maxAttempts") {
-        schema::integer_issues(
-            "/maxAttempts",
-            max,
-            Some(1),
-            Some(MAX_ATTEMPTS_BOUND),
-            &mut issues,
-        );
-    }
-    if let Some(fields) = config.get("fields") {
-        fields_issues(fields, MAX_FIELDS, field_issues, &mut issues);
-    }
-    issues
-}
-
-fn field_issues(at: &str, entry: &Value, issues: &mut Issues) {
-    let Some(members) = entry.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &FIELD_KEYS, issues);
-    for key in ["from", "instruction", "model"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(from) = members.get("from") {
-        list_issues(&schema::member(at, "from"), from, Some(MAX_FROM), issues);
-    }
-    if let Some(states) = members.get("states") {
-        list_issues(&schema::member(at, "states"), states, None, issues);
-    }
-    for (key, max) in [("instruction", MAX_INSTRUCTION), ("model", MAX_MODEL)] {
-        if let Some(value) = members.get(key) {
-            bounded_text(&schema::member(at, key), value, 1, max, issues);
-        }
-    }
-}
-
-// list_issues lists what a list of names breaks of `{ type: array,
-// minItems: 1, maxItems?, uniqueItems: true, items: { type: string,
-// minLength: 1 } }`.
-pub(crate) fn list_issues(at: &str, value: &Value, max: Option<usize>, issues: &mut Issues) {
-    let Some(items) = value.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    if let Some(max) = max.filter(|max| items.len() > *max) {
-        issues.push(
-            at,
-            "maxItems",
-            format!("must NOT have more than {max} items"),
-        );
-    }
-    for (i, item) in items.iter().enumerate() {
-        schema::text_issues(&format!("{at}/{i}"), item, issues);
-    }
-    if let Some((j, i)) = schema::duplicate(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// unknown_keys lists the members a closed object does not take, in the
-// schema loader's words.
-pub(crate) fn unknown_keys(
-    at: &str,
-    members: &Map<String, Value>,
-    known: &[&str],
-    issues: &mut Issues,
-) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-}
-
-// params_closed lists the members a closed parameter object does not take,
-// in the behavior registry's words.
-pub(crate) fn params_closed(
-    at: &str,
-    members: &Map<String, Value>,
-    known: &[&str],
-    issues: &mut Issues,
-) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-}
-
-// The operations' paramsSchemas, in the behavior registry's words.
-fn params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    match operation {
-        STALE_DERIVATIONS | FAILED_DERIVATIONS => {
-            let keys: &[&str] = if operation == STALE_DERIVATIONS {
-                &["cursor", "field", "limit"]
-            } else {
-                &["cursor", "limit"]
-            };
-            params_closed("", given, keys, &mut issues);
-            if let Some(limit) = given.get("limit") {
-                schema::integer_issues("/limit", limit, Some(1), Some(MAX_LIMIT), &mut issues);
-            }
-            if given
-                .get("cursor")
-                .is_some_and(|cursor| !cursor.is_string())
-            {
-                issues.push("/cursor", "type", "must be string");
-            }
-            if let Some(field) = given.get("field") {
-                schema::text_issues("/field", field, &mut issues);
-            }
-        }
-        SETTLE_DERIVATIONS => {
-            params_closed("", given, &["items"], &mut issues);
-            match given.get("items") {
-                None => issues.push("", "required", "must have required property 'items'"),
-                Some(Value::Array(items)) => {
-                    if items.len() > MAX_ITEMS {
-                        issues.push(
-                            "/items",
-                            "maxItems",
-                            format!("must NOT have more than {MAX_ITEMS} items"),
-                        );
-                    }
-                    for (i, item) in items.iter().enumerate() {
-                        settle_item_issues(&format!("/items/{i}"), item, &mut issues);
-                    }
-                }
-                Some(_) => issues.push("/items", "type", "must be array"),
-            }
-        }
-        APPLY_DERIVED => {
-            params_closed("", given, &["fields"], &mut issues);
-            match given.get("fields") {
-                None => issues.push("", "required", "must have required property 'fields'"),
-                Some(Value::Object(fields)) => {
-                    if fields.is_empty() {
-                        issues.push(
-                            "/fields",
-                            "minProperties",
-                            "must NOT have fewer than 1 properties",
-                        );
-                    }
-                    for (name, entry) in fields {
-                        apply_entry_issues(&schema::member("/fields", name), entry, &mut issues);
-                    }
-                }
-                Some(_) => issues.push("/fields", "type", "must be object"),
-            }
-        }
-        REDERIVE => {
-            params_closed("", given, &["fields"], &mut issues);
-            if let Some(fields) = given.get("fields") {
-                list_issues("/fields", fields, None, &mut issues);
-            }
-        }
-        _ => {}
-    }
-    issues
-}
-
-fn settle_item_issues(at: &str, item: &Value, issues: &mut Issues) {
-    let Some(members) = item.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    params_closed(
-        at,
-        members,
-        &[
-            "confidence",
-            "failure",
-            "field",
-            "id",
-            "sourceHash",
-            "usage",
-            "value",
-        ],
-        issues,
-    );
-    for key in ["id", "field", "sourceHash"] {
-        match members.get(key) {
-            None => issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            ),
-            Some(value) => schema::text_issues(&schema::member(at, key), value, issues),
-        }
-    }
-    if let Some(confidence) = members.get("confidence") {
-        confidence_issues(&schema::member(at, "confidence"), confidence, issues);
-    }
-    if let Some(usage) = members.get("usage") {
-        usage_issues(&schema::member(at, "usage"), usage, issues);
-    }
-    if let Some(failure) = members.get("failure") {
-        let at = schema::member(at, "failure");
-        let Some(failure) = failure.as_object() else {
-            issues.push(at, "type", "must be object");
-            return;
-        };
-        params_closed(&at, failure, &["class", "message"], issues);
-        if !failure.contains_key("message") {
-            issues.push(&at, "required", "must have required property 'message'");
-        }
-        for (key, max) in [("class", MAX_CLASS), ("message", MAX_MESSAGE)] {
-            if let Some(value) = failure.get(key) {
-                bounded_text(&schema::member(&at, key), value, 0, max, issues);
-            }
-        }
-    }
-}
-
-fn apply_entry_issues(at: &str, entry: &Value, issues: &mut Issues) {
-    let Some(members) = entry.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    // An entry that counts an attempt is the use's own, which its guard
-    // holds to its caller.
-    if let Some(attempt) = members.get(ATTEMPT) {
-        params_closed(at, members, &[ATTEMPT, "sourceHash"], issues);
-        if !attempt.is_object() {
-            issues.push(schema::member(at, ATTEMPT), "type", "must be object");
-        }
-        return;
-    }
-    params_closed(
-        at,
-        members,
-        &["confidence", "sourceHash", "usage", "value"],
-        issues,
-    );
-    for key in ["sourceHash", "value"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(hash) = members.get("sourceHash") {
-        schema::text_issues(&schema::member(at, "sourceHash"), hash, issues);
-    }
-    if let Some(confidence) = members.get("confidence") {
-        confidence_issues(&schema::member(at, "confidence"), confidence, issues);
-    }
-    if members.get("usage").is_some_and(|usage| !usage.is_object()) {
-        issues.push(schema::member(at, "usage"), "type", "must be object");
-    }
-}
-
-fn confidence_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(number) = value.as_f64().filter(|_| value.is_number()) else {
-        issues.push(at, "type", "must be number");
-        return;
-    };
-    if number < 0.0 {
-        issues.push(at, "minimum", "must be >= 0");
-    }
-    if number > 1.0 {
-        issues.push(at, "maximum", "must be <= 1");
-    }
-}
-
-fn usage_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(usage) = value.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    params_closed(
-        at,
-        usage,
-        &["costMicros", "inputTokens", "modelId", "outputTokens"],
-        issues,
-    );
-    for key in ["inputTokens", "outputTokens", "costMicros"] {
-        if let Some(count) = usage.get(key) {
-            schema::integer_issues(&schema::member(at, key), count, Some(0), None, issues);
-        }
-    }
-    if let Some(model) = usage.get("modelId") {
-        bounded_text(
-            &schema::member(at, "modelId"),
-            model,
-            0,
-            MAX_MODEL_ID,
-            issues,
-        );
-    }
 }
 
 #[cfg(test)]

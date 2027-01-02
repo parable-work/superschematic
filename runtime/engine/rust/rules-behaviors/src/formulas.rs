@@ -132,33 +132,30 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use superschematic_rules::civil;
 use superschematic_rules::{
-    key_of, Answer, Behavior, Change, Concerned, Condition, ConfigCx, ConfigError, ConfigTarget,
-    Cx, Declaration, FieldSpec, GuardRequest, Heard, Hook, KeyedRow, Listen, ReadRequest, Refusal,
-    Row, SchemaIssue, Side, SubRow, TypeSpec, ValidationIssue, Veto, View, Written, CONCERNED_PAGE,
+    key_of, Answer, Behavior, Change, Concerned, Condition, ConfigError, ConfigTarget, Cx,
+    FieldSpec, GuardRequest, Heard, Hook, KeyedRow, Listen, ReadRequest, Refusal, Row, SchemaIssue,
+    Side, SubRow, TypeSpec, ValidationIssue, Veto, View, Written, CONCERNED_PAGE,
 };
 
-use crate::computed::{self, bounded_text, fields_issues, row_of};
-use crate::declared;
-use crate::derived::{
-    constants_of, js_keys, list_issues, output_issues, output_of, params_closed, stringify,
-    strings, unknown_keys, whole,
-};
+use crate::ajv;
+use crate::computed;
+use crate::derived::{constants_of, output_issues, output_of};
 use crate::linked;
 pub use crate::linked::LinkedInput;
 use crate::ordered::{OrderedConfig, NAME as ORDERED, POSITION};
 use crate::overrides::Write;
 use crate::paging::{base64url_decode, base64url_encode, DEFAULT_PAGE_SIZE};
-use crate::rollups::{number_json, number_of, MAX_ROLLUP_READ};
+use crate::rollups::MAX_ROLLUP_READ;
 use crate::schema::{self, Issues};
 use crate::timers::parse_date_time;
-use crate::values;
+use crate::values::{
+    self, js_keys, number_json, number_value, row as row_of, stringify, strings, whole,
+};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Formulas";
 
-/// Formulas' declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Formulas.behavior.json");
+crate::declared::embed!("Formulas");
 
 /// The owned field of what each formula field was last settled under.
 pub const SETTLED: &str = "settled";
@@ -186,16 +183,6 @@ const INPUT_CLASS: &str = "input";
 /// refuses the value a host computed.
 const INVALID_CLASS: &str = "invalid";
 
-// The configSchema's and the paramsSchemas' bounds.
-const MAX_FIELDS: usize = 64;
-const MAX_FROM: usize = 16;
-const MAX_FUNCTION: usize = 200;
-const MAX_SOURCE: usize = 8192;
-const MAX_REVISION: usize = 64;
-const MAX_LIMIT: i64 = 100;
-const MAX_CLASS: usize = 64;
-const MAX_MESSAGE: usize = 2000;
-
 /// The instants a row of any store holds, and the wire's date-time text
 /// writes: those of the years 1 to 9999, in epoch milliseconds.
 const INSTANTS: RangeInclusive<i64> = -62_135_596_800_000..=253_402_300_799_999;
@@ -206,31 +193,6 @@ const INSTANTS: RangeInclusive<i64> = -62_135_596_800_000..=253_402_300_799_999;
 pub const MAX_SET_READ: usize = MAX_ROLLUP_READ;
 /// The most rows a set with no fold hands a function.
 pub const MAX_SET_ROWS: usize = 1000;
-const MAX_SETS: usize = 16;
-const MAX_WHERE: usize = 8;
-const MAX_WHERE_IN: usize = 64;
-/// The most conditions a set's `or` gives.
-const MAX_OR: usize = 8;
-const MAX_LOOKUPS: usize = 16;
-/// The most fields a lookup's key names.
-const MAX_KEY: usize = 8;
-const MAX_BEFORE: usize = 4;
-/// The tests a set's `where` takes of a field, which are a [`Condition`]'s
-/// (`superschematic_rules::CONDITION_TESTS`), in the order the
-/// configSchema's keys sort.
-const WHERE_TESTS: [&str; 8] = ["eq", "gt", "gte", "in", "isNull", "lt", "lte", "ne"];
-/// The tests among them that order a value against their operand, which
-/// is a number or a string: a boolean has no order.
-const WHERE_ORDERS: [&str; 4] = ["gt", "gte", "lt", "lte"];
-const MAX_SET_FIELDS: usize = 16;
-const SET_NAME_PATTERN: &str = "^[A-Za-z_][A-Za-z0-9_]{0,63}$";
-const SET_SCHEMA_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]{0,127}$";
-const FOLDS: [&str; 4] = ["count", "sum", "min", "max"];
-
-const CONFIG_KEYS: [&str; 5] = ["before", "fields", "lookups", "permission", "sets"];
-const FIELD_KEYS: [&str; 5] = ["from", "function", "overridable", "revision", "source"];
-const LOOKUP_KEYS: [&str; 2] = ["key", "schema"];
-const SET_KEYS: [&str; 7] = ["field", "fields", "fold", "link", "or", "schema", "where"];
 
 /// One formula field of a Formulas config.
 #[derive(Clone, Debug, PartialEq)]
@@ -505,10 +467,7 @@ impl FormulasConfig {
     /// table, link and fields) is the build's to check and the run's: a
     /// type's define check sees its own spec alone.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<FormulasConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        ajv::check_config(file(), raw)?;
         let empty = Map::new();
         let given = raw
             .get("fields")
@@ -1063,32 +1022,13 @@ fn circle(left: &[FormulaField]) -> String {
 pub struct Formulas;
 
 impl Behavior for Formulas {
-    type Config = FormulasConfig;
-
     // The declaration file names the owned fields, the computed stale and
     // errors, and the operations.
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<FormulasConfig, ConfigError> {
-        FormulasConfig::parse(raw, target)
-    }
+    crate::declared::declare!(FormulasConfig);
 
     // See the module's header: any config may change, and the behavior may
     // join and leave a table with rows.
-    fn config_change(
-        &self,
-        _cx: &ConfigCx<'_>,
-        _before: Option<&FormulasConfig>,
-        _after: Option<&FormulasConfig>,
-    ) -> Hook<Option<String>> {
-        Ok(None)
-    }
+    crate::declared::config_change!(any);
 
     // The fields the new config adds or gives another formula (#1320): one
     // the old config lacks, and one whose entry differs in what it reads,
@@ -1138,14 +1078,7 @@ impl Behavior for Formulas {
             .collect()
     }
 
-    fn check_params(
-        &self,
-        _config: &FormulasConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        params_issues(operation, params).into_issues()
-    }
+    crate::declared::check_params!();
 
     fn initialize(&self, cx: &Cx<'_, FormulasConfig>, _params: &Value) -> Hook<()> {
         cx.set(SETTLED, Value::Object(Map::new()))?;
@@ -1879,7 +1812,7 @@ fn set_value(
                 }
                 count += 1;
                 match (&set.fold, &set.field) {
-                    (Some(_), Some(field)) => numbers.extend(own.get(field).and_then(number_of)),
+                    (Some(_), Some(field)) => numbers.extend(own.get(field).and_then(number_value)),
                     (Some(_), None) => {}
                     (None, _) => {
                         if count > MAX_SET_ROWS {
@@ -2876,445 +2809,6 @@ fn text(value: &Value, member: &str) -> String {
         .to_owned()
 }
 
-// The configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    for key in ["fields", "permission"] {
-        if !config.contains_key(key) {
-            issues.push(
-                "",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(permission) = config.get("permission") {
-        schema::text_issues("/permission", permission, &mut issues);
-    }
-    if let Some(fields) = config.get("fields") {
-        fields_issues(fields, MAX_FIELDS, field_issues, &mut issues);
-    }
-    if let Some(before) = config.get("before") {
-        named_issues(
-            "/before",
-            before,
-            MAX_BEFORE,
-            &mut issues,
-            schema::text_issues,
-        );
-    }
-    if let Some(lookups) = config.get("lookups") {
-        named_issues("/lookups", lookups, MAX_LOOKUPS, &mut issues, lookup_issues);
-    }
-    if let Some(sets) = config.get("sets") {
-        named_issues("/sets", sets, MAX_SETS, &mut issues, set_issues);
-    }
-    issues
-}
-
-// named_issues lists what the rows a config names break: an object of at
-// most `max` members, each named as an input can be and held by `entry`.
-fn named_issues(
-    at: &str,
-    given: &Value,
-    max: usize,
-    issues: &mut Issues,
-    entry_issues: fn(&str, &Value, &mut Issues),
-) {
-    let Some(named) = given.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if named.len() > max {
-        issues.push(
-            at,
-            "maxProperties",
-            format!("must NOT have more than {max} properties"),
-        );
-    }
-    for (name, entry) in named {
-        if !is_set_name(name) {
-            issues.push(
-                at,
-                "pattern",
-                format!("must match pattern \"{SET_NAME_PATTERN}\""),
-            );
-            issues.push(at, "propertyNames", "property name must be valid");
-        }
-        entry_issues(&schema::member(at, name), entry, issues);
-    }
-}
-
-fn lookup_issues(at: &str, entry: &Value, issues: &mut Issues) {
-    let Some(members) = entry.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &LOOKUP_KEYS, issues);
-    for key in ["schema", "key"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(key) = members.get("key") {
-        let at = schema::member(at, "key");
-        match key.as_object() {
-            None => issues.push(at, "type", "must be object"),
-            Some(fields) => {
-                if fields.is_empty() {
-                    issues.push(
-                        at.as_str(),
-                        "minProperties",
-                        "must NOT have fewer than 1 properties",
-                    );
-                }
-                if fields.len() > MAX_KEY {
-                    issues.push(
-                        at.as_str(),
-                        "maxProperties",
-                        format!("must NOT have more than {MAX_KEY} properties"),
-                    );
-                }
-                for (field, own) in fields {
-                    schema::text_issues(&schema::member(&at, field), own, issues);
-                }
-            }
-        }
-    }
-    if let Some(table) = members.get("schema") {
-        table_issues(schema::member(at, "schema"), table, issues);
-    }
-}
-
-// table_issues lists what a table's name breaks of its schema.
-fn table_issues(at: String, table: &Value, issues: &mut Issues) {
-    match table.as_str() {
-        None => issues.push(at, "type", "must be string"),
-        Some(table) if !is_schema_name(table) => issues.push(
-            at,
-            "pattern",
-            format!("must match pattern \"{SET_SCHEMA_PATTERN}\""),
-        ),
-        Some(_) => {}
-    }
-}
-
-// A set's name: a letter or an underscore, then letters, digits and
-// underscores, 64 characters at most, so it is no path.
-fn is_set_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && name.len() <= 64
-}
-
-// A table's name, as Reactions' and Rollups' schema is.
-fn is_schema_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        && name.len() <= 128
-}
-
-fn set_issues(at: &str, entry: &Value, issues: &mut Issues) {
-    let Some(members) = entry.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &SET_KEYS, issues);
-    for key in ["schema", "link"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(field) = members.get("field") {
-        schema::text_issues(&schema::member(at, "field"), field, issues);
-    }
-    if let Some(fields) = members.get("fields") {
-        list_issues(
-            &schema::member(at, "fields"),
-            fields,
-            Some(MAX_SET_FIELDS),
-            issues,
-        );
-    }
-    if let Some(fold) = members.get("fold") {
-        if !fold.as_str().is_some_and(|fold| FOLDS.contains(&fold)) {
-            issues.push(
-                schema::member(at, "fold"),
-                "enum",
-                "must be equal to one of the allowed values",
-            );
-        }
-    }
-    if let Some(link) = members.get("link") {
-        schema::text_issues(&schema::member(at, "link"), link, issues);
-    }
-    if let Some(or) = members.get("or") {
-        let at = schema::member(at, "or");
-        match or.as_array() {
-            None => issues.push(at, "type", "must be array"),
-            Some(conditions) => {
-                if conditions.is_empty() {
-                    issues.push(at.as_str(), "minItems", "must NOT have fewer than 1 items");
-                }
-                if conditions.len() > MAX_OR {
-                    issues.push(
-                        at.as_str(),
-                        "maxItems",
-                        format!("must NOT have more than {MAX_OR} items"),
-                    );
-                }
-                for (i, held) in conditions.iter().enumerate() {
-                    condition_issues(format!("{at}/{i}"), held, issues);
-                }
-            }
-        }
-    }
-    if let Some(table) = members.get("schema") {
-        table_issues(schema::member(at, "schema"), table, issues);
-    }
-    if let Some(held) = members.get("where") {
-        condition_issues(schema::member(at, "where"), held, issues);
-    }
-}
-
-// condition_issues lists what a set's where, or one of its or, breaks: an
-// object of a field or more, each with its tests.
-fn condition_issues(at: String, held: &Value, issues: &mut Issues) {
-    let Some(held) = held.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if held.is_empty() {
-        issues.push(
-            at.as_str(),
-            "minProperties",
-            "must NOT have fewer than 1 properties",
-        );
-    }
-    if held.len() > MAX_WHERE {
-        issues.push(
-            at.as_str(),
-            "maxProperties",
-            format!("must NOT have more than {MAX_WHERE} properties"),
-        );
-    }
-    for (field, value) in held {
-        where_issues(&schema::member(&at, field), value, issues);
-    }
-}
-
-// scalar_issues lists what a value breaks of a oneOf of the kinds named,
-// as ajv reports it: nothing when it is one of them; else each branch's
-// type, then the oneOf's own.
-fn scalar_issues(at: &str, value: &Value, kinds: &[&str], issues: &mut Issues) {
-    let is = |kind: &str| match kind {
-        "string" => value.is_string(),
-        "number" => value.is_number(),
-        _ => value.is_boolean(),
-    };
-    if kinds.iter().any(|kind| is(kind)) {
-        return;
-    }
-    for kind in kinds {
-        issues.push(at, "type", format!("must be {kind}"));
-    }
-    issues.push(at, "oneOf", "must match exactly one schema in oneOf");
-}
-
-// where_issues lists what one member of a set's where breaks of its oneOf:
-// a string, a number or a boolean the field equals, or the tests of the
-// field. A value that is none fails each branch, the tests' with what it
-// breaks of them, then the oneOf.
-fn where_issues(at: &str, value: &Value, issues: &mut Issues) {
-    if value.is_string() || value.is_number() || value.is_boolean() {
-        return;
-    }
-    let mut tests = Issues::default();
-    tests_issues(at, value, &mut tests);
-    if tests.is_empty() {
-        return;
-    }
-    for kind in ["string", "number", "boolean"] {
-        issues.push(at, "type", format!("must be {kind}"));
-    }
-    issues.extend(tests);
-    issues.push(at, "oneOf", "must match exactly one schema in oneOf");
-}
-
-// tests_issues lists what a value breaks of the tests of a field: an
-// object of one test or more, each of [`WHERE_TESTS`] with the operand a
-// Condition takes for it.
-fn tests_issues(at: &str, value: &Value, issues: &mut Issues) {
-    let Some(tests) = value.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, tests, &WHERE_TESTS, issues);
-    if tests.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    for (test, operand) in tests {
-        let at = schema::member(at, test);
-        match test.as_str() {
-            "eq" | "ne" => scalar_issues(&at, operand, &["string", "number", "boolean"], issues),
-            "in" => match operand.as_array() {
-                None => issues.push(at, "type", "must be array"),
-                Some(items) => {
-                    if items.len() > MAX_WHERE_IN {
-                        issues.push(
-                            at.as_str(),
-                            "maxItems",
-                            format!("must NOT have more than {MAX_WHERE_IN} items"),
-                        );
-                    }
-                    for (index, item) in items.iter().enumerate() {
-                        scalar_issues(
-                            &format!("{at}/{index}"),
-                            item,
-                            &["string", "number", "boolean"],
-                            issues,
-                        );
-                    }
-                }
-            },
-            "isNull" => schema::boolean_issues(&at, operand, issues),
-            order if WHERE_ORDERS.contains(&order) => {
-                scalar_issues(&at, operand, &["string", "number"], issues);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn field_issues(at: &str, entry: &Value, issues: &mut Issues) {
-    let Some(members) = entry.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &FIELD_KEYS, issues);
-    if !members.contains_key("from") {
-        issues.push(at, "required", "must have required property 'from'");
-    }
-    if let Some(from) = members.get("from") {
-        list_issues(&schema::member(at, "from"), from, Some(MAX_FROM), issues);
-    }
-    for (key, max) in [
-        ("function", MAX_FUNCTION),
-        ("source", MAX_SOURCE),
-        ("revision", MAX_REVISION),
-    ] {
-        if let Some(value) = members.get(key) {
-            bounded_text(&schema::member(at, key), value, 1, max, issues);
-        }
-    }
-    if let Some(overridable) = members.get("overridable") {
-        schema::boolean_issues(&schema::member(at, "overridable"), overridable, issues);
-    }
-}
-
-// The operations' paramsSchemas, in the behavior registry's words.
-fn params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    match operation {
-        PENDING => params_closed("", given, &[], &mut issues),
-        RECOMPUTE => {
-            params_closed("", given, &["fields"], &mut issues);
-            if let Some(fields) = given.get("fields") {
-                list_issues("/fields", fields, Some(MAX_FIELDS), &mut issues);
-            }
-        }
-        STALE_FORMULAS => {
-            params_closed("", given, &["all", "cursor", "limit"], &mut issues);
-            if let Some(limit) = given.get("limit") {
-                schema::integer_issues("/limit", limit, Some(1), Some(MAX_LIMIT), &mut issues);
-            }
-            if given
-                .get("cursor")
-                .is_some_and(|cursor| !cursor.is_string())
-            {
-                issues.push("/cursor", "type", "must be string");
-            }
-            if let Some(all) = given.get("all") {
-                schema::boolean_issues("/all", all, &mut issues);
-            }
-        }
-        SETTLE => {
-            params_closed("", given, &["basis", "errors", "values"], &mut issues);
-            match given.get("basis") {
-                None => issues.push("", "required", "must have required property 'basis'"),
-                Some(basis) => schema::text_issues("/basis", basis, &mut issues),
-            }
-            for member in ["values", "errors"] {
-                let at = format!("/{member}");
-                match given.get(member) {
-                    None => {}
-                    Some(Value::Object(named)) => {
-                        if named.len() > MAX_FIELDS {
-                            issues.push(
-                                at.as_str(),
-                                "maxProperties",
-                                format!("must NOT have more than {MAX_FIELDS} properties"),
-                            );
-                        }
-                        if member == "errors" {
-                            for (name, entry) in named {
-                                error_issues(&schema::member(&at, name), entry, &mut issues);
-                            }
-                        }
-                    }
-                    Some(_) => issues.push(at, "type", "must be object"),
-                }
-            }
-        }
-        _ => {}
-    }
-    issues
-}
-
-fn error_issues(at: &str, entry: &Value, issues: &mut Issues) {
-    let Some(members) = entry.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    params_closed(at, members, &["class", "message"], issues);
-    match members.get("message") {
-        None => issues.push(at, "required", "must have required property 'message'"),
-        Some(message) => bounded_text(
-            &schema::member(at, "message"),
-            message,
-            1,
-            MAX_MESSAGE,
-            issues,
-        ),
-    }
-    if let Some(class) = members.get("class") {
-        bounded_text(&schema::member(at, "class"), class, 0, MAX_CLASS, issues);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3585,7 +3079,7 @@ mod tests {
             [
                 (
                     "/sets".to_owned(),
-                    format!("must match pattern \"{SET_NAME_PATTERN}\"")
+                    r#"must match pattern "^[A-Za-z_][A-Za-z0-9_]{0,63}$""#.to_owned()
                 ),
                 ("/sets".to_owned(), "property name must be valid".to_owned()),
                 ("/sets/lines".to_owned(), "unknown key \"rows\"".to_owned()),
@@ -3603,7 +3097,7 @@ mod tests {
                 ),
                 (
                     "/sets/lines/schema".to_owned(),
-                    format!("must match pattern \"{SET_SCHEMA_PATTERN}\"")
+                    r#"must match pattern "^[A-Za-z][A-Za-z0-9_-]{0,127}$""#.to_owned()
                 ),
                 (
                     "/sets/lines/where/kind".to_owned(),
@@ -3710,7 +3204,7 @@ mod tests {
             shape(json!({ "a": { "in": [1, null] } })),
             refused(&[], one_of("/a/in/1", &scalar))
         );
-        let long: Vec<usize> = (0..=MAX_WHERE_IN).collect();
+        let long: Vec<usize> = (0..=64).collect();
         assert_eq!(
             shape(json!({ "a": { "in": long } })),
             refused(
@@ -3993,8 +3487,7 @@ mod tests {
     #[test]
     fn the_params_are_held_to_their_schemas() {
         let found = |operation: &str, params: Value| -> Vec<(String, String)> {
-            params_issues(operation, &params)
-                .into_issues()
+            ajv::params_issues(file(), operation, &params)
                 .into_iter()
                 .map(|issue| (issue.path, issue.message))
                 .collect()

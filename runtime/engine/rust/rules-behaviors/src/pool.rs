@@ -98,23 +98,21 @@ use std::cmp::Ordering;
 use serde_json::{json, Map, Value};
 use superschematic_rules::ids::UUID_TYPES;
 use superschematic_rules::{
-    Behavior, Caller, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec,
-    Hook, KeyedRow, SchemaIssue, Veto, View,
+    Behavior, Caller, Change, ConfigCx, ConfigError, ConfigTarget, Cx, FieldSpec, Hook, KeyedRow,
+    SchemaIssue, Veto, View,
 };
 
+use crate::ajv;
 use crate::capacity::{self, Room};
 use crate::constants::OneWayKind;
-use crate::declared;
 use crate::schema::{self, Issues};
 use crate::subjects::canonical_subject;
-use crate::values;
+use crate::values::{self, bigint};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Pool";
 
-/// Pool's declaration, read in place: the copy `make behaviors` writes of the
-/// one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Pool.behavior.json");
+crate::declared::embed!("Pool");
 
 /// The operations, by their declared names: markOut and reportRoom of a
 /// row, pick of the table as a whole.
@@ -150,12 +148,6 @@ pub const OUT: &str = "out";
 /// The reason a check without room gives when it names none and the member
 /// was not out.
 const NO_ROOM: &str = "no room";
-
-/// The longest a reason may be.
-const MAX_REASON: usize = 256;
-
-// The members the configSchema takes.
-const CONFIG_KEYS: [&str; 4] = ["order", "outForMs", "permission", "recheckAfterMs"];
 
 /// An owned field or field-anchored behavior value field that `match` and
 /// `prefer` may compare against (D104): either `<anchor>` for a field-anchored
@@ -200,10 +192,7 @@ impl PoolConfig {
     /// words, then its rules, each a reason the core prefixes with the type
     /// and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<PoolConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let order = raw
             .get("order")
             .and_then(Value::as_str)
@@ -278,11 +267,11 @@ impl PoolConfig {
             order,
             out_for_ms: raw
                 .get("outForMs")
-                .and_then(whole)
+                .and_then(bigint)
                 .unwrap_or(DEFAULT_OUT_FOR_MS),
             recheck_after_ms: raw
                 .get("recheckAfterMs")
-                .and_then(whole)
+                .and_then(bigint)
                 .unwrap_or(DEFAULT_RECHECK_AFTER_MS),
             permission: raw
                 .get("permission")
@@ -320,22 +309,10 @@ impl PoolConfig {
 pub struct Pool;
 
 impl Behavior for Pool {
-    type Config = PoolConfig;
-
     // The declaration file names its four owned fields, that it arms
     // deadlines, markOut and reportRoom of a row and pick of the table, the
     // event recheck, the contract Capacity it asks and its veto.
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<PoolConfig, ConfigError> {
-        PoolConfig::parse(raw, target)
-    }
+    crate::declared::declare!(PoolConfig);
 
     // Any config may change; Pool joins a type with rows and does not leave
     // one, whose members' availability and rechecks would stay behind.
@@ -357,7 +334,16 @@ impl Behavior for Pool {
         operation: &str,
         params: &Value,
     ) -> Vec<SchemaIssue> {
-        params_issues(config, operation, params).into_issues()
+        let mut issues = Issues::default();
+        ajv::params_issues_into(file(), operation, params, &mut issues);
+        if operation == PICK {
+            for key in ["match", "prefer"] {
+                if let Some(named) = params.get(key) {
+                    named_issues(config, key, named, &mut issues);
+                }
+            }
+        }
+        issues.into_issues()
     }
 
     // A new member is open, as a breaker starts closed.
@@ -441,7 +427,7 @@ impl Behavior for Pool {
             return Ok(());
         }
         let fired = cx.now();
-        let due = payload.get("dueAt").and_then(whole).unwrap_or(fired);
+        let due = payload.get("dueAt").and_then(bigint).unwrap_or(fired);
         if let Some(until) = state.out_until.filter(|until| *until > fired) {
             return cx.arm(RECHECK, until, json!({ "dueAt": until }));
         }
@@ -501,9 +487,9 @@ impl State {
             availability: get("availability")
                 .and_then(|value| value.as_str().map(str::to_owned))
                 .unwrap_or_else(|| OPEN.to_owned()),
-            out_until: get("outUntil").as_ref().and_then(whole),
+            out_until: get("outUntil").as_ref().and_then(bigint),
             out_reason: get("outReason").and_then(|value| value.as_str().map(str::to_owned)),
-            checked_at: get("checkedAt").as_ref().and_then(whole),
+            checked_at: get("checkedAt").as_ref().and_then(bigint),
         }
     }
 }
@@ -514,7 +500,7 @@ fn next_until(view: &View<'_, PoolConfig>, params: &Value) -> i64 {
     let now = view.now();
     params
         .get("until")
-        .and_then(whole)
+        .and_then(bigint)
         .unwrap_or(now + view.config().out_for_ms)
         .max(now)
 }
@@ -572,7 +558,7 @@ fn report_room(cx: &Cx<'_, PoolConfig>, params: &Value) -> Hook<Value> {
     }
     let named = params
         .get("resetsAt")
-        .and_then(whole)
+        .and_then(bigint)
         .unwrap_or(now + config.out_for_ms);
     let kept = state.out_until.filter(|_| out);
     let until = kept.map_or(named, |kept| kept.max(named)).max(now);
@@ -846,154 +832,19 @@ fn named(value: Option<&Value>) -> Option<Map<String, Value>> {
     value.and_then(Value::as_object).cloned()
 }
 
-fn whole(value: &Value) -> Option<i64> {
-    match value {
-        Value::Number(number) => number.as_i64().or_else(|| {
-            number
-                .as_f64()
-                .filter(|n| n.is_finite() && n.fract() == 0.0)
-                .map(|n| n as i64)
-        }),
-        Value::String(text) => text.parse().ok(),
-        _ => None,
-    }
-}
-
-// ---- the configSchema and the paramsSchemas, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in config
-        .keys()
-        .filter(|key| !CONFIG_KEYS.contains(&key.as_str()))
-    {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-    match config.get("order") {
-        None => issues.push("", "required", "must have required property 'order'"),
-        Some(order) => schema::text_issues("/order", order, &mut issues),
-    }
-    if let Some(permission) = config.get("permission") {
-        schema::text_issues("/permission", permission, &mut issues);
-    }
-    for key in ["outForMs", "recheckAfterMs"] {
-        if let Some(value) = config.get(key) {
-            schema::integer_issues(
-                &schema::member("", key),
-                value,
-                Some(1000),
-                None,
-                &mut issues,
-            );
-        }
-    }
-    issues
-}
-
-// params_issues lists what an operation's parameters break of its closed
-// paramsSchema, in the behavior registry's words, and then what pick's match
-// and prefer break of the type's own fields.
-fn params_issues(config: &PoolConfig, operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    let keys: &[&str] = match operation {
-        MARK_OUT => &["reason", "until"],
-        REPORT_ROOM => &["near", "reason", "resetsAt", "room"],
-        PICK => &["exclude", "match", "prefer"],
-        _ => return issues,
-    };
-    for key in given.keys().filter(|key| !keys.contains(&key.as_str())) {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    let instant = |at: &str, value: &Value, issues: &mut Issues| {
-        schema::integer_issues(at, value, Some(0), None, issues);
-    };
-    match operation {
-        MARK_OUT => {
-            if let Some(until) = given.get("until") {
-                instant("/until", until, &mut issues);
-            }
-            match given.get("reason") {
-                None => issues.push("", "required", "must have required property 'reason'"),
-                Some(reason) => reason_issues("/reason", reason, &mut issues),
-            }
-        }
-        REPORT_ROOM => {
-            match given.get("room") {
-                None => issues.push("", "required", "must have required property 'room'"),
-                Some(room) => schema::boolean_issues("/room", room, &mut issues),
-            }
-            if let Some(near) = given.get("near") {
-                schema::boolean_issues("/near", near, &mut issues);
-            }
-            if let Some(resets) = given.get("resetsAt") {
-                instant("/resetsAt", resets, &mut issues);
-            }
-            if let Some(reason) = given.get("reason") {
-                reason_issues("/reason", reason, &mut issues);
-            }
-        }
-        _ => {
-            for key in ["match", "prefer"] {
-                if let Some(named) = given.get(key) {
-                    named_issues(config, key, named, &mut issues);
-                }
-            }
-            if let Some(exclude) = given.get("exclude") {
-                exclude_issues(exclude, &mut issues);
-            }
-        }
-    }
-    issues
-}
-
-// reason_issues lists what a reason breaks of `{ type: string, minLength:
-// 1, maxLength: 256 }`.
-fn reason_issues(at: &str, value: &Value, issues: &mut Issues) {
-    match value {
-        Value::String(text) if schema::length(text) > MAX_REASON => issues.push(
-            at,
-            "maxLength",
-            format!("must NOT have more than {MAX_REASON} characters"),
-        ),
-        other => schema::text_issues(at, other, issues),
-    }
-}
-
-// named_issues lists what a match or a prefer breaks of `{ type: object,
-// additionalProperties: { type: [string, number, boolean, null] } }`, then
-// of the type's own fields, field-anchored behavior value fields and stored
-// owned fields (`<use>.<field>`): each member names one of them, and none
-// that holds an instant. Explicit null is validated as a real match value.
+// A match or prefer may compare own, field-anchored and stored owned
+// fields, except instants. Only check fields with scalar values (including
+// explicit null), leaving the shape errors to the declaration.
 fn named_issues(config: &PoolConfig, key: &str, named: &Value, issues: &mut Issues) {
     let at = format!("/{key}");
     let Some(members) = named.as_object() else {
-        issues.push(at, "type", "must be object");
         return;
     };
     for (field, value) in members {
-        let path = schema::member(&at, field);
         if value.is_object() || value.is_array() {
-            issues.push(&path, "type", "must be string,number,boolean,null");
             continue;
         }
+        let path = schema::member(&at, field);
         match config.field(field) {
             Some(found) if found.date_time => issues.push(
                 &path,
@@ -1030,25 +881,6 @@ fn named_issues(config: &PoolConfig, key: &str, named: &Value, issues: &mut Issu
                 );
             }
         }
-    }
-}
-
-// exclude_issues lists what an exclude breaks of `{ type: array, maxItems:
-// 100, items: { type: string, minLength: 1 } }`.
-fn exclude_issues(exclude: &Value, issues: &mut Issues) {
-    let Some(items) = exclude.as_array() else {
-        issues.push("/exclude", "type", "must be array");
-        return;
-    };
-    if items.len() > MAX_EXCLUDE {
-        issues.push(
-            "/exclude",
-            "maxItems",
-            format!("must NOT have more than {MAX_EXCLUDE} items"),
-        );
-    }
-    for (index, item) in items.iter().enumerate() {
-        schema::text_issues(&format!("/exclude/{index}"), item, issues);
     }
 }
 

@@ -9,7 +9,7 @@ use superschematic_rules::civil;
 
 /// A minute, in milliseconds: `{ everyMs }` is a whole number of them.
 pub(crate) const MINUTE_MS: i64 = 60_000;
-pub(crate) const HOUR_MS: i64 = 3_600_000;
+pub(crate) const HOUR_MS: i64 = 60 * MINUTE_MS;
 pub(crate) const DAY_MS: i64 = 86_400_000;
 pub(crate) const WEEK_MS: i64 = 7 * DAY_MS;
 

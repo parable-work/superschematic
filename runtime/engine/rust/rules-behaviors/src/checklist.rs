@@ -1,27 +1,21 @@
 //! Evidence-backed completion requirements on a Workflow. A check is
 //! keyed by requirement, not signer. Approvals handles independent votes.
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use superschematic_rules::{
-    Behavior, Change, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook, Refusal,
-    SchemaIssue, SubRow, Veto, View,
+    Behavior, Change, ConfigError, ConfigTarget, Cx, GuardRequest, Hook, Refusal, SubRow, Veto,
+    View,
 };
 
-use crate::{ajv, declared, flow::flow_of, values::normalize_numbers, workflow};
+use crate::{flow::flow_of, values::normalize_numbers, workflow};
 
 pub const NAME: &str = "Checklist";
-pub const DECLARATION: &str = include_str!("../declarations/Checklist.behavior.json");
+crate::declared::embed!("Checklist");
 const CHECKS: &str = "checks";
 const RECORD: &str = "recordCheck";
-
-fn file() -> &'static Value {
-    static FILE: OnceLock<Value> = OnceLock::new();
-    FILE.get_or_init(|| ajv::file(DECLARATION))
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,19 +112,14 @@ pub struct Checklist;
 impl Behavior for Checklist {
     type Config = ChecklistConfig;
 
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
+    crate::declared::declare!();
 
     fn parse_config(
         &self,
         raw: &Value,
         target: &ConfigTarget<'_>,
     ) -> Result<ChecklistConfig, ConfigError> {
-        let issues = ajv::config_issues(file(), raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let mut config: ChecklistConfig =
             serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
         let flow = flow_of(target, raw.get("status").and_then(Value::as_str))?;
@@ -160,9 +149,7 @@ impl Behavior for Checklist {
         Ok(config)
     }
 
-    fn check_params(&self, _: &ChecklistConfig, op: &str, params: &Value) -> Vec<SchemaIssue> {
-        ajv::params_issues(file(), op, params)
-    }
+    crate::declared::check_params!();
 
     fn guard(
         &self,

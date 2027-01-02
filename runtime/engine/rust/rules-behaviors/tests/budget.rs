@@ -32,7 +32,7 @@ use superschematic_rules::{
 use superschematic_rules_behaviors::{
     budget, capacity, core, Budget, BudgetConfig, BudgetReset, INTEGER_SEGMENTS,
 };
-use support::{changed, define, refused, result, rule, shape, undescribed, veto_of};
+use support::{changed, define, refused, result, rule, shape, veto_of};
 use tables::Host;
 
 // At 2026-10-09T09:00:00.000Z, a Friday.
@@ -47,15 +47,6 @@ fn alice() -> Caller {
 
 fn caller(subject: &str, permissions: &[&str]) -> Caller {
     Caller::new(subject, permissions.iter().copied())
-}
-
-fn with(config: Value, more: Value) -> Value {
-    let mut config = config;
-    config
-        .as_object_mut()
-        .expect("an object")
-        .extend(more.as_object().expect("an object").clone());
-    config
 }
 
 // A ledger keeps its meters, with a name, a cap and an estimate.
@@ -168,73 +159,9 @@ fn the_declaration_is_the_files() {
     assert_eq!(INTEGER_SEGMENTS, ["int", "int32", "int64", "integer"]);
 }
 
-/// The checks Budget writes by hand are the declaration's configSchema,
-/// keyword for keyword, so a keyword the file gains fails this test until
-/// the checks take it; each keyword's refusal comes out in the schema
-/// loader's words.
+/// Budget reports config errors in the schema loader's words and order.
 #[test]
 fn the_config_checks_are_the_config_schema() {
-    let file: Value = serde_json::from_str(budget::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    let name = json!({"pattern": "^[a-z][A-Za-z0-9]{0,63}$", "type": "string"});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "escalate": {
-                    "additionalProperties": false,
-                    "properties": {
-                        "from": {"items": text, "minItems": 1, "type": "array", "uniqueItems": true},
-                        "transition": text
-                    },
-                    "required": ["transition", "from"],
-                    "type": "object"
-                },
-                "limitPermission": text,
-                "meters": {
-                    "additionalProperties": {
-                        "additionalProperties": false,
-                        "properties": {
-                            "limit": {"minimum": 1, "type": "integer"},
-                            "limitField": text,
-                            "reserve": {"minimum": 1, "type": "integer"},
-                            "reserveField": text,
-                            "reset": {"oneOf": [
-                                {"enum": ["hourly", "daily", "weekly", "monthly"]},
-                                {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                        "everyMs": {"minimum": 60000, "multipleOf": 60000, "type": "integer"}
-                                    },
-                                    "required": ["everyMs"],
-                                    "type": "object"
-                                }
-                            ]},
-                            "scope": name,
-                            "window": {"enum": ["rolling"]}
-                        },
-                        "type": "object"
-                    },
-                    "minProperties": 1,
-                    "propertyNames": {"pattern": "^[a-z][A-Za-z0-9]{0,63}$"},
-                    "type": "object"
-                },
-                "observePermission": text,
-                "onExceeded": {
-                    "additionalProperties": false,
-                    "properties": {
-                        "direct": {"pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,63}$", "type": "string"}
-                    },
-                    "required": ["direct"],
-                    "type": "object"
-                },
-                "status": text
-            },
-            "required": ["meters"],
-            "type": "object"
-        })
-    );
     let shaped = |config: Value| shape(&core(), &ledger(config));
     assert_eq!(
         shaped(json!({})),
@@ -330,69 +257,6 @@ fn the_config_checks_are_the_config_schema() {
 /// Each operation's closed paramsSchema, in the behavior registry's words.
 #[test]
 fn the_operations_parameters_are_held_to_their_params_schemas() {
-    let file: Value = serde_json::from_str(budget::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    let amount = json!({"minimum": 1, "type": "integer"});
-    let count = json!({"minimum": 0, "type": "integer"});
-    let closed = |properties: Value, required: &[&str]| {
-        let mut schema =
-            json!({"additionalProperties": false, "properties": properties, "type": "object"});
-        if !required.is_empty() {
-            schema["required"] = json!(required);
-        }
-        schema
-    };
-    let scoped = json!({"amount": amount, "id": text, "meter": text, "schema": text});
-    let expected = [
-        (
-            "reserve",
-            closed(json!({"amount": amount, "meter": text}), &[]),
-        ),
-        (
-            "checkReserve",
-            closed(json!({"amount": amount, "meter": text}), &[]),
-        ),
-        (
-            "recordUsage",
-            closed(
-                json!({"amount": amount, "meter": text}),
-                &["meter", "amount"],
-            ),
-        ),
-        ("settle", closed(json!({"meter": text}), &[])),
-        (
-            "setLimit",
-            closed(json!({"limit": count, "meter": text}), &["meter", "limit"]),
-        ),
-        (
-            "reserveFor",
-            closed(scoped.clone(), &["meter", "schema", "id", "amount"]),
-        ),
-        (
-            "settleFor",
-            closed(scoped.clone(), &["meter", "schema", "id", "amount"]),
-        ),
-        (
-            "recordUsageFor",
-            closed(
-                with(scoped, json!({"released": count})),
-                &["meter", "schema", "id", "amount", "released"],
-            ),
-        ),
-        (
-            "observe",
-            closed(
-                json!({"limit": count, "meter": text, "resetsAt": count, "used": count}),
-                &["meter", "used"],
-            ),
-        ),
-    ];
-    let operations = file["operations"].as_array().expect("operations");
-    assert_eq!(operations.len(), expected.len());
-    for (operation, (name, schema)) in operations.iter().zip(expected) {
-        assert_eq!(operation["name"], name);
-        assert_eq!(undescribed(&operation["paramsSchema"]), schema, "{name}");
-    }
     let mut host =
         ledger_host(json!({"meters": {"calls": {"limit": 10}}, "observePermission": "x"}));
     let message = |host: &mut Host, name: &str, params: Value| {
@@ -401,6 +265,15 @@ fn the_operations_parameters_are_held_to_their_params_schemas() {
             .unwrap()
             .to_owned()
     };
+    for operation in Budget.declaration().operations {
+        assert_eq!(
+            message(&mut host, &operation.name, json!([])),
+            format!(
+                "operation {} of behavior Budget: must be object",
+                operation.name
+            )
+        );
+    }
     assert_eq!(
         message(&mut host, "recordUsage", json!({"amount": 0, "meter": "", "x": 1})),
         "operation recordUsage of behavior Budget: must NOT have additional properties: x; /amount: must be >= 1; /meter: must NOT have fewer than 1 characters"

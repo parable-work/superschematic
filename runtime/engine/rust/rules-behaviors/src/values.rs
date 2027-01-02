@@ -8,10 +8,266 @@
 
 use std::cmp::Ordering;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
+use superschematic_rules::{SubRow, View};
 
 use crate::constants::OneWayKind;
 use crate::timers::parse_date_time;
+
+/// Read the string members of a validated list, defaulting to an empty list.
+pub(crate) fn strings(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The row a refusal names, with the key when it has one.
+pub(crate) fn row<C>(view: &View<'_, C>) -> String {
+    match view.key() {
+        Some(key) => format!("{} {key}", view.type_name()),
+        None => view.type_name().to_owned(),
+    }
+}
+
+/// On field anchors, include the field in the row's display name.
+pub(crate) fn target<C>(view: &View<'_, C>) -> String {
+    let row = row(view);
+    match view.field() {
+        Some(field) => format!("{row}'s {field}"),
+        None => row,
+    }
+}
+
+/// Subtables keyed by increasing number use ten decimal digits so that a
+/// string comparison visits their rows in numeric order.
+pub(crate) fn key_of(number: i64) -> String {
+    format!("{number:010}")
+}
+
+pub(crate) fn number_of(row: &SubRow) -> Option<i64> {
+    row.key.parse().ok()
+}
+
+/// JSON numbers may have a fraction or exponent but must represent an
+/// exact signed 64-bit integer. Parse the digits to avoid saturating a
+/// float cast or rounding an adjacent Int64 to the same value.
+pub(crate) fn whole(value: &Value) -> Option<i64> {
+    let number = value.as_number()?;
+    if let Some(n) = number.as_i64() {
+        return Some(n);
+    }
+    let text = number.as_str();
+    let (mantissa, power) = match text.split_once(['e', 'E']) {
+        Some((mantissa, power)) => (mantissa, power.parse::<i32>().ok()?),
+        None => (text, 0),
+    };
+    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = [integer, fraction].concat();
+    let significant = digits.trim_end_matches('0');
+    if matches!(significant, "" | "-") {
+        return Some(0);
+    }
+    let zeros = i32::try_from(digits.len() - significant.len()).ok()?;
+    let scale = power
+        .checked_sub(i32::try_from(fraction.len()).ok()?)?
+        .checked_add(zeros)?;
+    let multiplier = 10_i64.checked_pow(scale.try_into().ok()?)?;
+    significant.parse::<i64>().ok()?.checked_mul(multiplier)
+}
+
+/// Column readers for adapters that return BIGINT as decimal text also
+/// accept that representation. JSON-only readers use `whole` directly.
+pub(crate) fn bigint(value: &Value) -> Option<i64> {
+    match value {
+        Value::String(text) => text.parse().ok(),
+        _ => whole(value),
+    }
+}
+
+/// Declarative comparisons compare integer spellings before converting
+/// decimal expressions to floating point. Their text operands allow spaces.
+pub(crate) fn integer_operand(value: &Value) -> Option<i64> {
+    match value {
+        Value::String(text) => text.trim().parse().ok(),
+        _ => value.as_i64(),
+    }
+}
+
+#[cfg(test)]
+mod integer_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn whole_numbers_are_exact_without_saturation() {
+        let parse = |s: &str| whole(&serde_json::from_str(s).unwrap());
+        for (s, n) in [
+            ("123.00", 123),
+            ("1.23e2", 123),
+            ("-100E-2", -1),
+            ("-0.0", 0),
+            ("9007199254740993.0", 9007199254740993),
+            ("9223372036854775807", i64::MAX),
+            ("-9223372036854775808.00", i64::MIN),
+        ] {
+            assert_eq!(parse(s), Some(n), "{s}");
+        }
+        for s in [
+            "9223372036854775808",
+            "-9223372036854775809",
+            "1.0000000000000000001",
+            "1e100",
+            "1e-100",
+            "null",
+            "true",
+        ] {
+            assert_eq!(parse(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn only_text_aware_readers_accept_decimal_strings() {
+        assert_eq!(whole(&json!("17")), None);
+        assert_eq!(bigint(&json!("17")), Some(17));
+        assert_eq!(bigint(&json!(" 17 ")), None);
+        assert_eq!(bigint(&json!("17.0")), None);
+        assert_eq!(bigint(&json!(17.0)), Some(17));
+        assert_eq!(integer_operand(&json!(" 17 ")), Some(17));
+        assert_eq!(integer_operand(&json!(17.0)), None);
+    }
+}
+
+/// A number as JavaScript holds it, as JSON: a whole one under 10^21 as
+/// its digits, any other its shortest text, null for one JSON cannot
+/// write.
+pub(crate) fn number_json(value: f64) -> Value {
+    if !value.is_finite() {
+        return Value::Null;
+    }
+    // JavaScript writes -0 as 0.
+    let value = if value == 0.0 { 0.0 } else { value };
+    let text = if value.fract() == 0.0 && value.abs() < 1e21 {
+        format!("{value:.0}")
+    } else {
+        format!("{value}")
+    };
+    serde_json::from_str::<Number>(&text)
+        .map(Value::Number)
+        .unwrap_or(Value::Null)
+}
+
+// A number a row holds, as JavaScript reads it.
+pub(crate) fn number_value(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number
+            .as_f64()
+            .or_else(|| number.to_string().parse::<f64>().ok()),
+        _ => None,
+    }
+}
+
+/// An object's keys in the order a JavaScript object iterates them: the
+/// keys that are array indexes (`0` to 2^32 - 2, with no leading zero)
+/// ascending, then the rest in the order they were inserted.
+pub(crate) fn js_keys(members: &Map<String, Value>) -> Vec<&str> {
+    let index = |key: &str| -> Option<u32> {
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if key.len() > 1 && key.starts_with('0') {
+            return None;
+        }
+        key.parse::<u32>().ok().filter(|index| *index != u32::MAX)
+    };
+    let mut indexes: Vec<(u32, &str)> = Vec::new();
+    let mut rest: Vec<&str> = Vec::new();
+    for key in members.keys() {
+        match index(key) {
+            Some(at) => indexes.push((at, key)),
+            None => rest.push(key),
+        }
+    }
+    indexes.sort_unstable();
+    indexes
+        .into_iter()
+        .map(|(_, key)| key)
+        .chain(rest)
+        .collect()
+}
+
+/// `JSON.stringify(value)`, compact: an object's members in the order
+/// [`js_keys`] gives, a number as JavaScript writes the double it reads.
+pub(crate) fn stringify(value: &Value) -> String {
+    let mut out = String::new();
+    write_js(value, &mut out);
+    out
+}
+
+fn write_js(value: &Value, out: &mut String) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
+        Value::Number(number) => {
+            let double = match number.as_i64() {
+                Some(whole) => whole as f64,
+                None => number.to_string().parse::<f64>().unwrap_or(f64::NAN),
+            };
+            if !double.is_finite() {
+                out.push_str("null");
+            } else if double == 0.0 {
+                out.push('0');
+            } else {
+                out.push_str(ryu_js::Buffer::new().format(double));
+            }
+        }
+        Value::String(text) => quote_into(text, out),
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_js(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(members) => {
+            out.push('{');
+            for (index, key) in js_keys(members).into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                quote_into(key, out);
+                out.push(':');
+                write_js(&members[key], out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+// quote_into writes a string literal with JavaScript's escapes.
+fn quote_into(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
 
 // A database round trip can turn 1.00 into 1. Trim only insignificant
 // zeros, never round a precise decimal or Int64 through an f64.
@@ -75,7 +331,7 @@ fn present(value: Option<&Value>) -> Option<&Value> {
 fn json_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => {
-            match (whole(&x.to_string()), whole(&y.to_string())) {
+            match (whole_digits(&x.to_string()), whole_digits(&y.to_string())) {
                 (Some(x), Some(y)) => x == y,
                 _ => match (x.as_f64(), y.as_f64()) {
                     (Some(x), Some(y)) => x == y,
@@ -128,7 +384,7 @@ fn read(kind: OneWayKind, value: &Value) -> Option<Ordered> {
     match kind {
         OneWayKind::Boolean => match value {
             Value::Bool(flag) => Some(Ordered::Boolean(*flag)),
-            Value::Number(number) => match whole(&number.to_string())? {
+            Value::Number(number) => match whole_digits(&number.to_string())? {
                 0 => Some(Ordered::Boolean(false)),
                 1 => Some(Ordered::Boolean(true)),
                 _ => None,
@@ -141,7 +397,7 @@ fn read(kind: OneWayKind, value: &Value) -> Option<Ordered> {
             _ => None,
         },
         OneWayKind::DateTime => match value {
-            Value::Number(number) => whole(&number.to_string()).map(Ordered::Whole),
+            Value::Number(number) => whole_digits(&number.to_string()).map(Ordered::Whole),
             Value::String(text) => parse_date_time(text).map(|at| Ordered::Whole(i128::from(at))),
             _ => None,
         },
@@ -156,14 +412,14 @@ pub(crate) use superschematic_rules::civil::iso_of as date_time_text;
 // numeric reads a number's text: a whole number as one, any other as the
 // double nearest it.
 fn numeric(text: &str) -> Option<Ordered> {
-    if let Some(n) = whole(text) {
+    if let Some(n) = whole_digits(text) {
         return Some(Ordered::Whole(n));
     }
     text.parse::<f64>().ok().map(Ordered::Number)
 }
 
 // whole reads text that is a whole number, digits with an optional minus.
-fn whole(text: &str) -> Option<i128> {
+fn whole_digits(text: &str) -> Option<i128> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;

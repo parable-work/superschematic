@@ -28,7 +28,7 @@ use superschematic_rules::{
     TypeSpec, UseSpec,
 };
 use superschematic_rules_behaviors::{core, pool, Pool, ONE_WAY_NUMBERS};
-use support::{changed, define, refused, result, rule, shape, undescribed, veto_of};
+use support::{changed, define, refused, result, rule, shape, veto_of};
 use tables::Host;
 
 // 2026-03-01T00:00:00Z.
@@ -193,27 +193,9 @@ fn the_declaration_is_the_files() {
     assert_eq!(pool::MAX_MEMBERS, 4 * superschematic_rules::LINKED_PAGE);
 }
 
-/// The checks Pool writes by hand are the declaration's configSchema,
-/// keyword for keyword; each comes out in the schema loader's words.
+/// Pool reports config errors in the schema loader's words and order.
 #[test]
 fn the_config_checks_are_the_config_schema() {
-    let file: Value = serde_json::from_str(pool::DECLARATION).expect("it parses");
-    let text = json!({"minLength": 1, "type": "string"});
-    let at_least = json!({"minimum": 1000, "type": "integer"});
-    assert_eq!(
-        undescribed(&file["configSchema"]),
-        json!({
-            "additionalProperties": false,
-            "properties": {
-                "order": text,
-                "outForMs": at_least,
-                "permission": text,
-                "recheckAfterMs": at_least
-            },
-            "required": ["order"],
-            "type": "object"
-        })
-    );
     let shaped = |config: Value| shape(&core(), &pooled(config));
     assert_eq!(shaped(json!([])), ["/config: must be object"]);
     assert_eq!(
@@ -266,39 +248,10 @@ fn order_names_a_number_field_of_the_type() {
     }
 }
 
-/// The checks of each operation's parameters are its paramsSchema, keyword
-/// for keyword, in the registry's words; pick's match and prefer name own
-/// fields that hold no instant.
+/// The registry orders schema and field errors together. Pick's match
+/// and prefer may name only comparable fields.
 #[test]
 fn the_params_checks_are_the_params_schemas() {
-    let file: Value = serde_json::from_str(pool::DECLARATION).expect("it parses");
-    let schema_of = |name: &str| {
-        let operation = file["operations"]
-            .as_array()
-            .expect("operations")
-            .iter()
-            .find(|operation| operation["name"] == name)
-            .expect("the operation");
-        undescribed(&operation["paramsSchema"])
-    };
-    let reason = json!({"maxLength": 256, "minLength": 1, "type": "string"});
-    let instant = json!({"minimum": 0, "type": "integer"});
-    let named = json!({"additionalProperties": {"type": ["string", "number", "boolean", "null"]}, "type": "object"});
-    assert_eq!(
-        schema_of("markOut"),
-        json!({"additionalProperties": false, "properties": {"reason": reason, "until": instant}, "required": ["reason"], "type": "object"})
-    );
-    assert_eq!(
-        schema_of("reportRoom"),
-        json!({"additionalProperties": false, "properties": {"near": {"type": "boolean"}, "reason": reason, "resetsAt": instant, "room": {"type": "boolean"}}, "required": ["room"], "type": "object"})
-    );
-    assert_eq!(
-        schema_of("pick"),
-        json!({"additionalProperties": false, "properties": {
-            "exclude": {"items": {"minLength": 1, "type": "string"}, "maxItems": 100, "type": "array"},
-            "match": named, "prefer": named
-        }, "type": "object"})
-    );
     let mut host = two();
     let message = |host: &mut Host, name: &str, params: Value| {
         let outcome = if name == pool::PICK {
@@ -326,6 +279,12 @@ fn the_params_checks_are_the_params_schemas() {
     assert_eq!(
         message(&mut host, "pick", json!({"match": {"vendor": {"x": 1}, "openedAt": 5, "owner": null}, "prefer": [], "exclude": [""]})),
         "operation pick of behavior Pool: /exclude/0: must NOT have fewer than 1 characters; /match/openedAt: openedAt holds an instant, which match compares no value of; /match/vendor: must be string,number,boolean,null; /prefer: must be object"
+    );
+    // A malformed value must not also trigger a field error. A valid null
+    // still names a field, and field errors sort with the schema errors.
+    assert_eq!(
+        message(&mut host, "pick", json!({"match": {"unlisted": [], "openedAt": null}, "prefer": {"bad": {}}})),
+        "operation pick of behavior Pool: /match/openedAt: openedAt holds an instant, which match compares no value of; /match/unlisted: must be string,number,boolean,null; /prefer/bad: must be string,number,boolean,null"
     );
     let many: Vec<String> = (0..=pool::MAX_EXCLUDE).map(|n| format!("k{n}")).collect();
     assert_eq!(

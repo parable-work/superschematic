@@ -99,9 +99,7 @@
 //! with cron among `kinds`, `retry` an outcome of `outcomes` within the
 //! bounds, `status` with `endOn`, and `endOn`'s states those of the
 //! Workflow it reads ([`crate::flow`]). The operations' parameters are held
-//! to their closed paramsSchemas in the behavior registry's words. The core
-//! runs no JSON Schema, so the schemas' checks are written here, held to the
-//! declaration file by this crate's tests.
+//! to their closed paramsSchemas in the behavior registry's words.
 //!
 //! configChange: any change is allowed, an added and a removed use included.
 //! A dropped kind holds new sets alone, and a live schedule of it keeps
@@ -118,24 +116,20 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Heard, Hook, Refusal,
-    SchemaIssue, Stop, SubRow, Veto, View,
+    Behavior, Change, ConfigError, ConfigTarget, Cx, Heard, Hook, Refusal, SchemaIssue, Stop,
+    SubRow, Veto, View,
 };
 
 use crate::calendar::{Cron, Zone};
-use crate::declared;
 use crate::flow::flow_of;
-use crate::schema::{self, Issues};
 use crate::timers::parse_date_time;
-use crate::values::date_time_text;
+use crate::values::{bigint, date_time_text, row, strings, whole};
 use crate::workflow;
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Schedules";
 
-/// Schedules' declaration, read in place: the copy `make behaviors` writes of
-/// the one the compiler registers.
-pub const DECLARATION: &str = include_str!("../declarations/Schedules.behavior.json");
+crate::declared::embed!("Schedules");
 
 /// The sub-table of a row's schedules, keyed by name.
 pub const SCHEDULES: &str = "schedules";
@@ -169,31 +163,8 @@ pub const DEFAULT_MIN_MS: i64 = 60_000;
 /// may be when it is set, when the config gives none: thirty days.
 pub const DEFAULT_MAX_MS: i64 = 2_592_000_000;
 
-// The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 10] = [
-    "endOn",
-    "kinds",
-    "max",
-    "maxMs",
-    "minMs",
-    "outcomes",
-    "permission",
-    "retry",
-    "status",
-    "timeZone",
-];
-const RETRY_KEYS: [&str; 2] = ["afterMs", "outcome"];
-const END_ON_KEYS: [&str; 1] = ["enters"];
-
 // The kinds the configSchema's enum takes, in its order.
 const KINDS: [&str; 3] = ["after", "every", "cron"];
-
-// What the configSchema holds max, the bounds and the outcomes to.
-const MAX_MAX: i64 = 100;
-const MIN_BOUND_MS: i64 = 1000;
-const MAX_OUTCOMES: usize = 32;
-const OUTCOME_PATTERN: &str = "^[a-z][a-z0-9_]*$";
-const OUTCOME_MAX_LENGTH: usize = 64;
 
 // The states of a schedule, and what finished one.
 const ACTIVE: &str = "active";
@@ -271,10 +242,7 @@ impl SchedulesConfig {
     /// words, then by Schedules' rules, a rule's reason which the core
     /// prefixes with the type and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<SchedulesConfig, ConfigError> {
-        let issues = config_issues(raw);
-        if !issues.is_empty() {
-            return Err(ConfigError::Schema(issues.into_issues()));
-        }
+        crate::ajv::check_config(file(), raw)?;
         let number = |key: &str| raw.get(key).and_then(whole);
         let text = |key: &str| raw.get(key).and_then(Value::as_str).map(str::to_owned);
         let max = number("max").unwrap_or(1);
@@ -399,42 +367,16 @@ impl SchedulesConfig {
 pub struct Schedules;
 
 impl Behavior for Schedules {
-    type Config = SchedulesConfig;
-
     // The declaration file names its schedules sub-table, that it arms
     // deadlines and hears its row's writes, its six operations, its event
     // run and its five vetoes.
-    fn declaration(&self) -> Declaration {
-        declared::declaration(DECLARATION)
-    }
-
-    fn parse_config(
-        &self,
-        raw: &Value,
-        target: &ConfigTarget<'_>,
-    ) -> Result<SchedulesConfig, ConfigError> {
-        SchedulesConfig::parse(raw, target)
-    }
+    crate::declared::declare!(SchedulesConfig);
 
     // Any change, an added and a removed use included: Schedules keeps no
     // owned field, and each config's rules hold the writes made under it.
-    fn config_change(
-        &self,
-        _cx: &ConfigCx<'_>,
-        _before: Option<&SchedulesConfig>,
-        _after: Option<&SchedulesConfig>,
-    ) -> Hook<Option<String>> {
-        Ok(None)
-    }
+    crate::declared::config_change!(any);
 
-    fn check_params(
-        &self,
-        _config: &SchedulesConfig,
-        operation: &str,
-        params: &Value,
-    ) -> Vec<SchemaIssue> {
-        params_issues(operation, params).into_issues()
-    }
+    crate::declared::check_params!();
 
     // settle answers its operations before any use's guard is asked (D104):
     // the parameter rules, the permission, the name's row, the answers that
@@ -692,8 +634,8 @@ impl Schedule {
             set_at: at("setAt"),
             next_at: at("nextAt"),
             retry_at: at("retryAt"),
-            runs: row.value("runs").and_then(integer).unwrap_or(0),
-            attempt: row.value("attempt").and_then(integer),
+            runs: row.value("runs").and_then(bigint).unwrap_or(0),
+            attempt: row.value("attempt").and_then(bigint),
             last_at: at("lastAt"),
             last_outcome: text("lastOutcome"),
             finished_at: at("finishedAt"),
@@ -1321,14 +1263,6 @@ fn flagged(mut view: Map<String, Value>, flag: &str) -> Value {
     Value::Object(view)
 }
 
-// row names the row a refusal is about: its type and its key.
-fn row<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
-}
-
 // both lists names as a refusal says them: `a and b`, `a, b and c`.
 fn both(names: &[&str]) -> String {
     match names {
@@ -1342,41 +1276,10 @@ fn text_of<'p>(params: &'p Value, key: &str) -> &'p str {
     params.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-// strings reads a list of strings a schema let through.
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
-}
-
 // instant is a time in epoch milliseconds as ISO 8601 text, or its digits
 // past the range toISOString writes.
 fn instant(ms: i64) -> String {
     date_time_text(ms).unwrap_or_else(|| ms.to_string())
-}
-
-// whole reads a whole number a schema let through: 2 or 2.0.
-fn whole(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    number.as_i64().or_else(|| {
-        number
-            .as_f64()
-            .filter(|n| n.is_finite() && n.fract() == 0.0)
-            .map(|n| n as i64)
-    })
-}
-
-// integer reads a whole number as a row holds it: a JSON number, or a
-// decimal string, as an adapter may read a BIGINT.
-fn integer(value: &Value) -> Option<i64> {
-    match value {
-        Value::String(text) => text.parse().ok(),
-        other => whole(other),
-    }
 }
 
 // millis reads a date-time as a row holds it: epoch milliseconds, a decimal
@@ -1386,270 +1289,6 @@ fn millis(value: Option<&Value>) -> Option<i64> {
         Value::String(text) => text.parse().ok().or_else(|| parse_date_time(text)),
         other => whole(other),
     }
-}
-
-// ---- the configSchema and the paramsSchemas, in ajv's words ----
-
-// config_issues lists what a config breaks of the declaration's
-// configSchema, in the schema loader's words.
-fn config_issues(raw: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let Some(config) = raw.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    for key in ["max", "kinds", "outcomes"] {
-        if !config.contains_key(key) {
-            issues.push(
-                "",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(max) = config.get("max") {
-        schema::integer_issues("/max", max, Some(1), Some(MAX_MAX), &mut issues);
-    }
-    for key in ["minMs", "maxMs"] {
-        if let Some(bound) = config.get(key) {
-            schema::integer_issues(
-                &schema::member("", key),
-                bound,
-                Some(MIN_BOUND_MS),
-                None,
-                &mut issues,
-            );
-        }
-    }
-    if let Some(kinds) = config.get("kinds") {
-        kinds_issues(kinds, &mut issues);
-    }
-    if let Some(outcomes) = config.get("outcomes") {
-        outcomes_issues(outcomes, &mut issues);
-    }
-    if let Some(retry) = config.get("retry") {
-        retry_issues(retry, &mut issues);
-    }
-    if let Some(end_on) = config.get("endOn") {
-        end_on_issues(end_on, &mut issues);
-    }
-    for key in ["timeZone", "status", "permission"] {
-        if let Some(value) = config.get(key) {
-            schema::text_issues(&schema::member("", key), value, &mut issues);
-        }
-    }
-    issues
-}
-
-fn kinds_issues(kinds: &Value, issues: &mut Issues) {
-    let at = "/kinds";
-    let Some(items) = kinds.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    for (i, item) in items.iter().enumerate() {
-        if !item.as_str().is_some_and(|kind| KINDS.contains(&kind)) {
-            issues.push(
-                format!("{at}/{i}"),
-                "enum",
-                format!("must be one of {}", KINDS.map(schema::quoted).join(", ")),
-            );
-        }
-    }
-    if let Some((j, i)) = schema::duplicate_value(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-fn outcomes_issues(outcomes: &Value, issues: &mut Issues) {
-    let at = "/outcomes";
-    let Some(items) = outcomes.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    if items.len() > MAX_OUTCOMES {
-        issues.push(
-            at,
-            "maxItems",
-            format!("must NOT have more than {MAX_OUTCOMES} items"),
-        );
-    }
-    for (i, item) in items.iter().enumerate() {
-        let at = format!("{at}/{i}");
-        let Some(outcome) = item.as_str() else {
-            issues.push(at, "type", "must be string");
-            continue;
-        };
-        if schema::length(outcome) > OUTCOME_MAX_LENGTH {
-            issues.push(
-                &at,
-                "maxLength",
-                format!("must NOT have more than {OUTCOME_MAX_LENGTH} characters"),
-            );
-        }
-        if !is_outcome(outcome) {
-            issues.push(
-                &at,
-                "pattern",
-                format!("must match pattern \"{OUTCOME_PATTERN}\""),
-            );
-        }
-    }
-    if let Some((j, i)) = schema::duplicate_value(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// is_outcome says whether an outcome matches OUTCOME_PATTERN.
-fn is_outcome(outcome: &str) -> bool {
-    let mut chars = outcome.chars();
-    chars.next().is_some_and(|first| first.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-}
-
-fn retry_issues(retry: &Value, issues: &mut Issues) {
-    let at = "/retry";
-    let Some(members) = retry.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &RETRY_KEYS, issues);
-    for key in ["outcome", "afterMs"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    if let Some(outcome) = members.get("outcome") {
-        schema::text_issues(&schema::member(at, "outcome"), outcome, issues);
-    }
-    if let Some(after_ms) = members.get("afterMs") {
-        schema::integer_issues(
-            &schema::member(at, "afterMs"),
-            after_ms,
-            Some(MIN_BOUND_MS),
-            None,
-            issues,
-        );
-    }
-}
-
-fn end_on_issues(end_on: &Value, issues: &mut Issues) {
-    let at = "/endOn";
-    let Some(members) = end_on.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    unknown_keys(at, members, &END_ON_KEYS, issues);
-    let Some(enters) = members.get("enters") else {
-        issues.push(at, "required", "must have required property 'enters'");
-        return;
-    };
-    let at = "/endOn/enters";
-    let Some(items) = enters.as_array() else {
-        issues.push(at, "type", "must be array");
-        return;
-    };
-    if items.is_empty() {
-        issues.push(at, "minItems", "must NOT have fewer than 1 items");
-    }
-    for (i, item) in items.iter().enumerate() {
-        schema::text_issues(&format!("{at}/{i}"), item, issues);
-    }
-    if let Some((j, i)) = schema::duplicate_value(items) {
-        issues.push(
-            at,
-            "uniqueItems",
-            format!("must NOT have duplicate items (items ## {j} and {i} are identical)"),
-        );
-    }
-}
-
-// unknown_keys lists the members a closed object does not take, in the
-// schema loader's words.
-fn unknown_keys(at: &str, members: &Map<String, Value>, known: &[&str], issues: &mut Issues) {
-    for key in members.keys().filter(|key| !known.contains(&key.as_str())) {
-        issues.push(
-            at,
-            "additionalProperties",
-            format!("unknown key {}", schema::quoted(key)),
-        );
-    }
-}
-
-// params_issues lists what an operation's parameters break of its closed
-// paramsSchema, in the behavior registry's words.
-fn params_issues(operation: &str, params: &Value) -> Issues {
-    let mut issues = Issues::default();
-    let (keys, required): (&[&str], &[&str]) = match operation {
-        SET_SCHEDULE => (&["after", "cron", "every", "name", "timeZone"], &["name"]),
-        PAUSE_SCHEDULE | RESUME_SCHEDULE | CANCEL_SCHEDULE => (&["name"], &["name"]),
-        REPORT_RUN => (
-            &["attempt", "name", "outcome", "run"],
-            &["name", "run", "outcome"],
-        ),
-        LIST_SCHEDULES => (&["name"], &[]),
-        _ => return issues,
-    };
-    let Some(given) = params.as_object() else {
-        issues.push("", "type", "must be object");
-        return issues;
-    };
-    for key in given.keys().filter(|key| !keys.contains(&key.as_str())) {
-        issues.push(
-            "",
-            "additionalProperties",
-            format!("must NOT have additional properties: {key}"),
-        );
-    }
-    for key in required {
-        if !given.contains_key(*key) {
-            issues.push(
-                "",
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
-    }
-    for (key, value) in given {
-        let at = schema::member("", key);
-        match (operation, key.as_str()) {
-            (SET_SCHEDULE, "name") => match value.as_str() {
-                Some(name) => {
-                    for (keyword, message) in schema::name_issues(name) {
-                        issues.push(&at, keyword, message);
-                    }
-                }
-                None => issues.push(&at, "type", "must be string"),
-            },
-            (SET_SCHEDULE, "after" | "every") | (REPORT_RUN, "run" | "attempt") => {
-                schema::integer_issues(&at, value, Some(1), None, &mut issues);
-            }
-            (_, "name" | "cron" | "timeZone" | "outcome") => {
-                schema::text_issues(&at, value, &mut issues);
-            }
-            _ => {}
-        }
-    }
-    issues
 }
 
 #[cfg(test)]
@@ -1665,8 +1304,8 @@ mod tests {
 
     #[test]
     fn a_rows_values_are_read_as_an_adapter_gives_them() {
-        assert_eq!(integer(&json!("12")), Some(12));
-        assert_eq!(integer(&json!(12.0)), Some(12));
+        assert_eq!(bigint(&json!("12")), Some(12));
+        assert_eq!(bigint(&json!(12.0)), Some(12));
         assert_eq!(
             millis(Some(&json!(1_772_323_200_000_i64))),
             Some(1_772_323_200_000)
@@ -1680,6 +1319,8 @@ mod tests {
             Some(1_772_323_200_000)
         );
         assert_eq!(millis(Some(&Value::Null)), None);
+        let outcomes = &file()["configSchema"]["properties"]["outcomes"]["items"];
+        let is_outcome = |name: &str| crate::ajv::valid(outcomes, &Value::from(name));
         assert!(is_outcome("told") && is_outcome("not_told2"));
         assert!(!is_outcome("Told") && !is_outcome("2x") && !is_outcome(""));
     }

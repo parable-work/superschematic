@@ -163,17 +163,24 @@ fn the_config_is_the_declaration_files_schema_and_a_member_that_waits_is_refused
             "retryBackoffMs"
         ]
     );
+    assert!(define(
+        &core(),
+        &review(json!({
+            "maxBodyLength": 40000,
+            "editWindowMs": 1000,
+            "blocks": ["ref", "action", "code", "attachment"]
+        }))
+    )
+    .is_ok());
     assert_eq!(
-        schema["properties"]["maxBodyLength"],
-        json!({"maximum": 40000, "minimum": 1, "type": "integer"})
-    );
-    assert_eq!(
-        schema["properties"]["editWindowMs"],
-        json!({"minimum": 1000, "type": "integer"})
-    );
-    assert_eq!(
-        schema["properties"]["blocks"],
-        json!({"items": {"enum": ["ref", "action", "code", "attachment"]}, "type": "array", "uniqueItems": true})
+        shape(
+            &core(),
+            &review(json!({"editWindowMs": 999, "maxBodyLength": 40001}))
+        ),
+        [
+            "/config/editWindowMs: must be >= 1000",
+            "/config/maxBodyLength: must be <= 40000",
+        ]
     );
     assert!(define(&core(), &review(json!({}))).is_ok());
     assert!(define(
@@ -370,14 +377,6 @@ fn the_parameters_are_the_declaration_files_schemas() {
         );
     }
     let post = schema_of("post");
-    assert_eq!(
-        post["properties"]["body"],
-        json!({"maxLength": 40000, "minLength": 1, "pattern": "\\S", "type": "string"})
-    );
-    assert_eq!(
-        post["properties"]["mentions"],
-        json!({"items": {"maxLength": 256, "minLength": 1, "pattern": "^\\S+$", "type": "string"}, "maxItems": 50, "type": "array", "uniqueItems": true})
-    );
     let kinds: Vec<&Value> = post["properties"]["blocks"]["items"]["oneOf"]
         .as_array()
         .expect("oneOf")
@@ -394,14 +393,6 @@ fn the_parameters_are_the_declaration_files_schemas() {
         ]
     );
     assert_eq!(post["properties"]["blocks"]["maxItems"], json!(20));
-    assert_eq!(
-        schema_of("listEdits")["properties"]["limit"],
-        json!({"maximum": 500, "minimum": 1, "type": "integer"})
-    );
-    assert_eq!(
-        schema_of("listMessages")["properties"]["limit"],
-        json!({"maximum": 100, "minimum": 1, "type": "integer"})
-    );
     // A malformed block meets every kind's schema and the oneOf's.
     let mut host = Host::new(core(), review(json!({})));
     changed(host.create(&caller("alice", &[]), "r1", json!({"title": "Plan"})));
