@@ -75,7 +75,7 @@ func TestRustRouterEmitsOperationAutonomy(t *testing.T) {
 		`pub route_gate: Option<Arc<dyn RouteGate>>,`,
 		`mcp_gated: Option<Extension<McpGated>>,`,
 		`let gate_body = if state.route_gate.is_some() {`,
-		`if let Some(response) = check_route_gate(`,
+		`if let Some(response) = check_route_gate_bytes(`,
 		`operation: "invoices.payInvoice",`,
 		`method: "POST",`,
 		`class: Some("moneyMovement"),`,

@@ -262,8 +262,13 @@ func TestGoServerNamesTheTenantOfItsMCPTaskTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	words := strings.Join(strings.Fields(string(main)), " ")
-	if want := "tc, err := tenancy.RestoreForWorker(claim.TenantID) if err != nil { return err } ctx = tenancy.WithContext(ctx, tc) return fixtureAgentRunsGoApiMCPTasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)"; !strings.Contains(words, want) {
-		t.Errorf("main.go lacks %s:\n%s", want, main)
+	for _, want := range []string{
+		"worker.FromClaims(fixtureAgentRunsGoApiMCPWork.Claim, worker.RequireTenant,",
+		"return fixtureAgentRunsGoApiMCPTasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)",
+	} {
+		if !strings.Contains(words, want) {
+			t.Errorf("main.go lacks %s:\n%s", want, main)
+		}
 	}
 	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t)}
 	goIn(t, serverDir, env, "mod", "tidy")
@@ -467,37 +472,16 @@ func TestMCPTasksTenancy(t *testing.T) {
 		_ = worker.Run(workerCtx, worker.Queue{
 			Name:  "AgentTaskWork",
 			Lease: orm.AgentTaskWorkLease,
-			Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-				claims, err := work.Claim(ctx, n, lease)
+			Claim: worker.FromClaims(work.Claim, worker.RequireTenant, func(ctx context.Context, claim orm.AgentTaskWorkClaim) error {
+				err := tasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)
+				mu.Lock()
+				defer mu.Unlock()
+				handled[claim.TenantID+" "+claim.Message.Action]++
 				if err != nil {
-					return nil, err
+					failures = append(failures, err.Error())
 				}
-				messages := make([]worker.Message, len(claims))
-				for i, claim := range claims {
-					messages[i] = worker.Message{
-						ID:          claim.ID,
-						Token:       claim.Token,
-						Attempt:     claim.Attempt,
-						Traceparent: claim.Traceparent,
-						Handle: func(ctx context.Context) error {
-							tc, err := tenancy.RestoreForWorker(claim.TenantID)
-							if err != nil {
-								return err
-							}
-							ctx = tenancy.WithContext(ctx, tc)
-							err = tasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)
-							mu.Lock()
-							defer mu.Unlock()
-							handled[claim.TenantID+" "+claim.Message.Action]++
-							if err != nil {
-								failures = append(failures, err.Error())
-							}
-							return err
-						},
-					}
-				}
-				return messages, nil
-			},
+				return err
+			}),
 			Extend:   work.Extend,
 			Complete: work.Complete,
 			Fail:     work.Fail,

@@ -28,7 +28,7 @@
 // @schemas/ts-shop-implementation, at typescript/ts-shop
 
 import { createLogger, serviceCredentialFor, type Database, type Service, disabledMemoryStore, type MemoryStore, type MemoryStoreConnection } from '@superschematic/http-runtime';
-import { connectPostgres, postgresQueue, queueWakesSettled } from '@superschematic/http-runtime/postgres';
+import { connectPostgres, postgresQueue, workerQueueOf, queueWakesSettled } from '@superschematic/http-runtime/postgres';
 import { runWorker, workerConcurrency, workerDrain } from '@superschematic/http-runtime/worker';
 import { startTelemetry, type Telemetry } from '@superschematic/http-runtime/telemetry';
 import type { Pool } from 'pg';
@@ -89,27 +89,13 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const workers = await construct('ts-shop', 'workers', () => tsShopImpl.createWorkers(tsShopDeps));
   const concurrency = workerConcurrency(2);
   const queue = postgresQueue(tsDbPool, cartAbandonedQueue);
+  const workerQueue = workerQueueOf(queue, {
+    telemetry,
+    handle: (claim, handlerSignal) => workers.remindShoppers(claim.message, handlerSignal),
+  });
   logger.info('worker started', { api: 'ts-shop', class: 'RemindShoppers', queue: queue.name, concurrency });
   await runWorker(
-    {
-      name: queue.name,
-      leaseSeconds: queue.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => workers.remindShoppers(claim.message, handlerSignal)),
-        })),
-      extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
-      complete: (id, token) => queue.complete(id, token),
-      fail: (id, token, cause) => queue.fail(id, token, cause),
-      release: (id, token) => queue.release(id, token),
-      prune: limit => queue.prune(limit),
-      slot: slots => queue.slot(slots),
-      nextDue: () => queue.nextDue(),
-    },
+    workerQueue,
     { signal, concurrency, graceMs: GRACE_MS, logger, drain: workerDrain() }
   );
 }

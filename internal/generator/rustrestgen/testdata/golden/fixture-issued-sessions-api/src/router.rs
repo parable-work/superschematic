@@ -23,7 +23,7 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    error_response, openapi_router, operation_response, query_values, raw_body_bytes,
     request_ids,
 };
 use superschematic_http_runtime::{
@@ -35,8 +35,6 @@ use superschematic_http_runtime::{
     RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
     ServiceMode, REQUEST_ID_HEADER,
 };
-#[cfg(feature = "server")]
-use superschematic_http_runtime::check_route_gate;
 use superschematic_http_runtime::{
     check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
 };
@@ -84,16 +82,16 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// client against one budget.
 #[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
-    let limits = options.rate_limits.clone();
-    // With no transport under the router (`Api::handle`, D116), each
-    // route's rate limit, body limit and timeout are its host's.
-    let transport = options.transport;
     let identity_service = Arc::clone(implementations.authenticator.service());
-    let authenticator: Arc<dyn Authenticator> = implementations.authenticator.clone();
     let state = Arc::new(RouterState {
         implementations,
         route_gate: options.route_gate.clone(),
     });
+    let limits = options.rate_limits.clone();
+    // With no transport under the router (`Api::handle`, D116), each
+    // route's rate limit, body limit and timeout are its host's.
+    let transport = options.transport;
+    let authenticator: Arc<dyn Authenticator> = state.implementations.authenticator.clone();
     let mut router: Router<Arc<RouterState>> = Router::new();
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&authenticator), &[])
@@ -233,6 +231,56 @@ fn identity_handler(service: &Arc<identity::Service>, op: &str) -> MethodRouter<
         .unwrap_or_else(|| panic!("the identity runtime has no operation {op}"))
 }
 
+/// Captures and query pairs in decoder order. Axum has already decoded
+/// captures once. Direct dispatch receives the raw path from match_route.
+struct RouteInput<'a> {
+    headers: &'a HeaderMap,
+    path_params: HashMap<String, String>,
+    query: QueryValues,
+}
+
+#[cfg(feature = "server")]
+type ServerPath = Result<Path<HashMap<String, String>>, PathRejection>;
+
+impl<'a> RouteInput<'a> {
+    #[cfg(feature = "server")]
+    fn server(
+        headers: &'a HeaderMap,
+        path: Option<(&Uri, ServerPath)>,
+        query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    ) -> Result<Self, ApiError> {
+        let path_params = match path {
+            None => HashMap::new(),
+            Some((uri, Ok(Path(params)))) if path_is_percent_encoded(uri.path()) => params,
+            _ => return Err(ApiError::bad_request("The request path is not valid percent-encoding")),
+        };
+        Ok(Self { headers, path_params, query: query_values(query)? })
+    }
+
+    fn direct(
+        parts: &'a http::request::Parts,
+        raw_params: HashMap<String, String>,
+    ) -> Result<Self, ApiError> {
+        let path_params = if raw_params.is_empty() {
+            raw_params
+        } else {
+            decode_path_captures(parts.uri.path(), raw_params)?
+        };
+        Ok(Self {
+            headers: &parts.headers,
+            path_params,
+            query: query_values_from_uri(&parts.uri)?,
+        })
+    }
+}
+
+/// The values passed to the implementation after decoding and route admission.
+struct Prepared<A> {
+    ctx: RequestContext,
+    args: A,
+    request_id: Option<String>,
+}
+
 fn method_from_str(method: &str) -> Method {
     match method {
         "get" => Method::GET,
@@ -270,26 +318,23 @@ async fn run_greeting_greet(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_greeting_greet(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_greeting_greet(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<()>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/greeting".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
+    ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "greeting.greet",
@@ -304,8 +349,28 @@ async fn handle_greeting_greet(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args: (), request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_greeting_greet(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args: (), request_id } = match prepare_greeting_greet(
+        RouteInput::server(&headers, None, query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_greeting_greet(
         state.as_ref(),
         ctx,
@@ -335,36 +400,16 @@ async fn dispatch_greeting_greet(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/greeting".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args: (), request_id } = match prepare_greeting_greet(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "greeting.greet",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_greeting_greet(
             state.as_ref(),
             ctx,
@@ -1329,22 +1374,11 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("PUT", "/api/auth/admin/users/{id}/roles/{roleId}", DirectRoute::Identity20),
 ];
 
-/// Dispatches an API route directly without axum, applying request IDs and
-/// minimum client version checks around the matched operation handler.
-pub(super) async fn handle_routes(
+async fn dispatch_route(
     state: &Arc<RouterState>,
-    options: &RouterOptions,
-    mut request: http::Request<Bytes>,
+    request: http::Request<Bytes>,
 ) -> http::Response<Bytes> {
-    let request_id = request_id_of(request.headers());
-    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
-        request.headers_mut().insert(REQUEST_ID_HEADER, value);
-    }
-    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
-        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
-    }
-    let is_head = *request.method() == Method::HEAD;
-    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+    match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
         RouteMatch::Matched { handler, params } => match handler {
             DirectRoute::Op0 => dispatch_greeting_greet(Arc::clone(state), request, params).await,
             DirectRoute::Identity0 => {
@@ -1413,7 +1447,25 @@ pub(super) async fn handle_routes(
         },
         RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
         RouteMatch::NotFound => not_found_response(),
-    };
+    }
+}
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = dispatch_route(state, request).await;
     let mut response = stamp_request_id(response, &request_id);
     if is_head {
         *response.body_mut() = Bytes::new();

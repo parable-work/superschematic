@@ -195,7 +195,7 @@ func TestGeneratePoolOperations(t *testing.T) {
 			"export type WorkersConstructor",
 		},
 		BehaviorWorkersFile: {
-			"export function accountRechecksQueues(pool: Pool, orm: FixturePoolDbOrm, workers: Workers, logger?: Logger): WorkerQueue[] {",
+			"export function accountRechecksQueues(pool: Pool, orm: FixturePoolDbOrm, workers: Workers, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {",
 			"if (message.useId === 'Pool' && message.kind === 'recheck') {",
 		},
 	} {

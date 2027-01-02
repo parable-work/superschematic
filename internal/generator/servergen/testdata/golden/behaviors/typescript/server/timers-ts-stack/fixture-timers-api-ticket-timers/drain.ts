@@ -45,10 +45,10 @@
 
 import { env, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import { createLogger, type DatabaseConnection } from '@superschematic/http-runtime';
-import { binding, stackEnvOf, installQueueWakes, queueWakesSettled, fanOutFiring, scheduleSelfWake } from '@superschematic/http-runtime/workers';
+import { binding, stackEnvOf, installQueueWakes, queueWakesSettled, fanOutFiring, runDrainFiring } from '@superschematic/http-runtime/workers';
 import { startWorkersTelemetry } from '@superschematic/http-runtime/workers-telemetry';
 import { hyperdrivePool, withHyperdrive, workersPostgresPool } from '@superschematic/http-runtime/hyperdrive';
-import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds, workerInstances, workerTickSeconds } from '@superschematic/http-runtime/worker';
+import { workerConcurrency, workerDrainSeconds, workerInstances, workerTickSeconds } from '@superschematic/http-runtime/worker';
 import type { Pool } from 'pg';
 import { createOrm as createFixtureTimersDbOrm } from '@schemas/fixture-timers-db-types/orm';
 import * as fixtureTimersApiApi from '@schemas/fixture-timers-api-api';
@@ -64,7 +64,7 @@ interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
 }
 
-/** How long the running handlers may finish once a firing's window is over: the @behaviorWorker's grace. */
+/** How long the running handlers may finish once a firing's window is over. */
 const GRACE_MS = 8 * 1000;
 
 const logger = createLogger({ stack: 'timers-ts-stack', worker: 'fixture-timers-api-ticket-timers' });
@@ -73,9 +73,9 @@ const logger = createLogger({ stack: 'timers-ts-stack', worker: 'fixture-timers-
 // here, and Cloudflare refuses the version.
 const telemetry = startWorkersTelemetry(env, { service: 'fixture-timers-api-ticket-timers', stack: 'timers-ts-stack', kind: 'worker', logger });
 
-// How many messages a claim takes and a firing handles at a time, how long a
-// firing claims, and the fallback cron tick interval, from the Worker's
-// bindings: a refused value throws here, and Cloudflare refuses the version.
+// How many messages a firing handles at a time, how long it claims, and the
+// fallback cron tick interval, from the Worker's bindings: a refused value
+// throws here, and Cloudflare refuses the version.
 const concurrency = workerConcurrency(2, stackEnvOf(env));
 const drainSeconds = workerDrainSeconds(50, stackEnvOf(env));
 const tickSeconds = workerTickSeconds(60, stackEnvOf(env));
@@ -86,9 +86,9 @@ const tickSeconds = workerTickSeconds(60, stackEnvOf(env));
 // version.
 const instances = workerInstances(1, stackEnvOf(env));
 
-// The wakes the worker's own writes send, as its QUEUE_WAKES binding names
-// them (D151): on the cloudflare target, a binding of each other drainer's
-// wake relay (#600); none where the platform binds none.
+// The wakes the worker's own writes send, as its QUEUE_WAKES binding
+// names them (D151): on the cloudflare target, a binding of each other
+// drainer's wake relay (#600); none where the platform binds none.
 installQueueWakes(env);
 
 // The API's config as Cloudflare loads the version, from the string
@@ -139,48 +139,35 @@ export class QueueWake extends WorkflowEntrypoint<unknown, WakeParams> {
 }
 
 /**
- * Builds the worker from the Worker's bindings and runs one firing of its
- * queues: for the window at a firing of the Cron Trigger, or, for a wake's
- * run, until they were idle a while.
+ * Builds the worker from the Worker's bindings and claims and handles
+ * messages for the firing's window, then stops as main.ts stops at SIGTERM:
+ * at a firing of the Cron Trigger, or, for a wake's run, once the queue was
+ * idle a while.
  */
 async function drain(on: { readonly cron?: string; readonly wake?: string }, dueAt?: number): Promise<void> {
   // The string bindings.
   const values = stackEnvOf(env);
   const fixtureTimersApiConfig = configure('fixture-timers-api', () => fixtureTimersApiApi.loadEnvConfig(values));
 
-  // The API's database, over the hyperdrive binding its connection names
-  // (D92), which connects within the firing alone.
+  // One pool per Postgres database, shared by every API on it, over the
+  // hyperdrive binding its connection names (D92): it connects within a
+  // firing alone, and the firing's end ends its connections.
   const fixtureTimersDbPool = hyperdriveDatabase('fixture-timers-db', 'FIXTURE_TIMERS_DB_DATABASE', fixtureTimersApiConfig.FIXTURE_TIMERS_DB_DATABASE);
 
   // fixture-timers-api's behavior worker TicketTimers: Ticket's queues, run
   // through fixture-timers-db's repositories.
   const orm = createFixtureTimersDbOrm(fixtureTimersDbPool);
-  const queues = fixtureTimersApiApi.ticketTimersQueues(fixtureTimersDbPool, orm, logger.child({ api: 'fixture-timers-api' }));
+  const queues = fixtureTimersApiApi.ticketTimersQueues(fixtureTimersDbPool, orm, logger.child({ api: 'fixture-timers-api' }), telemetry);
   logger.info('worker started', { api: 'fixture-timers-api', class: 'TicketTimers', queues: queues.map(queue => queue.name), concurrency, drainSeconds, tickSeconds, ...on });
-  const firing = await runFiring(
-    queues.map(queue => ({
-      ...queue,
-      claim: async (n: number, leaseSeconds: number) =>
-        (await queue.claim(n, leaseSeconds)).map(message => ({
-          ...message,
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, message, () => message.handle(handlerSignal)),
-        })),
-    })),
-    {
-      windowMs: drainSeconds * 1000,
-      concurrency,
-      graceMs: GRACE_MS,
-      logger,
-      ...(on.wake !== undefined
-        ? { wake: { idleMs: WAKE_IDLE_MS, horizonMs: WAKE_HORIZON_MS } }
-        : tickSeconds > 60
-          ? { wake: { idleMs: 0, horizonMs: WAKE_HORIZON_MS } }
-          : {}),
-    }
-  );
-  if (tickSeconds > 60) {
-    await scheduleSelfWake(env, firing, tickSeconds * 1000, logger, dueAt);
-  }
+  await runDrainFiring(env, queues, {
+    windowMs: drainSeconds * 1000,
+    concurrency,
+    graceMs: GRACE_MS,
+    logger,
+    tickSeconds,
+    isWake: on.wake !== undefined,
+    dueAt,
+  });
 }
 
 /** Loads an API's configuration, naming the API when it fails. */

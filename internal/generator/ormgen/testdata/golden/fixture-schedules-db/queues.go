@@ -477,6 +477,12 @@ type ProblemChangeClaim struct {
 	Message     types.ProblemChange
 }
 
+// Meta returns the delivery metadata used by the worker adapter without
+// requiring this database package to depend on the HTTP runtime.
+func (c ProblemChangeClaim) Meta() (id, token string, attempt int, traceparent, tenantID string) {
+	return c.ID, c.Token, c.Attempt, c.Traceparent, ""
+}
+
 // Claim claims up to n due messages for lease; a message that does not read
 // into its type it fails alone, recording Unreadable and why. Each field
 // reads its column as a table's field does.
@@ -675,6 +681,12 @@ type ProblemDeadlineClaim struct {
 	Message     types.ProblemDeadline
 }
 
+// Meta returns the delivery metadata used by the worker adapter without
+// requiring this database package to depend on the HTTP runtime.
+func (c ProblemDeadlineClaim) Meta() (id, token string, attempt int, traceparent, tenantID string) {
+	return c.ID, c.Token, c.Attempt, c.Traceparent, ""
+}
+
 // Claim claims up to n due messages for lease; a message that does not read
 // into its type it fails alone, recording Unreadable and why. Each field
 // reads its column as a table's field does.
@@ -867,6 +879,12 @@ type ProblemEventClaim struct {
 	Attempt     int
 	Traceparent string
 	Message     types.ProblemEvent
+}
+
+// Meta returns the delivery metadata used by the worker adapter without
+// requiring this database package to depend on the HTTP runtime.
+func (c ProblemEventClaim) Meta() (id, token string, attempt int, traceparent, tenantID string) {
+	return c.ID, c.Token, c.Attempt, c.Traceparent, ""
 }
 
 // Claim claims up to n due messages for lease; a message that does not read

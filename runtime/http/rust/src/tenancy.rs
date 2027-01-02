@@ -16,6 +16,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use http::{Extensions, HeaderMap};
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod database;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use database::DatabaseLookup;
+
 /// Maximum UTF-8 byte length of a valid tenant identifier.
 pub const MAX_TENANT_ID_BYTES: usize = 128;
 
@@ -190,7 +195,7 @@ pub fn check_tenant_id(id: &str) -> Result<(), TenantError> {
 }
 
 /// Normalizes an HTTP `Host` header value: rejects malformed hosts, strips an
-/// optional `:port` suffix, and lowercases ASCII characters.
+/// optional `:port` suffix and DNS root dot, and lowercases ASCII characters.
 pub fn normalize_host(raw: &str) -> Result<String, TenantError> {
     if raw.is_empty() {
         return Err(TenantError::InvalidHost {
@@ -268,7 +273,10 @@ pub fn normalize_host(raw: &str) -> Result<String, TenantError> {
         });
     }
 
-    Ok(host_part.to_ascii_lowercase())
+    Ok(host_part
+        .strip_suffix('.')
+        .unwrap_or(host_part)
+        .to_ascii_lowercase())
 }
 
 fn validate_port(port: &str) -> Result<(), TenantError> {
@@ -855,6 +863,10 @@ mod tests {
     fn normalize_host_lowercases_strips_port_and_rejects_malformed() {
         assert_eq!(
             normalize_host("Acme.Example.COM:8443").unwrap(),
+            "acme.example.com"
+        );
+        assert_eq!(
+            normalize_host("Acme.Example.COM.:8443").unwrap(),
             "acme.example.com"
         );
         assert_eq!(normalize_host("localhost:3000").unwrap(), "localhost");

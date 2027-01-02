@@ -1,8 +1,9 @@
 import type { BehaviorCaller } from './behavior-routes.js';
 import type { Logger } from './logger.js';
 import type { Queue } from './queue-core.js';
+import { workerQueueOf } from './queue-orm.js';
 import type { EventRun } from './rules.js';
-import { restoreWorkerTenantContext, withTenant } from './tenancy.js';
+import { restoreWorkerTenantContext, withTenant, type TenantContext } from './tenancy.js';
 import { uuidFromDb } from './uuid.js';
 import type { WorkerQueue } from './worker.js';
 
@@ -309,20 +310,23 @@ interface EventRepository {
  */
 export function runEventSinks(orm: object, descriptors: EventSinkDescriptors, event: SinkEvent & { readonly token: string }, options: EventSinkOptions = {}): Promise<EventRun> {
   const tenant = event.tenantId !== undefined && event.tenantId !== '' ? restoreWorkerTenantContext(event.tenantId) : undefined;
+  const run = () => runScopedEventSinks(orm, descriptors, event, options, tenant);
+  return tenant ? withTenant(tenant, run) : run();
+}
+
+function runScopedEventSinks(orm: object, descriptors: EventSinkDescriptors, event: SinkEvent & { readonly token: string }, options: EventSinkOptions, tenant: TenantContext | undefined): Promise<EventRun> {
   const base = orm as OrmShape;
   if (tenant && typeof base.inTenant !== 'function') {
     return Promise.reject(new EventSinkError(`behavior worker ${descriptors.worker}: the event carries a tenant, and the repositories bind none; rebuild the database's types (#1096)`));
   }
   const scoped = (tenant ? base.inTenant!(tenant) : base).withBehaviorCaller(descriptors.caller);
-  const run = (): Promise<EventRun> =>
-    scoped.transaction(tx => {
-      const repository = (tx as Readonly<Record<string, unknown>>)[descriptors.repository] as Partial<EventRepository> | undefined;
-      if (typeof repository?.runEvent !== 'function') {
-        throw new EventSinkError(`behavior worker ${descriptors.worker}: the repositories hold no ${descriptors.repository}.runEvent, which spends an event's claim; rebuild the database's types (#1096)`);
-      }
-      return repository.runEvent(event.message, { claim: { id: event.id, token: event.token } }, () => dispatchEventSinks(descriptors, tx, event, options));
-    });
-  return tenant ? withTenant(tenant, run) : run();
+  return scoped.transaction(tx => {
+    const repository = (tx as Readonly<Record<string, unknown>>)[descriptors.repository] as Partial<EventRepository> | undefined;
+    if (typeof repository?.runEvent !== 'function') {
+      throw new EventSinkError(`behavior worker ${descriptors.worker}: the repositories hold no ${descriptors.repository}.runEvent, which spends an event's claim; rebuild the database's types (#1096)`);
+    }
+    return repository.runEvent(event.message, { claim: { id: event.id, token: event.token } }, () => dispatchEventSinks(descriptors, tx, event, options));
+  });
 }
 
 /** How eventSinkQueue runs a queue's events. */
@@ -340,32 +344,12 @@ export interface EventSinkQueueOptions {
  * that runs it. runWorkers runs it as it runs any queue.
  */
 export function eventSinkQueue(queue: Queue<SinkEvent['message']>, orm: object, descriptors: EventSinkDescriptors, options: EventSinkQueueOptions = {}): WorkerQueue {
-  const { nextDue, slot } = queue;
-  return {
-    name: queue.name,
-    leaseSeconds: queue.leaseSeconds,
-    claim: async (n, leaseSeconds) =>
-      (await queue.claim(n, leaseSeconds)).map(claim => ({
-        id: claim.id,
-        token: claim.token,
-        attempt: claim.attempt,
-        ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
-        handle: async (signal: AbortSignal) => {
-          const run = await runEventSinks(
-            orm,
-            descriptors,
-            { id: claim.id, token: claim.token, attempt: claim.attempt, ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}), message: claim.message },
-            { ...(options.dispatcher ? { dispatcher: options.dispatcher } : {}), signal }
-          );
-          if (!run.ran) options.logger?.info('event ran nothing', { message: claim.id, why: run.why });
-        },
-      })),
-    extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
-    complete: async () => {},
-    fail: (id, token, cause) => queue.fail(id, token, cause),
-    release: (id, token) => queue.release(id, token),
-    prune: limit => queue.prune(limit),
-    ...(nextDue ? { nextDue: () => nextDue.call(queue) } : {}),
-    ...(slot ? { slot: (slots: number) => slot.call(queue, slots) } : {}),
-  };
+  return workerQueueOf(queue, {
+    tenant: 'optional',
+    completeInHandler: true,
+    handle: async (claim, signal, tenant) => {
+      const run = await runScopedEventSinks(orm, descriptors, claim, { ...(options.dispatcher ? { dispatcher: options.dispatcher } : {}), signal }, tenant);
+      if (!run.ran) options.logger?.info('event ran nothing', { message: claim.id, why: run.why });
+    },
+  });
 }

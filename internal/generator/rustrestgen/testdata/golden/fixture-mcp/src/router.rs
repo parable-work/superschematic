@@ -19,7 +19,7 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    error_response, openapi_router, operation_response, query_values, raw_body_bytes,
     request_ids,
 };
 use superschematic_http_runtime::{
@@ -89,15 +89,11 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         implementations,
         route_gate: options.route_gate.clone(),
     });
-    let mut router: Router<Arc<RouterState>> = Router::new();
-    router = router.route("/api/orders", get(handle_order_list_orders));
-    router = router.route("/api/orders/export", get(handle_order_export_orders));
-    router = router.route("/api/orders/{id}", delete(handle_order_delete_order));
-    router = router.route("/api/orders/{id}", get(handle_order_get_order));
-    router = router.route("/api/orders/{id}", patch(handle_order_update_order));
-    router = router.route("/api/returns", post(handle_order_open_return));
+    let router = operation_routes(&state, &options, false);
+    let checks = operation_routes(&state, &options, true)
+        .fallback(|| async { superschematic_http_runtime::mcp::reached() })
+        .layer(axum::middleware::from_fn(request_ids));
     let routes = router
-        .with_state(Arc::clone(&state))
         .layer(axum::middleware::from_fn_with_state(
             Arc::new(options.min_client_versions.clone()),
             superschematic_http_runtime::client_version::require_client_version,
@@ -105,10 +101,78 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .layer(axum::middleware::from_fn(request_ids));
     // The MCP endpoint: a route of the router, whose calls are requests to
     // the routes above.
-    let endpoint = mcp::endpoint(&routes, &state, &options, false);
+    let endpoint = mcp::endpoint(&routes, checks, &state, &options, false);
     routes
         .merge(endpoint)
         .merge(openapi_router(crate::openapi::OPENAPI_JSON, "fixture-mcp", &options))
+}
+
+/// Build both routers from the same methods, paths, middleware and
+/// handlers. Check mode is private router state, never a request header.
+#[cfg(feature = "server")]
+fn operation_routes(
+    state: &Arc<RouterState>,
+    _options: &RouterOptions,
+    checking: bool,
+) -> Router {
+    let mut router: Router<(Arc<RouterState>, bool)> = Router::new();
+    router = router.route("/api/orders", get(handle_order_list_orders));
+    router = router.route("/api/orders/export", get(handle_order_export_orders));
+    router = router.route("/api/orders/{id}", delete(handle_order_delete_order));
+    router = router.route("/api/orders/{id}", get(handle_order_get_order));
+    router = router.route("/api/orders/{id}", patch(handle_order_update_order));
+    router = router.route("/api/returns", post(handle_order_open_return));
+    router.with_state((Arc::clone(state), checking))
+}
+
+/// Captures and query pairs in decoder order. Axum has already decoded
+/// captures once. Direct dispatch receives the raw path from match_route.
+struct RouteInput<'a> {
+    headers: &'a HeaderMap,
+    path_params: HashMap<String, String>,
+    query: QueryValues,
+}
+
+#[cfg(feature = "server")]
+type ServerPath = Result<Path<HashMap<String, String>>, PathRejection>;
+
+impl<'a> RouteInput<'a> {
+    #[cfg(feature = "server")]
+    fn server(
+        headers: &'a HeaderMap,
+        path: Option<(&Uri, ServerPath)>,
+        query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    ) -> Result<Self, ApiError> {
+        let path_params = match path {
+            None => HashMap::new(),
+            Some((uri, Ok(Path(params)))) if path_is_percent_encoded(uri.path()) => params,
+            _ => return Err(ApiError::bad_request("The request path is not valid percent-encoding")),
+        };
+        Ok(Self { headers, path_params, query: query_values(query)? })
+    }
+
+    fn direct(
+        parts: &'a http::request::Parts,
+        raw_params: HashMap<String, String>,
+    ) -> Result<Self, ApiError> {
+        let path_params = if raw_params.is_empty() {
+            raw_params
+        } else {
+            decode_path_captures(parts.uri.path(), raw_params)?
+        };
+        Ok(Self {
+            headers: &parts.headers,
+            path_params,
+            query: query_values_from_uri(&parts.uri)?,
+        })
+    }
+}
+
+/// The values passed to the implementation after decoding and route admission.
+struct Prepared<A> {
+    ctx: RequestContext,
+    args: A,
+    request_id: Option<String>,
 }
 
 fn method_from_str(method: &str) -> Method {
@@ -170,24 +234,38 @@ async fn run_order_list_orders(
     operation_bytes_response(result, request_id)
 }
 
+/// A refusal returns its complete response. A confirmation check
+/// also stops here, after decoding but before the gate or implementation.
+async fn prepare_order_list_orders(
+    input: Result<RouteInput<'_>, ApiError>,
+    checking: bool,
+) -> Result<Prepared<OrderListOrdersArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_order_list_orders(&query).map_err(error_bytes_response)?;
+    if checking {
+        return Err(superschematic_http_runtime::mcp::reached_bytes());
+    }
+    let request_id = request_id_from_headers(headers);
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/orders".to_string());
+    ctx.headers = headers_to_map(headers);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    Ok(Prepared { ctx, args, request_id })
+}
+
 #[cfg(feature = "server")]
 async fn handle_order_list_orders(
-    State(state): State<Arc<RouterState>>,
+    State((state, checking)): State<(Arc<RouterState>, bool)>,
     headers: HeaderMap,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
+    let Prepared { ctx, args, request_id } = match prepare_order_list_orders(
+        RouteInput::server(&headers, None, query),
+        checking,
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
     };
-    let args = match decode_order_list_orders(&query) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
-    let mut ctx = RequestContext::new(method_from_str("get"), "/api/orders".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.query_params = query.last_values();
     run_order_list_orders(
         state.as_ref(),
         ctx,
@@ -202,23 +280,18 @@ async fn dispatch_order_list_orders(
     state: Arc<RouterState>,
     request: http::Request<Bytes>,
     raw_params: HashMap<String, String>,
+    checking: bool,
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_order_list_orders(&query) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
+        let Prepared { ctx, args, request_id } = match prepare_order_list_orders(
+            RouteInput::direct(&parts, raw_params),
+            checking,
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
         };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/orders".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.query_params = query.last_values();
         run_order_list_orders(
             state.as_ref(),
             ctx,
@@ -243,20 +316,37 @@ async fn run_order_export_orders(
     operation_bytes_response(result, request_id)
 }
 
+/// A refusal returns its complete response. A confirmation check
+/// also stops here, after decoding but before the gate or implementation.
+async fn prepare_order_export_orders(
+    input: Result<RouteInput<'_>, ApiError>,
+    checking: bool,
+) -> Result<Prepared<()>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    if checking {
+        return Err(superschematic_http_runtime::mcp::reached_bytes());
+    }
+    let request_id = request_id_from_headers(headers);
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/orders/export".to_string());
+    ctx.headers = headers_to_map(headers);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    Ok(Prepared { ctx, args: (), request_id })
+}
+
 #[cfg(feature = "server")]
 async fn handle_order_export_orders(
-    State(state): State<Arc<RouterState>>,
+    State((state, checking)): State<(Arc<RouterState>, bool)>,
     headers: HeaderMap,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
+    let Prepared { ctx, args: (), request_id } = match prepare_order_export_orders(
+        RouteInput::server(&headers, None, query),
+        checking,
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
     };
-    let mut ctx = RequestContext::new(method_from_str("get"), "/api/orders/export".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.query_params = query.last_values();
     run_order_export_orders(
         state.as_ref(),
         ctx,
@@ -270,19 +360,18 @@ async fn dispatch_order_export_orders(
     state: Arc<RouterState>,
     request: http::Request<Bytes>,
     raw_params: HashMap<String, String>,
+    checking: bool,
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/orders/export".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.query_params = query.last_values();
+        let Prepared { ctx, args: (), request_id } = match prepare_order_export_orders(
+            RouteInput::direct(&parts, raw_params),
+            checking,
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_order_export_orders(
             state.as_ref(),
             ctx,
@@ -326,38 +415,40 @@ async fn run_order_delete_order(
     operation_bytes_response(result, request_id)
 }
 
+/// A refusal returns its complete response. A confirmation check
+/// also stops here, after decoding but before the gate or implementation.
+async fn prepare_order_delete_order(
+    input: Result<RouteInput<'_>, ApiError>,
+    checking: bool,
+) -> Result<Prepared<OrderDeleteOrderArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_order_delete_order(&path_params).map_err(error_bytes_response)?;
+    if checking {
+        return Err(superschematic_http_runtime::mcp::reached_bytes());
+    }
+    let request_id = request_id_from_headers(headers);
+    let mut ctx = RequestContext::new(method_from_str("delete"), "/api/orders/{id}".to_string());
+    ctx.headers = headers_to_map(headers);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    Ok(Prepared { ctx, args, request_id })
+}
+
 #[cfg(feature = "server")]
 async fn handle_order_delete_order(
-    State(state): State<Arc<RouterState>>,
+    State((state, checking)): State<(Arc<RouterState>, bool)>,
     headers: HeaderMap,
     uri: Uri,
     path_params: Result<Path<HashMap<String, String>>, PathRejection>,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
+    let Prepared { ctx, args, request_id } = match prepare_order_delete_order(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        checking,
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
     };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_order_delete_order(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
-    let mut ctx = RequestContext::new(method_from_str("delete"), "/api/orders/{id}".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.path_params = path_params;
-    ctx.query_params = query.last_values();
     run_order_delete_order(
         state.as_ref(),
         ctx,
@@ -372,27 +463,18 @@ async fn dispatch_order_delete_order(
     state: Arc<RouterState>,
     request: http::Request<Bytes>,
     raw_params: HashMap<String, String>,
+    checking: bool,
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_order_delete_order(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
+        let Prepared { ctx, args, request_id } = match prepare_order_delete_order(
+            RouteInput::direct(&parts, raw_params),
+            checking,
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
         };
-        let mut ctx = RequestContext::new(method_from_str("delete"), "/api/orders/{id}".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
         run_order_delete_order(
             state.as_ref(),
             ctx,
@@ -437,38 +519,40 @@ async fn run_order_get_order(
     operation_bytes_response(result, request_id)
 }
 
+/// A refusal returns its complete response. A confirmation check
+/// also stops here, after decoding but before the gate or implementation.
+async fn prepare_order_get_order(
+    input: Result<RouteInput<'_>, ApiError>,
+    checking: bool,
+) -> Result<Prepared<OrderGetOrderArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_order_get_order(&path_params).map_err(error_bytes_response)?;
+    if checking {
+        return Err(superschematic_http_runtime::mcp::reached_bytes());
+    }
+    let request_id = request_id_from_headers(headers);
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/orders/{id}".to_string());
+    ctx.headers = headers_to_map(headers);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    Ok(Prepared { ctx, args, request_id })
+}
+
 #[cfg(feature = "server")]
 async fn handle_order_get_order(
-    State(state): State<Arc<RouterState>>,
+    State((state, checking)): State<(Arc<RouterState>, bool)>,
     headers: HeaderMap,
     uri: Uri,
     path_params: Result<Path<HashMap<String, String>>, PathRejection>,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
+    let Prepared { ctx, args, request_id } = match prepare_order_get_order(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        checking,
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
     };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_order_get_order(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
-    let mut ctx = RequestContext::new(method_from_str("get"), "/api/orders/{id}".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.path_params = path_params;
-    ctx.query_params = query.last_values();
     run_order_get_order(
         state.as_ref(),
         ctx,
@@ -483,27 +567,18 @@ async fn dispatch_order_get_order(
     state: Arc<RouterState>,
     request: http::Request<Bytes>,
     raw_params: HashMap<String, String>,
+    checking: bool,
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_order_get_order(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
+        let Prepared { ctx, args, request_id } = match prepare_order_get_order(
+            RouteInput::direct(&parts, raw_params),
+            checking,
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
         };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/orders/{id}".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
         run_order_get_order(
             state.as_ref(),
             ctx,
@@ -550,46 +625,45 @@ async fn run_order_update_order(
     operation_bytes_response(result, request_id)
 }
 
+/// A refusal returns its complete response. A confirmation check
+/// also stops here, after decoding but before the gate or implementation.
+async fn prepare_order_update_order(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    checking: bool,
+) -> Result<Prepared<OrderUpdateOrderArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_order_update_order(&path_params, &body).map_err(error_bytes_response)?;
+    if checking {
+        return Err(superschematic_http_runtime::mcp::reached_bytes());
+    }
+    let request_id = request_id_from_headers(headers);
+    let mut ctx = RequestContext::new(method_from_str("patch"), "/api/orders/{id}".to_string());
+    ctx.headers = headers_to_map(headers);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    Ok(Prepared { ctx, args, request_id })
+}
+
 #[cfg(feature = "server")]
 async fn handle_order_update_order(
-    State(state): State<Arc<RouterState>>,
+    State((state, checking)): State<(Arc<RouterState>, bool)>,
     headers: HeaderMap,
     uri: Uri,
     path_params: Result<Path<HashMap<String, String>>, PathRejection>,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
+    let Prepared { ctx, args, request_id } = match prepare_order_update_order(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        checking,
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
     };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_order_update_order(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
-    let mut ctx = RequestContext::new(method_from_str("patch"), "/api/orders/{id}".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.path_params = path_params;
-    ctx.query_params = query.last_values();
     run_order_update_order(
         state.as_ref(),
         ctx,
@@ -604,27 +678,18 @@ async fn dispatch_order_update_order(
     state: Arc<RouterState>,
     request: http::Request<Bytes>,
     raw_params: HashMap<String, String>,
+    checking: bool,
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
+        let Prepared { ctx, args, request_id } = match prepare_order_update_order(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            checking,
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
         };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_order_update_order(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("patch"), "/api/orders/{id}".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
         run_order_update_order(
             state.as_ref(),
             ctx,
@@ -669,32 +734,43 @@ async fn run_order_open_return(
     operation_bytes_response(result, request_id)
 }
 
+/// A refusal returns its complete response. A confirmation check
+/// also stops here, after decoding but before the gate or implementation.
+async fn prepare_order_open_return(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    checking: bool,
+) -> Result<Prepared<OrderOpenReturnArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_order_open_return(&body).map_err(error_bytes_response)?;
+    if checking {
+        return Err(superschematic_http_runtime::mcp::reached_bytes());
+    }
+    let request_id = request_id_from_headers(headers);
+    let mut ctx = RequestContext::new(method_from_str("post"), "/api/returns".to_string());
+    ctx.headers = headers_to_map(headers);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    Ok(Prepared { ctx, args, request_id })
+}
+
 #[cfg(feature = "server")]
 async fn handle_order_open_return(
-    State(state): State<Arc<RouterState>>,
+    State((state, checking)): State<(Arc<RouterState>, bool)>,
     headers: HeaderMap,
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
+    let Prepared { ctx, args, request_id } = match prepare_order_open_return(
+        RouteInput::server(&headers, None, query),
+        raw_body_bytes(body),
+        checking,
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
     };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_order_open_return(&body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
-    let mut ctx = RequestContext::new(method_from_str("post"), "/api/returns".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.query_params = query.last_values();
     run_order_open_return(
         state.as_ref(),
         ctx,
@@ -709,23 +785,18 @@ async fn dispatch_order_open_return(
     state: Arc<RouterState>,
     request: http::Request<Bytes>,
     raw_params: HashMap<String, String>,
+    checking: bool,
 ) -> http::Response<Bytes> {
     let (parts, body) = request.into_parts();
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let _ = &raw_params;
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
+        let Prepared { ctx, args, request_id } = match prepare_order_open_return(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            checking,
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
         };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_order_open_return(&body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/returns".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.query_params = query.last_values();
         run_order_open_return(
             state.as_ref(),
             ctx,
@@ -756,6 +827,29 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("POST", "/api/returns", DirectRoute::Op5),
 ];
 
+async fn dispatch_route(
+    state: &Arc<RouterState>,
+    request: http::Request<Bytes>,
+    checking: bool,
+) -> http::Response<Bytes> {
+    match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_order_list_orders(Arc::clone(state), request, params, checking).await,
+            DirectRoute::Op1 => dispatch_order_export_orders(Arc::clone(state), request, params, checking).await,
+            DirectRoute::Op2 => dispatch_order_delete_order(Arc::clone(state), request, params, checking).await,
+            DirectRoute::Op3 => dispatch_order_get_order(Arc::clone(state), request, params, checking).await,
+            DirectRoute::Op4 => dispatch_order_update_order(Arc::clone(state), request, params, checking).await,
+            DirectRoute::Op5 => dispatch_order_open_return(Arc::clone(state), request, params, checking).await,
+        },
+        // Unmatched checks have no implementation to refuse the request.
+        RouteMatch::MethodNotAllowed { .. } | RouteMatch::NotFound if checking => {
+            superschematic_http_runtime::mcp::reached_bytes()
+        }
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    }
+}
+
 /// Dispatches an API route directly without axum, applying request IDs and
 /// minimum client version checks around the matched operation handler.
 pub(super) async fn handle_routes(
@@ -771,18 +865,7 @@ pub(super) async fn handle_routes(
         return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
     }
     let is_head = *request.method() == Method::HEAD;
-    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
-        RouteMatch::Matched { handler, params } => match handler {
-            DirectRoute::Op0 => dispatch_order_list_orders(Arc::clone(state), request, params).await,
-            DirectRoute::Op1 => dispatch_order_export_orders(Arc::clone(state), request, params).await,
-            DirectRoute::Op2 => dispatch_order_delete_order(Arc::clone(state), request, params).await,
-            DirectRoute::Op3 => dispatch_order_get_order(Arc::clone(state), request, params).await,
-            DirectRoute::Op4 => dispatch_order_update_order(Arc::clone(state), request, params).await,
-            DirectRoute::Op5 => dispatch_order_open_return(Arc::clone(state), request, params).await,
-        },
-        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
-        RouteMatch::NotFound => not_found_response(),
-    };
+    let response = dispatch_route(state, request, false).await;
     let mut response = stamp_request_id(response, &request_id);
     if is_head {
         *response.body_mut() = Bytes::new();

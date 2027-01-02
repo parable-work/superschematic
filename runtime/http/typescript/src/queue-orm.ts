@@ -4,12 +4,13 @@ import { inSqliteTurn } from './orm-sqlite.js';
 import { withTenantTransaction, type TransactionPool } from './schema-binding.js';
 import { enqueueOf } from './queue-sql.js';
 import { POSTGRES_SQL } from './sql-text.js';
-import { currentTenant } from './tenancy.js';
+import { currentTenant, restoreWorkerTenantContext, withTenant, type TenantContext } from './tenancy.js';
 import {
   canonicalUUID,
   errorMessage,
   type EnqueueOptions,
   type Queue,
+  type QueueClaim,
   type QueueDefinition,
   type QueueField,
   type SqliteQueue,
@@ -18,7 +19,7 @@ import { sqliteEnqueueOf, sqliteQueue } from './queue-sqlite.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import { decimalText, vectorText } from './pgcodec.js';
 import { intervalText, pointText } from './pgtext.js';
-import type { WorkerMessage, WorkerQueue } from './worker.js';
+import type { WorkerMessage, WorkerQueue, WorkerTelemetry } from './worker.js';
 
 /*
 A queue's enqueue in the caller's transaction and a worker's claims, in the
@@ -211,13 +212,31 @@ function inTurns<M>(db: SqlDatabase, claims: SqliteQueue<M>): SqliteQueue<M> {
   };
 }
 
-/**
- * A worker's queue of claims, each claimed message handed to handle with
- * its id, the same each time the message is claimed, and prune, when given, run beside the queue's own (a feature's retention of
- * its rows, the dispatch queue's deliveries). A queue on SQLite has no
- * slots (D145), so the worker's queue has none there.
- */
-export function workerQueueOf<M>(claims: Queue<M>, handle: (message: M, id: string) => Promise<void>, prune?: (limit: number) => Promise<number>): WorkerQueue {
+/** How to run a claim from a generated queue. */
+export interface WorkerQueueOptions<M> {
+  readonly handle: (claim: QueueClaim<M>, signal: AbortSignal, tenant: TenantContext | undefined) => Promise<void>;
+  /** Plain scoped workers require a tenant. Behavior workers also receive system messages. */
+  readonly tenant?: 'required' | 'optional';
+  readonly telemetry?: WorkerTelemetry | undefined;
+  /** A behavior transaction spends the claim atomically with the work. */
+  readonly completeInHandler?: boolean;
+  /** A DeadLetter permanently fails this queue's message instead of retrying. */
+  readonly bury?: boolean;
+  /** Additional retention work after the queue's own prune. */
+  readonly prune?: (limit: number) => Promise<number>;
+}
+
+type MessageHandler<M> = (message: M, id: string) => Promise<void>;
+
+/** Adapts raw queue claims for runWorker, preserving the queue's optional capabilities. */
+export function workerQueueOf<M>(claims: Queue<M>, options: WorkerQueueOptions<M>): WorkerQueue;
+export function workerQueueOf<M>(claims: Queue<M>, handle: MessageHandler<M>, prune?: (limit: number) => Promise<number>): WorkerQueue;
+export function workerQueueOf<M>(claims: Queue<M>, handler: MessageHandler<M> | WorkerQueueOptions<M>, prune?: (limit: number) => Promise<number>): WorkerQueue {
+  const options: WorkerQueueOptions<M> = typeof handler === 'function'
+    ? { handle: claim => handler(claim.message, claim.id), bury: true, ...(prune ? { prune } : {}) }
+    : handler;
+  const { tenant, telemetry, prune: extraPrune } = options;
+  const passTenant = tenant !== undefined || typeof handler === 'function';
   return {
     name: claims.name,
     leaseSeconds: claims.leaseSeconds,
@@ -227,15 +246,23 @@ export function workerQueueOf<M>(claims: Queue<M>, handle: (message: M, id: stri
         token: claim.token,
         attempt: claim.attempt,
         ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
-        ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
-        handle: () => handle(claim.message, claim.id),
+        ...(passTenant && claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
+        handle: async signal => {
+          // Restore at handling time so an invalid tenant fails only this message.
+          const context = tenant === 'required' || (tenant === 'optional' && claim.tenantId)
+            ? restoreWorkerTenantContext(claim.tenantId ?? '')
+            : undefined;
+          const run = () => options.handle(claim, signal, context);
+          const traced = telemetry ? () => telemetry.message(claims.name, claim, run) : run;
+          return context ? withTenant(context, traced) : traced();
+        },
       })),
     extend: (id, token, leaseSeconds) => claims.extend(id, token, leaseSeconds),
-    complete: (id, token) => claims.complete(id, token),
+    complete: options.completeInHandler ? async () => {} : (id, token) => claims.complete(id, token),
     fail: (id, token, cause) => claims.fail(id, token, cause),
-    ...(claims.bury ? { bury: (id: string, token: string, cause: string) => claims.bury!(id, token, cause) } : {}),
+    ...(options.bury && claims.bury ? { bury: (id: string, token: string, cause: string) => claims.bury!(id, token, cause) } : {}),
     release: (id, token) => claims.release(id, token),
-    prune: prune ? async limit => (await claims.prune(limit)) + (await prune(limit)) : limit => claims.prune(limit),
+    prune: extraPrune ? async limit => (await claims.prune(limit)) + (await extraPrune(limit)) : limit => claims.prune(limit),
     ...(claims.slot ? { slot: (slots: number) => claims.slot!(slots) } : {}),
     ...(claims.nextDue ? { nextDue: () => claims.nextDue!() } : {}),
   };

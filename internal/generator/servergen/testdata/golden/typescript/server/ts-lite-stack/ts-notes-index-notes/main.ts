@@ -26,7 +26,7 @@
 // @schemas/ts-notes-implementation, at typescript/ts-notes
 
 import { createLogger, type DatabaseConnection } from '@superschematic/http-runtime';
-import { claimsOver, openSqlite, sqliteFile, type SqliteDatabase } from '@superschematic/http-runtime/sqlite';
+import { claimsOver, workerQueueOf, openSqlite, sqliteFile, type SqliteDatabase } from '@superschematic/http-runtime/sqlite';
 import { runWorker, workerConcurrency, workerDrain } from '@superschematic/http-runtime/worker';
 import { startTelemetry } from '@superschematic/http-runtime/telemetry';
 import { noteWrittenQueue } from '@schemas/ts-notes-db-types/queues';
@@ -67,26 +67,13 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const workers = await construct('ts-notes', 'workers', () => tsNotesImpl.createWorkers(tsNotesDeps));
   const concurrency = workerConcurrency(2);
   const queue = claimsOver(tsNotesDbDatabase, noteWrittenQueue);
+  const workerQueue = workerQueueOf(queue, {
+    telemetry,
+    handle: (claim, handlerSignal) => workers.indexNotes(claim.message, handlerSignal),
+  });
   logger.info('worker started', { api: 'ts-notes', class: 'IndexNotes', queue: queue.name, concurrency });
   await runWorker(
-    {
-      name: queue.name,
-      leaseSeconds: queue.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => workers.indexNotes(claim.message, handlerSignal)),
-        })),
-      extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
-      complete: (id, token) => queue.complete(id, token),
-      fail: (id, token, cause) => queue.fail(id, token, cause),
-      release: (id, token) => queue.release(id, token),
-      prune: limit => queue.prune(limit),
-      nextDue: () => queue.nextDue(),
-    },
+    workerQueue,
     { signal, concurrency, graceMs: GRACE_MS, logger, drain: workerDrain() }
   );
 }

@@ -21,7 +21,6 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
-	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -2142,26 +2141,10 @@ func (s *RustServer) AnyIdentityTenancy() bool {
 	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.HasTenancy && a.Identity != "" })
 }
 
-// AnyPostgresDBTenantLookup reports whether any API served by s wires a direct
-// Postgres @tenant lookup adapter in main.rs (#923).
-func (s *RustServer) AnyPostgresDBTenantLookup() bool {
-	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool {
-		return a.DefaultTenantLookupFromDB && a.Database != nil && !a.Database.SQLite
-	})
-}
-
-// AnySQLiteDBTenantLookup reports whether any API served by s wires a direct
-// SQLite @tenant lookup adapter in main.rs (#923).
-func (s *RustServer) AnySQLiteDBTenantLookup() bool {
-	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool {
-		return a.DefaultTenantLookupFromDB && a.Database != nil && a.Database.SQLite
-	})
-}
-
 // AnyDBTenantLookup reports whether any API served by s wires a direct DB
 // @tenant lookup adapter in main.rs (#923).
 func (s *RustServer) AnyDBTenantLookup() bool {
-	return s.AnyPostgresDBTenantLookup() || s.AnySQLiteDBTenantLookup()
+	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.DefaultTenantLookupFromDB })
 }
 
 // AnyTenancyWiredRoutes reports whether any multi-tenant API served by s also
@@ -2170,35 +2153,6 @@ func (s *RustServer) AnyTenancyWiredRoutes() bool {
 	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool {
 		return a.HasTenancy && a.Wiring != nil && a.Wiring.Routes != ""
 	})
-}
-
-// TenancyHostQuery returns the parameterized SQL query resolving a normalized
-// host to a tenant identifier on the API's @tenant table, or empty when no
-// host column is configured (#923). Each identifier is quoted as the SQL
-// generators quote it (sqlutil.QuoteIdentifier, #1223).
-func (a *RustAPI) TenancyHostQuery() string {
-	if a.TenantTableSQL == "" || a.TenantHostColumn == "" {
-		return ""
-	}
-	placeholder := "$1"
-	if a.Database != nil && a.Database.SQLite {
-		placeholder = "?1"
-	}
-	return fmt.Sprintf(`SELECT CAST(%s AS TEXT) FROM %s WHERE LOWER(%s) = LOWER(%s) LIMIT 1`, sqlutil.QuoteIdentifier(a.TenantKeyColumn), sqlutil.QuoteIdentifier(a.TenantTableSQL), sqlutil.QuoteIdentifier(a.TenantHostColumn), placeholder)
-}
-
-// TenancyKeyQuery returns the parameterized SQL query resolving a path-prefix
-// key to a tenant identifier on the API's @tenant table, or empty when no
-// tenant table is configured (#923).
-func (a *RustAPI) TenancyKeyQuery() string {
-	if a.TenantTableSQL == "" || a.TenantKeyColumn == "" {
-		return ""
-	}
-	placeholder := "$1"
-	if a.Database != nil && a.Database.SQLite {
-		placeholder = "?1"
-	}
-	return fmt.Sprintf(`SELECT CAST(%s AS TEXT) FROM %s WHERE CAST(%s AS TEXT) = %s LIMIT 1`, sqlutil.QuoteIdentifier(a.TenantKeyColumn), sqlutil.QuoteIdentifier(a.TenantTableSQL), sqlutil.QuoteIdentifier(a.TenantKeyColumn), placeholder)
 }
 
 // TenancyLet returns the main.rs statements that construct the API's
@@ -2216,29 +2170,19 @@ func (a *RustAPI) TenancyLet() string {
 		)
 	}
 	if a.DefaultTenantLookupFromDB {
-		hostExpr := "None"
-		if q := a.TenancyHostQuery(); q != "" {
-			hostExpr = "Some(" + rustString(q) + ")"
-		}
-		keyExpr := "None"
-		if q := a.TenancyKeyQuery(); q != "" {
-			keyExpr = "Some(" + rustString(q) + ")"
-		}
-		var b strings.Builder
+		dialect, database := "postgres", a.Database.Var+".clone()"
 		if a.Database.SQLite {
-			fmt.Fprintf(&b, "%slet %s = Arc::new(SqliteTenantLookup {\n", indent, a.TenancyLookupVar)
-			fmt.Fprintf(&b, "%s    db: Arc::clone(&%s),\n", indent, a.Database.Var)
-		} else {
-			fmt.Fprintf(&b, "%slet %s = Arc::new(PostgresTenantLookup {\n", indent, a.TenancyLookupVar)
-			fmt.Fprintf(&b, "%s    pool: %s.clone(),\n", indent, a.Database.Var)
+			dialect, database = "sqlite", "Arc::clone(&"+a.Database.Var+")"
 		}
-		fmt.Fprintf(&b, "%s    host_query: %s,\n", indent, hostExpr)
-		fmt.Fprintf(&b, "%s    key_query: %s,\n", indent, keyExpr)
-		fmt.Fprintf(&b, "%s});\n", indent)
-		fmt.Fprintf(&b, "%slet %s = %s::tenancy_config()\n", indent, a.TenancyVar, a.Alias)
-		fmt.Fprintf(&b, "%s    .with_host_lookup(Arc::clone(&%s) as Arc<dyn TenantHostLookup>)\n", indent, a.TenancyLookupVar)
-		fmt.Fprintf(&b, "%s    .with_key_lookup(%s as Arc<dyn TenantKeyLookup>);", indent, a.TenancyLookupVar)
-		return b.String()
+		host := "None"
+		if a.TenantHostColumn != "" {
+			host = "Some(" + rustString(a.TenantHostColumn) + ")"
+		}
+		lookup := rustLetCall(a.TenancyLookupVar, "Arc::new(tenancy::DatabaseLookup::"+dialect, ")",
+			database, rustString(a.TenantTableSQL), rustString(a.TenantKeyColumn), host)
+		return lookup + "\n" + rustLet(a.TenancyVar, a.Alias+"::tenancy_config()",
+			"with_host_lookup("+a.TenancyLookupVar+".clone())",
+			"with_key_lookup("+a.TenancyLookupVar+")")
 	}
 	return rustLet(a.TenancyVar, a.Alias+"::tenancy_config()")
 }
@@ -2317,9 +2261,6 @@ func (s *RustServer) RuntimeUses() []string {
 		uses = append(uses, rustutil.UseLine(runtime+"::mcp", mcpUses))
 	}
 	uses = append(uses, s.memoryStoreUses(runtime)...)
-	if s.AnySQLiteDBTenantLookup() {
-		uses = append(uses, "use "+runtime+"::orm;")
-	}
 	if len(s.Files) > 0 {
 		uses = append(uses, "use "+runtime+"::orm::sqlite::{self, Database as SqliteFile};")
 	}
@@ -2345,11 +2286,7 @@ func (s *RustServer) RuntimeUses() []string {
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
 	if s.AnyDBTenantLookup() || s.AnyTenancyWiredRoutes() {
-		tenancyItems := []string{"self"}
-		if s.AnyDBTenantLookup() {
-			tenancyItems = append(tenancyItems, "TenantError", "TenantHostLookup", "TenantKeyLookup")
-		}
-		uses = append(uses, rustutil.UseLine(runtime+"::tenancy", tenancyItems))
+		uses = append(uses, "use "+runtime+"::tenancy;")
 	}
 	if s.RunsMcpTasks() {
 		uses = append(uses, "use "+runtime+"::worker;")

@@ -178,8 +178,8 @@ func TestGenerateSchedulesOperations(t *testing.T) {
 			"export type WorkersConstructor",
 		},
 		BehaviorWorkersFile: {
-			"export function problemWakeUpsQueues(pool: Pool, orm: FixtureSchedulesDbOrm, workers: Workers, logger?: Logger): WorkerQueue[] {",
-			".withBehaviorCaller(problemWakeUpsCaller)\n              .transaction(tx => tx.problem.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => problemWakeUpsEvent(workers, tx as FixtureSchedulesDbTx, claim.message, signal)))",
+			"export function problemWakeUpsQueues(pool: Pool, orm: FixtureSchedulesDbOrm, workers: Workers, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {",
+			"const scopedOrm = orm.withBehaviorCaller(problemWakeUpsCaller);\n        const run = await scopedOrm.transaction(tx => tx.problem.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => problemWakeUpsEvent(workers, tx as FixtureSchedulesDbTx, claim.message, signal)))",
 			"if (message.useId === 'Schedules' && message.kind === 'run') {",
 			"no Workers method takes event ${message.kind} of ${message.useId} on Problem ${message.rowKey} (D104)",
 		},

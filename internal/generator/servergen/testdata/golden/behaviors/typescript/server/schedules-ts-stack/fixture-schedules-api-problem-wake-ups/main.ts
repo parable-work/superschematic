@@ -61,6 +61,11 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const fixtureSchedulesDbPool = await connect('fixture-schedules-db', 'FIXTURE_SCHEDULES_DB_DATABASE', fixtureSchedulesApiConfig.FIXTURE_SCHEDULES_DB_DATABASE);
   pools.push(fixtureSchedulesDbPool);
 
+  const concurrency = workerConcurrency(1);
+  // In drain mode, which the platform sets (WORKER_MODE), the worker takes
+  // a slot and exits once its queues are empty (D145).
+  const drain = workerDrain();
+
   // fixture-schedules-api's Workers, built from its Deps, whose methods take the
   // events of Problem's behaviors (D104).
   const fixtureSchedulesApiDeps: fixtureSchedulesApiApi.Deps = {
@@ -74,21 +79,10 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // fixture-schedules-api's behavior worker ProblemWakeUps: Problem's queues, run
   // through fixture-schedules-db's repositories.
   const orm = createFixtureSchedulesDbOrm(fixtureSchedulesDbPool);
-  const concurrency = workerConcurrency(1);
-  // In drain mode, which the platform sets (WORKER_MODE), the worker takes
-  // a slot and exits once its queues are empty (D145).
-  const drain = workerDrain();
-  const queues = fixtureSchedulesApiApi.problemWakeUpsQueues(fixtureSchedulesDbPool, orm, workers, logger.child({ api: 'fixture-schedules-api' }));
+  const queues = fixtureSchedulesApiApi.problemWakeUpsQueues(fixtureSchedulesDbPool, orm, workers, logger.child({ api: 'fixture-schedules-api' }), telemetry);
   logger.info('worker started', { api: 'fixture-schedules-api', class: 'ProblemWakeUps', queues: queues.map(queue => queue.name), concurrency });
   await runWorkers(
-    queues.map(queue => ({
-      ...queue,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(message => ({
-          ...message,
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, message, () => message.handle(handlerSignal)),
-        })),
-    })),
+    queues,
     { signal, concurrency, graceMs: GRACE_MS, logger, ...(drain ? { drain } : {}) }
   );
 }

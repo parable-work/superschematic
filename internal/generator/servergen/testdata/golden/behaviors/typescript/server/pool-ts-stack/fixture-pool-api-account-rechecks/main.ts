@@ -61,6 +61,11 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const fixturePoolDbPool = await connect('fixture-pool-db', 'FIXTURE_POOL_DB_DATABASE', fixturePoolApiConfig.FIXTURE_POOL_DB_DATABASE);
   pools.push(fixturePoolDbPool);
 
+  const concurrency = workerConcurrency(1);
+  // In drain mode, which the platform sets (WORKER_MODE), the worker takes
+  // a slot and exits once its queues are empty (D145).
+  const drain = workerDrain();
+
   // fixture-pool-api's Workers, built from its Deps, whose methods take the
   // events of Account's behaviors (D104).
   const fixturePoolApiDeps: fixturePoolApiApi.Deps = {
@@ -74,21 +79,10 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // fixture-pool-api's behavior worker AccountRechecks: Account's queues, run
   // through fixture-pool-db's repositories.
   const orm = createFixturePoolDbOrm(fixturePoolDbPool);
-  const concurrency = workerConcurrency(1);
-  // In drain mode, which the platform sets (WORKER_MODE), the worker takes
-  // a slot and exits once its queues are empty (D145).
-  const drain = workerDrain();
-  const queues = fixturePoolApiApi.accountRechecksQueues(fixturePoolDbPool, orm, workers, logger.child({ api: 'fixture-pool-api' }));
+  const queues = fixturePoolApiApi.accountRechecksQueues(fixturePoolDbPool, orm, workers, logger.child({ api: 'fixture-pool-api' }), telemetry);
   logger.info('worker started', { api: 'fixture-pool-api', class: 'AccountRechecks', queues: queues.map(queue => queue.name), concurrency });
   await runWorkers(
-    queues.map(queue => ({
-      ...queue,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(message => ({
-          ...message,
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, message, () => message.handle(handlerSignal)),
-        })),
-    })),
+    queues,
     { signal, concurrency, graceMs: GRACE_MS, logger, ...(drain ? { drain } : {}) }
   );
 }

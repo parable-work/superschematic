@@ -325,7 +325,7 @@ mod open {
     fn the_list_holds_the_visible_tools_with_their_policy_and_no_hidden_or_unclassified_operation() {
         for (way, server, _) in Server::each(&keyed()) {
             let tools = anyone().tools(&server);
-            assert_eq!(names(&tools), ["list_orders", "get_order", "update_order", "open_return"], "{way}");
+            assert_eq!(names(&tools), ["get_order", "list_orders", "open_return", "update_order"], "{way}");
             let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).expect("the tool");
             let get = tool("get_order");
             assert_eq!(get["title"], "Get an order");
@@ -564,12 +564,12 @@ mod guarded {
         for (way, server, _) in Server::each(&keyed()) {
             assert_eq!(
                 names(&Client::bearer("ada").tools(&server)),
-                ["list_orders", "update_order", "open_return"],
+                ["list_orders", "open_return", "update_order"],
                 "{way}"
             );
             assert_eq!(
                 names(&Client::bearer("grace:orders.read").tools(&server)),
-                ["list_orders", "get_order", "update_order", "open_return"],
+                ["get_order", "list_orders", "open_return", "update_order"],
                 "{way}"
             );
             // A permission covers what is nested under it, as on the route.
@@ -660,6 +660,7 @@ mod guarded {
             let mut answers = Vec::new();
             for revision in [2, 3] {
                 let token = token_of(&grace.call(&server, "update_order", update(json!(revision), None)));
+                assert_eq!(ran(&log).len(), answers.len(), "{way}: preflight invoked the operation");
                 answers.push(grace.call(&server, "update_order", update(json!(revision), Some(&token))));
             }
             assert_eq!(answers[0]["structuredContent"]["revision"], 2.0, "{way}: {}", answers[0]);

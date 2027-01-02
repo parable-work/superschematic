@@ -73,7 +73,7 @@ interface ExecutionContext {
 
 /** Builds the job's API's Deps from the Worker's bindings, and its jobs from them. */
 async function build() {
-  // The string bindings, and the value of each Secrets Store secret the
+  // The string bindings, and the value of each Secrets Store secret a
   // config names, awaited once per isolate.
   const values = await stackEnvWithSecrets(env, ['REPORT_TOKEN']);
   const tsReportsConfig = configure('ts-reports', () => tsReportsApi.loadEnvConfig(values));

@@ -21,7 +21,7 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    error_response, openapi_router, operation_response, query_values, raw_body_bytes,
     request_ids,
 };
 use superschematic_http_runtime::{
@@ -33,8 +33,6 @@ use superschematic_http_runtime::{
     RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
     ServiceMode, REQUEST_ID_HEADER,
 };
-#[cfg(feature = "server")]
-use superschematic_http_runtime::check_route_gate;
 use superschematic_http_runtime::{
     check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
 };
@@ -83,13 +81,13 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// limit and timeout, and the key and the store of its confirmations.
 #[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
-    // With no transport under the router (`Api::handle`, D116), each
-    // route's rate limit, body limit and timeout are its host's.
-    let transport = options.transport;
     let state = Arc::new(RouterState {
         implementations,
         route_gate: options.route_gate.clone(),
     });
+    // With no transport under the router (`Api::handle`, D116), each
+    // route's rate limit, body limit and timeout are its host's.
+    let transport = options.transport;
     let mut router: Router<Arc<RouterState>> = Router::new();
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &["tickets.read"])
@@ -109,6 +107,56 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
     routes
         .merge(endpoint)
         .merge(openapi_router(crate::openapi::OPENAPI_JSON, "fixture-mcp-durable-api", &options))
+}
+
+/// Captures and query pairs in decoder order. Axum has already decoded
+/// captures once. Direct dispatch receives the raw path from match_route.
+struct RouteInput<'a> {
+    headers: &'a HeaderMap,
+    path_params: HashMap<String, String>,
+    query: QueryValues,
+}
+
+#[cfg(feature = "server")]
+type ServerPath = Result<Path<HashMap<String, String>>, PathRejection>;
+
+impl<'a> RouteInput<'a> {
+    #[cfg(feature = "server")]
+    fn server(
+        headers: &'a HeaderMap,
+        path: Option<(&Uri, ServerPath)>,
+        query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    ) -> Result<Self, ApiError> {
+        let path_params = match path {
+            None => HashMap::new(),
+            Some((uri, Ok(Path(params)))) if path_is_percent_encoded(uri.path()) => params,
+            _ => return Err(ApiError::bad_request("The request path is not valid percent-encoding")),
+        };
+        Ok(Self { headers, path_params, query: query_values(query)? })
+    }
+
+    fn direct(
+        parts: &'a http::request::Parts,
+        raw_params: HashMap<String, String>,
+    ) -> Result<Self, ApiError> {
+        let path_params = if raw_params.is_empty() {
+            raw_params
+        } else {
+            decode_path_captures(parts.uri.path(), raw_params)?
+        };
+        Ok(Self {
+            headers: &parts.headers,
+            path_params,
+            query: query_values_from_uri(&parts.uri)?,
+        })
+    }
+}
+
+/// The values passed to the implementation after decoding and route admission.
+struct Prepared<A> {
+    ctx: RequestContext,
+    args: A,
+    request_id: Option<String>,
 }
 
 fn method_from_str(method: &str) -> Method {
@@ -172,44 +220,24 @@ async fn run_tickets_get_ticket(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_tickets_get_ticket(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_tickets_get_ticket(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_tickets_get_ticket(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketsGetTicketArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_tickets_get_ticket(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/tickets/{id}".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "tickets.getTicket",
@@ -224,8 +252,30 @@ async fn handle_tickets_get_ticket(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_tickets_get_ticket(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_tickets_get_ticket(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_tickets_get_ticket(
         state.as_ref(),
         ctx,
@@ -256,44 +306,16 @@ async fn dispatch_tickets_get_ticket(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_tickets_get_ticket(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/tickets/{id}".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_tickets_get_ticket(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "tickets.getTicket",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_tickets_get_ticket(
             state.as_ref(),
             ctx,
@@ -314,6 +336,19 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("GET", "/api/tickets/{id}", DirectRoute::Op0),
 ];
 
+async fn dispatch_route(
+    state: &Arc<RouterState>,
+    request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+        RouteMatch::Matched { handler, params } => match handler {
+            DirectRoute::Op0 => dispatch_tickets_get_ticket(Arc::clone(state), request, params).await,
+        },
+        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
+        RouteMatch::NotFound => not_found_response(),
+    }
+}
+
 /// Dispatches an API route directly without axum, applying request IDs and
 /// minimum client version checks around the matched operation handler.
 pub(super) async fn handle_routes(
@@ -329,13 +364,7 @@ pub(super) async fn handle_routes(
         return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
     }
     let is_head = *request.method() == Method::HEAD;
-    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
-        RouteMatch::Matched { handler, params } => match handler {
-            DirectRoute::Op0 => dispatch_tickets_get_ticket(Arc::clone(state), request, params).await,
-        },
-        RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
-        RouteMatch::NotFound => not_found_response(),
-    };
+    let response = dispatch_route(state, request).await;
     let mut response = stamp_request_id(response, &request_id);
     if is_head {
         *response.body_mut() = Bytes::new();

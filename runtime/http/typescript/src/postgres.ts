@@ -304,7 +304,7 @@ export async function ping(pool: Pick<Pool, 'query'>, timeoutMs: number): Promis
 // The queue client (D53): enqueue in the caller's transaction, and a
 // worker's claims, over the definitions a DB's types package exports from
 // its ./queues entry.
-export { ClaimLostError, enqueue, parseArray, postgresQueue } from './queue.js';
+export { ClaimLostError, enqueue, parseArray, postgresQueue, workerQueueOf } from './queue.js';
 export type { EnqueueOptions, PostgresQueue, Queue, QueueClaim, QueueDefinition, QueueField, QueuePool, QueueQueryable, QueueQueryConfig, QueueStatements } from './queue.js';
 // The wake an enqueue sends the worker of a queue that runs in drain mode
 // (D145), which a platform gives in QUEUE_WAKES.

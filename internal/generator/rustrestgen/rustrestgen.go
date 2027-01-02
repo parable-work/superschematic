@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -951,6 +952,11 @@ func (o *APIOutput) HasFilters() bool {
 		}
 	}
 	return false
+}
+
+// HasVerifiedDispatch excludes manual webhooks, which only run on axum.
+func (o *APIOutput) HasVerifiedDispatch() bool {
+	return slices.ContainsFunc(o.Endpoints, func(e EndpointInfo) bool { return e.WebhookProvider != "" })
 }
 
 // HasFileUploads reports whether a mounted operation accepts multipart file

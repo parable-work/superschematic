@@ -268,6 +268,25 @@ When `failClosedOnUnknownHost` is `true` (the default), any request for an
 unknown host or tenant receives a uniform RFC 9457 `404 not_found` response
 whether it targets a `@publicRoute`, an authenticated endpoint, or `/api/mcp`.
 
+### Host storage and lookup caching
+
+Store DNS host names in lowercase without a port or a trailing dot. Generated
+Go, TypeScript and Rust servers that resolve tenants directly from the database
+compare the normalized request host to the stored value with an equality
+predicate. An ordinary index on the host column can serve this lookup.
+Identity-backed SQL stores continue to compare hosts case-insensitively.
+
+Before deploying an updated Rust server, check for rows whose hosts would
+coincide after normalization. Resolve any conflicts before normalizing existing
+values. A direct lookup previously matched a mixed-case stored host and can now
+return an unknown tenant for it.
+
+For direct lookups each Rust API caches host and path-key results separately
+per database, with up to 512 entries per lookup. A match lasts up to two
+seconds and a miss up to 500 milliseconds. Database errors are never cached.
+Allow existing matches to expire on all replicas before assigning a removed
+host or key to another tenant.
+
 ## Database schema guarantees
 
 ### Automatic `tenant_id`, composite keys, and same-tenant foreign keys

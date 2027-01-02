@@ -32,8 +32,8 @@ mode holds while it runs, its first queue's for them all (runWorkers).
 
 import type { Pool } from 'pg';
 import type { Logger } from '@superschematic/http-runtime';
-import { postgresQueue, type CoreCaller } from '@superschematic/http-runtime/postgres';
-import type { WorkerQueue } from '@superschematic/http-runtime/worker';
+import { postgresQueue, workerQueueOf, type CoreCaller } from '@superschematic/http-runtime/postgres';
+import type { WorkerQueue, WorkerTelemetry } from '@superschematic/http-runtime/worker';
 import { filingChangeQueue, filingDeadlineQueue, filingEventQueue } from '@schemas/fixture-recurrence-db-types/queues';
 import type { FixtureRecurrenceDbOrm, FixtureRecurrenceDbTx } from '@schemas/fixture-recurrence-db-types/orm';
 import type { FilingEvent } from '@schemas/fixture-recurrence-db-types';
@@ -52,79 +52,36 @@ const filingDeadlinesCaller: CoreCaller = { subject: 'fixture-recurrence-api/Fil
  * the transaction that spends its claim, as the worker. The worker's main
  * runs them with runWorkers.
  */
-export function filingDeadlinesQueues(pool: Pool, orm: FixtureRecurrenceDbOrm, workers: Workers, logger?: Logger): WorkerQueue[] {
+export function filingDeadlinesQueues(pool: Pool, orm: FixtureRecurrenceDbOrm, workers: Workers, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {
   const deadlines = postgresQueue(pool, filingDeadlineQueue);
   const changes = postgresQueue(pool, filingChangeQueue);
   const events = postgresQueue(pool, filingEventQueue);
   return [
-    {
-      name: deadlines.name,
-      leaseSeconds: deadlines.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await deadlines.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.filing.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: filingDeadlinesCaller }));
-            if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => deadlines.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => deadlines.fail(id, token, cause),
-      release: (id, token) => deadlines.release(id, token),
-      prune: limit => deadlines.prune(limit),
-      nextDue: () => deadlines.nextDue(),
-      slot: slots => deadlines.slot(slots),
-    },
-    {
-      name: changes.name,
-      leaseSeconds: changes.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await changes.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.filing.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: filingDeadlinesCaller }));
-            if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => changes.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => changes.fail(id, token, cause),
-      release: (id, token) => changes.release(id, token),
-      prune: limit => changes.prune(limit),
-      nextDue: () => changes.nextDue(),
-      slot: slots => changes.slot(slots),
-    },
-    {
-      name: events.name,
-      leaseSeconds: events.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await events.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async (signal: AbortSignal) => {
-            const run = await orm
-              .withBehaviorCaller(filingDeadlinesCaller)
-              .transaction(tx => tx.filing.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => filingDeadlinesEvent(workers, tx as FixtureRecurrenceDbTx, claim.message, signal)));
-            if (!run.ran) logger?.info('event ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => events.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => events.fail(id, token, cause),
-      release: (id, token) => events.release(id, token),
-      prune: limit => events.prune(limit),
-      nextDue: () => events.nextDue(),
-      slot: slots => events.slot(slots),
-    },
+    workerQueueOf(deadlines, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.filing.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: filingDeadlinesCaller }));
+        if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
+    workerQueueOf(changes, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.filing.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: filingDeadlinesCaller }));
+        if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
+    workerQueueOf(events, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim, signal) => {
+        const scopedOrm = orm.withBehaviorCaller(filingDeadlinesCaller);
+        const run = await scopedOrm.transaction(tx => tx.filing.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => filingDeadlinesEvent(workers, tx as FixtureRecurrenceDbTx, claim.message, signal)));
+        if (!run.ran) logger?.info('event ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
   ];
 }
 

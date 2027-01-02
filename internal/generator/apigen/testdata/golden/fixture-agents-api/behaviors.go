@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	gohttp "net/http"
 	"slices"
-	"time"
 
 	orm "example.com/schemas/orm/fixture-agents-db"
 	runtimeresponse "github.com/parable-work/superschematic/runtime/http/go/response"
@@ -204,31 +203,16 @@ func JobDeadlinesQueues(db *orm.Database, logger *zap.Logger) []worker.Queue {
 	queues = append(queues, worker.Queue{
 		Name:  "JobDeadline",
 		Lease: orm.JobDeadlineLease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := deadlines.Claim(ctx, n, lease)
+		Claim: worker.FromClaims(deadlines.Claim, worker.NoTenant, func(ctx context.Context, claim orm.JobDeadlineClaim) error {
+			run, err := db.GetJobRepository().RunDeadline(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
 			if err != nil {
-				return nil, err
+				return err
 			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				messages[i] = worker.Message{
-					ID:      claim.ID,
-					Token:   claim.Token,
-					Attempt: claim.Attempt,
-					Handle: func(ctx context.Context) error {
-						run, err := db.GetJobRepository().RunDeadline(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
-						if err != nil {
-							return err
-						}
-						if !run.Ran {
-							logger.Info("deadline ran nothing", zap.String("queue", "JobDeadline"), zap.String("message", claim.ID), zap.String("why", run.Why))
-						}
-						return nil
-					},
-				}
+			if !run.Ran {
+				logger.Info("deadline ran nothing", zap.String("queue", "JobDeadline"), zap.String("message", claim.ID), zap.String("why", run.Why))
 			}
-			return messages, nil
-		},
+			return nil
+		}),
 		Extend: deadlines.Extend,
 		// The handler completes its message in the transaction that runs it.
 		Complete: func(context.Context, string, string) error { return nil },
@@ -260,31 +244,16 @@ func SessionPresenceQueues(db *orm.Database, logger *zap.Logger) []worker.Queue 
 	queues = append(queues, worker.Queue{
 		Name:  "SessionDeadline",
 		Lease: orm.SessionDeadlineLease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := deadlines.Claim(ctx, n, lease)
+		Claim: worker.FromClaims(deadlines.Claim, worker.NoTenant, func(ctx context.Context, claim orm.SessionDeadlineClaim) error {
+			run, err := db.GetSessionRepository().RunDeadline(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
 			if err != nil {
-				return nil, err
+				return err
 			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				messages[i] = worker.Message{
-					ID:      claim.ID,
-					Token:   claim.Token,
-					Attempt: claim.Attempt,
-					Handle: func(ctx context.Context) error {
-						run, err := db.GetSessionRepository().RunDeadline(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
-						if err != nil {
-							return err
-						}
-						if !run.Ran {
-							logger.Info("deadline ran nothing", zap.String("queue", "SessionDeadline"), zap.String("message", claim.ID), zap.String("why", run.Why))
-						}
-						return nil
-					},
-				}
+			if !run.Ran {
+				logger.Info("deadline ran nothing", zap.String("queue", "SessionDeadline"), zap.String("message", claim.ID), zap.String("why", run.Why))
 			}
-			return messages, nil
-		},
+			return nil
+		}),
 		Extend: deadlines.Extend,
 		// The handler completes its message in the transaction that runs it.
 		Complete: func(context.Context, string, string) error { return nil },

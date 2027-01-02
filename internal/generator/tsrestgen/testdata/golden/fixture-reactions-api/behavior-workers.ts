@@ -25,8 +25,8 @@ mode holds while it runs, its first queue's for them all (runWorkers).
 
 import type { Pool } from 'pg';
 import type { Logger } from '@superschematic/http-runtime';
-import { postgresQueue, type CoreCaller } from '@superschematic/http-runtime/postgres';
-import type { WorkerQueue } from '@superschematic/http-runtime/worker';
+import { postgresQueue, workerQueueOf, type CoreCaller } from '@superschematic/http-runtime/postgres';
+import type { WorkerQueue, WorkerTelemetry } from '@superschematic/http-runtime/worker';
 import { cycleChangeQueue, cycleDeadlineQueue, projectChangeQueue, taskChangeQueue } from '@schemas/fixture-reactions-db-types/queues';
 import type { FixtureReactionsDbOrm } from '@schemas/fixture-reactions-db-types/orm';
 
@@ -39,54 +39,26 @@ const cycleReactionsCaller: CoreCaller = { subject: 'fixture-reactions-api/Cycle
  * behaviors' core in one transaction with its message's completion, as
  * cycleReactionsCaller. The worker's main runs them with runWorkers.
  */
-export function cycleReactionsQueues(pool: Pool, orm: FixtureReactionsDbOrm, logger?: Logger): WorkerQueue[] {
+export function cycleReactionsQueues(pool: Pool, orm: FixtureReactionsDbOrm, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {
   const deadlines = postgresQueue(pool, cycleDeadlineQueue);
   const changes = postgresQueue(pool, cycleChangeQueue);
   return [
-    {
-      name: deadlines.name,
-      leaseSeconds: deadlines.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await deadlines.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.cycle.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: cycleReactionsCaller }));
-            if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => deadlines.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => deadlines.fail(id, token, cause),
-      release: (id, token) => deadlines.release(id, token),
-      prune: limit => deadlines.prune(limit),
-      nextDue: () => deadlines.nextDue(),
-      slot: slots => deadlines.slot(slots),
-    },
-    {
-      name: changes.name,
-      leaseSeconds: changes.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await changes.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.cycle.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: cycleReactionsCaller }));
-            if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => changes.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => changes.fail(id, token, cause),
-      release: (id, token) => changes.release(id, token),
-      prune: limit => changes.prune(limit),
-      nextDue: () => changes.nextDue(),
-      slot: slots => changes.slot(slots),
-    },
+    workerQueueOf(deadlines, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.cycle.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: cycleReactionsCaller }));
+        if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
+    workerQueueOf(changes, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.cycle.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: cycleReactionsCaller }));
+        if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
   ];
 }
 
@@ -99,31 +71,17 @@ const projectReactionsCaller: CoreCaller = { subject: 'fixture-reactions-api/Pro
  * behaviors' core in one transaction with its message's completion, as
  * projectReactionsCaller. The worker's main runs them with runWorkers.
  */
-export function projectReactionsQueues(pool: Pool, orm: FixtureReactionsDbOrm, logger?: Logger): WorkerQueue[] {
+export function projectReactionsQueues(pool: Pool, orm: FixtureReactionsDbOrm, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {
   const changes = postgresQueue(pool, projectChangeQueue);
   return [
-    {
-      name: changes.name,
-      leaseSeconds: changes.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await changes.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.project.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: projectReactionsCaller }));
-            if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => changes.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => changes.fail(id, token, cause),
-      release: (id, token) => changes.release(id, token),
-      prune: limit => changes.prune(limit),
-      nextDue: () => changes.nextDue(),
-      slot: slots => changes.slot(slots),
-    },
+    workerQueueOf(changes, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.project.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: projectReactionsCaller }));
+        if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
   ];
 }
 
@@ -136,30 +94,16 @@ const taskReactionsCaller: CoreCaller = { subject: 'fixture-reactions-api/TaskRe
  * behaviors' core in one transaction with its message's completion, as
  * taskReactionsCaller. The worker's main runs them with runWorkers.
  */
-export function taskReactionsQueues(pool: Pool, orm: FixtureReactionsDbOrm, logger?: Logger): WorkerQueue[] {
+export function taskReactionsQueues(pool: Pool, orm: FixtureReactionsDbOrm, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {
   const changes = postgresQueue(pool, taskChangeQueue);
   return [
-    {
-      name: changes.name,
-      leaseSeconds: changes.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await changes.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.task.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: taskReactionsCaller }));
-            if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => changes.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => changes.fail(id, token, cause),
-      release: (id, token) => changes.release(id, token),
-      prune: limit => changes.prune(limit),
-      nextDue: () => changes.nextDue(),
-      slot: slots => changes.slot(slots),
-    },
+    workerQueueOf(changes, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.task.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: taskReactionsCaller }));
+        if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
   ];
 }

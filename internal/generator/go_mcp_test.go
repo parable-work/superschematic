@@ -439,8 +439,8 @@ func TestGoMCPControlsServiceAndManualPreCheck(t *testing.T) {
 	for _, item := range decode(w)["result"].(map[string]any)["tools"].([]any) {
 		namesNoSvc = append(namesNoSvc, item.(map[string]any)["name"].(string))
 	}
-	if strings.Join(namesNoSvc, ",") != "list_orders,get_order,update_order" {
-		t.Errorf("tools/list without service/perm = %v, want list_orders,get_order,update_order", namesNoSvc)
+	if strings.Join(namesNoSvc, ",") != "get_order,list_orders,update_order" {
+		t.Errorf("tools/list without service/perm = %v, want get_order,list_orders,update_order", namesNoSvc)
 	}
 
 	// tools/list with billing service (@allowService) includes open_return even without returns.open perm.
@@ -449,7 +449,7 @@ func TestGoMCPControlsServiceAndManualPreCheck(t *testing.T) {
 	for _, item := range decode(w)["result"].(map[string]any)["tools"].([]any) {
 		namesBilling = append(namesBilling, item.(map[string]any)["name"].(string))
 	}
-	if strings.Join(namesBilling, ",") != "list_orders,get_order,update_order,open_return" {
+	if strings.Join(namesBilling, ",") != "get_order,list_orders,open_return,update_order" {
 		t.Errorf("tools/list with billing = %v, want all four", namesBilling)
 	}
 
@@ -459,7 +459,7 @@ func TestGoMCPControlsServiceAndManualPreCheck(t *testing.T) {
 	for _, item := range decode(w)["result"].(map[string]any)["tools"].([]any) {
 		namesPerm = append(namesPerm, item.(map[string]any)["name"].(string))
 	}
-	if strings.Join(namesPerm, ",") != "list_orders,get_order,update_order,open_return" {
+	if strings.Join(namesPerm, ",") != "get_order,list_orders,open_return,update_order" {
 		t.Errorf("tools/list with returns.open = %v, want all four", namesPerm)
 	}
 

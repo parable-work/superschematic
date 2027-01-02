@@ -31,10 +31,10 @@
 
 import { {{ join .RuntimeImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}';
 {{- if .PostgresDatabases }}
-import { {{ if .CloudSQL }}{{ end }}connectPostgres{{ if not $db.SQLite }}, postgresQueue{{ end }}, queueWakesSettled } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
+import { {{ if .CloudSQL }}{{ end }}connectPostgres{{ if not $db.SQLite }}, postgresQueue, workerQueueOf{{ end }}, queueWakesSettled } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
 {{- end }}
 {{- if .SQLiteDatabases }}
-import { {{ if $db.SQLite }}claimsOver, {{ end }}openSqlite, sqliteFile, type SqliteDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/sqlite';
+import { {{ if $db.SQLite }}claimsOver, workerQueueOf, {{ end }}openSqlite, sqliteFile, type SqliteDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }}/sqlite';
 {{- end }}
 import { runWorker, workerConcurrency, workerDrain } from '{{ .Naming.HTTPRuntimeNpmPackage }}/worker';
 {{- if .Worker.MCPTasks }}
@@ -125,54 +125,10 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const workers = await construct({{ tsQuote $api.Service }}, 'workers', () => {{ $api.Impl }}.createWorkers({{ $api.Deps }}));
 {{- end }}
   const concurrency = workerConcurrency({{ .Worker.Concurrency }});
-  const queue = {{ if $db.SQLite }}claimsOver{{ else }}postgresQueue{{ end }}({{ $db.Var }}, {{ .Worker.Definition }});
-{{- if .Worker.Upkeep }}
-  // The notifier's upkeep beside the queue's prune: every channel adapter's
-  // health on its schedule, and the deliveries past their retention.
-  const upkeep = {{ $api.Module }}.notifierUpkeepOf({{ $api.Deps }});
-{{- end }}
-{{- if .Worker.EnvironmentCopy }}
-  // Environment-wide search indexing (#740): copy indexed rows into the
-  // stack's search database.
-  const {{ .Worker.EnvironmentCopy.Var }} = {
-    database: {{ tsQuote .Worker.EnvironmentCopy.Database }},
-    index: { orm: {{ .Worker.EnvironmentCopy.Index.ORM }}({{ .Worker.EnvironmentCopy.Index.Var }}), definition: {{ .Worker.EnvironmentCopy.Index.EnvironmentSearch }} },
-  };
-{{- end }}
+{{- template "ts-worker-queue" . }}
   logger.info('worker started', { api: {{ tsQuote $api.Service }}, class: {{ tsQuote .Worker.Name }}, queue: queue.name, concurrency });
   await runWorker(
-    {
-      name: queue.name,
-      leaseSeconds: queue.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
-{{- if .Worker.TenantScoped }}
-          ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
-          handle: (handlerSignal: AbortSignal) => {
-            const tenant = restoreWorkerTenantContext(claim.tenantId ?? '');
-            return withTenant(tenant, () => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.Imports }}imports.handle(claim.message, handlerSignal, claim.attempt > {{ .Worker.Definition }}.retries){{ else if .Worker.MCPDeliveries }}mcpDeliveries.handle(claim, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerID }}, claim.id{{ end }}{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}));
-          },
-{{- else }}
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => {{ if .Worker.MCPTasks }}mcpTasks.handle(claim.message, handlerSignal){{ else if .Worker.Imports }}imports.handle(claim.message, handlerSignal, claim.attempt > {{ .Worker.Definition }}.retries){{ else if .Worker.MCPDeliveries }}mcpDeliveries.handle(claim, handlerSignal){{ else if .Worker.Handler }}{{ $api.Module }}.{{ .Worker.Handler }}({{ $api.Deps }}, claim.message{{ if .Worker.HandlerID }}, claim.id{{ end }}{{ if .Worker.HandlerOptions }}, {{ $api.RuntimeOptions }}{{ end }}{{ if .Worker.EnvironmentCopy }}, {{ .Worker.EnvironmentCopy.Var }}{{ end }}){{ else }}workers.{{ .Worker.Method }}(claim.message, handlerSignal){{ end }}),
-{{- end }}
-        })),
-      extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
-      complete: (id, token) => queue.complete(id, token),
-      fail: (id, token, cause) => queue.fail(id, token, cause),
-{{- if .Worker.MCPDeliveries }}
-      bury: (id, token, cause) => queue.bury!(id, token, cause),
-{{- end }}
-      release: (id, token) => queue.release(id, token),
-      prune: {{ if .Worker.MCPTasks }}async limit => (await queue.prune(limit)) + (await mcpTasks.prune(limit)){{ else if .Worker.Imports }}async limit => (await queue.prune(limit)) + (await imports.prune(limit)){{ else if .Worker.Transcripts }}async limit => (await queue.prune(limit)) + (await {{ $api.Deps }}.agents.prune(limit)){{ else if .Worker.Upkeep }}async limit => (await queue.prune(limit)) + (await upkeep(limit)){{ else }}limit => queue.prune(limit){{ end }},
-{{- if not $db.SQLite }}
-      slot: slots => queue.slot(slots),
-{{- end }}
-      nextDue: () => queue.nextDue(),
-    },
+    workerQueue,
     { signal, concurrency, graceMs: GRACE_MS, logger, drain: workerDrain() }
   );
 }

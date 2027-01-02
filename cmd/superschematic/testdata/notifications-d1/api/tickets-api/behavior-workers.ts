@@ -32,8 +32,8 @@ slot.
 */
 
 import type { Logger } from '@superschematic/http-runtime';
-import { claimsOver, type CoreCaller, type Notifier, type SqlDatabase } from '@superschematic/http-runtime/d1';
-import type { WorkerQueue } from '@superschematic/http-runtime/worker';
+import { claimsOver, workerQueueOf, type CoreCaller, type Notifier, type SqlDatabase } from '@superschematic/http-runtime/d1';
+import type { WorkerQueue, WorkerTelemetry } from '@superschematic/http-runtime/worker';
 import { dutyChangeQueue, dutyDeadlineQueue, dutyEventQueue } from '@schemas/tickets-db-types/queues';
 import type { TicketsDbOrm, TicketsDbTx } from '@schemas/tickets-db-types/orm';
 import type { DutyEvent } from '@schemas/tickets-db-types';
@@ -50,76 +50,36 @@ const dutyDeadlinesCaller: CoreCaller = { subject: 'tickets-api/DutyDeadlines', 
  * the transaction that spends its claim, as the worker. The worker's main
  * runs them with runWorkers.
  */
-export function dutyDeadlinesQueues(db: SqlDatabase, orm: TicketsDbOrm, notifier: Notifier, logger?: Logger): WorkerQueue[] {
+export function dutyDeadlinesQueues(db: SqlDatabase, orm: TicketsDbOrm, notifier: Notifier, logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {
   const deadlines = claimsOver(db, dutyDeadlineQueue);
   const changes = claimsOver(db, dutyChangeQueue);
   const events = claimsOver(db, dutyEventQueue);
   return [
-    {
-      name: deadlines.name,
-      leaseSeconds: deadlines.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await deadlines.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.duty.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: dutyDeadlinesCaller }));
-            if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => deadlines.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => deadlines.fail(id, token, cause),
-      release: (id, token) => deadlines.release(id, token),
-      prune: limit => deadlines.prune(limit),
-      nextDue: () => deadlines.nextDue(),
-    },
-    {
-      name: changes.name,
-      leaseSeconds: changes.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await changes.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.duty.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: dutyDeadlinesCaller }));
-            if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => changes.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => changes.fail(id, token, cause),
-      release: (id, token) => changes.release(id, token),
-      prune: limit => changes.prune(limit),
-      nextDue: () => changes.nextDue(),
-    },
-    {
-      name: events.name,
-      leaseSeconds: events.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await events.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          handle: async () => {
-            const run = await orm
-              .withBehaviorCaller(dutyDeadlinesCaller)
-              .transaction(tx => tx.duty.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => dutyDeadlinesEvent(notifier, tx as TicketsDbTx, claim.message)));
-            if (!run.ran) logger?.info('event ran nothing', { message: claim.id, why: run.why });
-          },
-        })),
-      extend: (id, token, leaseSeconds) => events.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => events.fail(id, token, cause),
-      release: (id, token) => events.release(id, token),
-      prune: limit => events.prune(limit),
-      nextDue: () => events.nextDue(),
-    },
+    workerQueueOf(deadlines, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.duty.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: dutyDeadlinesCaller }));
+        if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
+    workerQueueOf(changes, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const run = await orm.transaction(tx => tx.duty.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: dutyDeadlinesCaller }));
+        if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
+    workerQueueOf(events, {
+      completeInHandler: true,
+      telemetry,
+      handle: async (claim) => {
+        const scopedOrm = orm.withBehaviorCaller(dutyDeadlinesCaller);
+        const run = await scopedOrm.transaction(tx => tx.duty.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => dutyDeadlinesEvent(notifier, tx as TicketsDbTx, claim.message)));
+        if (!run.ran) logger?.info('event ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
   ];
 }
 

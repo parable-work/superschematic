@@ -185,66 +185,73 @@ pub fn methods(operations: &[OperationInfo]) -> Vec<String> {
     out
 }
 
-/// One segment of an operation's path.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Segment {
-    Literal(String),
-    /// A `{param}`, which takes any one segment that is not empty.
-    Param,
+// A literal segment matches exactly, including the empty segment on
+// either side of a slash. None denotes a nonempty parameter segment.
+fn segments(pattern: &str) -> impl Iterator<Item = Option<&str>> {
+    pattern.split('/').map(|part| {
+        let parameter = part.len() > 2 && part.starts_with('{') && part.ends_with('}');
+        (!parameter).then_some(part)
+    })
 }
 
-/// An operation's route.
+fn takes_path<'a>(pattern: impl Iterator<Item = Option<&'a str>>, path: &str) -> bool {
+    let mut parts = path.split('/');
+    for expected in pattern {
+        match (expected, parts.next()) {
+            (None, Some(part)) if !part.is_empty() => {}
+            (Some(literal), Some(part)) if literal == part => {}
+            _ => return false,
+        }
+    }
+    parts.next().is_none()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Route {
     method: String,
-    segments: Vec<Segment>,
+    segments: Vec<Option<String>>,
 }
 
 impl Route {
-    fn of(operation: &OperationInfo) -> Self {
-        Route::new(operation.method, operation.path)
-    }
-
     fn new(method: &str, path: &str) -> Self {
-        let segments = path
-            .split('/')
-            .map(|part| {
-                if part.len() > 2 && part.starts_with('{') && part.ends_with('}') {
-                    Segment::Param
-                } else {
-                    Segment::Literal(part.to_string())
-                }
-            })
-            .collect();
         Route {
             method: method.to_ascii_uppercase(),
-            segments,
+            segments: segments(path).map(|s| s.map(str::to_owned)).collect(),
         }
     }
+}
 
-    fn takes(&self, method: &str, path: &str) -> bool {
-        if !self.method.eq_ignore_ascii_case(method) {
-            return false;
-        }
-        let mut parts = path.split('/');
-        for segment in &self.segments {
-            match (segment, parts.next()) {
-                (Segment::Param, Some(part)) if !part.is_empty() => {}
-                (Segment::Literal(literal), Some(part)) if literal == part => {}
-                _ => return false,
-            }
-        }
-        parts.next().is_none()
+/// One API's operation routes, compiled when the server builds its router.
+/// Dispatch and CORS both check the method before inspecting the path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Routes(Vec<Route>);
+
+impl Routes {
+    /// Compile the generated `operations::ALL` once.
+    pub fn of(operations: &[OperationInfo]) -> Self {
+        Self(
+            operations
+                .iter()
+                .map(|op| Route::new(op.method, op.path))
+                .collect(),
+        )
+    }
+
+    /// Whether any route takes this method and path without decoding captures.
+    pub fn takes(&self, method: &str, path: &str) -> bool {
+        self.0.iter().any(|route| {
+            route.method.eq_ignore_ascii_case(method)
+                && takes_path(route.segments.iter().map(Option::as_deref), path)
+        })
     }
 }
 
 /// Whether one of `operations` takes `method` on `path`, as TypeScript's
-/// `matchOperations` decides: the method, in any case, and the path
-/// segment by segment, a `{param}` segment taking any one segment.
+/// `matchOperations` decides. For repeated queries use [`Routes::of`].
 pub fn match_operations(operations: &[OperationInfo], method: &str, path: &str) -> bool {
     operations
         .iter()
-        .any(|operation| Route::of(operation).takes(method, path))
+        .any(|op| op.method.eq_ignore_ascii_case(method) && takes_path(segments(op.path), path))
 }
 
 /// One API a server serves, with its policy and the routes its operations
@@ -252,7 +259,7 @@ pub fn match_operations(operations: &[OperationInfo], method: &str, path: &str) 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Api {
     policy: Policy,
-    routes: Option<Vec<Route>>,
+    routes: Option<Routes>,
 }
 
 impl Api {
@@ -269,7 +276,7 @@ impl Api {
     pub fn with_policy(policy: Policy, operations: &[OperationInfo]) -> Self {
         Api {
             policy,
-            routes: Some(operations.iter().map(Route::of).collect()),
+            routes: Some(Routes::of(operations)),
         }
     }
 
@@ -284,12 +291,12 @@ impl Api {
     {
         Api {
             policy,
-            routes: Some(
+            routes: Some(Routes(
                 routes
                     .into_iter()
                     .map(|(method, path)| Route::new(method.as_ref(), path.as_ref()))
                     .collect(),
-            ),
+            )),
         }
     }
 
@@ -311,7 +318,7 @@ impl Api {
     pub fn takes(&self, method: &str, path: &str) -> bool {
         self.routes
             .as_ref()
-            .is_none_or(|routes| routes.iter().any(|route| route.takes(method, path)))
+            .is_none_or(|routes| routes.takes(method, path))
     }
 }
 
@@ -480,6 +487,36 @@ mod tests {
         assert!(match_operations(&operations, "GET", "/api/products"));
         assert!(!match_operations(&operations, "GET", "/api/products/"));
         assert!(!match_operations(&operations, "GET", "/api"));
+    }
+
+    #[test]
+    fn compiled_routes_match_one_off_checks_and_site_cors() {
+        let operations = [
+            operation("get", "/items/{id}"),
+            operation("POST", "/items/"),
+            operation("PUT", "/items/{}/edit"),
+        ];
+        let routes = Routes::of(&operations);
+        assert_eq!(
+            Routes::of(&[operation("get", "/items")]),
+            Routes::of(&[operation("GET", "/items")]),
+        );
+        let api = Api::with_policy(Policy::default(), &operations);
+        for (method, path, expected) in [
+            ("GET", "/items/42", true),
+            ("get", "/items/a%2Fb", true),
+            ("GET", "/items/42/", false),
+            ("GET", "/items/", false),
+            ("post", "/items/", true),
+            ("POST", "/items", false),
+            ("HEAD", "/items/42", false),
+            ("PUT", "/items/{}/edit", true),
+            ("PUT", "/items/x/edit", false),
+        ] {
+            assert_eq!(routes.takes(method, path), expected, "{method} {path}");
+            assert_eq!(api.takes(method, path), expected);
+            assert_eq!(match_operations(&operations, method, path), expected);
+        }
     }
 
     #[test]

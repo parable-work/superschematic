@@ -53,13 +53,13 @@ sinks, and anything that throws rolls all of it back and fails the message.
 */
 {{ if .DepsSQLite }}
 import type { Logger } from '{{ .RuntimePackage }}';
-import { claimsOver,{{ if .BehaviorWorkersTenancy }} restoreWorkerTenantContext, withTenant,{{ end }} type CoreCaller,{{ if .HasNotifierBehaviorEvents }} type Notifier,{{ end }} type SqlDatabase } from '{{ .RuntimePackage }}/d1';
+import { claimsOver, workerQueueOf, type CoreCaller,{{ if .HasNotifierBehaviorEvents }} type Notifier,{{ end }} type SqlDatabase } from '{{ .RuntimePackage }}/d1';
 {{- else }}
 import type { Pool } from 'pg';
 import type { Logger } from '{{ .RuntimePackage }}';
-import { postgresQueue,{{ if .BehaviorWorkersTenancy }} restoreWorkerTenantContext, withTenant,{{ end }} type CoreCaller{{ if .HasNotifierBehaviorEvents }}, type Notifier{{ end }} } from '{{ .RuntimePackage }}/postgres';
+import { postgresQueue, workerQueueOf, type CoreCaller{{ if .HasNotifierBehaviorEvents }}, type Notifier{{ end }} } from '{{ .RuntimePackage }}/postgres';
 {{- end }}
-import type { WorkerQueue } from '{{ .RuntimePackage }}/worker';
+import type { WorkerQueue, WorkerTelemetry } from '{{ .RuntimePackage }}/worker';
 import { {{ join .BehaviorQueueConsts ", " }} } from '{{ .Deps.DatabaseTypesPackage }}{{ .QueuesEntry }}';
 import type { {{ .Deps.ORM }}{{ if .EmittingWorkers }}, {{ .DepsTx }}{{ end }} } from '{{ .Deps.DatabaseTypesPackage }}{{ .ORMEntry }}';
 {{- if .EmittingWorkers }}
@@ -99,7 +99,7 @@ const {{ .CallerConst }}: CoreCaller = { subject: {{ tsString .Behavior.Subject 
  * {{ .CallerConst }}. The worker's main runs them with runWorkers.
 {{- end }}
  */
-export function {{ .QueuesFunc }}({{ if $.DepsSQLite }}db: SqlDatabase{{ else }}pool: Pool{{ end }}, orm: {{ $.Deps.ORM }}, {{ if .NeedsWorkers }}workers: Workers, {{ end }}{{ if .Notifies }}notifier: Notifier, {{ end }}{{ if .HasHostSinks }}sinks: EventSinks, {{ end }}logger?: Logger): WorkerQueue[] {
+export function {{ .QueuesFunc }}({{ if $.DepsSQLite }}db: SqlDatabase{{ else }}pool: Pool{{ end }}, orm: {{ $.Deps.ORM }}, {{ if .NeedsWorkers }}workers: Workers, {{ end }}{{ if .Notifies }}notifier: Notifier, {{ end }}{{ if .HasHostSinks }}sinks: EventSinks, {{ end }}logger?: Logger, telemetry?: WorkerTelemetry): WorkerQueue[] {
 {{- if .DeadlineQueueConst }}
   const deadlines = {{ if $.DepsSQLite }}claimsOver(db, {{ .DeadlineQueueConst }}){{ else }}postgresQueue(pool, {{ .DeadlineQueueConst }}){{ end }};
 {{- end }}
@@ -111,120 +111,50 @@ export function {{ .QueuesFunc }}({{ if $.DepsSQLite }}db: SqlDatabase{{ else }}
 {{- end }}
   return [
 {{- if .DeadlineQueueConst }}
-    {
-      name: deadlines.name,
-      leaseSeconds: deadlines.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await deadlines.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
+    workerQueueOf(deadlines, {
+      completeInHandler: true,
+      telemetry,
 {{- if $.BehaviorWorkersTenancy }}
-          ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
-          handle: async () => {
-            const tenant = claim.tenantId !== undefined && claim.tenantId !== '' ? restoreWorkerTenantContext(claim.tenantId) : undefined;
-            const scopedOrm = tenant ? orm.inTenant(tenant) : orm;
-            const run = await (tenant
-              ? withTenant(tenant, () => scopedOrm.transaction(tx => tx.{{ .Repository }}.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: {{ .CallerConst }} })))
-              : scopedOrm.transaction(tx => tx.{{ .Repository }}.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: {{ .CallerConst }} })));
-            if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
-          },
-{{- else }}
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.{{ .Repository }}.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: {{ .CallerConst }} }));
-            if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
-          },
+      tenant: 'optional',
 {{- end }}
-        })),
-      extend: (id, token, leaseSeconds) => deadlines.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => deadlines.fail(id, token, cause),
-      release: (id, token) => deadlines.release(id, token),
-      prune: limit => deadlines.prune(limit),
-      nextDue: () => deadlines.nextDue(),
-{{- if not $.DepsSQLite }}
-      slot: slots => deadlines.slot(slots),
+      handle: async (claim{{ if $.BehaviorWorkersTenancy }}, _signal, tenant{{ end }}) => {
+{{- if $.BehaviorWorkersTenancy }}
+        const scopedOrm = tenant ? orm.inTenant(tenant) : orm;
 {{- end }}
-    },
+        const run = await {{ if $.BehaviorWorkersTenancy }}scopedOrm{{ else }}orm{{ end }}.transaction(tx => tx.{{ .Repository }}.runDeadline(claim.message, { claim: { id: claim.id, token: claim.token }, caller: {{ .CallerConst }} }));
+        if (!run.ran) logger?.info('deadline ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
 {{- end }}
 {{- if .ChangeQueueConst }}
-    {
-      name: changes.name,
-      leaseSeconds: changes.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await changes.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
+    workerQueueOf(changes, {
+      completeInHandler: true,
+      telemetry,
 {{- if $.BehaviorWorkersTenancy }}
-          ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
-          handle: async () => {
-            const tenant = claim.tenantId !== undefined && claim.tenantId !== '' ? restoreWorkerTenantContext(claim.tenantId) : undefined;
-            const scopedOrm = tenant ? orm.inTenant(tenant) : orm;
-            const run = await (tenant
-              ? withTenant(tenant, () => scopedOrm.transaction(tx => tx.{{ .Repository }}.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: {{ .CallerConst }} })))
-              : scopedOrm.transaction(tx => tx.{{ .Repository }}.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: {{ .CallerConst }} })));
-            if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
-          },
-{{- else }}
-          handle: async () => {
-            const run = await orm.transaction(tx => tx.{{ .Repository }}.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: {{ .CallerConst }} }));
-            if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
-          },
+      tenant: 'optional',
 {{- end }}
-        })),
-      extend: (id, token, leaseSeconds) => changes.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => changes.fail(id, token, cause),
-      release: (id, token) => changes.release(id, token),
-      prune: limit => changes.prune(limit),
-      nextDue: () => changes.nextDue(),
-{{- if not $.DepsSQLite }}
-      slot: slots => changes.slot(slots),
+      handle: async (claim{{ if $.BehaviorWorkersTenancy }}, _signal, tenant{{ end }}) => {
+{{- if $.BehaviorWorkersTenancy }}
+        const scopedOrm = tenant ? orm.inTenant(tenant) : orm;
 {{- end }}
-    },
+        const run = await {{ if $.BehaviorWorkersTenancy }}scopedOrm{{ else }}orm{{ end }}.transaction(tx => tx.{{ .Repository }}.runChange(claim.message, { claim: { id: claim.id, token: claim.token }, caller: {{ .CallerConst }} }));
+        if (!run.ran) logger?.info('change ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
 {{- end }}
 {{- if .EventQueueConst }}
-    {
-      name: events.name,
-      leaseSeconds: events.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await events.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
+    workerQueueOf(events, {
+      completeInHandler: true,
+      telemetry,
 {{- if $.BehaviorWorkersTenancy }}
-          ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
-          handle: async ({{ if .TakesSignal }}signal: AbortSignal{{ end }}) => {
-            const tenant = claim.tenantId !== undefined && claim.tenantId !== '' ? restoreWorkerTenantContext(claim.tenantId) : undefined;
-            const scopedOrm = (tenant ? orm.inTenant(tenant) : orm).withBehaviorCaller({{ .CallerConst }});
-            const run = await (tenant
-              ? withTenant(tenant, () => scopedOrm.transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}({{ if .NeedsWorkers }}workers, {{ end }}{{ if .Notifies }}notifier, {{ end }}{{ if .HasHostSinks }}sinks, {{ end }}tx as {{ $.DepsTx }}, claim.message{{ if .HasSinks }}, claim{{ end }}{{ if .TakesSignal }}, signal{{ end }}))))
-              : scopedOrm.transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}({{ if .NeedsWorkers }}workers, {{ end }}{{ if .Notifies }}notifier, {{ end }}{{ if .HasHostSinks }}sinks, {{ end }}tx as {{ $.DepsTx }}, claim.message{{ if .HasSinks }}, claim{{ end }}{{ if .TakesSignal }}, signal{{ end }}))));
-            if (!run.ran) logger?.info('event ran nothing', { message: claim.id, why: run.why });
-          },
-{{- else }}
-          handle: async ({{ if .TakesSignal }}signal: AbortSignal{{ end }}) => {
-            const run = await orm
-              .withBehaviorCaller({{ .CallerConst }})
-              .transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}({{ if .NeedsWorkers }}workers, {{ end }}{{ if .Notifies }}notifier, {{ end }}{{ if .HasHostSinks }}sinks, {{ end }}tx as {{ $.DepsTx }}, claim.message{{ if .HasSinks }}, claim{{ end }}{{ if .TakesSignal }}, signal{{ end }})));
-            if (!run.ran) logger?.info('event ran nothing', { message: claim.id, why: run.why });
-          },
+      tenant: 'optional',
 {{- end }}
-        })),
-      extend: (id, token, leaseSeconds) => events.extend(id, token, leaseSeconds),
-      // The handler completes its message in the transaction that runs it.
-      complete: async () => {},
-      fail: (id, token, cause) => events.fail(id, token, cause),
-      release: (id, token) => events.release(id, token),
-      prune: limit => events.prune(limit),
-      nextDue: () => events.nextDue(),
-{{- if not $.DepsSQLite }}
-      slot: slots => events.slot(slots),
-{{- end }}
-    },
+      handle: async (claim{{ if .TakesSignal }}, signal{{ else if $.BehaviorWorkersTenancy }}, _signal{{ end }}{{ if $.BehaviorWorkersTenancy }}, tenant{{ end }}) => {
+        const scopedOrm = {{ if $.BehaviorWorkersTenancy }}(tenant ? orm.inTenant(tenant) : orm){{ else }}orm{{ end }}.withBehaviorCaller({{ .CallerConst }});
+        const run = await scopedOrm.transaction(tx => tx.{{ .Repository }}.runEvent(claim.message, { claim: { id: claim.id, token: claim.token } }, () => {{ .EventFunc }}({{ if .NeedsWorkers }}workers, {{ end }}{{ if .Notifies }}notifier, {{ end }}{{ if .HasHostSinks }}sinks, {{ end }}tx as {{ $.DepsTx }}, claim.message{{ if .HasSinks }}, claim{{ end }}{{ if .TakesSignal }}, signal{{ end }})));
+        if (!run.ran) logger?.info('event ran nothing', { message: claim.id, why: run.why });
+      },
+    }),
 {{- end }}
   ];
 }

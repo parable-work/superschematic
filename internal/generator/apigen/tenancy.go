@@ -230,14 +230,3 @@ func (o *APIOutput) HasPublicAllowTenantGlobalDB() bool {
 func (o *APIOutput) DepsNeedsContext() bool {
 	return o.HasBackgroundWork() || o.HasDerivers() || (o.HasTenancy && (len(o.Deps.Buckets) > 0 || len(o.Deps.MemoryStores) > 0))
 }
-
-// HasTenantBehaviorWorkers reports whether any behavior worker in o consumes a
-// tenant-scoped behavior queue (#923).
-func (o *APIOutput) HasTenantBehaviorWorkers() bool {
-	for _, w := range o.BehaviorWorkers() {
-		if w.Behavior != nil && (w.Behavior.DeadlineTenantScoped || w.Behavior.ChangeTenantScoped || w.Behavior.EventTenantScoped) {
-			return true
-		}
-	}
-	return false
-}

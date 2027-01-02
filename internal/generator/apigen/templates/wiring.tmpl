@@ -38,7 +38,7 @@ import (
 {{- if and $w.Agents $w.Grants }}
 	"strings"
 {{- end }}
-{{- if or .HasSearchWorkers .HasAudienceWorkers .HasMentionWorkers }}
+{{- if and $w.Teams (gt $.SubscriptionsSingleflightAuthCacheMs 0) }}
 	"time"
 {{- end }}
 {{ if or $w.Serves (and $w.Agents $w.Grants) }}
@@ -62,9 +62,6 @@ import (
 {{- end }}
 {{- if or $w.Grants $w.Teams $w.CrossTables $w.Agents }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/session"
-{{- end }}
-{{- if .HasTenantMentionWorkers }}
-	"{{ $.Naming.HTTPRuntimeGoModule }}/tenancy"
 {{- end }}
 {{- if .WiredWorkers }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/worker"
@@ -751,40 +748,16 @@ func {{ .QueueFunc }}(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (worke
 	return worker.Queue{
 		Name:  {{ printf "%q" .Queue }},
 		Lease: orm.{{ .Queue }}Lease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := queue.Claim(ctx, n, lease)
-			if err != nil {
-				return nil, err
+		Claim: worker.FromClaims(queue.Claim, {{ if .TenantScoped }}worker.RequireTenant{{ else }}worker.NoTenant{{ end }}, func(ctx context.Context, claim orm.{{ .Queue }}Claim) error {
+			message := notify.MentionsMessage{Table: claim.Message.RowTable, Key: claim.Message.RowKey}
+			for _, person := range claim.Message.People {
+				message.People = append(message.People, person.String())
 			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				message := notify.MentionsMessage{Table: claim.Message.RowTable, Key: claim.Message.RowKey}
-				for _, person := range claim.Message.People {
-					message.People = append(message.People, person.String())
-				}
-				if writer := claim.Message.Writer; writer != nil {
-					message.Writer = writer.String()
-				}
-				messages[i] = worker.Message{
-					ID:          claim.ID,
-					Token:       claim.Token,
-					Attempt:     claim.Attempt,
-					Traceparent: claim.Traceparent,
-					Handle: func(ctx context.Context) error {
-{{- if .TenantScoped }}
-						// A mention is told in the row's tenant.
-						tc, err := tenancy.RestoreForWorker(claim.TenantID)
-						if err != nil {
-							return err
-						}
-						ctx = tenancy.WithContext(ctx, tc)
-{{- end }}
-						return deps.Notifier.Mentioned(ctx, claim.ID, message, mentionReaders)
-					},
-				}
+			if writer := claim.Message.Writer; writer != nil {
+				message.Writer = writer.String()
 			}
-			return messages, nil
-		},
+			return deps.Notifier.Mentioned(ctx, claim.ID, message, mentionReaders)
+		}),
 		Extend:   queue.Extend,
 		Complete: queue.Complete,
 		Fail:     queue.Fail,
@@ -816,26 +789,11 @@ func {{ .QueueFunc }}(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (worke
 	return worker.Queue{
 		Name:  {{ printf "%q" .Queue }},
 		Lease: orm.{{ .Queue }}Lease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := queue.Claim(ctx, n, lease)
-			if err != nil {
-				return nil, err
-			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				message := claim.Message
-				messages[i] = worker.Message{
-					ID:      claim.ID,
-					Token:   claim.Token,
-					Attempt: claim.Attempt,
-					Handle: func(ctx context.Context) error {
-						_, err := db.ResolveAudience(ctx, message.ChildTable, message.ParentKey)
-						return err
-					},
-				}
-			}
-			return messages, nil
-		},
+		Claim: worker.FromClaims(queue.Claim, worker.NoTenant, func(ctx context.Context, claim orm.{{ .Queue }}Claim) error {
+			message := claim.Message
+			_, err := db.ResolveAudience(ctx, message.ChildTable, message.ParentKey)
+			return err
+		}),
 		Extend:   queue.Extend,
 		Complete: queue.Complete,
 		Fail:     queue.Fail,
@@ -872,32 +830,17 @@ func {{ .QueueFunc }}(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (worke
 	return worker.Queue{
 		Name:  {{ printf "%q" .Queue }},
 		Lease: orm.{{ .Queue }}Lease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := queue.Claim(ctx, n, lease)
-			if err != nil {
-				return nil, err
-			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				message := crosstable.SearchIndexing{SourceTable: claim.Message.SourceTable, SourceKey: claim.Message.SourceKey}
-				messages[i] = worker.Message{
-					ID:      claim.ID,
-					Token:   claim.Token,
-					Attempt: claim.Attempt,
-					Handle: func(ctx context.Context) error {
+		Claim: worker.FromClaims(queue.Claim, worker.NoTenant, func(ctx context.Context, claim orm.{{ .Queue }}Claim) error {
+			message := crosstable.SearchIndexing{SourceTable: claim.Message.SourceTable, SourceKey: claim.Message.SourceKey}
 {{- if $w.SearchEnvironment }}
-						if wiring.EnvironmentCopy.Index.Host != nil {
-							_, err := crosstable.IndexEnvironmentSearch(ctx, host, wiring.EnvironmentCopy, message, wiring.Indexing)
-							return err
-						}
-{{- end }}
-						_, err := crosstable.IndexSearch(ctx, host, message, wiring.Indexing)
-						return err
-					},
-				}
+			if wiring.EnvironmentCopy.Index.Host != nil {
+				_, err := crosstable.IndexEnvironmentSearch(ctx, host, wiring.EnvironmentCopy, message, wiring.Indexing)
+				return err
 			}
-			return messages, nil
-		},
+{{- end }}
+			_, err := crosstable.IndexSearch(ctx, host, message, wiring.Indexing)
+			return err
+		}),
 		Extend:   queue.Extend,
 		Complete: queue.Complete,
 		Fail:     queue.Fail,

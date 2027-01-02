@@ -344,6 +344,19 @@ impl RouteControls {
         self
     }
 
+    /// The same route's read-only confirmation check (D98). Check the
+    /// caller, body and idempotency key as usual, without consuming either
+    /// rate budget or reserving the key before the person confirms.
+    #[must_use]
+    pub fn for_check(mut self) -> Self {
+        self.rate_limit = None;
+        self.principal_limit = None;
+        if let Some(idempotent) = &mut self.idempotent {
+            idempotent.read_only = true;
+        }
+        self
+    }
+
     /// `@timeout({ seconds })`.
     #[must_use]
     pub fn timeout_seconds(mut self, seconds: u64) -> Self {
@@ -833,6 +846,49 @@ mod tests {
                 retry_after: Duration::from_millis(30_500),
             })
         }
+    }
+
+    #[tokio::test]
+    async fn preflight_preserves_admission_but_does_not_spend_limits_or_claim_keys() {
+        let log = Log::default();
+        let store = Arc::new(Counts::default());
+        let controls = RouteControls::new()
+            .rate_limit(1)
+            .principal_rate_limit(store.clone(), "POST /op", 1)
+            .authorize(tokens(&log), &["write"])
+            .body_limit_bytes(4)
+            .timeout_seconds(1)
+            .idempotent(
+                Arc::new(idempotency::MemoryStore::new()),
+                "test.op",
+                20,
+                false,
+            );
+        let check = controls.clone().for_check();
+        assert_eq!(check.timeout, controls.timeout);
+        assert!(check.idempotent.as_ref().unwrap().read_only);
+        assert!(!controls.idempotent.as_ref().unwrap().read_only);
+
+        let checks = app(check, &log);
+        assert_eq!(send(&checks, None, "").await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send(&checks, Some("ana"), "").await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(&checks, Some("ana:write"), "longer").await.0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        for _ in 0..2 {
+            assert_eq!(send(&checks, Some("ana:write"), "").await.0, StatusCode::OK);
+        }
+        assert!(store.counts.lock().unwrap().is_empty());
+        let run = app(controls, &log);
+        assert_eq!(send(&run, Some("ana:write"), "").await.0, StatusCode::OK);
+        assert_eq!(
+            send(&run, Some("ana:write"), "").await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
     }
 
     /// D131: each principal the permission check admits spends its own

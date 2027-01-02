@@ -367,9 +367,7 @@ func TestGoWorkerTenancyRestoration(t *testing.T) {
 			}
 			if tc.tenantScoped {
 				for _, want := range []string{
-					`runtime/http/go/tenancy`,
-					`tc, err := tenancy.RestoreForWorker(claim.TenantID)`,
-					`ctx = tenancy.WithContext(ctx, tc)`,
+					"worker.FromClaims(queue.Claim, worker.RequireTenant,",
 					`return workers.ProcessDocs(ctx, claim.Message)`,
 				} {
 					if !strings.Contains(mainSrc, want) {
@@ -377,7 +375,7 @@ func TestGoWorkerTenancyRestoration(t *testing.T) {
 					}
 				}
 			} else {
-				if strings.Contains(mainSrc, "RestoreForWorker") || strings.Contains(mainSrc, "runtime/http/go/tenancy") {
+				if !strings.Contains(mainSrc, "worker.FromClaims(queue.Claim, worker.NoTenant,") || strings.Contains(mainSrc, "runtime/http/go/tenancy") {
 					t.Errorf("non-tenant worker main.go should not import or call tenancy:\n%s", mainSrc)
 				}
 			}

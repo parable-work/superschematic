@@ -22,7 +22,7 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    error_response, openapi_router, operation_response, query_values, raw_body_bytes,
     request_ids,
 };
 use superschematic_http_runtime::{
@@ -34,8 +34,6 @@ use superschematic_http_runtime::{
     RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
     ServiceMode, REQUEST_ID_HEADER,
 };
-#[cfg(feature = "server")]
-use superschematic_http_runtime::check_route_gate;
 use superschematic_http_runtime::{
     check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
 };
@@ -90,13 +88,13 @@ pub fn build_router(implementations: Implementations) -> Router {
 #[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
     let implementations = matched_by_authenticator(implementations);
-    // With no transport under the router (`Api::handle`, D116), each
-    // route's rate limit, body limit and timeout are its host's.
-    let transport = options.transport;
     let state = Arc::new(RouterState {
         implementations,
         route_gate: options.route_gate.clone(),
     });
+    // With no transport under the router (`Api::handle`, D116), each
+    // route's rate limit, body limit and timeout are its host's.
+    let transport = options.transport;
     let mut router: Router<Arc<RouterState>> = Router::new();
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &[])
@@ -198,6 +196,56 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .merge(openapi_router(crate::openapi::OPENAPI_JSON, "fixture-comments-api", &options))
 }
 
+/// Captures and query pairs in decoder order. Axum has already decoded
+/// captures once. Direct dispatch receives the raw path from match_route.
+struct RouteInput<'a> {
+    headers: &'a HeaderMap,
+    path_params: HashMap<String, String>,
+    query: QueryValues,
+}
+
+#[cfg(feature = "server")]
+type ServerPath = Result<Path<HashMap<String, String>>, PathRejection>;
+
+impl<'a> RouteInput<'a> {
+    #[cfg(feature = "server")]
+    fn server(
+        headers: &'a HeaderMap,
+        path: Option<(&Uri, ServerPath)>,
+        query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    ) -> Result<Self, ApiError> {
+        let path_params = match path {
+            None => HashMap::new(),
+            Some((uri, Ok(Path(params)))) if path_is_percent_encoded(uri.path()) => params,
+            _ => return Err(ApiError::bad_request("The request path is not valid percent-encoding")),
+        };
+        Ok(Self { headers, path_params, query: query_values(query)? })
+    }
+
+    fn direct(
+        parts: &'a http::request::Parts,
+        raw_params: HashMap<String, String>,
+    ) -> Result<Self, ApiError> {
+        let path_params = if raw_params.is_empty() {
+            raw_params
+        } else {
+            decode_path_captures(parts.uri.path(), raw_params)?
+        };
+        Ok(Self {
+            headers: &parts.headers,
+            path_params,
+            query: query_values_from_uri(&parts.uri)?,
+        })
+    }
+}
+
+/// The values passed to the implementation after decoding and route admission.
+struct Prepared<A> {
+    ctx: RequestContext,
+    args: A,
+    request_id: Option<String>,
+}
+
 fn method_from_str(method: &str) -> Method {
     match method {
         "get" => Method::GET,
@@ -264,60 +312,32 @@ async fn run_ticket_comments_comments_delete_message(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_delete_message(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_delete_message(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_delete_message(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsDeleteMessageArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_delete_message(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/delete-message".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsDeleteMessage",
@@ -332,8 +352,32 @@ async fn handle_ticket_comments_comments_delete_message(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_delete_message(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_delete_message(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_delete_message(
         state.as_ref(),
         ctx,
@@ -364,52 +408,16 @@ async fn dispatch_ticket_comments_comments_delete_message(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_delete_message(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/delete-message".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_delete_message(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsDeleteMessage",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_delete_message(
             state.as_ref(),
             ctx,
@@ -463,60 +471,32 @@ async fn run_ticket_comments_comments_edit(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_edit(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_edit(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_edit(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsEditArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_edit(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/edit".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsEdit",
@@ -531,8 +511,32 @@ async fn handle_ticket_comments_comments_edit(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_edit(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_edit(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_edit(
         state.as_ref(),
         ctx,
@@ -563,52 +567,16 @@ async fn dispatch_ticket_comments_comments_edit(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_edit(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/edit".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_edit(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsEdit",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_edit(
             state.as_ref(),
             ctx,
@@ -662,60 +630,32 @@ async fn run_ticket_comments_comments_follow(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_follow(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_follow(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_follow(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsFollowArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_follow(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/follow".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsFollow",
@@ -730,8 +670,32 @@ async fn handle_ticket_comments_comments_follow(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_follow(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_follow(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_follow(
         state.as_ref(),
         ctx,
@@ -762,52 +726,16 @@ async fn dispatch_ticket_comments_comments_follow(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_follow(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/follow".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_follow(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsFollow",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_follow(
             state.as_ref(),
             ctx,
@@ -861,60 +789,32 @@ async fn run_ticket_comments_comments_get_message(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_get_message(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_get_message(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_get_message(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsGetMessageArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_get_message(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/get-message".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsGetMessage",
@@ -929,8 +829,32 @@ async fn handle_ticket_comments_comments_get_message(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_get_message(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_get_message(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_get_message(
         state.as_ref(),
         ctx,
@@ -961,52 +885,16 @@ async fn dispatch_ticket_comments_comments_get_message(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_get_message(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/get-message".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_get_message(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsGetMessage",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_get_message(
             state.as_ref(),
             ctx,
@@ -1060,60 +948,32 @@ async fn run_ticket_comments_comments_list_edits(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_list_edits(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_list_edits(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_list_edits(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsListEditsArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_list_edits(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-edits".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsListEdits",
@@ -1128,8 +988,32 @@ async fn handle_ticket_comments_comments_list_edits(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_list_edits(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_list_edits(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_list_edits(
         state.as_ref(),
         ctx,
@@ -1160,52 +1044,16 @@ async fn dispatch_ticket_comments_comments_list_edits(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_list_edits(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-edits".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_list_edits(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsListEdits",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_list_edits(
             state.as_ref(),
             ctx,
@@ -1259,60 +1107,32 @@ async fn run_ticket_comments_comments_list_messages(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_list_messages(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_list_messages(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_list_messages(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsListMessagesArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_list_messages(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-messages".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsListMessages",
@@ -1327,8 +1147,32 @@ async fn handle_ticket_comments_comments_list_messages(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_list_messages(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_list_messages(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_list_messages(
         state.as_ref(),
         ctx,
@@ -1359,52 +1203,16 @@ async fn dispatch_ticket_comments_comments_list_messages(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_list_messages(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-messages".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_list_messages(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsListMessages",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_list_messages(
             state.as_ref(),
             ctx,
@@ -1458,60 +1266,32 @@ async fn run_ticket_comments_comments_list_pinned(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_list_pinned(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_list_pinned(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_list_pinned(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsListPinnedArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_list_pinned(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-pinned".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsListPinned",
@@ -1526,8 +1306,32 @@ async fn handle_ticket_comments_comments_list_pinned(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_list_pinned(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_list_pinned(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_list_pinned(
         state.as_ref(),
         ctx,
@@ -1558,52 +1362,16 @@ async fn dispatch_ticket_comments_comments_list_pinned(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_list_pinned(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-pinned".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_list_pinned(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsListPinned",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_list_pinned(
             state.as_ref(),
             ctx,
@@ -1657,60 +1425,32 @@ async fn run_ticket_comments_comments_list_reactions(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_list_reactions(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_list_reactions(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_list_reactions(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsListReactionsArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_list_reactions(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-reactions".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsListReactions",
@@ -1725,8 +1465,32 @@ async fn handle_ticket_comments_comments_list_reactions(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_list_reactions(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_list_reactions(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_list_reactions(
         state.as_ref(),
         ctx,
@@ -1757,52 +1521,16 @@ async fn dispatch_ticket_comments_comments_list_reactions(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_list_reactions(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/list-reactions".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_list_reactions(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsListReactions",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_list_reactions(
             state.as_ref(),
             ctx,
@@ -1856,60 +1584,32 @@ async fn run_ticket_comments_comments_mark_read(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_mark_read(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_mark_read(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_mark_read(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsMarkReadArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_mark_read(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/mark-read".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsMarkRead",
@@ -1924,8 +1624,32 @@ async fn handle_ticket_comments_comments_mark_read(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_mark_read(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_mark_read(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_mark_read(
         state.as_ref(),
         ctx,
@@ -1956,52 +1680,16 @@ async fn dispatch_ticket_comments_comments_mark_read(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_mark_read(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/mark-read".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_mark_read(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsMarkRead",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_mark_read(
             state.as_ref(),
             ctx,
@@ -2055,60 +1743,32 @@ async fn run_ticket_comments_comments_pin(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_pin(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_pin(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_pin(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsPinArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_pin(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/pin".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsPin",
@@ -2123,8 +1783,32 @@ async fn handle_ticket_comments_comments_pin(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_pin(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_pin(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_pin(
         state.as_ref(),
         ctx,
@@ -2155,52 +1839,16 @@ async fn dispatch_ticket_comments_comments_pin(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_pin(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/pin".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_pin(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsPin",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_pin(
             state.as_ref(),
             ctx,
@@ -2254,60 +1902,32 @@ async fn run_ticket_comments_comments_post(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_post(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_post(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_post(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsPostArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_post(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/post".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsPost",
@@ -2322,8 +1942,32 @@ async fn handle_ticket_comments_comments_post(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_post(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_post(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_post(
         state.as_ref(),
         ctx,
@@ -2354,52 +1998,16 @@ async fn dispatch_ticket_comments_comments_post(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_post(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/post".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_post(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsPost",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_post(
             state.as_ref(),
             ctx,
@@ -2453,60 +2061,32 @@ async fn run_ticket_comments_comments_purge(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_purge(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_purge(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_purge(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsPurgeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_purge(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/purge".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsPurge",
@@ -2521,8 +2101,32 @@ async fn handle_ticket_comments_comments_purge(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_purge(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_purge(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_purge(
         state.as_ref(),
         ctx,
@@ -2553,52 +2157,16 @@ async fn dispatch_ticket_comments_comments_purge(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_purge(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/purge".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_purge(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsPurge",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_purge(
             state.as_ref(),
             ctx,
@@ -2652,60 +2220,32 @@ async fn run_ticket_comments_comments_react(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_react(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_react(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_react(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsReactArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_react(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/react".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsReact",
@@ -2720,8 +2260,32 @@ async fn handle_ticket_comments_comments_react(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_react(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_react(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_react(
         state.as_ref(),
         ctx,
@@ -2752,52 +2316,16 @@ async fn dispatch_ticket_comments_comments_react(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_react(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/react".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_react(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsReact",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_react(
             state.as_ref(),
             ctx,
@@ -2851,60 +2379,32 @@ async fn run_ticket_comments_comments_reopen(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_reopen(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_reopen(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_reopen(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsReopenArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_reopen(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/reopen".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsReopen",
@@ -2919,8 +2419,32 @@ async fn handle_ticket_comments_comments_reopen(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_reopen(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_reopen(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_reopen(
         state.as_ref(),
         ctx,
@@ -2951,52 +2475,16 @@ async fn dispatch_ticket_comments_comments_reopen(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_reopen(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/reopen".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_reopen(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsReopen",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_reopen(
             state.as_ref(),
             ctx,
@@ -3050,60 +2538,32 @@ async fn run_ticket_comments_comments_resolve(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_resolve(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_resolve(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_resolve(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsResolveArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_resolve(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/resolve".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsResolve",
@@ -3118,8 +2578,32 @@ async fn handle_ticket_comments_comments_resolve(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_resolve(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_resolve(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_resolve(
         state.as_ref(),
         ctx,
@@ -3150,52 +2634,16 @@ async fn dispatch_ticket_comments_comments_resolve(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_resolve(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/resolve".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_resolve(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsResolve",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_resolve(
             state.as_ref(),
             ctx,
@@ -3249,60 +2697,32 @@ async fn run_ticket_comments_comments_unpin(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_unpin(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_unpin(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_unpin(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsUnpinArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_unpin(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/unpin".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsUnpin",
@@ -3317,8 +2737,32 @@ async fn handle_ticket_comments_comments_unpin(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_unpin(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_unpin(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_unpin(
         state.as_ref(),
         ctx,
@@ -3349,52 +2793,16 @@ async fn dispatch_ticket_comments_comments_unpin(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_unpin(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/unpin".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_unpin(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsUnpin",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_unpin(
             state.as_ref(),
             ctx,
@@ -3448,60 +2856,32 @@ async fn run_ticket_comments_comments_unreact(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_unreact(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_unreact(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_unreact(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsUnreactArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_unreact(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/unreact".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsUnreact",
@@ -3516,8 +2896,32 @@ async fn handle_ticket_comments_comments_unreact(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_unreact(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_unreact(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_unreact(
         state.as_ref(),
         ctx,
@@ -3548,52 +2952,16 @@ async fn dispatch_ticket_comments_comments_unreact(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_ticket_comments_comments_unreact(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/ticket/{id}/comments/unreact".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_unreact(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsUnreact",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_unreact(
             state.as_ref(),
             ctx,
@@ -3644,44 +3012,24 @@ async fn run_ticket_comments_comments_view(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_ticket_comments_comments_view(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_ticket_comments_comments_view(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_ticket_comments_comments_view(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<TicketCommentsCommentsViewArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_ticket_comments_comments_view(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/ticket/{id}/comments/view".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "ticket-comments.commentsView",
@@ -3696,8 +3044,30 @@ async fn handle_ticket_comments_comments_view(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_ticket_comments_comments_view(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_view(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_ticket_comments_comments_view(
         state.as_ref(),
         ctx,
@@ -3728,44 +3098,16 @@ async fn dispatch_ticket_comments_comments_view(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_ticket_comments_comments_view(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/ticket/{id}/comments/view".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_ticket_comments_comments_view(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "ticket-comments.commentsView",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_ticket_comments_comments_view(
             state.as_ref(),
             ctx,
@@ -3820,22 +3162,11 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("GET", "/api/ticket/{id}/comments/view", DirectRoute::Op17),
 ];
 
-/// Dispatches an API route directly without axum, applying request IDs and
-/// minimum client version checks around the matched operation handler.
-pub(super) async fn handle_routes(
+async fn dispatch_route(
     state: &Arc<RouterState>,
-    options: &RouterOptions,
-    mut request: http::Request<Bytes>,
+    request: http::Request<Bytes>,
 ) -> http::Response<Bytes> {
-    let request_id = request_id_of(request.headers());
-    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
-        request.headers_mut().insert(REQUEST_ID_HEADER, value);
-    }
-    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
-        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
-    }
-    let is_head = *request.method() == Method::HEAD;
-    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+    match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
         RouteMatch::Matched { handler, params } => match handler {
             DirectRoute::Op0 => dispatch_ticket_comments_comments_delete_message(Arc::clone(state), request, params).await,
             DirectRoute::Op1 => dispatch_ticket_comments_comments_edit(Arc::clone(state), request, params).await,
@@ -3858,7 +3189,25 @@ pub(super) async fn handle_routes(
         },
         RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
         RouteMatch::NotFound => not_found_response(),
-    };
+    }
+}
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = dispatch_route(state, request).await;
     let mut response = stamp_request_id(response, &request_id);
     if is_head {
         *response.body_mut() = Bytes::new();

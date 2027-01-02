@@ -115,7 +115,7 @@ func TestTheEndpointServesTheVisibleToolsThroughTheirRoutes(t *testing.T) {
 	for _, tool := range listed["result"].(map[string]any)["tools"].([]any) {
 		names = append(names, tool.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_orders,get_order,update_order,open_return" {
+	if strings.Join(names, ",") != "get_order,list_orders,open_return,update_order" {
 		t.Errorf("tools/list = %v, want the visible tools alone", names)
 	}
 	if got := structured(call(t, r, "get_order", `{"id":"`+orderID+`"}`)); got["id"] != orderID || got["totalCents"] != float64(1250) {

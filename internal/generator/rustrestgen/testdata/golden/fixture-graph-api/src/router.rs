@@ -21,7 +21,7 @@ use http::{HeaderMap, Method};
 use superschematic_http_runtime::schema::{self, Pattern};
 #[cfg(feature = "server")]
 use superschematic_http_runtime::{
-    error_response, json_body, openapi_router, operation_response, query_values, raw_body_bytes,
+    error_response, openapi_router, operation_response, query_values, raw_body_bytes,
     request_ids,
 };
 use superschematic_http_runtime::{
@@ -33,8 +33,6 @@ use superschematic_http_runtime::{
     RequestContext, RouteGate, RouteMatch, RouterOptions, ScalarConstraints, ServiceClause,
     ServiceMode, REQUEST_ID_HEADER,
 };
-#[cfg(feature = "server")]
-use superschematic_http_runtime::check_route_gate;
 use superschematic_http_runtime::{
     check_route_gate_bytes, Authenticator, McpGated, Principal, RouteAutonomy,
 };
@@ -104,13 +102,13 @@ pub fn build_router(implementations: Implementations) -> Router {
 /// `Config`'s.
 #[cfg(feature = "server")]
 pub fn build_router_with(implementations: Implementations, options: RouterOptions) -> Router {
-    // With no transport under the router (`Api::handle`, D116), each
-    // route's rate limit, body limit and timeout are its host's.
-    let transport = options.transport;
     let state = Arc::new(RouterState {
         implementations,
         route_gate: options.route_gate.clone(),
     });
+    // With no transport under the router (`Api::handle`, D116), each
+    // route's rate limit, body limit and timeout are its host's.
+    let transport = options.transport;
     let mut router: Router<Arc<RouterState>> = Router::new();
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &[])
@@ -212,6 +210,56 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .merge(openapi_router(crate::openapi::OPENAPI_JSON, "fixture-graph-api", &options))
 }
 
+/// Captures and query pairs in decoder order. Axum has already decoded
+/// captures once. Direct dispatch receives the raw path from match_route.
+struct RouteInput<'a> {
+    headers: &'a HeaderMap,
+    path_params: HashMap<String, String>,
+    query: QueryValues,
+}
+
+#[cfg(feature = "server")]
+type ServerPath = Result<Path<HashMap<String, String>>, PathRejection>;
+
+impl<'a> RouteInput<'a> {
+    #[cfg(feature = "server")]
+    fn server(
+        headers: &'a HeaderMap,
+        path: Option<(&Uri, ServerPath)>,
+        query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    ) -> Result<Self, ApiError> {
+        let path_params = match path {
+            None => HashMap::new(),
+            Some((uri, Ok(Path(params)))) if path_is_percent_encoded(uri.path()) => params,
+            _ => return Err(ApiError::bad_request("The request path is not valid percent-encoding")),
+        };
+        Ok(Self { headers, path_params, query: query_values(query)? })
+    }
+
+    fn direct(
+        parts: &'a http::request::Parts,
+        raw_params: HashMap<String, String>,
+    ) -> Result<Self, ApiError> {
+        let path_params = if raw_params.is_empty() {
+            raw_params
+        } else {
+            decode_path_captures(parts.uri.path(), raw_params)?
+        };
+        Ok(Self {
+            headers: &parts.headers,
+            path_params,
+            query: query_values_from_uri(&parts.uri)?,
+        })
+    }
+}
+
+/// The values passed to the implementation after decoding and route admission.
+struct Prepared<A> {
+    ctx: RequestContext,
+    args: A,
+    request_id: Option<String>,
+}
+
 fn method_from_str(method: &str) -> Method {
     match method {
         "get" => Method::GET,
@@ -269,44 +317,24 @@ async fn run_recipe_get_recipe(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_get_recipe(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_get_recipe(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_get_recipe(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeGetRecipeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_recipe_get_recipe(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.getRecipe",
@@ -321,8 +349,30 @@ async fn handle_recipe_get_recipe(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_get_recipe(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_get_recipe(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_get_recipe(
         state.as_ref(),
         ctx,
@@ -353,44 +403,16 @@ async fn dispatch_recipe_get_recipe(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_recipe_get_recipe(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_get_recipe(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.getRecipe",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_get_recipe(
             state.as_ref(),
             ctx,
@@ -441,44 +463,24 @@ async fn run_recipe_materialize(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_materialize(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_materialize(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_materialize(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeMaterializeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_recipe_materialize(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/commits/{commit}".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.materialize",
@@ -493,8 +495,30 @@ async fn handle_recipe_materialize(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_materialize(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_materialize(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_materialize(
         state.as_ref(),
         ctx,
@@ -525,44 +549,16 @@ async fn dispatch_recipe_materialize(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_recipe_materialize(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/commits/{commit}".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_materialize(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.materialize",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_materialize(
             state.as_ref(),
             ctx,
@@ -615,44 +611,24 @@ async fn run_recipe_diff(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_diff(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_diff(&path_params, &query) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_diff(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeDiffArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_recipe_diff(&path_params, &query).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/diff".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.diff",
@@ -667,8 +643,30 @@ async fn handle_recipe_diff(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_diff(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_diff(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_diff(
         state.as_ref(),
         ctx,
@@ -699,44 +697,16 @@ async fn dispatch_recipe_diff(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_recipe_diff(&path_params, &query) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/diff".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_diff(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.diff",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_diff(
             state.as_ref(),
             ctx,
@@ -789,44 +759,24 @@ async fn run_recipe_entity_history(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_entity_history(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_entity_history(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_entity_history(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeEntityHistoryArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_recipe_entity_history(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/entities/{kind}/{key}/history".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.entityHistory",
@@ -841,8 +791,30 @@ async fn handle_recipe_entity_history(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_entity_history(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_entity_history(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_entity_history(
         state.as_ref(),
         ctx,
@@ -873,44 +845,16 @@ async fn dispatch_recipe_entity_history(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_recipe_entity_history(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/entities/{kind}/{key}/history".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_entity_history(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.entityHistory",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_entity_history(
             state.as_ref(),
             ctx,
@@ -961,60 +905,32 @@ async fn run_recipe_branch(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_branch(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_branch(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_branch(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeBranchArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_recipe_branch(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.branch",
@@ -1029,8 +945,32 @@ async fn handle_recipe_branch(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_branch(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_branch(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_branch(
         state.as_ref(),
         ctx,
@@ -1061,52 +1001,16 @@ async fn dispatch_recipe_branch(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_recipe_branch(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_branch(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.branch",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_branch(
             state.as_ref(),
             ctx,
@@ -1157,44 +1061,24 @@ async fn run_recipe_ref(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_ref(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_ref(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_ref(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeRefArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_recipe_ref(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/refs/{ref}".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.ref",
@@ -1209,8 +1093,30 @@ async fn handle_recipe_ref(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_ref(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_ref(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_ref(
         state.as_ref(),
         ctx,
@@ -1241,44 +1147,16 @@ async fn dispatch_recipe_ref(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_recipe_ref(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/refs/{ref}".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_ref(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.ref",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_ref(
             state.as_ref(),
             ctx,
@@ -1331,60 +1209,32 @@ async fn run_recipe_arrange(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_arrange(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_arrange(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_arrange(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeArrangeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_recipe_arrange(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/arrange".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.arrange",
@@ -1399,8 +1249,32 @@ async fn handle_recipe_arrange(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_arrange(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_arrange(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_arrange(
         state.as_ref(),
         ctx,
@@ -1431,52 +1305,16 @@ async fn dispatch_recipe_arrange(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_recipe_arrange(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/arrange".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_arrange(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.arrange",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_arrange(
             state.as_ref(),
             ctx,
@@ -1529,60 +1367,32 @@ async fn run_recipe_commit(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_commit(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_commit(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_commit(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeCommitArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_recipe_commit(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/commit".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.commit",
@@ -1597,8 +1407,32 @@ async fn handle_recipe_commit(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_commit(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_commit(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_commit(
         state.as_ref(),
         ctx,
@@ -1629,52 +1463,16 @@ async fn dispatch_recipe_commit(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_recipe_commit(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/commit".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_commit(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.commit",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_commit(
             state.as_ref(),
             ctx,
@@ -1727,60 +1525,32 @@ async fn run_recipe_discard(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_discard(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_discard(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_discard(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeDiscardArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_recipe_discard(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/discard".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.discard",
@@ -1795,8 +1565,32 @@ async fn handle_recipe_discard(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_discard(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_discard(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_discard(
         state.as_ref(),
         ctx,
@@ -1827,52 +1621,16 @@ async fn dispatch_recipe_discard(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_recipe_discard(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/discard".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_discard(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.discard",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_discard(
             state.as_ref(),
             ctx,
@@ -1925,60 +1683,32 @@ async fn run_recipe_save(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_save(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_save(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_save(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeSaveArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_recipe_save(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("put"), "/api/recipes/{id}/refs/{ref}/edits".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.save",
@@ -1993,8 +1723,32 @@ async fn handle_recipe_save(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_save(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_save(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_save(
         state.as_ref(),
         ctx,
@@ -2025,52 +1779,16 @@ async fn dispatch_recipe_save(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_recipe_save(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("put"), "/api/recipes/{id}/refs/{ref}/edits".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_save(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.save",
-                method: "PUT",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_save(
             state.as_ref(),
             ctx,
@@ -2121,44 +1839,24 @@ async fn run_recipe_history(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_history(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_history(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_history(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeHistoryArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_recipe_history(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/refs/{ref}/history".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.history",
@@ -2173,8 +1871,30 @@ async fn handle_recipe_history(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_history(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_history(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_history(
         state.as_ref(),
         ctx,
@@ -2205,44 +1925,16 @@ async fn dispatch_recipe_history(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_recipe_history(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/refs/{ref}/history".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_history(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.history",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_history(
             state.as_ref(),
             ctx,
@@ -2295,60 +1987,32 @@ async fn run_recipe_merge(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_merge(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_merge(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_merge(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeMergeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_recipe_merge(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/merge".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.merge",
@@ -2363,8 +2027,32 @@ async fn handle_recipe_merge(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_merge(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_merge(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_merge(
         state.as_ref(),
         ctx,
@@ -2395,52 +2083,16 @@ async fn dispatch_recipe_merge(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_recipe_merge(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/merge".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_merge(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.merge",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_merge(
             state.as_ref(),
             ctx,
@@ -2493,60 +2145,32 @@ async fn run_recipe_rebase(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_rebase(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_rebase(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_rebase(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeRebaseArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_recipe_rebase(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/rebase".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.rebase",
@@ -2561,8 +2185,32 @@ async fn handle_recipe_rebase(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_rebase(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_rebase(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_rebase(
         state.as_ref(),
         ctx,
@@ -2593,52 +2241,16 @@ async fn dispatch_recipe_rebase(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_recipe_rebase(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/rebase".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_rebase(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.rebase",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_rebase(
             state.as_ref(),
             ctx,
@@ -2691,60 +2303,32 @@ async fn run_recipe_revert(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_revert(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_revert(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_revert(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeRevertArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_recipe_revert(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/revert".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.revert",
@@ -2759,8 +2343,32 @@ async fn handle_recipe_revert(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_revert(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_revert(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_revert(
         state.as_ref(),
         ctx,
@@ -2791,52 +2399,16 @@ async fn dispatch_recipe_revert(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_recipe_revert(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/revert".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_revert(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.revert",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_revert(
             state.as_ref(),
             ctx,
@@ -2889,60 +2461,32 @@ async fn run_recipe_seal(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_seal(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_seal(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_seal(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeSealArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_recipe_seal(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/seal".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.seal",
@@ -2957,8 +2501,32 @@ async fn handle_recipe_seal(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_seal(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_seal(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_seal(
         state.as_ref(),
         ctx,
@@ -2989,52 +2557,16 @@ async fn dispatch_recipe_seal(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_recipe_seal(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/refs/{ref}/seal".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_seal(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.seal",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_seal(
             state.as_ref(),
             ctx,
@@ -3085,44 +2617,24 @@ async fn run_recipe_compose(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_compose(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_compose(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_compose(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeComposeArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_recipe_compose(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/refs/{ref}/tree".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.compose",
@@ -3137,8 +2649,30 @@ async fn handle_recipe_compose(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_compose(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_compose(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_compose(
         state.as_ref(),
         ctx,
@@ -3169,44 +2703,16 @@ async fn dispatch_recipe_compose(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_recipe_compose(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/refs/{ref}/tree".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_compose(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.compose",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_compose(
             state.as_ref(),
             ctx,
@@ -3257,60 +2763,32 @@ async fn run_recipe_release(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_release(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    // The body is JSON whatever its Content-Type, as the Go and TypeScript
-    // servers read it; decode_<op> streams directly from raw bytes without
-    // building an intermediate serde_json::Value DOM.
-    let body = match raw_body_bytes(body) {
-        Ok(body) => body,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_release(&path_params, &body) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_release(
+    input: Result<RouteInput<'_>, ApiError>,
+    body: Result<Bytes, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeReleaseArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    // The input parser reads raw bytes. Only an active route gate needs a DOM.
+    let body = body.map_err(error_bytes_response)?;
+    let args = decode_recipe_release(&path_params, &body).map_err(error_bytes_response)?;
     let gate_body = if state.route_gate.is_some() {
-        match json_body_bytes(&body) {
-            Ok(body) => body,
-            Err(err) => return error_response(err),
-        }
+        json_body_bytes(&body).map_err(error_bytes_response)?
     } else {
         None
     };
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/release".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.release",
@@ -3325,8 +2803,32 @@ async fn handle_recipe_release(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_release(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_release(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        raw_body_bytes(body),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_release(
         state.as_ref(),
         ctx,
@@ -3357,52 +2859,16 @@ async fn dispatch_recipe_release(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
-        // decode_<op> streams directly from raw request bytes without a DOM.
-        let args = match decode_recipe_release(&path_params, &body) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let gate_body = if state.route_gate.is_some() {
-            match json_body_bytes(&body) {
-                Ok(body) => body,
-                Err(err) => return error_bytes_response(err),
-            }
-        } else {
-            None
-        };
-        let mut ctx = RequestContext::new(method_from_str("post"), "/api/recipes/{id}/release".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_release(
+            RouteInput::direct(&parts, raw_params),
+            Ok(body.clone()),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.release",
-                method: "POST",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            gate_body.as_ref(),
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_release(
             state.as_ref(),
             ctx,
@@ -3451,44 +2917,24 @@ async fn run_recipe_released(
     operation_bytes_response(result, request_id)
 }
 
-#[cfg(feature = "server")]
-async fn handle_recipe_released(
-    State(state): State<Arc<RouterState>>,
-    headers: HeaderMap,
-    Extension(principal): Extension<Principal>,
-    mcp_gated: Option<Extension<McpGated>>,
-    uri: Uri,
-    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-) -> Response {
-    let request_id = request_id_from_headers(&headers);
-    // axum decodes each capture once, but keeps an escape it cannot decode
-    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
-    // both answer a problem here.
-    let path_params = match path_params {
-        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
-        _ => {
-            return error_response(ApiError::bad_request(
-                "The request path is not valid percent-encoding",
-            ))
-        }
-    };
-    let query = match query_values(query) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    let args = match decode_recipe_released(&path_params) {
-        Ok(args) => args,
-        Err(err) => return error_response(err),
-    };
+/// A refusal returns its complete response.
+async fn prepare_recipe_released(
+    input: Result<RouteInput<'_>, ApiError>,
+    principal: Option<Principal>,
+    state: &RouterState,
+    mcp_gated: bool,
+) -> Result<Prepared<RecipeReleasedArgs>, http::Response<Bytes>> {
+    let RouteInput { headers, path_params, query } = input.map_err(error_bytes_response)?;
+    let args = decode_recipe_released(&path_params).map_err(error_bytes_response)?;
+    let request_id = request_id_from_headers(headers);
     let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/released".to_string());
-    ctx.headers = headers_to_map(&headers);
-    ctx.principal = Some(principal);
+    ctx.headers = headers_to_map(headers);
+    ctx.principal = principal;
     ctx.path_params = path_params;
     ctx.query_params = query.last_values();
-    if let Some(response) = check_route_gate(
+    if let Some(response) = check_route_gate_bytes(
         state.route_gate.as_ref(),
-        mcp_gated.is_some(),
+        mcp_gated,
         ctx.principal.as_ref(),
         RouteAutonomy {
             operation: "recipe.released",
@@ -3503,8 +2949,30 @@ async fn handle_recipe_released(
     )
     .await
     {
-        return response;
+        return Err(response);
     }
+    Ok(Prepared { ctx, args, request_id })
+}
+
+#[cfg(feature = "server")]
+async fn handle_recipe_released(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let Prepared { ctx, args, request_id } = match prepare_recipe_released(
+        RouteInput::server(&headers, Some((&uri, path_params)), query),
+        Some(principal),
+        &state,
+        mcp_gated.is_some(),
+    ).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response.map(axum::body::Body::from),
+    };
     run_recipe_released(
         state.as_ref(),
         ctx,
@@ -3535,44 +3003,16 @@ async fn dispatch_recipe_released(
         Err(err) => return error_bytes_response(err),
     };
     let execute = || async {
-        let request_id = request_id_from_headers(&parts.headers);
-        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
-            Ok(path_params) => path_params,
-            Err(err) => return error_bytes_response(err),
-        };
-        let query = match query_values_from_uri(&parts.uri) {
-            Ok(query) => query,
-            Err(err) => return error_bytes_response(err),
-        };
         let _ = &body;
-        let args = match decode_recipe_released(&path_params) {
-            Ok(args) => args,
-            Err(err) => return error_bytes_response(err),
-        };
-        let mut ctx = RequestContext::new(method_from_str("get"), "/api/recipes/{id}/released".to_string());
-        ctx.headers = headers_to_map(&parts.headers);
-        ctx.principal = principal.clone();
-        ctx.path_params = path_params;
-        ctx.query_params = query.last_values();
-        if let Some(response) = check_route_gate_bytes(
-            state.route_gate.as_ref(),
+        let Prepared { ctx, args, request_id } = match prepare_recipe_released(
+            RouteInput::direct(&parts, raw_params),
+            principal.clone(),
+            &state,
             parts.extensions.get::<McpGated>().is_some(),
-            ctx.principal.as_ref(),
-            RouteAutonomy {
-                operation: "recipe.released",
-                method: "GET",
-                class: None,
-                mode: None,
-            },
-            &ctx.path_params,
-            &query,
-            None,
-            request_id.as_deref(),
-        )
-        .await
-        {
-            return response;
-        }
+        ).await {
+            Ok(prepared) => prepared,
+            Err(response) => return response,
+        };
         run_recipe_released(
             state.as_ref(),
             ctx,
@@ -3627,22 +3067,11 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("GET", "/api/recipes/{id}/released", DirectRoute::Op17),
 ];
 
-/// Dispatches an API route directly without axum, applying request IDs and
-/// minimum client version checks around the matched operation handler.
-pub(super) async fn handle_routes(
+async fn dispatch_route(
     state: &Arc<RouterState>,
-    options: &RouterOptions,
-    mut request: http::Request<Bytes>,
+    request: http::Request<Bytes>,
 ) -> http::Response<Bytes> {
-    let request_id = request_id_of(request.headers());
-    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
-        request.headers_mut().insert(REQUEST_ID_HEADER, value);
-    }
-    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
-        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
-    }
-    let is_head = *request.method() == Method::HEAD;
-    let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
+    match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
         RouteMatch::Matched { handler, params } => match handler {
             DirectRoute::Op0 => dispatch_recipe_get_recipe(Arc::clone(state), request, params).await,
             DirectRoute::Op1 => dispatch_recipe_materialize(Arc::clone(state), request, params).await,
@@ -3665,7 +3094,25 @@ pub(super) async fn handle_routes(
         },
         RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
         RouteMatch::NotFound => not_found_response(),
-    };
+    }
+}
+
+/// Dispatches an API route directly without axum, applying request IDs and
+/// minimum client version checks around the matched operation handler.
+pub(super) async fn handle_routes(
+    state: &Arc<RouterState>,
+    options: &RouterOptions,
+    mut request: http::Request<Bytes>,
+) -> http::Response<Bytes> {
+    let request_id = request_id_of(request.headers());
+    if let Ok(value) = http::HeaderValue::from_str(&request_id) {
+        request.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some(refusal) = options.min_client_versions.check_headers(request.headers()) {
+        return stamp_request_id(error_bytes_response(refusal.into_error()), &request_id);
+    }
+    let is_head = *request.method() == Method::HEAD;
+    let response = dispatch_route(state, request).await;
     let mut response = stamp_request_id(response, &request_id);
     if is_head {
         *response.body_mut() = Bytes::new();

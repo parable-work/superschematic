@@ -51,11 +51,11 @@
 
 import { env, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import { createLogger, type DatabaseConnection } from '@superschematic/http-runtime';
-import { binding, stackEnvOf, installQueueWakes, queueWakesSettled, fanOutFiring, scheduleSelfWake } from '@superschematic/http-runtime/workers';
+import { binding, stackEnvOf, installQueueWakes, queueWakesSettled, fanOutFiring, runDrainFiring } from '@superschematic/http-runtime/workers';
 import { startWorkersTelemetry } from '@superschematic/http-runtime/workers-telemetry';
 import { hyperdrivePool, withHyperdrive, workersPostgresPool } from '@superschematic/http-runtime/hyperdrive';
-import { postgresQueue } from '@superschematic/http-runtime/postgres';
-import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds, workerInstances, workerTickSeconds } from '@superschematic/http-runtime/worker';
+import { postgresQueue, workerQueueOf } from '@superschematic/http-runtime/postgres';
+import { workerConcurrency, workerDrainSeconds, workerInstances, workerTickSeconds } from '@superschematic/http-runtime/worker';
 import type { Pool } from 'pg';
 import { embedLineItemQueue } from '@schemas/ts-ledger-db-types/queues';
 import { createOrm as createTsLedgerDbOrm } from '@schemas/ts-ledger-db-types/orm';
@@ -73,7 +73,7 @@ interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
 }
 
-/** How long the running methods may finish once a firing's window is over: the @worker's grace. */
+/** How long the running handlers may finish once a firing's window is over. */
 const GRACE_MS = 2 * 1000;
 
 const logger = createLogger({ stack: 'ts-ledger-stack', worker: 'ts-ledger-embed-line-items' });
@@ -95,7 +95,7 @@ const tickSeconds = workerTickSeconds(60, stackEnvOf(env));
 // version.
 const instances = workerInstances(1, stackEnvOf(env));
 
-// The wakes the worker's own enqueues send, as its QUEUE_WAKES binding
+// The wakes the worker's own writes send, as its QUEUE_WAKES binding
 // names them (D151): on the cloudflare target, a binding of each other
 // drainer's wake relay (#600); none where the platform binds none.
 installQueueWakes(env);
@@ -158,8 +158,9 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }, due
   const values = stackEnvOf(env);
   const tsLedgerConfig = configure('ts-ledger', () => tsLedgerApi.loadEnvConfig(values));
 
-  // The API's database, over the hyperdrive binding its connection names
-  // (D92), which connects within the firing alone.
+  // One pool per Postgres database, shared by every API on it, over the
+  // hyperdrive binding its connection names (D92): it connects within a
+  // firing alone, and the firing's end ends its connections.
   const tsLedgerDbPool = hyperdriveDatabase('ts-ledger-db', 'TS_LEDGER_DB_DATABASE', tsLedgerConfig.TS_LEDGER_DB_DATABASE);
 
   // ts-ledger: its workers, built from its Deps.
@@ -171,46 +172,20 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }, due
   };
   const workers = await construct('ts-ledger', 'workers', () => tsLedgerImpl.createWorkers(tsLedgerDeps));
   const queue = postgresQueue(tsLedgerDbPool, embedLineItemQueue);
+  const workerQueue = workerQueueOf(queue, {
+    telemetry,
+    handle: (claim, handlerSignal) => workers.embedLineItems(claim.message, handlerSignal),
+  });
   logger.info('worker started', { api: 'ts-ledger', class: 'EmbedLineItems', queue: queue.name, concurrency, drainSeconds, tickSeconds, ...on });
-  // The window's end stops the claims, as SIGTERM stops main.ts's; a wake's
-  // run stops sooner once the queue is idle, and a cron firing with tick > 1m
-  // exits immediately when empty so external databases can scale to zero.
-  const firing = await runFiring(
-    [
-      {
-        name: queue.name,
-        leaseSeconds: queue.leaseSeconds,
-        claim: async (n, leaseSeconds) =>
-          (await queue.claim(n, leaseSeconds)).map(claim => ({
-            id: claim.id,
-            token: claim.token,
-            attempt: claim.attempt,
-            ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
-            handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => workers.embedLineItems(claim.message, handlerSignal)),
-          })),
-        extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
-        complete: (id, token) => queue.complete(id, token),
-        fail: (id, token, cause) => queue.fail(id, token, cause),
-        release: (id, token) => queue.release(id, token),
-        prune: limit => queue.prune(limit),
-        nextDue: () => queue.nextDue(),
-      },
-    ],
-    {
-      windowMs: drainSeconds * 1000,
-      concurrency,
-      graceMs: GRACE_MS,
-      logger,
-      ...(on.wake !== undefined
-        ? { wake: { idleMs: WAKE_IDLE_MS, horizonMs: WAKE_HORIZON_MS } }
-        : tickSeconds > 60
-          ? { wake: { idleMs: 0, horizonMs: WAKE_HORIZON_MS } }
-          : {}),
-    }
-  );
-  if (tickSeconds > 60) {
-    await scheduleSelfWake(env, firing, tickSeconds * 1000, logger, dueAt);
-  }
+  await runDrainFiring(env, [workerQueue], {
+    windowMs: drainSeconds * 1000,
+    concurrency,
+    graceMs: GRACE_MS,
+    logger,
+    tickSeconds,
+    isWake: on.wake !== undefined,
+    dueAt,
+  });
 }
 
 /** Loads an API's configuration, naming the API when it fails. */

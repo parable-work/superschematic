@@ -57,24 +57,18 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const fixtureAgentsDbPool = await connect('fixture-agents-db', 'FIXTURE_AGENTS_DB_DATABASE', fixtureAgentsApiConfig.FIXTURE_AGENTS_DB_DATABASE);
   pools.push(fixtureAgentsDbPool);
 
-  // fixture-agents-api's behavior worker JobDeadlines: Job's queues, run
-  // through fixture-agents-db's repositories.
-  const orm = createFixtureAgentsDbOrm(fixtureAgentsDbPool);
   const concurrency = workerConcurrency(1);
   // In drain mode, which the platform sets (WORKER_MODE), the worker takes
   // a slot and exits once its queues are empty (D145).
   const drain = workerDrain();
-  const queues = fixtureAgentsApiApi.jobDeadlinesQueues(fixtureAgentsDbPool, orm, logger.child({ api: 'fixture-agents-api' }));
+
+  // fixture-agents-api's behavior worker JobDeadlines: Job's queues, run
+  // through fixture-agents-db's repositories.
+  const orm = createFixtureAgentsDbOrm(fixtureAgentsDbPool);
+  const queues = fixtureAgentsApiApi.jobDeadlinesQueues(fixtureAgentsDbPool, orm, logger.child({ api: 'fixture-agents-api' }), telemetry);
   logger.info('worker started', { api: 'fixture-agents-api', class: 'JobDeadlines', queues: queues.map(queue => queue.name), concurrency });
   await runWorkers(
-    queues.map(queue => ({
-      ...queue,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(message => ({
-          ...message,
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, message, () => message.handle(handlerSignal)),
-        })),
-    })),
+    queues,
     { signal, concurrency, graceMs: GRACE_MS, logger, ...(drain ? { drain } : {}) }
   );
 }

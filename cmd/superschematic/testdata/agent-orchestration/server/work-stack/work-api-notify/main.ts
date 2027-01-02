@@ -28,7 +28,7 @@
 // @schemas/work-api-implementation, at typescript/work-api
 
 import { createLogger, type Database } from '@superschematic/http-runtime';
-import { connectPostgres, postgresQueue, queueWakesSettled } from '@superschematic/http-runtime/postgres';
+import { connectPostgres, postgresQueue, workerQueueOf, queueWakesSettled } from '@superschematic/http-runtime/postgres';
 import { runWorker, workerConcurrency, workerDrain } from '@superschematic/http-runtime/worker';
 import { startTelemetry } from '@superschematic/http-runtime/telemetry';
 import type { Pool } from 'pg';
@@ -88,27 +88,14 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // The notifier's upkeep beside the queue's prune: every channel adapter's
   // health on its schedule, and the deliveries past their retention.
   const upkeep = workApiApi.notifierUpkeepOf(workApiDeps);
+  const workerQueue = workerQueueOf(queue, {
+    telemetry,
+    prune: limit => upkeep(limit),
+    handle: (claim) => workApiApi.notifyMessage(workApiDeps, claim.message),
+  });
   logger.info('worker started', { api: 'work-api', class: 'Notify', queue: queue.name, concurrency });
   await runWorker(
-    {
-      name: queue.name,
-      leaseSeconds: queue.leaseSeconds,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(claim => ({
-          id: claim.id,
-          token: claim.token,
-          attempt: claim.attempt,
-          ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, claim, () => workApiApi.notifyMessage(workApiDeps, claim.message)),
-        })),
-      extend: (id, token, leaseSeconds) => queue.extend(id, token, leaseSeconds),
-      complete: (id, token) => queue.complete(id, token),
-      fail: (id, token, cause) => queue.fail(id, token, cause),
-      release: (id, token) => queue.release(id, token),
-      prune: async limit => (await queue.prune(limit)) + (await upkeep(limit)),
-      slot: slots => queue.slot(slots),
-      nextDue: () => queue.nextDue(),
-    },
+    workerQueue,
     { signal, concurrency, graceMs: GRACE_MS, logger, drain: workerDrain() }
   );
 }

@@ -92,9 +92,9 @@ func TestTypeScriptTenantMCPTasksWiring(t *testing.T) {
 		`return new SqlMcpTaskStore(db, { table: mcpTaskTable, work: agentTaskWorkQueue, tools: mcpTools });`,
 	)
 	lacks("the worker's main.ts", read(filepath.Join(servergen.ServerDir(out, tenantTasksStack, tenantTasksWorker), servergen.TypeScriptMainFile)),
-		"const tenant = restoreWorkerTenantContext(claim.tenantId ?? '');",
-		"return withTenant(tenant, () => telemetry.message(queue.name, claim, () => mcpTasks.handle(claim.message, handlerSignal)));",
-		"prune: async limit => (await queue.prune(limit)) + (await mcpTasks.prune(limit)),",
+		"tenant: 'required',",
+		"handle: (claim, handlerSignal) => mcpTasks.handle(claim.message, handlerSignal),",
+		"prune: limit => mcpTasks.prune(limit),",
 	)
 	lacks("create.sql", read(filepath.Join(generator.SQLDir(out, tenantTasksDB), "create.sql")),
 		`ALTER TABLE "agent_task" FORCE ROW LEVEL SECURITY;`,

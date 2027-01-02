@@ -338,6 +338,9 @@ func TestTenancySQLiteIsolationAndFailClosed(t *testing.T) {
 		t.Fatalf("batch1[0].TenantID = %q, want %q or %q", first, alphaID, betaID)
 	}
 	for i, c := range batch1 {
+		if id, token, attempt, parent, tenant := c.Meta(); id != c.ID || token != c.Token || attempt != c.Attempt || parent != c.Traceparent || tenant != first {
+			t.Errorf("batch1[%d] returned inconsistent tenant claim metadata", i)
+		}
 		if c.TenantID != first {
 			t.Fatalf("batch1[%d].TenantID = %q, want %q (one tenant per batch)", i, c.TenantID, first)
 		}

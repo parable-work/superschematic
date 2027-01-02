@@ -55,8 +55,10 @@ func TestWriteRustAPIServiceAuthGolden(t *testing.T) {
 			"        .identify_service(Arc::clone(&state.implementations.service_authenticator))\n" +
 			"        .apply(get(handle_sync_sync_status));\n",
 		"    principal: Option<Extension<Principal>>,\n    service_caller: Option<Extension<ServiceCaller>>,\n",
-		"    ctx.principal = principal.map(|Extension(principal)| principal);\n",
-		"    ctx.service_caller = service_caller.map(|Extension(caller)| caller);\n",
+		"        principal.map(|Extension(principal)| principal),\n",
+		"        service_caller.map(|Extension(caller)| caller),\n",
+		"    ctx.principal = principal;\n",
+		"    ctx.service_caller = service_caller;\n",
 	} {
 		if !strings.Contains(router, want) {
 			t.Errorf("router.rs missing %q", want)

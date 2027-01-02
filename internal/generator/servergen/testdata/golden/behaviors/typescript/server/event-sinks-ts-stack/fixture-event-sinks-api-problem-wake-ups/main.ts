@@ -61,6 +61,11 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const fixtureSchedulesDbPool = await connect('fixture-schedules-db', 'FIXTURE_SCHEDULES_DB_DATABASE', fixtureEventSinksApiConfig.FIXTURE_SCHEDULES_DB_DATABASE);
   pools.push(fixtureSchedulesDbPool);
 
+  const concurrency = workerConcurrency(1);
+  // In drain mode, which the platform sets (WORKER_MODE), the worker takes
+  // a slot and exits once its queues are empty (D145).
+  const drain = workerDrain();
+
   // fixture-event-sinks-api's Deps, from which the host's dispatcher of its event sinks is built (#1096).
   const fixtureEventSinksApiDeps: fixtureEventSinksApiApi.Deps = {
     config: fixtureEventSinksApiConfig,
@@ -74,21 +79,10 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // fixture-event-sinks-api's behavior worker ProblemWakeUps: Problem's queues, run
   // through fixture-schedules-db's repositories.
   const orm = createFixtureSchedulesDbOrm(fixtureSchedulesDbPool);
-  const concurrency = workerConcurrency(1);
-  // In drain mode, which the platform sets (WORKER_MODE), the worker takes
-  // a slot and exits once its queues are empty (D145).
-  const drain = workerDrain();
-  const queues = fixtureEventSinksApiApi.problemWakeUpsQueues(fixtureSchedulesDbPool, orm, sinks, logger.child({ api: 'fixture-event-sinks-api' }));
+  const queues = fixtureEventSinksApiApi.problemWakeUpsQueues(fixtureSchedulesDbPool, orm, sinks, logger.child({ api: 'fixture-event-sinks-api' }), telemetry);
   logger.info('worker started', { api: 'fixture-event-sinks-api', class: 'ProblemWakeUps', queues: queues.map(queue => queue.name), concurrency });
   await runWorkers(
-    queues.map(queue => ({
-      ...queue,
-      claim: async (n, leaseSeconds) =>
-        (await queue.claim(n, leaseSeconds)).map(message => ({
-          ...message,
-          handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, message, () => message.handle(handlerSignal)),
-        })),
-    })),
+    queues,
     { signal, concurrency, graceMs: GRACE_MS, logger, ...(drain ? { drain } : {}) }
   );
 }

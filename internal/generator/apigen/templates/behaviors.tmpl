@@ -38,9 +38,6 @@ import (
 	gohttp "net/http"
 	"slices"
 {{- end }}
-{{- if .HasBehaviorWorkers }}
-	"time"
-{{- end }}
 {{ "" }}
 {{- if .HasNotifierWorkerEvents }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/notify"
@@ -51,9 +48,6 @@ import (
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 {{- end }}
 {{- if .HasBehaviorWorkers }}
-{{- if .HasTenantBehaviorWorkers }}
-	"{{ $.Naming.HTTPRuntimeGoModule }}/tenancy"
-{{- end }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/worker"
 {{- end }}
 	rules "{{ $.Naming.RulesGoModule }}"
@@ -277,40 +271,16 @@ func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{
 	queues = append(queues, worker.Queue{
 		Name:  {{ printf "%q" . }},
 		Lease: orm.{{ . }}Lease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := deadlines.Claim(ctx, n, lease)
+		Claim: worker.FromClaims(deadlines.Claim, {{ if $w.Behavior.DeadlineTenantScoped }}worker.RestoreTenantIfPresent{{ else }}worker.NoTenant{{ end }}, func(ctx context.Context, claim orm.{{ . }}Claim) error {
+			run, err := db.Get{{ $w.Behavior.Table }}Repository().RunDeadline(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
 			if err != nil {
-				return nil, err
+				return err
 			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				messages[i] = worker.Message{
-					ID:      claim.ID,
-					Token:   claim.Token,
-					Attempt: claim.Attempt,
-					Handle: func(ctx context.Context) error {
-{{- if $w.Behavior.DeadlineTenantScoped }}
-						if claim.TenantID != "" {
-							tc, err := tenancy.RestoreForWorker(claim.TenantID)
-							if err != nil {
-								return err
-							}
-							ctx = tenancy.WithContext(ctx, tc)
-						}
-{{- end }}
-						run, err := db.Get{{ $w.Behavior.Table }}Repository().RunDeadline(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
-						if err != nil {
-							return err
-						}
-						if !run.Ran {
-							logger.Info("deadline ran nothing", zap.String("queue", {{ printf "%q" . }}), zap.String("message", claim.ID), zap.String("why", run.Why))
-						}
-						return nil
-					},
-				}
+			if !run.Ran {
+				logger.Info("deadline ran nothing", zap.String("queue", {{ printf "%q" . }}), zap.String("message", claim.ID), zap.String("why", run.Why))
 			}
-			return messages, nil
-		},
+			return nil
+		}),
 		Extend: deadlines.Extend,
 		// The handler completes its message in the transaction that runs it.
 		Complete: func(context.Context, string, string) error { return nil },
@@ -338,40 +308,16 @@ func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{
 	queues = append(queues, worker.Queue{
 		Name:  {{ printf "%q" . }},
 		Lease: orm.{{ . }}Lease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := changes.Claim(ctx, n, lease)
+		Claim: worker.FromClaims(changes.Claim, {{ if $w.Behavior.ChangeTenantScoped }}worker.RestoreTenantIfPresent{{ else }}worker.NoTenant{{ end }}, func(ctx context.Context, claim orm.{{ . }}Claim) error {
+			run, err := db.Get{{ $w.Behavior.Table }}Repository().RunChange(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
 			if err != nil {
-				return nil, err
+				return err
 			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				messages[i] = worker.Message{
-					ID:      claim.ID,
-					Token:   claim.Token,
-					Attempt: claim.Attempt,
-					Handle: func(ctx context.Context) error {
-{{- if $w.Behavior.ChangeTenantScoped }}
-						if claim.TenantID != "" {
-							tc, err := tenancy.RestoreForWorker(claim.TenantID)
-							if err != nil {
-								return err
-							}
-							ctx = tenancy.WithContext(ctx, tc)
-						}
-{{- end }}
-						run, err := db.Get{{ $w.Behavior.Table }}Repository().RunChange(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
-						if err != nil {
-							return err
-						}
-						if !run.Ran {
-							logger.Info("change ran nothing", zap.String("queue", {{ printf "%q" . }}), zap.String("message", claim.ID), zap.String("why", run.Why))
-						}
-						return nil
-					},
-				}
+			if !run.Ran {
+				logger.Info("change ran nothing", zap.String("queue", {{ printf "%q" . }}), zap.String("message", claim.ID), zap.String("why", run.Why))
 			}
-			return messages, nil
-		},
+			return nil
+		}),
 		Extend: changes.Extend,
 		// The handler completes its message in the transaction that runs it.
 		Complete: func(context.Context, string, string) error { return nil },
@@ -394,42 +340,18 @@ func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{
 	queues = append(queues, worker.Queue{
 		Name:  {{ printf "%q" . }},
 		Lease: orm.{{ . }}Lease,
-		Claim: func(ctx context.Context, n int, lease time.Duration) ([]worker.Message, error) {
-			claims, err := events.Claim(ctx, n, lease)
+		Claim: worker.FromClaims(events.Claim, {{ if $w.Behavior.EventTenantScoped }}worker.RestoreTenantIfPresent{{ else }}worker.NoTenant{{ end }}, func(ctx context.Context, claim orm.{{ . }}Claim) error {
+			run, err := db.Get{{ $w.Behavior.Table }}Repository().RunEvent(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token}, func(ctx context.Context, tx orm.TxInterface) error {
+				return {{ $w.EventFunc }}(ctx, {{ if $w.Behavior.NeedsWorkers }}workers, {{ end }}{{ if $w.Behavior.Notifies }}notifier, {{ end }}tx, claim.Message)
+			})
 			if err != nil {
-				return nil, err
+				return err
 			}
-			messages := make([]worker.Message, len(claims))
-			for i, claim := range claims {
-				messages[i] = worker.Message{
-					ID:      claim.ID,
-					Token:   claim.Token,
-					Attempt: claim.Attempt,
-					Handle: func(ctx context.Context) error {
-{{- if $w.Behavior.EventTenantScoped }}
-						if claim.TenantID != "" {
-							tc, err := tenancy.RestoreForWorker(claim.TenantID)
-							if err != nil {
-								return err
-							}
-							ctx = tenancy.WithContext(ctx, tc)
-						}
-{{- end }}
-						run, err := db.Get{{ $w.Behavior.Table }}Repository().RunEvent(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token}, func(ctx context.Context, tx orm.TxInterface) error {
-							return {{ $w.EventFunc }}(ctx, {{ if $w.Behavior.NeedsWorkers }}workers, {{ end }}{{ if $w.Behavior.Notifies }}notifier, {{ end }}tx, claim.Message)
-						})
-						if err != nil {
-							return err
-						}
-						if !run.Ran {
-							logger.Info("event ran nothing", zap.String("queue", {{ printf "%q" . }}), zap.String("message", claim.ID), zap.String("why", run.Why))
-						}
-						return nil
-					},
-				}
+			if !run.Ran {
+				logger.Info("event ran nothing", zap.String("queue", {{ printf "%q" . }}), zap.String("message", claim.ID), zap.String("why", run.Why))
 			}
-			return messages, nil
-		},
+			return nil
+		}),
 		Extend: events.Extend,
 		// The handler completes its message in the transaction that runs it.
 		Complete: func(context.Context, string, string) error { return nil },

@@ -147,12 +147,6 @@ func (o *APIOutput) ImportWorkers() []WorkerInfo {
 	return slices.DeleteFunc(o.RuntimeWorkers(), func(w WorkerInfo) bool { return w.Runtime != RuntimeImports })
 }
 
-// ImportsInTenant reports whether an import's message carries its tenant,
-// which its worker restores.
-func (o *APIOutput) ImportsInTenant() bool {
-	return slices.ContainsFunc(o.ImportWorkers(), func(w WorkerInfo) bool { return w.TenantScoped })
-}
-
 // ImporterOf is the @importer class whose routes are in namespace.
 func (o *APIOutput) ImporterOf(namespace string) (string, error) {
 	for _, rows := range o.ImporterRows {
