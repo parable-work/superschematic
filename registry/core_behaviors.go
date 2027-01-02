@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"embed"
 	"encoding/json"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -579,7 +580,8 @@ func RowOrdersFor(ref ir.BehaviorRef) []string {
 func formulaBeforeOnError(ref ir.BehaviorRef) map[string]string {
 	before, _ := behaviorconfig.Object(ref)["before"].(map[string]any)
 	fields := make(map[string]string, len(before))
-	for key, raw := range before {
+	for _, key := range slices.Sorted(maps.Keys(before)) {
+		raw := before[key]
 		field, ok := raw.(string)
 		if !ok && raw != nil {
 			return nil

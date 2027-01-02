@@ -59,11 +59,10 @@ func objectAlternatives(choices []any) map[string]any {
 		if alt["type"] != "object" || len(properties) == 0 || alt["additionalProperties"] != false {
 			return nil
 		}
-		for key, child := range properties {
-			if _, duplicate := fields[key]; duplicate {
-				return nil
-			}
-			fields[key] = child
+		want := len(fields) + len(properties)
+		maps.Copy(fields, properties)
+		if len(fields) != want {
+			return nil // Two alternatives declare the same member.
 		}
 	}
 	return fields
