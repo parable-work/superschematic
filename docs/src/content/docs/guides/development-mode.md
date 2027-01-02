@@ -396,7 +396,7 @@ sheet is:
 | `upsert` | `type`, `key`, the fields of one unique key as a lookup names them, `data`, the row's other fields, and `behaviors` for a row it creates. |
 | `delete` | `type`, `id`. |
 | `restore` | `type`, `id`, and `patch`, a merge patch, if the row changes as it comes back. |
-| `operation` | `type`, `id`, `operation` (`<use>.<operation>` where two uses declare it), `params`. |
+| `operation` | `type`, `id`, `operation` and `params`. To select a use, give its id in `use` or qualify the operation as `<use>.<operation>`. |
 
 An update, a delete, a restore and an operation take `expectedVersion`, the row's
 version as `If-Match` names it, and `preconditions`.
@@ -796,6 +796,19 @@ the live types of that namespace, as the engine makes its own:
   own;
 - `list_schemas`, `describe_schema`, `define_schema` and
   `publish_schema`, so an agent can work a schema out with you.
+
+Updates, deletes, restores (`<type>_restore_deleted` where available)
+and row operations accept the same optional `expectedVersion` and
+`preconditions` as a batch item. For example, call `line_update` with
+`{ "id": "l7", "patch": { "quantity": 4 }, "expectedVersion": 3 }`
+to change the quantity only if the line is still at version 3. A stale
+version returns `412 precondition_failed`. Supply behavior preconditions
+by use id, such as `"preconditions": { "Lease": { "token": 3 } }`.
+
+The row tools now reject unknown arguments and enforce the required
+`data` on a create and `patch` on an update. A restore's `patch` stays
+optional. The tool name already selects the type and, for operations,
+the use and operation. Omit these from the arguments.
 
 The engine has no tool that publishes. Development mode has one, since
 publishing is what it is for. A tool the access policy refuses the caller

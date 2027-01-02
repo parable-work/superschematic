@@ -390,7 +390,7 @@ fn answered() -> Answered {
 
 fn answers() -> Answers {
     Answers {
-        reads: vec![answered()],
+        reads: vec![answered()].into(),
         locks: vec![LockKey("Order:o1".to_owned())],
     }
 }

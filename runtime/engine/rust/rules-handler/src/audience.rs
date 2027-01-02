@@ -627,7 +627,7 @@ impl Opens {
 /// Who asks, as an audience names principals: the ids of the caller, each a
 /// UUID's hyphenated text, whether it is an agent run, and what makes it no
 /// member (#1360).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reader {
     #[serde(default)]

@@ -212,6 +212,13 @@ pub(crate) fn attempt<S: Store>(
     for _ in 0..MAX_READ_ROUNDS {
         match handler.resume(request, context, &answers) {
             HandlerStep::Read(reads) => {
+                if matches!(request, Request::List { .. })
+                    && reads.len() > 1
+                    && !reads.contains(&StoreRead::Live)
+                {
+                    store.read_page(reads, &mut answers)?;
+                    continue;
+                }
                 for read in reads {
                     if read == StoreRead::Live {
                         if let Some(prepared) = store.prepared_live(handler) {
@@ -330,13 +337,17 @@ pub fn run_due<S: Store>(
             namespace: namespace.clone(),
         }
     };
+    let mut next = None;
     loop {
         let mut progressed = false;
         // The queue as it is now, in turn: a change it does not hold yet is
         // behind the ones it holds, and is read once they have run.
         let mut turn = CHANGES_IN_TURN;
-        while turn > 0 {
-            let queued = store.queued()?;
+        while turn > 0 && ran.len() < MAX_RUNS {
+            let queued = match next.take() {
+                Some(changes) => changes,
+                None => store.queued_batch(turn.min(MAX_RUNS - ran.len()))?,
+            };
             if queued.is_empty() {
                 break;
             }
@@ -376,8 +387,15 @@ pub fn run_due<S: Store>(
             ran.push(served(handler, store, request, &context(fresh)));
             progressed = true;
         }
-        if !progressed || store.queued()?.is_empty() {
+        if !progressed || ran.len() == MAX_RUNS {
             return Ok(ran);
         }
+        // Deadlines can queue more changes. Use this page on the next
+        // turn instead of reading it a second time.
+        let changes = store.queued_batch(CHANGES_IN_TURN.min(MAX_RUNS - ran.len()))?;
+        if changes.is_empty() {
+            return Ok(ran);
+        }
+        next = Some(changes);
     }
 }

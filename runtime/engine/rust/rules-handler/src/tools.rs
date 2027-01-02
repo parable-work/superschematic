@@ -36,7 +36,8 @@ use superschematic_rules::{Action as CoreAction, Refusal};
 use crate::access::{Action, Question};
 use crate::declarations::InvocationPolicy;
 use crate::document::{Kind, Model};
-use crate::handler::{done, take, Context, Handler, HandlerStep, Reads, Request};
+use crate::handler::{done, take, Context, Handler, HandlerStep, Live, Reads, Request};
+use crate::row_request::{Kind as RowKind, Source};
 
 /// The JSON Schema dialect a tool's input schema names.
 const TOOL_SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -183,6 +184,91 @@ pub fn input(properties: Value, required: &[&str]) -> Value {
     schema
 }
 
+// The batch has no fixed model. Its fields and operation parameters
+// are specialized below for a tool bound to a live model.
+fn row_member(name: &str) -> Value {
+    match name {
+        "id" => json!({"type": "string", "description": "The row's key"}),
+        "data" => {
+            json!({"type": "object", "description": "A create's own fields, or an upsert's beside its key"})
+        }
+        "key" => {
+            json!({"type": "object", "description": "The values of one unique key's fields. An upsert updates the row that holds them, and creates one when none does"})
+        }
+        "behaviors" => {
+            json!({"type": "object", "description": "Create parameters for each use, by its id"})
+        }
+        "patch" => {
+            json!({"type": "object", "description": "A merge patch of the row's own fields"})
+        }
+        "use" => {
+            json!({"type": "string", "description": "The use id for an unqualified operation name"})
+        }
+        "operation" => {
+            json!({"type": "string", "description": "An operation's name, or <use>.<operation>"})
+        }
+        "params" => json!({"type": "object", "description": "An operation's parameters"}),
+        "expectedVersion" => {
+            json!({"type": "integer", "description": "Apply only if the row is at this version"})
+        }
+        "preconditions" => {
+            json!({"type": "object", "description": "Each use's preconditions by its id"})
+        }
+        _ => unreachable!("unknown row member {name}"),
+    }
+}
+
+fn row_input(kind: RowKind, model: &Model, params: Option<&Value>) -> Value {
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    for (name, needed) in kind.members(true) {
+        if needed {
+            required.push(name);
+        }
+        let schema = match (name, params) {
+            ("data", _) => fields_schema(model, true),
+            ("patch", _) => fields_schema(model, false),
+            ("params", Some(params)) => params.clone(),
+            _ => row_member(name),
+        };
+        properties.insert(name.into(), schema);
+    }
+    input(Value::Object(properties), &required)
+}
+
+// Keep a flat properties map for clients that display it. Each branch
+// restricts the names and required members to the selected kind.
+fn batch_item_schema() -> Value {
+    let kinds = RowKind::ALL.map(|kind| kind.spec().name);
+    let mut properties = json!({
+        "kind": {"type": "string", "enum": kinds},
+        "type": {"type": "string", "description": "The row's type"},
+    });
+    let mut choices = Vec::new();
+    for kind in RowKind::ALL {
+        let mut allowed = json!({"kind": {"const": kind.spec().name}, "type": {}});
+        let mut required = Vec::new();
+        for (name, needed) in kind.members(false) {
+            if properties.get(name).is_none() {
+                properties[name] = row_member(name);
+            }
+            allowed[name] = json!({});
+            if needed {
+                required.push(name);
+            }
+        }
+        choices.push(
+            json!({"properties": allowed, "required": required, "additionalProperties": false}),
+        );
+    }
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": ["kind", "type"],
+        "oneOf": choices,
+    })
+}
+
 /// MCP tool behavior hints derived by D123 (`ir.ResolveMCPToolAnnotations`):
 /// a read-only tool is never destructive, and a writing tool is destructive
 /// unless it declares itself additive. Safety is never inferred from a tool's
@@ -263,6 +349,56 @@ fn tool_asking(
         entry["confirm"] = Value::Bool(true);
     }
     entry
+}
+
+/// Only schema metadata lives in the index. Both listing and dispatch
+/// evaluate the current policy for the current caller and namespace.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Catalog {
+    entries: Vec<(Visibility, Value)>,
+    by_name: std::collections::BTreeMap<String, Vec<usize>>,
+}
+
+#[derive(Clone, Debug)]
+enum Visibility {
+    Public,
+    AnyWrite,
+    Row(Action, String),
+    Operation(Action, String, String, String),
+}
+
+impl Visibility {
+    fn allows(&self, handler: &Handler<'_>, live: &Live, context: &Context) -> bool {
+        match self {
+            Self::Public => true,
+            Self::AnyWrite => live
+                .served()
+                .any(|(name, _)| handler.may(context, Action::Write, name, None)),
+            Self::Row(action, name) => handler.may(context, *action, name, None),
+            Self::Operation(action, name, behavior, operation) => handler
+                .allows_behavior_operation_in(
+                    context.namespace(),
+                    &context.caller,
+                    *action,
+                    name,
+                    Some(behavior),
+                    Some(operation),
+                ),
+        }
+    }
+}
+
+impl Catalog {
+    fn push(&mut self, visibility: Visibility, entry: Value) {
+        let name = entry["tool"]["name"]
+            .as_str()
+            .expect("tool handles are strings");
+        self.by_name
+            .entry(name.to_owned())
+            .or_default()
+            .push(self.entries.len());
+        self.entries.push((visibility, entry));
+    }
 }
 
 impl Handler<'_> {
@@ -390,8 +526,55 @@ impl Handler<'_> {
         let Some(live) = self.live(reads)? else {
             return Ok(take(reads).wait());
         };
+        let catalog = live.catalog.get_or_init(|| self.catalog(&live));
+        let visible = catalog
+            .entries
+            .iter()
+            .filter(|(gate, _)| gate.allows(self, &live, context))
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        Ok(done(Value::Array(visible), Vec::new()))
+    }
+
+    /// Resolves one tool against a store's current snapshot. The host
+    /// selects the namespace and refreshes the snapshot or begins a read
+    /// transaction first. Apply the host's own listing filter to each
+    /// candidate before taking the first match. A lookup never runs queues.
+    pub fn tool_named<S: crate::Store>(
+        &self,
+        store: &mut S,
+        context: &Context,
+        name: &str,
+        listed: impl Fn(&Value) -> bool,
+    ) -> Result<Option<Value>, Refusal> {
+        self.admit(&Request::Tools, context)?;
+        let prepared = match store.prepared_live(self) {
+            Some(live) => live,
+            None => {
+                let crate::StoreAnswer::Live(versions) = store.read(&crate::StoreRead::Live)?
+                else {
+                    return Err(Refusal::internal("the store did not answer the live read"));
+                };
+                self.prepare_versions(context.namespace(), versions)
+            }
+        };
+        let live = prepared.0?;
+        let catalog = live.catalog.get_or_init(|| self.catalog(&live));
+        let Some(indices) = catalog.by_name.get(name) else {
+            return Ok(None);
+        };
+        // Preserve the first visible declaration when two handles coincide.
+        Ok(indices
+            .iter()
+            .map(|i| &catalog.entries[*i])
+            .find(|(gate, entry)| gate.allows(self, &live, context) && listed(entry))
+            .map(|(_, entry)| entry.clone()))
+    }
+
+    fn catalog(&self, live: &Live) -> Catalog {
         let policy = self.declarations().invocation_policy();
-        let mut tools = vec![
+        let mut tools = Catalog::default();
+        for entry in [
             tool(
                 policy,
                 "list_schemas".into(),
@@ -439,13 +622,10 @@ impl Handler<'_> {
                 false,
                 json!({"kind": "publish"}),
             ),
-        ];
-        // A batch is offered to a caller who may write a row of some type.
-        if live
-            .served()
-            .any(|(name, _)| self.may(context, Action::Write, name, None))
-        {
-            tools.push(tool(
+        ] {
+            tools.push(Visibility::Public, entry);
+        }
+        tools.push(Visibility::AnyWrite, tool(
                 policy,
                 "batch".into(),
                 "Batch".into(),
@@ -454,49 +634,29 @@ impl Handler<'_> {
                     json!({"items": {
                         "type": "array",
                         "maxItems": crate::batch::MAX_BATCH_ITEMS,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "kind": {"type": "string", "enum": ["create", "update", "upsert", "delete", "restore", "operation"]},
-                                "type": {"type": "string", "description": "The row's type"},
-                                "id": {"type": "string", "description": "The row's key: an update's, a delete's, a restore's and an operation's, and a create's when its data names none"},
-                                "data": {"type": "object", "description": "A create's own fields, and an upsert's beside its key"},
-                                "key": {"type": "object", "description": "An upsert's row: the values of one unique key's fields. The row that holds them is updated, and one is created when none does"},
-                                "behaviors": {"type": "object", "description": "A create's parameters for each use, by its id"},
-                                "patch": {"type": "object", "description": "An update's or a restore's merge patch of the row's own fields"},
-                                "operation": {"type": "string", "description": "An operation's name, or <use>.<operation> where two uses declare it"},
-                                "params": {"type": "object", "description": "An operation's parameters"},
-                                "expectedVersion": {"type": "integer", "description": "The version an update, a delete, a restore or an operation holds its row to"},
-                            },
-                            "required": ["kind", "type"],
-                        },
+                        "items": batch_item_schema(),
                     }}),
                     &["items"],
                 ),
                 false,
                 json!({"kind": "batch"}),
             ));
-        }
         let id = json!({"type": "string", "description": "The row's key"});
         for (name, model) in live.served() {
             let snake = snake_case(name);
             let call = |kind: &str| json!({"kind": kind, "type": name});
-            if self.may(context, Action::Write, name, None) {
-                tools.push(tool(
+            tools.push(Visibility::Row(Action::Write, name.to_owned()), tool(
                     policy,
                     format!("{snake}_create"),
                     format!("Create {name}"),
                     format!("Creates a {name}: its own fields, and each use's create parameters by its id."),
-                    input(
-                        json!({"data": fields_schema(model, true), "behaviors": {"type": "object"}}),
-                        &["data"],
-                    ),
+                    row_input(RowKind::Create, model, None),
                     false,
                     call("create"),
                 ));
-            }
-            if self.may(context, Action::Read, name, None) {
-                tools.push(tool(
+            tools.push(
+                Visibility::Row(Action::Read, name.to_owned()),
+                tool(
                     policy,
                     format!("{snake}_get"),
                     format!("Get {name}"),
@@ -504,14 +664,14 @@ impl Handler<'_> {
                     input(json!({"id": id}), &["id"]),
                     true,
                     call("get"),
-                ));
-                // A lookup is listed where the type has a unique key
-                // beside its own (#1315), which a get reads by.
-                let keys = crate::handler::lookup_keys(model);
-                if keys.len() > 1 {
-                    let choices: Vec<String> =
-                        keys.iter().map(|fields| fields.join(" and ")).collect();
-                    tools.push(tool(
+                ),
+            );
+            // A lookup is listed where the type has a unique key
+            // beside its own (#1315), which a get reads by.
+            let keys = crate::handler::lookup_keys(model);
+            if keys.len() > 1 {
+                let choices: Vec<String> = keys.iter().map(|fields| fields.join(" and ")).collect();
+                tools.push(Visibility::Row(Action::Read, name.to_owned()), tool(
                         policy,
                         format!("{snake}_lookup"),
                         format!("Look up {name}"),
@@ -527,17 +687,17 @@ impl Handler<'_> {
                         true,
                         call("lookup"),
                     ));
-                }
-                let mut page = json!({
-                    "filter": {"type": "object"},
-                    "sort": {"type": "array", "items": {"type": "object"}},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": crate::handler::MAX_LIMIT},
-                    "cursor": {"type": "string"},
-                });
-                if live.keeps.contains(name) {
-                    page["deleted"] = json!({"type": "boolean", "description": "The deleted rows in place of the live ones, the last deleted first"});
-                }
-                tools.push(tool(
+            }
+            let mut page = json!({
+                "filter": {"type": "object"},
+                "sort": {"type": "array", "items": {"type": "object"}},
+                "limit": {"type": "integer", "minimum": 1, "maximum": crate::handler::MAX_LIMIT},
+                "cursor": {"type": "string"},
+            });
+            if live.keeps.contains(name) {
+                page["deleted"] = json!({"type": "boolean", "description": "The deleted rows in place of the live ones, the last deleted first"});
+            }
+            tools.push(Visibility::Row(Action::Read, name.to_owned()), tool(
                     policy,
                     format!("{snake}_list"),
                     format!("List {name}"),
@@ -546,7 +706,7 @@ impl Handler<'_> {
                     true,
                     call("list"),
                 ));
-                tools.push(tool(
+            tools.push(Visibility::Row(Action::Read, name.to_owned()), tool(
                     policy,
                     format!("{snake}_aggregate"),
                     format!("Aggregate {name}"),
@@ -588,47 +748,44 @@ impl Handler<'_> {
                     true,
                     call("aggregate"),
                 ));
-            }
-            if self.may(context, Action::Write, name, None) {
-                tools.push(tool(
+            tools.push(
+                Visibility::Row(Action::Write, name.to_owned()),
+                tool(
                     policy,
                     format!("{snake}_update"),
                     format!("Update {name}"),
                     format!("A merge patch of a {name}'s own fields."),
-                    input(
-                        json!({"id": id, "patch": fields_schema(model, false)}),
-                        &["id", "patch"],
-                    ),
+                    row_input(RowKind::Update, model, None),
                     false,
                     call("update"),
-                ));
-                tools.push(tool(
+                ),
+            );
+            tools.push(
+                Visibility::Row(Action::Write, name.to_owned()),
+                tool(
                     policy,
                     format!("{snake}_delete"),
                     format!("Delete {name}"),
                     format!("Deletes a {name}, and what its relations' deletes reach."),
-                    input(json!({"id": id}), &["id"]),
+                    row_input(RowKind::Delete, model, None),
                     false,
                     call("delete"),
-                ));
-                // Not `_restore`, which a behavior's operation of that name
-                // takes (Moderation's).
-                if live.keeps.contains(name) {
-                    let mut restore = tool(
+                ),
+            );
+            // Not `_restore`, which a behavior's operation of that name
+            // takes (Moderation's).
+            if live.keeps.contains(name) {
+                let mut restore = tool(
                         policy,
                         format!("{snake}_restore_deleted"),
                         format!("Restore a deleted {name}"),
                         format!("Brings back a deleted {name}, with the rows its delete took along. The patch, a merge patch of its own fields, is optional: for a value another row took since, or a parent that is gone."),
-                        input(
-                            json!({"id": id, "patch": fields_schema(model, false)}),
-                            &["id"],
-                        ),
-                        false,
+                        row_input(RowKind::Restore, model, None),
+                    false,
                         call("restore"),
                     );
-                    restore["tool"]["annotations"] = annotations(false, true, false);
-                    tools.push(restore);
-                }
+                restore["tool"]["annotations"] = annotations(false, true, false);
+                tools.push(Visibility::Row(Action::Write, name.to_owned()), restore);
             }
             let mut declared_ops: Vec<(&str, &str, &crate::declarations::DeclaredOperation)> =
                 Vec::new();
@@ -647,16 +804,6 @@ impl Handler<'_> {
                 } else {
                     Action::Read
                 };
-                if !self.allows_behavior_operation_in(
-                    context.namespace(),
-                    &context.caller,
-                    action,
-                    name,
-                    Some(behavior),
-                    Some(&operation.name),
-                ) {
-                    continue;
-                }
                 let shared = declared_ops
                     .iter()
                     .filter(|(_, _, other)| other.name == operation.name)
@@ -671,39 +818,49 @@ impl Handler<'_> {
                 } else {
                     format!("{snake}_{}", snake_case(&operation.name))
                 };
+                let fallback;
                 let params = if operation.params.is_object() {
-                    operation.params.clone()
+                    &operation.params
                 } else {
-                    json!({"type": "object"})
+                    fallback = json!({"type": "object"});
+                    &fallback
                 };
-                let (properties, required): (Value, &[&str]) = if operation.table {
-                    (json!({"params": params}), &[])
+                let schema = if operation.table {
+                    input(json!({"params": params}), &[])
                 } else {
-                    (json!({"id": id, "params": params}), &["id"])
+                    row_input(RowKind::Operation, model, Some(params))
                 };
                 let description = if operation.description.is_empty() {
                     format!("{behavior}'s {} on {name}.", operation.name)
                 } else {
                     operation.description.clone()
                 };
-                tools.push(tool_asking(
-                    policy,
-                    handle,
-                    format!("{name}: {}", operation.name),
-                    description,
-                    input(properties, required),
-                    !operation.writes,
-                    &operation.invocation,
-                    json!({
-                        "kind": if operation.table { "tableOperation" } else { "operation" },
-                        "type": name,
-                        "use": use_id,
-                        "operation": operation.name,
-                    }),
-                ));
+                tools.push(
+                    Visibility::Operation(
+                        action,
+                        name.to_owned(),
+                        (*behavior).to_owned(),
+                        operation.name.clone(),
+                    ),
+                    tool_asking(
+                        policy,
+                        handle,
+                        format!("{name}: {}", operation.name),
+                        description,
+                        schema,
+                        !operation.writes,
+                        &operation.invocation,
+                        json!({
+                            "kind": if operation.table { "tableOperation" } else { "operation" },
+                            "type": name,
+                            "use": use_id,
+                            "operation": operation.name,
+                        }),
+                    ),
+                );
             }
         }
-        Ok(done(Value::Array(tools), Vec::new()))
+        tools
     }
 }
 
@@ -719,17 +876,6 @@ fn text_argument(arguments: &Map<String, Value>, name: &str) -> Result<String, R
     }
 }
 
-fn object_argument(
-    arguments: &Map<String, Value>,
-    name: &str,
-) -> Result<Map<String, Value>, Refusal> {
-    match argument(arguments, name) {
-        Some(Value::Object(object)) => Ok(object.clone()),
-        Some(_) => Err(Refusal::invalid_argument(format!("{name} is an object"))),
-        None => Ok(Map::new()),
-    }
-}
-
 /// The entry a caller was offered under this handle, including its call
 /// and invocation policy. A tool omitted by policy has no such entry.
 pub fn offered<'a>(entries: &'a [Value], name: &str) -> Option<&'a Value> {
@@ -740,6 +886,11 @@ pub fn offered<'a>(entries: &'a [Value], name: &str) -> Option<&'a Value> {
 /// [`Request::Tools`] gave the tool.
 pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Request, Refusal> {
     let kind = call.get("kind").and_then(Value::as_str).unwrap_or_default();
+    if let Some(row) = RowKind::named(kind).filter(|kind| *kind != RowKind::Upsert) {
+        return row
+            .decode(Source::Tool(call), arguments.clone())
+            .map_err(Refusal::invalid_argument);
+    }
     let type_of = || {
         call.get("type")
             .and_then(Value::as_str)
@@ -771,11 +922,6 @@ pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Reques
                     Refusal::invalid_argument("renames is an array of Type.old=Type.new")
                 })?,
             },
-        },
-        "create" => Request::Create {
-            type_name: type_of()?,
-            data: object_argument(arguments, "data")?,
-            params: object_argument(arguments, "behaviors")?,
         },
         "get" => Request::Get {
             type_name: type_of()?,
@@ -861,37 +1007,6 @@ pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Reques
                 Some(_) => Some(text_argument(arguments, "cursor")?),
                 None => None,
             },
-        },
-        "update" => Request::Update {
-            type_name: type_of()?,
-            id: text_argument(arguments, "id")?,
-            patch: object_argument(arguments, "patch")?,
-            preconditions: Map::new(),
-            expected_version: None,
-        },
-        "delete" => Request::Delete {
-            type_name: type_of()?,
-            id: text_argument(arguments, "id")?,
-            preconditions: Map::new(),
-            expected_version: None,
-        },
-        "restore" => Request::Restore {
-            type_name: type_of()?,
-            id: text_argument(arguments, "id")?,
-            patch: object_argument(arguments, "patch")?,
-            preconditions: Map::new(),
-            expected_version: None,
-        },
-        "operation" => Request::Operation {
-            type_name: type_of()?,
-            id: text_argument(arguments, "id")?,
-            use_id: member("use"),
-            operation: member("operation"),
-            params: argument(arguments, "params")
-                .cloned()
-                .unwrap_or(Value::Null),
-            preconditions: Map::new(),
-            expected_version: None,
         },
         "tableOperation" => Request::TableOperation {
             type_name: type_of()?,
@@ -1230,6 +1345,16 @@ mod tests {
             rate["tool"]["inputSchema"]["properties"][CONFIRMATION_ARGUMENT]["type"],
             "string"
         );
+        let args = json!({"id": "p1", "params": {}, "confirmationToken": "confirmed", "expectedVersion": 1});
+        let request =
+            request_of(&rate["call"], args.as_object().unwrap()).expect("confirmed operation");
+        assert!(matches!(
+            request,
+            Request::Operation {
+                expected_version: Some(1),
+                ..
+            }
+        ));
         // Every other tool takes the policy's default under its key.
         for (name, entry) in tools.iter().filter(|(name, _)| *name != "product_rate") {
             assert!(entry.get("confirm").is_none(), "{name}");

@@ -1249,10 +1249,12 @@ pub trait Behavior: Send + Sync + 'static {
     /// behavior is added to it.
     fn declaration(&self) -> Declaration;
 
-    /// Parses and checks a use's config at define, and whenever the core
-    /// runs a command on the type, so it returns the same value for the
-    /// same config and target. `raw` is the config the use gives, or `{}`
-    /// when it gives none. A config it refuses is refused for its shape
+    /// Parses and checks a use's config at define and whenever the core
+    /// binds its type. The parsed value can serve every round of a command
+    /// and every row of a read page. It must depend only on the config and
+    /// target and must hold no row or caller state.
+    /// `raw` is the config the use gives, or `{}` when it gives none.
+    /// A config it refuses is refused for its shape
     /// ([`ConfigError::Schema`]) or for a rule ([`ConfigError::Rule`], a
     /// reason the core prefixes with the type and the behavior); a
     /// `String` or a `&str` converts to a rule's reason.

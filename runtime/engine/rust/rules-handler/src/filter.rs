@@ -536,7 +536,7 @@ fn holds(cond: &Cond, row: &StoredRow, reach: &BTreeMap<String, &[StoredRow]>) -
 }
 
 /// One term of a sort: a field, and whether it descends.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sort {
     pub field: String,

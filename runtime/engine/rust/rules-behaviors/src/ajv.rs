@@ -23,6 +23,10 @@
 //! passes over one it does not know; a test of each behavior holds its
 //! declaration to the list.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
 use serde_json::Value;
 use superschematic_rules::SchemaIssue;
 
@@ -425,6 +429,44 @@ fn object_keywords(
     }
 }
 
+// A pattern's text alone determines its parse, including a failed one.
+// Keep the working set local to a thread (one instance on hostless Wasm).
+// Bound both the entry count and the source bytes: Collaborative field
+// schemas can supply arbitrary patterns. Neither a value being checked nor
+// its match result belongs in this cache.
+const MAX_PATTERNS: usize = 64;
+const MAX_PATTERN_BYTES: usize = 256;
+
+struct CachedPattern {
+    source: String,
+    parsed: Option<Rc<Node>>,
+}
+
+thread_local! {
+    static PATTERNS: RefCell<VecDeque<CachedPattern>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn compiled(pattern: &str) -> Option<Rc<Node>> {
+    let parse = || Parser::new(pattern).parse().map(Rc::new);
+    if pattern.len() > MAX_PATTERN_BYTES {
+        return parse();
+    }
+    PATTERNS.with_borrow_mut(|patterns| {
+        if let Some(entry) = patterns.iter().rev().find(|entry| entry.source == pattern) {
+            return entry.parsed.clone();
+        }
+        let parsed = parse();
+        if patterns.len() == MAX_PATTERNS {
+            patterns.pop_front();
+        }
+        patterns.push_back(CachedPattern {
+            source: pattern.to_owned(),
+            parsed: parsed.clone(),
+        });
+        parsed
+    })
+}
+
 /// Whether a text matches a pattern of the subset of ECMAScript patterns
 /// the core runs: `^` and `$`, `.`, literal characters and escapes, classes
 /// with ranges (`[A-Za-z0-9_-]`, `[^\x00\r\n]`), groups with alternatives
@@ -440,7 +482,7 @@ fn object_keywords(
 /// field whose schema has one (tests/patterns.json holds its copy of the
 /// subset to this one).
 pub(crate) fn matches(pattern: &str, text: &str) -> bool {
-    let Some(node) = Parser::new(pattern).parse() else {
+    let Some(node) = compiled(pattern) else {
         return false;
     };
     let chars: Vec<char> = text.chars().collect();
@@ -813,6 +855,57 @@ impl Parser {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn repeated_checks_reuse_only_the_parse_of_the_same_pattern() {
+        let pattern = "^\u{1f642}.$";
+        let mut schema = json!({"type": "string", "pattern": pattern});
+        assert!(valid(&schema, &json!("\u{1f642}\u{1f680}")));
+        let parsed = PATTERNS.with_borrow(|patterns| {
+            patterns
+                .iter()
+                .find(|entry| entry.source == pattern)
+                .and_then(|entry| entry.parsed.clone())
+                .expect("cached by validation")
+        });
+        assert!(!valid(&schema, &json!("\u{1f642}ab")));
+        assert!(Rc::ptr_eq(&parsed, &compiled(pattern).unwrap()));
+
+        // The same schema node can be edited. Failed parses are reusable
+        // as well, and must keep refusing every value.
+        schema["pattern"] = json!("[");
+        for text in ["[", "", "\u{1f642}x"] {
+            assert!(!valid(&schema, &json!(text)));
+        }
+        PATTERNS.with_borrow(|patterns| {
+            assert_eq!(
+                patterns.iter().filter(|entry| entry.source == "[").count(),
+                1
+            );
+        });
+        schema["pattern"] = json!("^ab$");
+        assert!(valid(&schema, &json!("ab")));
+        assert!(!valid(&schema, &json!("\u{1f642}x")));
+    }
+
+    #[test]
+    fn patterns_are_bounded_and_large_patterns_still_run() {
+        PATTERNS.with_borrow_mut(VecDeque::clear);
+        let first = compiled("^first$").unwrap();
+        for n in 0..MAX_PATTERNS {
+            assert!(matches(&format!("^{n}$"), &n.to_string()));
+        }
+        PATTERNS.with_borrow(|patterns| assert_eq!(patterns.len(), MAX_PATTERNS));
+        assert!(!Rc::ptr_eq(&first, &compiled("^first$").unwrap()));
+
+        let text = "\u{1f680}".repeat(MAX_PATTERN_BYTES / 4);
+        let pattern = format!("^{text}$");
+        assert!(matches(&pattern, &text));
+        assert!(!matches(&pattern, "other"));
+        PATTERNS.with_borrow(|patterns| {
+            assert!(patterns.iter().all(|entry| entry.source != pattern));
+        });
+    }
 
     #[test]
     fn a_pattern_of_the_declarations_matches_as_a_regexp_does() {
