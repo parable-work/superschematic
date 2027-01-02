@@ -1104,8 +1104,9 @@ mod pg {
         internal, work_message, Created, McpTaskRow, Mutable, RawRow, Statements, Transition,
         PRUNE_ON_CREATE,
     };
-    use crate::mcp::events_sql::pg::{ms, set_tenant, with_tenant};
+    use crate::mcp::events_sql::pg::{ms, with_tenant};
     use crate::mcp::tasks::TaskError;
+    use crate::orm::postgres::{bypass_tenant, enter_tenant};
     use crate::postgres::Pool;
     use crate::queue::QueueDefinition;
     use tokio_postgres::Row;
@@ -1152,7 +1153,7 @@ mod pg {
         let params = with_tenant(vec![&id], &tenant);
         let row = if tenant.is_some() {
             let tx = client.transaction().await.map_err(failed)?;
-            set_tenant(&tx, tenant).await.map_err(failed)?;
+            enter_tenant(&tx, tenant).await.map_err(failed)?;
             let row = tx
                 .query_opt(sql.select.as_str(), &params)
                 .await
@@ -1183,7 +1184,7 @@ mod pg {
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let tenant = sql.tenant.and(tenant);
-        set_tenant(&tx, tenant)
+        enter_tenant(&tx, tenant)
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let now_ms = ms(now);
@@ -1277,7 +1278,7 @@ mod pg {
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let tenant = sql.tenant.and(tenant);
-        set_tenant(&tx, tenant)
+        enter_tenant(&tx, tenant)
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let Some(found) = tx
@@ -1345,9 +1346,7 @@ mod pg {
                 .map_err(failed);
         }
         let tx = client.transaction().await.map_err(failed)?;
-        tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
-            .await
-            .map_err(failed)?;
+        bypass_tenant(&tx).await.map_err(failed)?;
         let deleted = tx
             .execute(sql.prune.as_str(), &[&ms(now), &limit])
             .await

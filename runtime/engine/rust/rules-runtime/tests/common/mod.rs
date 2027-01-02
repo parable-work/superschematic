@@ -301,6 +301,15 @@ pub fn publish_and_extend(open: Open<'_>, binaries: &Binaries) {
 
     // A second server of the environment, opened before the publish.
     let mut other = host(open, binaries, &clock).with_drain(Drain::WhenAsked);
+    // Cache the exact get and list SQL that this session will run again
+    // after a different server has added columns to the table.
+    assert_eq!(
+        ok(
+            &mut other,
+            json!({"kind": "get", "type": "Task", "id": task_id})
+        )["title"],
+        "Sand it"
+    );
     assert_eq!(
         ok(&mut other, json!({"kind": "list", "type": "Task"}))["items"]
             .as_array()
@@ -360,6 +369,13 @@ pub fn publish_and_extend(open: Open<'_>, binaries: &Binaries) {
         json!({"kind": "get", "type": "Task", "id": linked["id"]}),
     );
     assert_eq!(seen["estimate"], 3, "{seen}");
+    let listed = ok(&mut other, json!({"kind": "list", "type": "Task"}));
+    assert!(
+        listed["items"].as_array().unwrap().iter().any(|row| {
+            row["id"] == linked["id"] && row["estimate"] == 3 && row["projectId"] == project_id
+        }),
+        "{listed}"
+    );
     let described = ok(&mut other, json!({"kind": "describe", "type": "Task"}));
     assert_eq!(described["version"], 2, "{described}");
 

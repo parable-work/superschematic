@@ -106,6 +106,7 @@ pub mod follows;
 mod messages;
 mod params;
 mod reads;
+pub use reads::LIST_MESSAGES;
 mod writes;
 
 use std::collections::BTreeMap;

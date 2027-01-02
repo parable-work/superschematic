@@ -270,8 +270,8 @@ fn rewrite_url_ssl_mode(url: &str) -> Option<(String, Option<String>)> {
     let mut pairs = Vec::new();
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if percent_decode(key)? == "sslmode" {
-            let value = percent_decode(value)?;
+        if crate::encoding::percent::decode_utf8(key)? == "sslmode" {
+            let value = crate::encoding::percent::decode_utf8(value)?;
             if is_verify(&value) {
                 pairs.push("sslmode=require".to_string());
                 mode = Some(value);
@@ -282,23 +282,6 @@ fn rewrite_url_ssl_mode(url: &str) -> Option<(String, Option<String>)> {
         pairs.push(pair.to_string());
     }
     Some((format!("{base}?{}", pairs.join("&")), mode))
-}
-
-fn percent_decode(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = text.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 /// A string of `key=value` pairs with its `sslmode` rewritten, read as
@@ -761,8 +744,8 @@ where
     });
 
     let abort_driver = driver.abort_handle();
-    let quoted = channel.replace('"', "\"\"");
-    if let Err(err) = client.batch_execute(&format!("LISTEN \"{quoted}\"")).await {
+    let quoted = crate::sql_text::quote_identifier(channel);
+    if let Err(err) = client.batch_execute(&format!("LISTEN {quoted}")).await {
         abort_driver.abort();
         return Err(PostgresError::caused("postgres LISTEN command", &err));
     }
@@ -789,6 +772,24 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use std::sync::Mutex;
+
+    #[test]
+    fn postgres_url_escapes_must_have_two_hex_digits() {
+        for url in [
+            "postgres://h/d?sslmode=%+1",
+            "postgres://h/d?%+1=ok&sslmode=verify-full",
+        ] {
+            assert_eq!(rewrite_url_ssl_mode(url), None);
+            assert_eq!(read_ssl_mode(url), (url.to_owned(), Verify::Nothing));
+        }
+        assert_eq!(
+            rewrite_url_ssl_mode("postgres://h/d?sslmode=verify%2dfull"),
+            Some((
+                "postgres://h/d?sslmode=require".to_owned(),
+                Some("verify-full".to_owned())
+            ))
+        );
+    }
 
     #[test]
     fn a_verify_ssl_mode_is_read_as_require_and_verified_by_the_runtime() {

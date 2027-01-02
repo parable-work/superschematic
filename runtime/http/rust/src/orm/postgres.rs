@@ -41,6 +41,7 @@ use crate::auth::Principal;
 use crate::batch::{ended, run_on_pool, Batch, BatchResult, BatchRows};
 use crate::error::{chain, ApiError};
 use crate::queue::codec::{numeric, param_text, Column as Cell, Text};
+use crate::sql_text::{BYPASS_TENANT, SET_TENANT};
 use crate::tenancy::TenantContext;
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
@@ -172,7 +173,7 @@ pub async fn core_columns<C: GenericClient + Sync>(
             return Ok(candidate.column.clone());
         }
         if table.tenant_scoped && column == table.tenant_column_name() {
-            return Ok(format!("\"{}\"", column.replace('"', "\"\"")));
+            return Ok(crate::sql_text::quote_identifier(column));
         }
         Err(Error::Definition(format!(
             "{} has no column {column}",
@@ -200,6 +201,40 @@ pub async fn core_columns<C: GenericClient + Sync>(
     Ok(out)
 }
 
+/// Name a tenant to row-level security for the rest of the transaction.
+/// An absent tenant leaves the current scope alone. Bypass is explicit.
+pub(crate) async fn enter_tenant<C: GenericClient + Sync>(
+    client: &C,
+    tenant: Option<&str>,
+) -> Result<(), tokio_postgres::Error> {
+    if let Some(tenant) = tenant {
+        client.execute(SET_TENANT, &[&tenant]).await?;
+    }
+    Ok(())
+}
+
+/// Allow a system transaction to reach all tenants.
+pub(crate) async fn bypass_tenant<C: GenericClient + Sync>(
+    client: &C,
+) -> Result<(), tokio_postgres::Error> {
+    client.execute(BYPASS_TENANT, &[]).await?;
+    Ok(())
+}
+
+/// Apply both settings together when temporarily entering a tenant in a
+/// transaction that might already have bypassed row-level security.
+pub(crate) async fn set_tenant_scope<C: GenericClient + Sync>(
+    client: &C,
+    tenant: &str,
+    bypass: &str,
+) -> Result<(), tokio_postgres::Error> {
+    client.execute(
+        "SELECT set_config('app.tenant_id', $1, true), set_config('app.tenant_bypass', $2, true)",
+        &[&tenant, &bypass],
+    ).await?;
+    Ok(())
+}
+
 /// Applies transaction-local Postgres RLS tenant settings (`SET LOCAL`) for
 /// `session` (#923):
 /// - If `session.tenant` is `Some(tc)`: sets `app.tenant_id` to `tc.tenant_id()`.
@@ -210,19 +245,15 @@ pub async fn apply_tenant_local<C: GenericClient + Sync>(
     session: &Session<'_>,
 ) -> Result<(), Error> {
     if let Some(tc) = &session.tenant {
-        let sql = "SELECT set_config('app.tenant_id', $1, true)";
-        session.traced(sql);
-        client
-            .execute(sql, &[&tc.tenant_id()])
+        session.traced(SET_TENANT);
+        enter_tenant(client, Some(tc.tenant_id()))
             .await
-            .map_err(|err| failure(sql, &err))?;
+            .map_err(|err| failure(SET_TENANT, &err))?;
     } else if session.system_bypass {
-        let sql = "SELECT set_config('app.tenant_bypass', 'on', true)";
-        session.traced(sql);
-        client
-            .execute(sql, &[])
+        session.traced(BYPASS_TENANT);
+        bypass_tenant(client)
             .await
-            .map_err(|err| failure(sql, &err))?;
+            .map_err(|err| failure(BYPASS_TENANT, &err))?;
     }
     Ok(())
 }
@@ -1851,6 +1882,41 @@ impl<C: GenericClient + Sync> Repositories<'_, C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tenant_scope_and_bypass_are_explicit_and_transaction_local() {
+        use crate::stackconfig::Database;
+        const SETTINGS: &str = "SELECT COALESCE(current_setting('app.tenant_id', true), ''), COALESCE(current_setting('app.tenant_bypass', true), '')";
+        let Some(url) = std::env::var("SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL")
+            .ok()
+            .filter(|url| !url.is_empty())
+        else {
+            return;
+        };
+        let pool = crate::postgres::connect(&Database::Url(url)).unwrap();
+        let mut client = pool.get().await.unwrap();
+        let read = |row: Row| (row.get::<_, String>(0), row.get::<_, String>(1));
+        let before = read(client.query_one(SETTINGS, &[]).await.unwrap());
+        let tx = client.transaction().await.unwrap();
+        enter_tenant(&tx, Some("one")).await.unwrap();
+        enter_tenant(&tx, None).await.unwrap();
+        let first = read(tx.query_one(SETTINGS, &[]).await.unwrap());
+        assert_eq!(first, ("one".to_owned(), before.1.clone()));
+        bypass_tenant(&tx).await.unwrap();
+        let original = read(tx.query_one(SETTINGS, &[]).await.unwrap());
+        assert_eq!(original, ("one".to_owned(), "on".to_owned()));
+        set_tenant_scope(&tx, "two", "").await.unwrap();
+        assert_eq!(
+            read(tx.query_one(SETTINGS, &[]).await.unwrap()),
+            ("two".to_owned(), String::new())
+        );
+        set_tenant_scope(&tx, &original.0, &original.1)
+            .await
+            .unwrap();
+        assert_eq!(read(tx.query_one(SETTINGS, &[]).await.unwrap()), original);
+        tx.commit().await.unwrap();
+        assert_eq!(read(client.query_one(SETTINGS, &[]).await.unwrap()), before);
+    }
 
     /// A server on tokio awaits a repository on any of its threads.
     #[test]

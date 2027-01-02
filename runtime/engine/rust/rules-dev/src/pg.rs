@@ -7,10 +7,10 @@
 //! read in their keys' order by code point (`COLLATE "C"`), as SQLite's
 //! do. The statements are the layout's ([`crate::layout`]), SQLite's too.
 
-use postgres::types::{ToSql, Type};
+use postgres::types::ToSql;
 use postgres::Client;
 use serde_json::Value;
-use superschematic_engine_pg::tls_for;
+use superschematic_engine_pg::{bound, tls_for, Cached, Cell as PgCell, Parameter};
 use superschematic_rules::{Refusal, SharedRow, SubRow};
 use superschematic_rules_handler::{
     Declarations, DueDeadline, QueuedChange, QueuedEvent, Store, StoreAnswer, StoreRead, Unit,
@@ -21,7 +21,7 @@ use crate::LAYOUT_VERSION;
 
 /// The development layout in a schema of a Postgres database.
 pub struct PgStore {
-    client: Client,
+    client: Cached<Client>,
     schema: String,
     layout: Layout,
     namespace: String,
@@ -43,48 +43,40 @@ fn is_identifier(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-// pg_args is a statement's values as the postgres crate binds them.
-fn pg_args<'a>(args: &'a [Arg<'_>]) -> Vec<&'a (dyn ToSql + Sync)> {
-    args.iter()
-        .map(|arg| match arg {
-            Arg::Text(text) => text as &(dyn ToSql + Sync),
+impl Parameter for Arg<'_> {
+    fn as_param(&self) -> &(dyn ToSql + Sync) {
+        match self {
+            Arg::Text(text) => text,
             Arg::Owned(text) => text,
             Arg::Int(n) => n,
-        })
-        .collect()
+        }
+    }
 }
 
-impl Db for Client {
+impl Db for Cached<Client> {
     fn execute(&mut self, sql: &str, args: &[Arg<'_>]) -> Result<u64, Refusal> {
-        Client::execute(self, sql, &pg_args(args)).map_err(failed)
+        Cached::execute(self, sql, &bound(args)).map_err(failed)
     }
 
     fn query(&mut self, sql: &str, args: &[Arg<'_>]) -> Result<Vec<Cells>, Refusal> {
-        let rows = Client::query(self, sql, &pg_args(args)).map_err(failed)?;
+        let rows = Cached::query(self, sql, &bound(args)).map_err(failed)?;
         rows.iter()
             .map(|row| {
-                let cells = row
-                    .columns()
-                    .iter()
-                    .enumerate()
-                    .map(|(at, column)| {
-                        // A BIGINT column, a COUNT or MAX of one, or an
-                        // integer literal; TEXT otherwise.
-                        match *column.type_() {
-                            Type::INT8 => row
-                                .try_get::<_, Option<i64>>(at)
-                                .map(|n| n.map_or(Cell::Null, Cell::Int)),
-                            Type::INT4 => row
-                                .try_get::<_, Option<i32>>(at)
-                                .map(|n| n.map_or(Cell::Null, |n| Cell::Int(n.into()))),
-                            _ => row
-                                .try_get::<_, Option<String>>(at)
-                                .map(|text| text.map_or(Cell::Null, Cell::Text)),
-                        }
-                        .map_err(failed)
+                (0..row.len())
+                    .map(|at| {
+                        Ok(match row.try_get(at).map_err(failed)? {
+                            PgCell::Null => Cell::Null,
+                            PgCell::Int(n) => Cell::Int(n),
+                            PgCell::Text(text) => Cell::Text(text.to_owned()),
+                            _ => {
+                                return Err(Refusal::internal(format!(
+                                    "the development store read no text or integer in column {at}"
+                                )))
+                            }
+                        })
                     })
-                    .collect::<Result<_, Refusal>>()?;
-                Ok(Cells(cells))
+                    .collect::<Result<Vec<_>, Refusal>>()
+                    .map(Cells)
             })
             .collect()
     }
@@ -121,7 +113,7 @@ impl PgStore {
             client.batch_execute(&table).map_err(failed)?;
         }
         Ok(PgStore {
-            client,
+            client: Cached::new(client),
             schema: schema.to_owned(),
             layout,
             namespace: superschematic_rules_handler::access::DEFAULT_NAMESPACE.to_owned(),

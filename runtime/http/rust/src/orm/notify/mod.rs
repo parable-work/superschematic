@@ -232,11 +232,7 @@ pub fn default_address_kind(channel: &str) -> &'static str {
 /// The SHA-256 of a code, in hex, as the channel identities hold it: the
 /// code trimmed and in upper case.
 pub fn code_hash(code: &str) -> String {
-    let digest = aws_lc_rs::digest::digest(
-        &aws_lc_rs::digest::SHA256,
-        code.trim().to_uppercase().as_bytes(),
-    );
-    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    crate::encoding::sha256_hex(code.trim().to_uppercase())
 }
 
 /// A reply's words as the keyword interpreter reads them: its verb in

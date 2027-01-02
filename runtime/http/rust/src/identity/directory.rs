@@ -19,9 +19,9 @@ use super::directory_store::{
     DirectoryUserFilter, DirectoryWrite, NewDirectoryTeam, NewDirectoryUser,
 };
 use super::external::ExternalSignIn;
-use super::password::constant_time_eq;
 use super::service::{Clock, PushDeviceRevoker};
 use super::store::{ExternalSubject, LoginIdentityTrust, Store, StoreError};
+use crate::jws::constant_time_eq;
 
 /// The fewest characters a SCIM secret has.
 pub const DIRECTORY_SECRET_MIN_LENGTH: usize = 32;

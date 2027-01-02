@@ -324,8 +324,8 @@ impl JwtBodyHashVerifier {
                 })
             }
         };
-        let digest = hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes).as_ref());
-        if !equal_text(claimed.as_bytes(), digest.as_bytes()) {
+        let digest = crate::encoding::sha256_hex(&bytes);
+        if !crate::jws::constant_time_eq(claimed.as_bytes(), digest.as_bytes()) {
             return Err(invalid(format!(
                 "the body's SHA-256 is not the token's {}",
                 self.claim
@@ -351,20 +351,6 @@ fn is_length_limit(err: &axum::Error) -> bool {
         source = current.source();
     }
     false
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
-}
-
-/// Whether two byte strings are equal, in time that depends on their
-/// length alone.
-fn equal_text(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
 fn valid_rsa_exponent(e: &[u8]) -> bool {

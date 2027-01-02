@@ -112,7 +112,8 @@ async fn answer(
         .find(SCIM_PATH)
         .map_or("", |at| &path[at + SCIM_PATH.len()..])
         .trim_start_matches('/');
-    let decoded = |text: &str| crate::path::percent_decode(text).unwrap_or_else(|| text.to_owned());
+    let decoded =
+        |text: &str| crate::encoding::percent::decode_utf8(text).unwrap_or_else(|| text.to_owned());
     let (endpoint, id) = match rest.split_once('/') {
         Some((endpoint, id)) => (decoded(endpoint), Some(decoded(id))),
         None => (decoded(rest), None),

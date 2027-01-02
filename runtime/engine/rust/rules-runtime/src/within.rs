@@ -577,9 +577,10 @@ impl Db for HostConn<'_> {
             } => {
                 let texts = conn::pg::texts(params);
                 let rows = runtime
-                    .block_on(
-                        transaction.query(&conn::pg::as_objects(sql), &conn::pg::bound(&texts)),
-                    )
+                    .block_on(transaction.query_typed(
+                        &conn::pg::as_objects(sql),
+                        &superschematic_engine_pg::inferred(&texts),
+                    ))
                     .map_err(conn::pg::failed)?;
                 conn::pg::objects_of(&rows)
             }
@@ -599,7 +600,9 @@ impl Db for HostConn<'_> {
             } => {
                 let texts = conn::pg::texts(params);
                 let rows = runtime
-                    .block_on(transaction.query(sql, &conn::pg::bound(&texts)))
+                    .block_on(
+                        transaction.query_typed(sql, &superschematic_engine_pg::inferred(&texts)),
+                    )
                     .map_err(conn::pg::failed)?;
                 conn::pg::cells_of(&rows)
             }
@@ -619,7 +622,9 @@ impl Db for HostConn<'_> {
             } => {
                 let texts = conn::pg::texts(params);
                 runtime
-                    .block_on(transaction.execute(sql, &conn::pg::bound(&texts)))
+                    .block_on(
+                        transaction.execute_typed(sql, &superschematic_engine_pg::inferred(&texts)),
+                    )
                     .map_err(conn::pg::failed)
             }
         }

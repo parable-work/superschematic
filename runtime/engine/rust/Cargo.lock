@@ -2850,6 +2850,7 @@ dependencies = [
 name = "superschematic-engine-pg"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "postgres",
  "rustls",
  "rustls-native-certs",
@@ -2931,7 +2932,7 @@ dependencies = [
 name = "superschematic-rules-adapter"
 version = "0.0.0"
 dependencies = [
- "bytes",
+ "futures-util",
  "rusqlite",
  "serde",
  "serde_json",

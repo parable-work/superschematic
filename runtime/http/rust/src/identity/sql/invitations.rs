@@ -115,8 +115,7 @@ impl SqlStore {
         let found = async {
             self.set_tenant_local(&mut tx, tenant).await?;
             if tenant.is_none() && column.is_some() && self.dialect == Dialect::Postgres {
-                tx.rows("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
-                    .await?;
+                tx.rows(crate::sql_text::BYPASS_TENANT, &[]).await?;
             }
             tx.rows(&self.sql(&query), &args).await
         }

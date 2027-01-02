@@ -83,6 +83,10 @@ fn percent_decode(text: &str) -> Option<String> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let hex = text.get(i + 1..i + 3)?;
+            // Match the HTTP runtime. from_str_radix also accepts a sign.
+            if !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
             out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
@@ -235,6 +239,18 @@ mod tests {
                     "tokio-postgres reads {want}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn url_escapes_need_two_hex_digits() {
+        for url in [
+            "postgres://h/d?sslmode=%+1",
+            "postgres://h/d?%+1=ok&sslmode=verify-full",
+        ] {
+            assert_eq!(rewrite_url_ssl_mode(url), None);
+            assert_eq!(read_ssl_mode(url), (url.to_owned(), Verify::Nothing));
+            assert!(url.parse::<tokio_postgres::Config>().is_err());
         }
     }
 

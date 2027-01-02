@@ -55,48 +55,14 @@ pub fn query_values_from_uri(uri: &http::Uri) -> Result<QueryValues, ApiError> {
 }
 
 fn decode_form_component(raw: &str) -> Result<String, ApiError> {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' => {
-                let high = bytes.get(i + 1).copied().and_then(hex_nibble);
-                let low = bytes.get(i + 2).copied().and_then(hex_nibble);
-                match (high, low) {
-                    (Some(high), Some(low)) => {
-                        out.push((high << 4) | low);
-                        i += 3;
-                    }
-                    _ => {
-                        return Err(ApiError::bad_request(
-                            "Failed to deserialize query string: invalid percent-encoding",
-                        ));
-                    }
-                }
-            }
-            byte => {
-                out.push(byte);
-                i += 1;
-            }
-        }
-    }
+    use crate::encoding::percent::{decode, Mode};
+
+    let out = decode(raw.as_bytes(), Mode::Form).ok_or_else(|| {
+        ApiError::bad_request("Failed to deserialize query string: invalid percent-encoding")
+    })?;
     String::from_utf8(out).map_err(|_| {
         ApiError::bad_request("Failed to deserialize query string: invalid UTF-8 in query")
     })
-}
-
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 /// The raw request body bytes, turning an axum rejection (over its size limit,

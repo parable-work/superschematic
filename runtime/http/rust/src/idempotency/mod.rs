@@ -36,13 +36,11 @@
 mod sql;
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use aws_lc_rs::digest;
 #[cfg(feature = "server")]
 use axum::body::Body;
 #[cfg(feature = "server")]
@@ -97,18 +95,6 @@ pub fn is_key(key: &str) -> bool {
     (1..=255).contains(&key.len()) && key.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
-fn sha256_hex(parts: &[&[u8]]) -> String {
-    let mut context = digest::Context::new(&digest::SHA256);
-    for part in parts {
-        context.update(part);
-    }
-    let mut out = String::with_capacity(64);
-    for byte in context.finish().as_ref() {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
-}
-
 /// What names a row: the SHA-256 of the operation, the principal and the
 /// key, each as its length in UTF-8 bytes, a colon and its bytes, so no two
 /// triples share a name. A key is one caller's, on one operation: another
@@ -119,7 +105,7 @@ pub fn lookup(operation: &str, principal: &str, key: &str) -> String {
         whole.extend_from_slice(format!("{}:", text.len()).as_bytes());
         whole.extend_from_slice(text.as_bytes());
     }
-    sha256_hex(&[&whole])
+    crate::encoding::sha256_hex(whole)
 }
 
 /// What a request is, for a key to be reused only with the same one: the
@@ -127,7 +113,7 @@ pub fn lookup(operation: &str, principal: &str, key: &str) -> String {
 /// query, a line feed, and its body's bytes.
 pub fn request_hash(method: &str, path_and_query: &str, body: &[u8]) -> String {
     let head = format!("{}\n{path_and_query}\n", method.to_ascii_uppercase());
-    sha256_hex(&[head.as_bytes(), body])
+    crate::encoding::sha256_hex_parts(&[head.as_bytes(), body])
 }
 
 /// One request under a key, as [`Store::begin`] takes it. Times are

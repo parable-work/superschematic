@@ -30,12 +30,14 @@ pub fn encode_indented<T: Serialize>(value: &T) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+/// Return the lowercase hexadecimal SHA-256 digest of a byte slice.
+pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     hex_encode(&digest)
 }
 
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+/// Encode arbitrary bytes in lowercase hexadecimal, including leading zeroes.
+pub fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -135,5 +137,25 @@ fn write_indented(value: &Value, depth: usize, out: &mut Vec<u8>) -> Result<(), 
 fn write_spaces(depth: usize, out: &mut Vec<u8>) {
     for _ in 0..(depth * 2) {
         out.push(b' ');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn digests_and_streaming_encoders_agree_on_binary_inputs() {
+        use sha2::{Digest, Sha256};
+
+        let input = [0, 1, 0x80, 0xff, 0x0a];
+        assert_eq!(super::hex_encode(&input), "000180ff0a");
+        let mut hash = Sha256::new();
+        for part in input.chunks(2) {
+            hash.update(part);
+        }
+        assert_eq!(
+            super::sha256_hex(&input),
+            super::hex_encode(&hash.finalize())
+        );
+        assert_eq!(super::sha256_hex("é".as_bytes()), crate::digest_value("é"));
     }
 }

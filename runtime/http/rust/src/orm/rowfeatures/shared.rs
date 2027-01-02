@@ -2722,12 +2722,7 @@ pub(super) async fn read_upload(
         }
         digest.update(&chunk);
     }
-    let hash = digest
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hash = crate::encoding::hex::encode(digest.finish().as_ref());
     Ok(Uploaded { size, hash, head })
 }
 

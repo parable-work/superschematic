@@ -31,6 +31,8 @@ use serde_json::{json, Map, Value};
 use superschematic_rules::formulas::{self, FormulaError};
 use superschematic_rules::{Code, ConfigIssue, ConfigIssueKind, Refusal, ValidationIssue};
 
+use superschematic_rules_behaviors as behaviors;
+
 use crate::bridge;
 use crate::document::{self, Field, Kind, Model, Use};
 use crate::formulas_rows::{self, Row};
@@ -501,7 +503,7 @@ fn waiting(reads: &mut Reads<'_>) -> HandlerStep {
 /// only compares a source; what runs it is the host's.
 pub(crate) fn formulas_source_check(model: &Model, sources: Sources<'_>) -> Result<(), Refusal> {
     for used in &model.uses {
-        if used.spec.behavior != "Formulas" {
+        if used.spec.behavior != behaviors::formulas::NAME {
             continue;
         }
         let Some(config) = used.spec.config.as_ref() else {
@@ -513,7 +515,7 @@ pub(crate) fn formulas_source_check(model: &Model, sources: Sources<'_>) -> Resu
                     let reason = format!(
                         "fields: {name} gives its source, and this host has no evaluator to run one"
                     );
-                    return Err(rule_refusal(model, used, "Formulas", reason));
+                    return Err(rule_refusal(model, used, behaviors::formulas::NAME, reason));
                 }
                 Sources::Refused(refused) => refused.get(source).cloned(),
                 Sources::Runner(settling) => {
@@ -533,14 +535,14 @@ pub(crate) fn formulas_source_check(model: &Model, sources: Sources<'_>) -> Resu
                 continue;
             };
             let reason = format!("fields: {name}'s source is refused: {why}");
-            return Err(rule_refusal(model, used, "Formulas", reason));
+            return Err(rule_refusal(model, used, behaviors::formulas::NAME, reason));
         }
     }
     Ok(())
 }
 
 fn derived_rule_refusal(model: &Model, used: &Use, reason: String) -> Refusal {
-    rule_refusal(model, used, "Derived", reason)
+    rule_refusal(model, used, behaviors::derived::NAME, reason)
 }
 
 fn rule_refusal(model: &Model, used: &Use, behavior: &str, reason: String) -> Refusal {
@@ -575,7 +577,7 @@ pub(crate) fn relation_names(model: &Model) -> String {
 /// (D74: a secret never goes to a model).
 pub(crate) fn derived_own_secret_check(model: &Model) -> Result<(), Refusal> {
     for used in &model.uses {
-        if used.spec.behavior != "Derived" {
+        if used.spec.behavior != behaviors::derived::NAME {
             continue;
         }
         let Some(fields) = used
@@ -617,11 +619,11 @@ pub(crate) fn derived_own_secret_check(model: &Model) -> Result<(), Refusal> {
 pub(crate) fn formulas_secret_check(model: &Model) -> Result<(), Refusal> {
     if let Some((used, config, _)) = formulas_of(model) {
         if let Some(why) = formulas_rows::before_problem(model, config) {
-            return Err(rule_refusal(model, used, "Formulas", why));
+            return Err(rule_refusal(model, used, behaviors::formulas::NAME, why));
         }
     }
     for used in &model.uses {
-        if used.spec.behavior != "Formulas" {
+        if used.spec.behavior != behaviors::formulas::NAME {
             continue;
         }
         let Some(fields) = used
@@ -642,7 +644,7 @@ pub(crate) fn formulas_secret_check(model: &Model) -> Result<(), Refusal> {
                     return Err(rule_refusal(
                         model,
                         used,
-                        "Formulas",
+                        behaviors::formulas::NAME,
                         format!(
                             "fields: {name} reads {input}, which is secret: a secret is in no operation's result"
                         ),
@@ -662,18 +664,18 @@ pub(crate) fn answered_secret_check(model: &Model) -> Result<(), Refusal> {
     for used in &model.uses {
         let named = |member: &str| used.spec.config.as_ref()?.get(member);
         match used.spec.behavior.as_str() {
-            "Tree" => {
+            behaviors::tree::NAME => {
                 let label = named("label").and_then(Value::as_str);
                 if let Some(label) = label.filter(|label| is_secret(label)) {
                     return Err(rule_refusal(
                         model,
                         used,
-                        "Tree",
+                        behaviors::tree::NAME,
                         format!("label {label} is secret, and tree.ancestors and tree.subtree answer the label"),
                     ));
                 }
             }
-            "Collaborative" => {
+            behaviors::collaborative::NAME => {
                 let mut fields = named("fields")
                     .and_then(Value::as_array)
                     .into_iter()
@@ -683,7 +685,7 @@ pub(crate) fn answered_secret_check(model: &Model) -> Result<(), Refusal> {
                     return Err(rule_refusal(
                         model,
                         used,
-                        "Collaborative",
+                        behaviors::collaborative::NAME,
                         format!("fields: {name} is secret, which cannot be collaborative"),
                     ));
                 }
@@ -745,7 +747,7 @@ fn rollups_secret_check<'m>(
     over: impl Fn(&str) -> Option<&'m Model>,
 ) -> Result<(), Refusal> {
     for used in &owner.uses {
-        if used.spec.behavior != "Rollups" {
+        if used.spec.behavior != behaviors::rollups::NAME {
             continue;
         }
         let rollups = used
@@ -769,7 +771,7 @@ fn rollups_secret_check<'m>(
                 return Err(rule_refusal(
                     owner,
                     used,
-                    "Rollups",
+                    behaviors::rollups::NAME,
                     format!(
                         "rollup {name}: {} reads {}'s {read}, which is secret: a secret is in no operation's result",
                         named("function"),
@@ -827,7 +829,7 @@ fn formulas_of(model: &Model) -> Option<FormulasUse<'_>> {
     let used = model
         .uses
         .iter()
-        .find(|used| used.spec.behavior == "Formulas")?;
+        .find(|used| used.spec.behavior == behaviors::formulas::NAME)?;
     let config = used.spec.config.as_ref()?;
     let fields = config.get("fields").and_then(Value::as_object)?;
     Some((used, config, fields))
@@ -1037,7 +1039,7 @@ fn formulas_linked_check_of(model: &Model, models: &BTreeMap<&str, &Model>) -> R
     let Some((used, config, fields)) = formulas_of(model) else {
         return Ok(());
     };
-    let refuse = |reason: String| Err(rule_refusal(model, used, "Formulas", reason));
+    let refuse = |reason: String| Err(rule_refusal(model, used, behaviors::formulas::NAME, reason));
     for (name, entry) in fields {
         for input in formula_from(entry)
             .filter(|input| input.contains('.') && formulas_rows::row_of(config, input).is_none())
@@ -1165,7 +1167,7 @@ fn formulas_linked_check_of(model: &Model, models: &BTreeMap<&str, &Model>) -> R
 /// marked `secret`, whose value would name a row of the use's ends.
 pub(crate) fn ordered_within_check(model: &Model) -> Result<(), Refusal> {
     for used in &model.uses {
-        if used.spec.behavior != "Ordered" {
+        if used.spec.behavior != behaviors::ordered::NAME {
             continue;
         }
         let Some(within) = used
@@ -1195,7 +1197,7 @@ pub(crate) fn ordered_within_check(model: &Model) -> Result<(), Refusal> {
         } else {
             continue;
         };
-        return Err(rule_refusal(model, used, "Ordered", reason));
+        return Err(rule_refusal(model, used, behaviors::ordered::NAME, reason));
     }
     Ok(())
 }
@@ -1210,7 +1212,7 @@ fn derived_linked_check(
     live_models: &BTreeMap<String, Model>,
 ) -> Result<(), Refusal> {
     for used in &model.uses {
-        if used.spec.behavior != "Derived" {
+        if used.spec.behavior != behaviors::derived::NAME {
             continue;
         }
         let Some(fields) = used

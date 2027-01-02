@@ -5,6 +5,7 @@
 //! testing and ships [`ReqwestPerceptionsTransport`] under the `http-client`
 //! feature (supporting optional custom CA PEM files for local/Premises clusters).
 
+use crate::encoding::percent::component as percent_encode_segment;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -541,20 +542,6 @@ fn value_as_string(v: &Value) -> Option<String> {
         Value::Bool(b) => Some(b.to_string()),
         other => Some(json!(other).to_string()),
     }
-}
-
-fn percent_encode_segment(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.as_bytes() {
-        let is_unreserved =
-            byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~');
-        if is_unreserved {
-            out.push(*byte as char);
-        } else {
-            out.push_str(&format!("%{:02X}", byte));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

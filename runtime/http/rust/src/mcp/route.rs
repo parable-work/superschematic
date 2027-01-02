@@ -9,6 +9,7 @@ use super::confirm::CONFIRMATION_ARGUMENT;
 use super::json::number_text;
 use super::tasks::TaskToolConfig;
 use super::{CallOutcome, Content, Problem, Tool};
+use crate::encoding::percent;
 use crate::filter::MAX_IN_VALUES;
 use crate::idempotency::{is_key, CODE_INVALID, KEY_HEADER};
 use crate::response::{problem_body, status_title, REQUEST_ID_HEADER};
@@ -361,7 +362,7 @@ pub fn tool_request<B>(
                 };
                 path = path.replace(
                     &format!("{{{}}}", argument.name),
-                    &encode(&wire_text(value), PATH_KEPT, false),
+                    &percent::js_component(&wire_text(value)),
                 );
             }
             ArgumentLocation::Query => match value {
@@ -393,9 +394,9 @@ pub fn tool_request<B>(
             if index > 0 {
                 path.push('&');
             }
-            path.push_str(&encode(key, QUERY_KEPT, true));
+            path.push_str(&percent::form(key));
             path.push('=');
-            path.push_str(&encode(value, QUERY_KEPT, true));
+            path.push_str(&percent::form(value));
         }
     }
     let mut uri = Uri::builder().path_and_query(path);
@@ -573,31 +574,6 @@ fn filter_query_of(
     Ok(())
 }
 
-// The characters JavaScript's encodeURIComponent keeps beside letters and
-// digits, for a path segment, and those a URLSearchParams keeps, for a
-// query string, where a space is a plus sign.
-pub(crate) const PATH_KEPT: &[u8] = b"-_.!~*'()";
-pub(crate) const QUERY_KEPT: &[u8] = b"*-._";
-
-// encode percent-encodes text as UTF-8, but for letters, digits and the
-// bytes kept.
-pub(crate) fn encode(text: &str, kept: &[u8], plus_for_space: bool) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || kept.contains(&byte) {
-            out.push(char::from(byte));
-        } else if byte == b' ' && plus_for_space {
-            out.push('+');
-        } else {
-            out.push('%');
-            out.push(char::from(HEX[usize::from(byte >> 4)]));
-            out.push(char::from(HEX[usize::from(byte & 15)]));
-        }
-    }
-    out
-}
-
 fn media_type(response: &Response<Bytes>) -> String {
     response
         .headers()
@@ -694,20 +670,17 @@ mod tests {
     #[test]
     fn a_path_segment_and_a_query_value_are_encoded_as_javascript_encodes_them() {
         assert_eq!(
-            encode("a b/c?d&e=f", PATH_KEPT, false),
+            percent::js_component("a b/c?d&e=f"),
             "a%20b%2Fc%3Fd%26e%3Df"
         );
-        assert_eq!(encode("-_.!~*'()", PATH_KEPT, false), "-_.!~*'()");
-        assert_eq!(encode("\u{e9}{x}", PATH_KEPT, false), "%C3%A9%7Bx%7D");
+        assert_eq!(percent::js_component("-_.!~*'()"), "-_.!~*'()");
+        assert_eq!(percent::js_component("\u{e9}{x}"), "%C3%A9%7Bx%7D");
+        assert_eq!(percent::form("a b+c&d=e~f"), "a+b%2Bc%26d%3De%7Ef");
         assert_eq!(
-            encode("a b+c&d=e~f", QUERY_KEPT, true),
-            "a+b%2Bc%26d%3De%7Ef"
-        );
-        assert_eq!(
-            encode("filter[name][in]", QUERY_KEPT, true),
+            percent::form("filter[name][in]"),
             "filter%5Bname%5D%5Bin%5D"
         );
-        assert_eq!(encode("*-._!'()", QUERY_KEPT, true), "*-._%21%27%28%29");
+        assert_eq!(percent::form("*-._!'()"), "*-._%21%27%28%29");
     }
 
     #[test]

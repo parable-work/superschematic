@@ -40,6 +40,7 @@ pub mod cors;
 // A FileDownload result (D81, D141): Content-Disposition, ETag, Last-Modified,
 // 304 conditional responses, and sandbox headers.
 pub mod download;
+mod encoding;
 /// Durable staged cross-store erasure pipeline (`@erasureRoot`) and heartbeated
 /// `ServingWriteGuard` runtime primitive (#926).
 pub mod erasure;

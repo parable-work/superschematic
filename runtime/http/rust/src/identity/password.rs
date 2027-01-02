@@ -2,6 +2,7 @@
 //! strings every identity runtime reads (`runtime/http/testdata/README.md`,
 //! sections `passwordRule`, `hashes` and `verify`).
 
+use crate::jws::constant_time_eq;
 use std::fmt;
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
@@ -269,19 +270,6 @@ fn parameter(field: &str, name: &str) -> Result<u32, MalformedHash> {
 fn decode_base64(text: &str) -> Option<Vec<u8>> {
     let bytes = STANDARD_NO_PAD.decode(text).ok()?;
     (STANDARD_NO_PAD.encode(&bytes) == text).then_some(bytes)
-}
-
-/// Compares two byte strings of one public length in time that does not
-/// depend on where they differ.
-pub(super) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let diff = a
-        .iter()
-        .zip(b)
-        .fold(0u8, |acc, (x, y)| acc | std::hint::black_box(x ^ y));
-    std::hint::black_box(diff) == 0
 }
 
 #[cfg(test)]

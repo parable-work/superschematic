@@ -1176,3 +1176,58 @@ fn named_tools_follow_the_model_and_check_each_caller() {
         assert!(entry(&mut pages.runtime, &reader, "page_get").is_none());
     });
 }
+
+#[test]
+fn live_pages_and_owned_neighbors_keep_their_reader_and_bind_order() {
+    on_both("filtered_key_page", 2, |pages| {
+        pages.create(1, None).expect("parent");
+        for child in 2..=6 {
+            pages.create(child, Some(1)).expect("child");
+        }
+        pages.share(3, Some(&[0xa]), Some(&[0xa]), "followRole");
+        pages.write("delete", 4);
+        pages.exec(
+            "UPDATE page SET nest_taken_with = 'marker' WHERE parent_id IS NOT NULL",
+            &[],
+        );
+
+        let mut keys = |mut json: Value| {
+            json["type"] = json!("Page");
+            json["reader"] = json!(superschematic_rules_handler::audience::Reader::of(&bob()));
+            let read: StoreRead = serde_json::from_value(json).expect("a page read");
+            pages.runtime.store.begin().expect("begun");
+            let answer = pages.runtime.store.read(&read).expect("read");
+            pages.runtime.store.rollback().expect("rolled back");
+            let StoreAnswer::Rows(rows) = answer else {
+                panic!("expected rows");
+            };
+            rows.into_iter().map(|row| row.id).collect::<Vec<_>>()
+        };
+        // Child 2 is at the cursor, 3 hidden, 4 deleted and 6 past the limit.
+        for mut read in [
+            json!({"kind":"linked", "field":"parentId", "key":id(1)}),
+            json!({"kind":"holding", "useId":"Nest", "field":"takenWith", "value":"marker"}),
+            json!({"kind":"matching", "equal":{"parentId": id(1)}}),
+        ] {
+            read["after"] = json!(id(2));
+            read["limit"] = json!(1);
+            assert_eq!(keys(read.clone()), [id(5)]);
+            read["after"] = json!("?");
+            assert!(keys(read).is_empty());
+        }
+        let mut neighbor = json!({
+            "kind":"neighbor", "useId":"Nest", "field":"takenWith", "value":"a",
+            "side":"after", "equal":{"parentId": id(1)}, "except":[id(2)],
+        });
+        assert_eq!(keys(neighbor.clone()), [id(5)]);
+        for invalid in [Value::Null, json!(123)] {
+            neighbor["value"] = invalid.clone();
+            assert!(keys(neighbor.clone()).is_empty());
+            assert!(keys(
+                json!({"kind":"holding", "useId":"Nest", "field":"takenWith",
+                "value":invalid, "limit":1})
+            )
+            .is_empty());
+        }
+    });
+}

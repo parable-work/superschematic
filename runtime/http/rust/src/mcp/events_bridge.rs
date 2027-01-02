@@ -579,7 +579,7 @@ async fn enter_tenant(
             .await
             .map_err(failed)?
             .get(0);
-        super::events_sql::pg::set_tenant(client, Some(tenant))
+        crate::orm::postgres::enter_tenant(client, Some(tenant))
             .await
             .map_err(failed)?;
         return Ok(Some(previous.unwrap_or_default()));
@@ -596,9 +596,7 @@ async fn leave_tenant(
 ) -> Result<(), BoxError> {
     #[cfg(feature = "postgres")]
     if let (Some(client), Some(previous)) = (db.postgres_client(), previous.as_deref()) {
-        use crate::postgres::deadpool_postgres::GenericClient as _;
-        client
-            .execute("SELECT set_config('app.tenant_id', $1, true)", &[&previous])
+        crate::orm::postgres::enter_tenant(client, Some(previous))
             .await
             .map_err(|err| format!("mcp: set the route's tenant again: {err}"))?;
         return Ok(());
@@ -990,7 +988,7 @@ mod tenant_tests {
             // The bridge sets the tenant back to the route's.
             let tx = client.transaction().await.unwrap();
             if let crate::orm::store::StoreTx::Postgres(pg) = &tx {
-                pg.execute("SELECT set_config('app.tenant_id', $1, true)", &[&B])
+                pg.execute(crate::sql_text::SET_TENANT, &[&B])
                     .await
                     .unwrap();
             }

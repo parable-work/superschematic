@@ -97,6 +97,8 @@ impl Conn {
         record: &Record,
         binaries: &Binaries,
     ) -> Result<(), Refusal> {
+        // The runner uses another session and may make partial progress.
+        self.invalidate_statements();
         match self {
             Conn::Sqlite(conn) => {
                 let _ = (document, binaries);
@@ -133,6 +135,10 @@ fn trace(sql: &str) {
 }
 
 impl Db for Conn {
+    fn invalidate_statements(&mut self) {
+        self.db().invalidate_statements();
+    }
+
     fn dialect(&self) -> Dialect {
         self.db_ref().dialect()
     }
@@ -297,19 +303,22 @@ pub(crate) fn sqlite_query(
     sql: &str,
     params: &[Value],
 ) -> Result<Vec<Map<String, Value>>, Refusal> {
-    // Prepared afresh: a `SELECT *` a publish's plan has since given
-    // other columns would keep the old statement's column names.
-    let mut statement = conn.prepare(sql).map_err(sqlite_failed)?;
-    let names: Vec<String> = statement
-        .column_names()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let mut statement = conn.prepare_cached(sql).map_err(sqlite_failed)?;
+    let mut names = None;
     let bound: Vec<SqlValue> = params.iter().map(sqlite_param).collect();
     let refs: Vec<&dyn ToSql> = bound.iter().map(|value| value as &dyn ToSql).collect();
     let mut rows = statement.query(refs.as_slice()).map_err(sqlite_failed)?;
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(sqlite_failed)? {
+        // SQLite may recompile a cached SELECT * on the first step after
+        // DDL (including DDL on a host connection). Read metadata only then.
+        let names = names.get_or_insert_with(|| {
+            row.as_ref()
+                .column_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        });
         let mut columns = Map::new();
         for (i, name) in names.iter().enumerate() {
             columns.insert(
@@ -329,13 +338,13 @@ pub(crate) fn sqlite_cells(
     sql: &str,
     params: &[Value],
 ) -> Result<Vec<Vec<Value>>, Refusal> {
-    let mut statement = conn.prepare(sql).map_err(sqlite_failed)?;
-    let width = statement.column_count();
+    let mut statement = conn.prepare_cached(sql).map_err(sqlite_failed)?;
     let bound: Vec<SqlValue> = params.iter().map(sqlite_param).collect();
     let refs: Vec<&dyn ToSql> = bound.iter().map(|value| value as &dyn ToSql).collect();
     let mut rows = statement.query(refs.as_slice()).map_err(sqlite_failed)?;
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(sqlite_failed)? {
+        let width = row.as_ref().column_count();
         let mut cells = Vec::with_capacity(width);
         for i in 0..width {
             cells.push(sqlite_value(row.get_ref(i).map_err(sqlite_failed)?));
@@ -426,6 +435,10 @@ impl SqliteConn {
 }
 
 impl Db for SqliteConn {
+    fn invalidate_statements(&mut self) {
+        self.conn.flush_prepared_statement_cache();
+    }
+
     fn dialect(&self) -> Dialect {
         Dialect::Sqlite
     }
@@ -509,12 +522,11 @@ pub use pg::PgConn;
 
 #[cfg(feature = "postgres")]
 pub(crate) mod pg {
-    use postgres::types::{FromSql, ToSql, Type};
+    use postgres::types::Type;
     use postgres::{Client, Row};
     use serde_json::{Map, Value};
-    use superschematic_engine_pg::{classify, tls_for, Class};
+    use superschematic_engine_pg::{bound, classify, tls_for, Cached, Cell, Class, Text};
     use superschematic_rules::{Code, Refusal};
-    use superschematic_rules_adapter::sql::Text;
 
     use crate::db::Db;
     use crate::values::{internal, Dialect};
@@ -529,7 +541,7 @@ pub(crate) mod pg {
     /// runner connects to.
     pub struct PgConn {
         /// Boxed, as it is many times a SQLite connection's size.
-        client: Box<Client>,
+        client: Box<Cached<Client>>,
         url: String,
         // Never resume a transaction or a session advisory lock on a
         // different connection. Either can be held during a publish.
@@ -579,80 +591,62 @@ pub(crate) mod pg {
         })
     }
 
-    /// A column's value as JSON, read from its type's binary form.
-    struct Cell(Value);
+    fn value(row: &Row, index: usize) -> Result<Value, Refusal> {
+        Ok(match row.try_get(index).map_err(failed)? {
+            Cell::Null => Value::Null,
+            Cell::Int(n) => Value::from(n),
+            Cell::Bool(b) => Value::Bool(b),
+            Cell::Float(n) => Value::from(n),
+            Cell::Double(n) => Value::from(n),
+            Cell::Text(s) => Value::String(s.to_owned()),
+            Cell::Json(s) => serde_json::from_str(s)
+                .map_err(|error| internal(format!("the database failed: {error}")))?,
+            Cell::Uuid(id) => Value::String(crate::values::hyphenate(id)),
+            Cell::Timestamp(ms) => {
+                superschematic_rules_handler::values::iso_of(ms).map_or(Value::Null, Value::String)
+            }
+        })
+    }
 
-    /// The milliseconds between the Unix epoch and Postgres's, 2000-01-01.
-    const PG_EPOCH_MS: i64 = 946_684_800_000;
+    // For these binary forms decoding a column is exactly what to_jsonb
+    // does, including for integers beyond f64 precision. Let the server
+    // convert other types, e.g. local timestamps, NUMERIC and arrays.
+    fn reads_directly(column: &postgres::Column) -> bool {
+        matches!(
+            *column.type_(),
+            Type::BOOL
+                | Type::INT2
+                | Type::INT4
+                | Type::INT8
+                | Type::UUID
+                | Type::JSONB
+                | Type::TEXT
+                | Type::VARCHAR
+                | Type::NAME
+        )
+    }
 
-    impl<'a> FromSql<'a> for Cell {
-        fn from_sql(
-            ty: &Type,
-            raw: &'a [u8],
-        ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
-            Ok(Cell(match *ty {
-                Type::BOOL => Value::Bool(bool::from_sql(ty, raw)?),
-                Type::INT2 => Value::from(i16::from_sql(ty, raw)?),
-                Type::INT4 => Value::from(i32::from_sql(ty, raw)?),
-                Type::INT8 => Value::from(i64::from_sql(ty, raw)?),
-                Type::FLOAT4 => Value::from(f32::from_sql(ty, raw)?),
-                Type::FLOAT8 => Value::from(f64::from_sql(ty, raw)?),
-                Type::UUID => Value::String(crate::values::hyphenate(u128::from_be_bytes(
-                    raw.try_into()?,
-                ))),
-                Type::TIMESTAMPTZ | Type::TIMESTAMP => {
-                    let micros = i64::from_be_bytes(raw.try_into()?);
-                    let ms = micros.div_euclid(1_000) + PG_EPOCH_MS;
-                    superschematic_rules_handler::values::iso_of(ms)
-                        .map_or(Value::Null, Value::String)
-                }
-                Type::JSON => serde_json::from_slice(raw)?,
-                // A JSONB's first byte is the version of its form.
-                Type::JSONB => serde_json::from_slice(raw.get(1..).unwrap_or_default())?,
-                Type::VOID => Value::Null,
-                _ => Value::String(std::str::from_utf8(raw)?.to_owned()),
-            }))
-        }
-
-        fn from_sql_null(_: &Type) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
-            Ok(Cell(Value::Null))
-        }
-
-        fn accepts(ty: &Type) -> bool {
-            matches!(
-                *ty,
-                Type::BOOL
-                    | Type::INT2
-                    | Type::INT4
-                    | Type::INT8
-                    | Type::FLOAT4
-                    | Type::FLOAT8
-                    | Type::UUID
-                    | Type::TIMESTAMPTZ
-                    | Type::TIMESTAMP
-                    | Type::JSON
-                    | Type::JSONB
-                    | Type::VOID
-                    | Type::TEXT
-                    | Type::VARCHAR
-                    | Type::BPCHAR
-                    | Type::NAME
-                    | Type::UNKNOWN
-            ) || ty.name() == "citext"
-        }
+    fn direct_objects(rows: &[Row]) -> Result<Vec<Map<String, Value>>, Refusal> {
+        let Some(first) = rows.first() else {
+            return Ok(Vec::new());
+        };
+        // jsonb orders object keys by byte length, then by their bytes.
+        // Stable ordering also preserves its last-wins duplicate keys.
+        let mut columns: Vec<_> = first.columns().iter().enumerate().collect();
+        columns.sort_by_key(|(_, column)| (column.name().len(), column.name()));
+        rows.iter()
+            .map(|row| {
+                columns
+                    .iter()
+                    .map(|(i, column)| Ok((column.name().to_owned(), value(row, *i)?)))
+                    .collect()
+            })
+            .collect()
     }
 
     /// The parameters of a statement, each bound as text.
     pub(crate) fn texts(params: &[Value]) -> Vec<Text> {
         params.iter().map(text).collect()
-    }
-
-    /// Bound parameters, as a client of Postgres's takes them.
-    pub(crate) fn bound(texts: &[Text]) -> Vec<&(dyn ToSql + Sync)> {
-        texts
-            .iter()
-            .map(|value| value as &(dyn ToSql + Sync))
-            .collect()
     }
 
     /// A query whose rows [`objects_of`] reads: each the text of its JSON
@@ -665,8 +659,8 @@ pub(crate) mod pg {
     pub(crate) fn objects_of(rows: &[Row]) -> Result<Vec<Map<String, Value>>, Refusal> {
         rows.iter()
             .map(|row| {
-                let text: String = row.try_get(0).map_err(failed)?;
-                match serde_json::from_str::<Value>(&text) {
+                let text: &str = row.try_get(0).map_err(failed)?;
+                match serde_json::from_str::<Value>(text) {
                     Ok(Value::Object(columns)) => Ok(columns),
                     _ => Err(internal(format!("a row read as no object: {text}"))),
                 }
@@ -677,11 +671,7 @@ pub(crate) mod pg {
     /// The values of a statement's rows, in its column order.
     pub(crate) fn cells_of(rows: &[Row]) -> Result<Vec<Vec<Value>>, Refusal> {
         rows.iter()
-            .map(|row| {
-                (0..row.len())
-                    .map(|i| row.try_get::<_, Cell>(i).map(|cell| cell.0).map_err(failed))
-                    .collect()
-            })
+            .map(|row| (0..row.len()).map(|i| value(row, i)).collect())
             .collect()
     }
 
@@ -711,7 +701,7 @@ pub(crate) mod pg {
                 "SELECT set_config('lock_timeout', '5s', false) WHERE current_setting('lock_timeout') = '0'"
             ).map_err(failed)?;
             Ok(PgConn {
-                client: Box::new(client),
+                client: Box::new(Cached::new(client)),
                 in_transaction: false,
                 publishing: false,
                 url: url.to_owned(),
@@ -721,7 +711,7 @@ pub(crate) mod pg {
 
         /// Reopen a lost idle connection before new work. Never retry a
         /// statement that may already have run on the previous session.
-        fn ready(&mut self) -> Result<&mut Client, Refusal> {
+        fn ready(&mut self) -> Result<&mut Cached<Client>, Refusal> {
             if self.client.is_closed() && !self.in_transaction && !self.publishing {
                 *self = Self::open(&self.url)?;
             }
@@ -729,7 +719,8 @@ pub(crate) mod pg {
         }
 
         pub(crate) fn client(&mut self) -> &mut Client {
-            &mut self.client
+            self.place = None;
+            self.client.client_mut()
         }
 
         /// The names of the database and of the schema the connection works
@@ -739,11 +730,13 @@ pub(crate) mod pg {
             if self.place.is_none() {
                 let row = self
                     .client
-                    .query_one(
+                    .query(
                         "SELECT current_database()::text, coalesce(current_schema()::text, 'none')",
                         &[],
                     )
-                    .map_err(failed)?;
+                    .map_err(failed)?
+                    .pop()
+                    .ok_or_else(|| internal("the database named no schema"))?;
                 self.place = Some((
                     row.try_get(0).map_err(failed)?,
                     row.try_get(1).map_err(failed)?,
@@ -768,6 +761,10 @@ pub(crate) mod pg {
     }
 
     impl Db for PgConn {
+        fn invalidate_statements(&mut self) {
+            self.client.invalidate();
+        }
+
         fn dialect(&self) -> Dialect {
             Dialect::Postgres
         }
@@ -782,11 +779,17 @@ pub(crate) mod pg {
             params: &[Value],
         ) -> Result<Vec<Map<String, Value>>, Refusal> {
             let texts = texts(params);
-            let rows = self
-                .ready()?
-                .query(&as_objects(sql), &bound(&texts))
-                .map_err(failed)?;
-            objects_of(&rows)
+            let client = self.ready()?;
+            let args = bound(&texts);
+            if let Some(rows) = client
+                .query_if(sql, &args, reads_directly)
+                .map_err(failed)?
+            {
+                direct_objects(&rows)
+            } else {
+                let rows = client.query(&as_objects(sql), &args).map_err(failed)?;
+                objects_of(&rows)
+            }
         }
 
         fn cells(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Refusal> {
@@ -828,5 +831,73 @@ pub(crate) mod pg {
         fn has_table(&mut self, table: &str) -> Result<bool, Refusal> {
             has_table(self, table)
         }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn binary_objects_and_fallback_preserve_postgres_json_and_column_order() {
+            let Ok(url) = std::env::var("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL") else {
+                return;
+            };
+            if url.is_empty() {
+                return;
+            }
+            let mut db = PgConn::open(&url).unwrap();
+            let direct = r#"SELECT 9007199254740993::bigint n, 'text'::text ab,
+                '{"a":[1,2]}'::jsonb doc, true ok, NULL::integer a, 1::int dup, 2::int dup,
+                '12345678-1234-5678-9abc-000000000001'::uuid id"#;
+            let fallback = "SELECT 1.23::numeric n, ARRAY[1,2] a, '2026-05-22'::date d,
+                '2026-05-22T01:02:03.123456Z'::timestamptz t";
+            for (sql, fast) in [(direct, true), (fallback, false)] {
+                assert_eq!(
+                    db.client
+                        .query_if(sql, &[], reads_directly)
+                        .unwrap()
+                        .is_some(),
+                    fast
+                );
+                let expected =
+                    objects_of(&db.client.query(&as_objects(sql), &[]).unwrap()).unwrap();
+                let actual = db.query(sql, &[]).unwrap();
+                assert_eq!(
+                    serde_json::to_string(&actual).unwrap(),
+                    serde_json::to_string(&expected).unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_sqlite_reads_see_changed_column_names_and_width_after_ddl() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE cached (old TEXT); INSERT INTO cached VALUES ('first')")
+            .unwrap();
+        let query = "SELECT * FROM cached";
+        assert_eq!(sqlite_query(&db, query, &[]).unwrap()[0]["old"], "first");
+        assert_eq!(sqlite_cells(&db, query, &[]).unwrap()[0].len(), 1);
+        // Simulate a host changing its own schema outside a publish.
+        db.execute_batch(
+            "ALTER TABLE cached RENAME COLUMN old TO fresh;
+            ALTER TABLE cached ADD COLUMN added INTEGER DEFAULT 42",
+        )
+        .unwrap();
+        let rows = sqlite_query(&db, query, &[]).unwrap();
+        assert_eq!(rows[0]["fresh"], "first");
+        assert_eq!(rows[0]["added"], 42);
+        assert!(!rows[0].contains_key("old"));
+        db.execute_batch("ALTER TABLE cached DROP COLUMN fresh")
+            .unwrap();
+        assert_eq!(
+            sqlite_cells(&db, query, &[]).unwrap(),
+            [vec![Value::from(42)]]
+        );
     }
 }

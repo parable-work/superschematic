@@ -10,6 +10,9 @@ publish.workspace = true
 
 [features]
 default = []
+# Runtime and development mode each own a synchronous connection. The
+# adapter borrows a tokio-postgres client and needs no synchronous runtime.
+sync = ["dep:postgres"]
 # The TLS a connection opens with: rustls on aws-lc-rs, through
 # tokio-postgres-rustls, which the synchronous postgres crate and
 # tokio-postgres both connect with. Pure Rust, so what links it links no
@@ -17,6 +20,8 @@ default = []
 tls = ["dep:rustls", "dep:rustls-native-certs", "dep:tokio-postgres-rustls"]
 
 [dependencies]
+bytes = "1.12.1"
+postgres = { version = "0.19.14", optional = true }
 # The server's error, whose SQLSTATE classify reads. The client every crate
 # that depends on this one already holds (the postgres crate is over it).
 tokio-postgres = { version = "0.7.18", default-features = false }

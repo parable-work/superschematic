@@ -37,7 +37,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use async_trait::async_trait;
 use serde_json::Value;
 
 use super::events::sign_standard_webhook_with;
@@ -53,8 +52,8 @@ use super::webhook_policy::{
     webhook_http_client, WebhookPolicy, WebhookRefusal, WebhookRefusalReason,
 };
 use crate::orm::{FieldCell, FieldKeys};
-use crate::queue::{Claim, QueueDefinition, QueueError, Slot};
-use crate::worker::{Claimed, WorkerQueue};
+use crate::queue::{Claim, QueueDefinition, QueueError};
+use crate::worker::{Claimed, QueueAdapter, WorkerQueue};
 use crate::BoxError;
 
 /// How long a delivery's POST may take, connecting included.
@@ -163,9 +162,7 @@ impl std::fmt::Debug for McpWebhookDeliveries {
     }
 }
 
-fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
+use crate::sql_text::quote_identifier as quote;
 
 impl SqlEventSet {
     /// The deliveries worker's handler of the webhook subscriptions this set
@@ -531,7 +528,7 @@ impl McpWebhookDeliveries {
         if let Some(pool) = self.set.pool() {
             let mut client = pool.get().await?;
             let tx = client.transaction().await?;
-            super::events_sql::pg::set_tenant(&tx, tenant).await?;
+            crate::orm::postgres::enter_tenant(&tx, tenant).await?;
             let values = params.postgres();
             let row = tx
                 .query_opt(sql.subscription.as_str(), &refs(&values))
@@ -604,7 +601,7 @@ impl McpWebhookDeliveries {
         if let Some(pool) = self.set.pool() {
             let mut client = pool.get().await?;
             let tx = client.transaction().await?;
-            super::events_sql::pg::set_tenant(&tx, tenant).await?;
+            crate::orm::postgres::enter_tenant(&tx, tenant).await?;
             let values = params.postgres();
             let changed = tx.execute(statement(&sql), &refs(&values)).await?;
             tx.commit().await?;
@@ -702,7 +699,7 @@ impl McpWebhookDeliveries {
         if let Some(pool) = self.set.pool() {
             let mut client = pool.get().await?;
             let tx = client.transaction().await?;
-            super::events_sql::pg::set_tenant(&tx, tenant).await?;
+            crate::orm::postgres::enter_tenant(&tx, tenant).await?;
             let values = params.postgres();
             let row = tx.query_one(count(&sql), &refs(&values)).await?;
             tx.commit().await?;
@@ -863,55 +860,27 @@ pub struct WebhookDeliveryQueue<Q> {
     deliveries: McpWebhookDeliveries,
 }
 
-#[async_trait]
-impl<Q> WorkerQueue for WebhookDeliveryQueue<Q>
+impl<Q> QueueAdapter for WebhookDeliveryQueue<Q>
 where
     Q: WorkerQueue<Message = McpEventDelivery>,
 {
-    type Message = Claimed<McpEventDelivery>;
+    type Inner = Q;
+    type Output = Claimed<McpEventDelivery>;
 
-    fn name(&self) -> &str {
-        self.queue.name()
+    fn inner(&self) -> &Self::Inner {
+        &self.queue
     }
 
-    fn lease(&self) -> Duration {
-        self.queue.lease()
+    fn map_claim(&self, claim: Claim<McpEventDelivery>) -> Claim<Self::Output> {
+        claim.with_identity()
     }
 
-    async fn claim(
-        &self,
-        n: usize,
-        lease: Duration,
-    ) -> Result<Vec<Claim<Self::Message>>, QueueError> {
-        let claims = self.queue.claim(n, lease).await?;
-        Ok(claims
-            .into_iter()
-            .map(|claim| Claim {
-                message: Claimed {
-                    id: claim.id.clone(),
-                    token: claim.token.clone(),
-                    tenant_id: claim.tenant_id.clone(),
-                    message: claim.message,
-                },
-                id: claim.id,
-                token: claim.token,
-                attempt: claim.attempt,
-                traceparent: claim.traceparent,
-                tenant_id: claim.tenant_id,
-            })
-            .collect())
-    }
-
-    async fn extend(&self, id: &str, token: &str, lease: Duration) -> Result<(), QueueError> {
-        self.queue.extend(id, token, lease).await
-    }
-
-    async fn complete(&self, id: &str, token: &str) -> Result<(), QueueError> {
+    async fn on_complete(&self, id: &str, token: &str) -> Result<(), QueueError> {
         self.deliveries.take(id);
         self.queue.complete(id, token).await
     }
 
-    async fn fail(&self, id: &str, token: &str, cause: &str) -> Result<bool, QueueError> {
+    async fn on_fail(&self, id: &str, token: &str, cause: &str) -> Result<bool, QueueError> {
         let handled = self.deliveries.take(id);
         let tenant = handled.tenant.as_deref();
         let dead = if handled.permanent {
@@ -933,21 +902,9 @@ where
         Ok(dead)
     }
 
-    async fn release(&self, id: &str, token: &str) -> Result<(), QueueError> {
+    async fn on_release(&self, id: &str, token: &str) -> Result<(), QueueError> {
         self.deliveries.take(id);
         self.queue.release(id, token).await
-    }
-
-    async fn prune(&self, limit: usize) -> Result<u64, QueueError> {
-        self.queue.prune(limit).await
-    }
-
-    async fn slot(&self, slots: usize) -> Result<Option<Slot>, QueueError> {
-        self.queue.slot(slots).await
-    }
-
-    async fn next_due(&self) -> Result<Option<Duration>, QueueError> {
-        self.queue.next_due().await
     }
 }
 
@@ -965,12 +922,69 @@ mod tenant_tests {
     use super::super::events_sql::{McpEventLogTable, McpEventSubscriptionTable, SqlEventSet};
     use super::super::webhook_policy::WebhookPolicy;
     use crate::orm::FieldKeyring;
-    use crate::queue::QueueDefinition;
+    use crate::queue::{enqueue_sqlite_in_tenant, QueueDefinition, SqliteQueue};
     use crate::tenancy::{scope_tenant, TenantContext};
-    use crate::worker::Claimed;
+    use crate::worker::{Claimed, WorkerQueue};
 
     const A: &str = "0a7c3d4e-1b2f-4c5d-8e9f-0a1b2c3d4e5f";
     const B: &str = "1b8d4e5f-2c3a-4d6e-9f0a-1b2c3d4e5f60";
+
+    async fn check_worker_claim(
+        deliveries: &super::McpWebhookDeliveries,
+        event: &McpEventDelivery,
+    ) {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(include_str!(
+                "../../tests/testdata/mcp/webhook_endpoints_create_sqlite.sql"
+            ))
+            .unwrap();
+        connection
+            .execute_batch("ALTER TABLE mcp_event_delivery_queue ADD COLUMN tenant_id TEXT")
+            .unwrap();
+        let mut definition = QueueDefinition::parse(include_str!(
+            "../../tests/testdata/mcp/webhook_endpoints_queue.json"
+        ))
+        .unwrap();
+        definition.tenant_scoped = true;
+        definition
+            .sqlite_statements
+            .as_mut()
+            .unwrap()
+            .claim
+            .push_str(", tenant_id");
+        enqueue_sqlite_in_tenant(
+            &connection,
+            &definition,
+            event,
+            &TenantContext::for_test(A, None),
+        )
+        .unwrap();
+        connection
+            .execute(
+                "UPDATE mcp_event_delivery_queue SET traceparent = 'parent'",
+                [],
+            )
+            .unwrap();
+        let queue = deliveries.worker_queue(SqliteQueue::new(connection, definition).unwrap());
+        let claims = queue.claim(1, queue.lease()).await.unwrap();
+        assert_eq!(claims.len(), 1);
+        let claim = &claims[0];
+        assert_eq!(claim.attempt, 1);
+        assert_eq!(claim.traceparent.as_deref(), Some("parent"));
+        assert_eq!(claim.tenant_id.as_deref(), Some(A));
+        assert_eq!(claim.message.tenant_id, claim.tenant_id);
+        assert_eq!(claim.message.id, claim.id);
+        assert_eq!(claim.message.token, claim.token);
+        assert_eq!(&claim.message.message, event);
+        // Webhooks complete through the worker, unlike a self-completing queue.
+        queue.complete(&claim.id, &claim.token).await.unwrap();
+        assert!(queue
+            .complete(&claim.id, &claim.token)
+            .await
+            .unwrap_err()
+            .is_claim_lost());
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_delivery_reads_its_subscription_in_its_own_tenant() {
@@ -1071,6 +1085,7 @@ mod tenant_tests {
                 cursor: "1".to_owned(),
             },
         };
+        check_worker_claim(&deliveries, &claimed.message).await;
         let refused = deliveries.deliver(claimed).await.unwrap_err();
         assert!(
             refused.to_string().contains("no tenant context"),

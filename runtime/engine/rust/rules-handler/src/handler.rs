@@ -23,6 +23,7 @@ use superschematic_rules::{
     Action, Caller, Code, Command, Core, IndexedReads, Outcome, Refusal, RowChange, RowWrite,
     SignalAccess, Step, TypeSpec, ValidationIssue,
 };
+use superschematic_rules_behaviors::{comments, revisions};
 
 use crate::access::{Action as AccessAction, Policy, ALLOW_ALL};
 use crate::aggregate::{self, GroupBy, Measure};
@@ -1777,23 +1778,58 @@ impl<'a> Handler<'a> {
         let reader = live.reader(&context.caller);
         let row = held(model, id, row, reader.as_ref(), &Need::Write)?;
         check_version(type_name, id, row.version, expected_version)?;
-        let validate::Patched {
-            patch,
-            fields: merged,
-        } = self
-            .validate_patched_fields(model, &row.data, patch)
-            .map_err(|issues| Refusal::invalid_instance(type_name, issues))?;
-        let relation = Self::relation_issues(
+        self.write_patch(
             &live,
             model,
-            &patch,
-            Some(&row.data),
+            RowPatch {
+                kind: PatchKind::Update,
+                id,
+                before: row,
+                patch,
+                preconditions,
+            },
+            context,
             reader.as_ref(),
             reads,
-        )?;
-        let touches_unique = model.uniques.iter().any(|unique| {
-            unique.predicate.is_some() || unique.fields.iter().any(|name| patch.contains_key(name))
-        });
+        )
+    }
+
+    // Update and restore have different read and access rules. Once the
+    // caller holds the row, apply the same relations, sharing and uniqueness
+    // checks before running the core. A restore re-enters every unique index,
+    // even when the caller supplies no patch.
+    fn write_patch(
+        &self,
+        live: &Live,
+        model: &Model,
+        change: RowPatch<'_>,
+        context: &Context,
+        reader: Option<&Reader>,
+        reads: &mut Reads<'_>,
+    ) -> Result<HandlerStep, Refusal> {
+        let RowPatch {
+            kind,
+            id,
+            before,
+            patch,
+            preconditions,
+        } = change;
+        let type_name = model.name.as_str();
+        let (patch, merged) = if kind == PatchKind::Restore && patch.is_empty() {
+            (Map::new(), before.data.clone())
+        } else {
+            let validate::Patched { patch, fields } = self
+                .validate_patched_fields(model, &before.data, patch)
+                .map_err(|issues| Refusal::invalid_instance(type_name, issues))?;
+            (patch, fields)
+        };
+        let relation =
+            Self::relation_issues(live, model, &patch, Some(&before.data), reader, reads)?;
+        let touches_unique = kind == PatchKind::Restore
+            || model.uniques.iter().any(|unique| {
+                unique.predicate.is_some()
+                    || unique.fields.iter().any(|name| patch.contains_key(name))
+            });
         let rows = if touches_unique {
             reads.unique_rows(self.reading, model, &merged)
         } else {
@@ -1807,28 +1843,28 @@ impl<'a> Handler<'a> {
         }
         audience::hold_sharing(
             model,
-            row,
+            before,
             &patch,
             &context.caller,
-            reader.as_ref(),
+            reader,
             self.core.matcher(),
         )?;
-        if let Some(conflict) = Self::unique_conflict(
-            model,
-            id,
-            &merged,
-            &rows.unwrap_or_default(),
-            reader.as_ref(),
-        ) {
+        if let Some(conflict) =
+            Self::unique_conflict(model, id, &merged, &rows.unwrap_or_default(), reader)
+        {
             return Err(conflict);
         }
-        let action = Action::Update {
-            key: id.to_owned(),
-            patch,
-            list_ops: Default::default(),
+        let key = id.to_owned();
+        let action = match kind {
+            PatchKind::Update => Action::Update {
+                key,
+                patch,
+                list_ops: Default::default(),
+            },
+            PatchKind::Restore => Action::Restore { key, patch },
         };
         self.run_core(
-            &live,
+            live,
             model,
             action,
             preconditions,
@@ -2123,61 +2159,20 @@ impl<'a> Handler<'a> {
                 )],
             ));
         }
-        let before = bridge::unstamped(row);
-        let (patch, merged) = if patch.is_empty() {
-            (Map::new(), before.data.clone())
-        } else {
-            let validate::Patched { patch, fields } = self
-                .validate_patched_fields(model, &before.data, patch)
-                .map_err(|issues| Refusal::invalid_instance(type_name, issues))?;
-            (patch, fields)
-        };
-        let relation = Self::relation_issues(
+        self.write_patch(
             &live,
             model,
-            &patch,
-            Some(&before.data),
-            reader.as_ref(),
-            reads,
-        )?;
-        let rows = reads.unique_rows(self.reading, model, &merged);
-        if reads.waiting() {
-            return Ok(take(reads).wait());
-        }
-        if !relation.is_empty() {
-            return Err(Refusal::invalid_instance(type_name, relation));
-        }
-        audience::hold_sharing(
-            model,
-            &before,
-            &patch,
-            &context.caller,
-            reader.as_ref(),
-            self.core.matcher(),
-        )?;
-        if let Some(conflict) = Self::unique_conflict(
-            model,
-            id,
-            &merged,
-            &rows.unwrap_or_default(),
-            reader.as_ref(),
-        ) {
-            return Err(conflict);
-        }
-        let action = Action::Restore {
-            key: id.to_owned(),
-            patch,
-        };
-        self.run_core(
-            &live,
-            model,
-            action,
-            preconditions,
+            RowPatch {
+                kind: PatchKind::Restore,
+                id,
+                before: &bridge::unstamped(row),
+                patch,
+                preconditions,
+            },
             context,
+            reader.as_ref(),
             reads,
-            |changed| render_written(model, &changed.rows, id),
         )
-        .map(|step| resolved(step, model, id))
     }
 
     fn list(
@@ -2488,11 +2483,11 @@ impl<'a> Handler<'a> {
         let reader = live.reader(&context.caller);
         let revisions = model
             .use_of(use_id)
-            .is_some_and(|used| used.spec.behavior == "Revisions");
+            .is_some_and(|used| used.spec.behavior == revisions::NAME);
         let Some(Value::Object(patch)) = params.get("patch") else {
             return Ok(());
         };
-        if reader.is_none() || !revisions || operation != "propose" {
+        if reader.is_none() || !revisions || operation != revisions::PROPOSE {
             return Ok(());
         }
         let (mut patch, _) = self.validate_own_fields(model, patch, Mode::Patch);
@@ -2647,8 +2642,8 @@ impl<'a> Handler<'a> {
     /// cross-schema namespace operations (D77): `Comments`' `listMessages`, or
     /// for another behavior, its declared non-namespace read-only operation.
     fn namespace_schema_read_operation(&self, behavior: &str) -> Option<&str> {
-        if behavior == "Comments" {
-            return Some("listMessages");
+        if behavior == comments::NAME {
+            return Some(comments::LIST_MESSAGES);
         }
         if let Some(declared) = self.core.declaration(behavior) {
             if let Some(op) = declared
@@ -3415,6 +3410,20 @@ fn taken(
 
 pub(crate) fn not_found(type_name: &str, id: &str) -> Refusal {
     Refusal::not_found(format!("{type_name} {id} does not exist"))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PatchKind {
+    Update,
+    Restore,
+}
+
+struct RowPatch<'a> {
+    kind: PatchKind,
+    id: &'a str,
+    before: &'a StoredRow,
+    patch: &'a Map<String, Value>,
+    preconditions: &'a Map<String, Value>,
 }
 
 /// What a lookup reads a row by: the row's id, for the type's key, or the

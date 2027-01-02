@@ -128,7 +128,7 @@ pub use route::{
 // The multiplexed subscription socket's request to a route (#927) is
 // encoded as a tool's is.
 #[cfg(feature = "server")]
-pub(crate) use route::{encode, wire_text, PATH_KEPT, QUERY_KEPT};
+pub(crate) use route::wire_text;
 pub use tasks::{
     related_task_meta, CreateTaskResult, MemoryTaskStore, TaskCaller, TaskCancelHook, TaskClock,
     TaskCreateRequest, TaskError, TaskErrorPayload, TaskIdGenerator, TaskMode, TaskRecord, TaskSet,

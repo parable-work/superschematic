@@ -144,13 +144,12 @@ impl Statement {
     }
 
     /// Whether an operand equals a value in its column form.
-    fn equals(&mut self, operand: &Operand, column: &str, value: Value) -> String {
-        if operand.kind == Kind::Json && self.dialect == Dialect::Sqlite {
-            let bound = self.bind(&operand.kind, value);
+    fn equals(&mut self, kind: &Kind, column: &str, value: Value) -> String {
+        let bound = self.bind(kind, value);
+        if *kind == Kind::Json && self.dialect == Dialect::Sqlite {
             return format!("{JSON_SAME}({column}, {bound})");
         }
-        let bound = self.bind(&operand.kind, value);
-        format!("{} = {bound}", self.typed(&operand.kind, column))
+        format!("{} = {bound}", self.typed(kind, column))
     }
 
     /// Whether a column holds a value as a unique index over it compares
@@ -162,7 +161,7 @@ impl Statement {
     /// reads. SQLite's columns compare as they are stored either way.
     fn held(&mut self, operand: &Operand, column: &str, value: Value) -> String {
         if self.dialect == Dialect::Sqlite || operand.kind == Kind::Json {
-            return self.equals(operand, column, value);
+            return self.equals(&operand.kind, column, value);
         }
         let value = match (&operand.kind, &value) {
             (Kind::Integer, Value::Number(number)) if !number.is_i64() && !number.is_u64() => {
@@ -457,12 +456,12 @@ impl Filtering<'_> {
                     // NULL compares as nothing, and ne keeps it (D112).
                     ("ne", None, _) | ("ne", _, None) => TRUE.to_owned(),
                     ("ne", Some(column), Some(value)) => {
-                        let equal = statement.equals(&operand, column, value);
+                        let equal = statement.equals(&operand.kind, column, value);
                         format!("({column} IS NULL OR NOT ({equal}))")
                     }
                     (_, None, _) | (_, _, None) => FALSE.to_owned(),
                     ("eq", Some(column), Some(value)) => {
-                        format!("({})", statement.equals(&operand, column, value))
+                        format!("({})", statement.equals(&operand.kind, column, value))
                     }
                     ("ilike", Some(column), Some(value)) => {
                         let bound = statement.bind(kind, value);
@@ -507,7 +506,7 @@ impl Filtering<'_> {
                     (Some(column), false, negate) => {
                         let any: Vec<String> = held
                             .into_iter()
-                            .map(|value| statement.equals(&operand, column, value))
+                            .map(|value| statement.equals(&operand.kind, column, value))
                             .collect();
                         let any = format!("({})", any.join(" OR "));
                         if *negate {
@@ -880,6 +879,25 @@ fn key_cursor(
     Some(key_expr)
 }
 
+/// Complete a page of live rows in key order, binding the cursor
+/// after the audience and read-specific conditions.
+fn key_page(
+    mut statement: Statement,
+    served: &Served,
+    alias: &str,
+    mut conditions: Vec<String>,
+    after: Option<&str>,
+    limit: usize,
+) -> Option<(String, Vec<Value>)> {
+    let key_expr = key_cursor(&mut statement, served, alias, after, &mut conditions)?;
+    let sql = format!(
+        "SELECT {alias}.* FROM {} AS {alias} WHERE {} ORDER BY {key_expr} ASC LIMIT {limit}",
+        quote(&served.table.table),
+        all(conditions)
+    );
+    Some((sql, statement.params))
+}
+
 /// The statement for `StoreRead::Linked`: at most `limit` live rows whose own
 /// field `field` equals `key`, ordered by key after `after`.
 #[allow(clippy::too_many_arguments)]
@@ -892,34 +910,24 @@ pub(crate) fn linked(
     dialect: Dialect,
     reader: Option<&Reader>,
 ) -> Result<Option<(String, Vec<Value>)>, Refusal> {
-    let Some((own_field, _)) = served.own.iter().find(|(f, _)| f.name == field) else {
+    let Some((own_field, column)) = served.own.iter().find(|(f, _)| f.name == field) else {
         return Ok(None);
     };
     if own_field.list {
         return Ok(None);
     }
+    let Some(value) = comparable(&own_field.kind, &Value::String(key.to_owned()), dialect) else {
+        return Ok(None);
+    };
     let mut statement = Statement::new(dialect);
     let alias = statement.alias();
-    let place = Place::Own(field.to_owned());
-    let operand = operand(served, &alias, &place, &own_field.kind);
-    let (Some(column), Some(value)) = (
-        operand.column.clone(),
-        comparable(&own_field.kind, &Value::String(key.to_owned()), dialect),
-    ) else {
-        return Ok(None);
-    };
+    let column = format!("{alias}.{}", quote(&column.column));
     let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
     conditions.extend(admits(&mut statement, served, &alias, reader)?);
-    conditions.push(statement.equals(&operand, &column, value));
-    let Some(key_expr) = key_cursor(&mut statement, served, &alias, after, &mut conditions) else {
-        return Ok(None);
-    };
-    let sql = format!(
-        "SELECT {alias}.* FROM {} AS {alias} WHERE {} ORDER BY {key_expr} ASC LIMIT {limit}",
-        quote(&served.table.table),
-        all(conditions)
-    );
-    Ok(Some((sql, statement.params)))
+    conditions.push(statement.equals(&own_field.kind, &column, value));
+    Ok(key_page(
+        statement, served, &alias, conditions, after, limit,
+    ))
 }
 
 /// The columns a walk's statement reads beside the row's own: how far each
@@ -1046,6 +1054,37 @@ pub(crate) fn walk(
     Ok(Some((sql, statement.params)))
 }
 
+/// A behavior field and the value to compare with it. A missing field,
+/// null or incomparable value yields no holding row and no neighbor.
+fn owned_bound(
+    served: &Served,
+    alias: &str,
+    use_id: &str,
+    field: &str,
+    value: &Value,
+    dialect: Dialect,
+) -> Option<(Kind, String, Value)> {
+    if value.is_null() {
+        return None;
+    }
+    let owned = served
+        .table
+        .uses
+        .iter()
+        .find(|used| used.id == use_id)?
+        .fields
+        .iter()
+        .find(|f| f.name == field)?;
+    let kind = match owned.column.convert {
+        Some(Convert::EpochMillis) => Kind::DateTime,
+        Some(Convert::LocalDateTime) => Kind::Text,
+        _ => kind_of_ir(&owned.column.type_name).unwrap_or(Kind::Text),
+    };
+    let bound = comparable(&kind, value, dialect)?;
+    let column = format!("{alias}.{}", quote(&owned.column.column));
+    Some((kind, column, bound))
+}
+
 /// The statement for `StoreRead::Holding`: at most `limit` live rows whose use
 /// `use_id`'s owned field `field` equals `value`, ordered by key after `after`.
 #[allow(clippy::too_many_arguments)]
@@ -1059,44 +1098,18 @@ pub(crate) fn holding(
     dialect: Dialect,
     reader: Option<&Reader>,
 ) -> Result<Option<(String, Vec<Value>)>, Refusal> {
-    if value.is_null() {
-        return Ok(None);
-    }
-    let Some(owned) = served
-        .table
-        .uses
-        .iter()
-        .find(|used| used.id == use_id)
-        .and_then(|used| used.fields.iter().find(|f| f.name == field))
-    else {
-        return Ok(None);
-    };
-    let kind = match owned.column.convert {
-        Some(Convert::EpochMillis) => Kind::DateTime,
-        Some(Convert::LocalDateTime) => Kind::Text,
-        _ => kind_of_ir(&owned.column.type_name).unwrap_or(Kind::Text),
-    };
     let mut statement = Statement::new(dialect);
     let alias = statement.alias();
-    let place = Place::Owned(use_id.to_owned(), field.to_owned());
-    let operand = operand(served, &alias, &place, &kind);
-    let (Some(column), Some(bound_val)) =
-        (operand.column.clone(), comparable(&kind, value, dialect))
+    let Some((kind, column, bound)) = owned_bound(served, &alias, use_id, field, value, dialect)
     else {
         return Ok(None);
     };
     let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
     conditions.extend(admits(&mut statement, served, &alias, reader)?);
-    conditions.push(statement.equals(&operand, &column, bound_val));
-    let Some(key_expr) = key_cursor(&mut statement, served, &alias, after, &mut conditions) else {
-        return Ok(None);
-    };
-    let sql = format!(
-        "SELECT {alias}.* FROM {} AS {alias} WHERE {} ORDER BY {key_expr} ASC LIMIT {limit}",
-        quote(&served.table.table),
-        all(conditions)
-    );
-    Ok(Some((sql, statement.params)))
+    conditions.push(statement.equals(&kind, &column, bound));
+    Ok(key_page(
+        statement, served, &alias, conditions, after, limit,
+    ))
 }
 
 /// Adds to `conditions` that a row's own fields hold every value of
@@ -1126,26 +1139,17 @@ fn holds_equal(
         if field.list {
             let what = format!("{}.{name}", served.table.type_name);
             let encoded = own_to_column(field, value, statement.dialect, &what)?;
-            let operand = Operand {
-                column: Some(qualified.clone()),
-                kind: Kind::Json,
-            };
             let json_val = match encoded {
                 Value::String(text) if statement.dialect == Dialect::Sqlite => Value::String(text),
                 other => Value::String(other.to_string()),
             };
-            conditions.push(statement.equals(&operand, &qualified, json_val));
+            conditions.push(statement.equals(&Kind::Json, &qualified, json_val));
             continue;
         }
-        let place = Place::Own(name.clone());
-        let operand = operand(served, alias, &place, &field.kind);
-        let (Some(column), Some(bound_val)) = (
-            operand.column.clone(),
-            comparable(&field.kind, value, statement.dialect),
-        ) else {
+        let Some(bound) = comparable(&field.kind, value, statement.dialect) else {
             return Ok(false);
         };
-        conditions.push(statement.equals(&operand, &column, bound_val));
+        conditions.push(statement.equals(&field.kind, &qualified, bound));
     }
     Ok(true)
 }
@@ -1167,15 +1171,9 @@ pub(crate) fn matching(
     if !holds_equal(&mut statement, served, &alias, equal, &mut conditions)? {
         return Ok(None);
     }
-    let Some(key_expr) = key_cursor(&mut statement, served, &alias, after, &mut conditions) else {
-        return Ok(None);
-    };
-    let sql = format!(
-        "SELECT {alias}.* FROM {} AS {alias} WHERE {} ORDER BY {key_expr} ASC LIMIT {limit}",
-        quote(&served.table.table),
-        all(conditions)
-    );
-    Ok(Some((sql, statement.params)))
+    Ok(key_page(
+        statement, served, &alias, conditions, after, limit,
+    ))
 }
 
 /// The statement for `StoreRead::Neighbor` (#1316): the one live row whose
@@ -1198,28 +1196,9 @@ pub(crate) fn neighbor(
     dialect: Dialect,
     reader: Option<&Reader>,
 ) -> Result<Option<(String, Vec<Value>)>, Refusal> {
-    if value.is_null() {
-        return Ok(None);
-    }
-    let Some(owned) = served
-        .table
-        .uses
-        .iter()
-        .find(|used| used.id == use_id)
-        .and_then(|used| used.fields.iter().find(|f| f.name == field))
-    else {
-        return Ok(None);
-    };
-    let kind = match owned.column.convert {
-        Some(Convert::EpochMillis) => Kind::DateTime,
-        Some(Convert::LocalDateTime) => Kind::Text,
-        _ => kind_of_ir(&owned.column.type_name).unwrap_or(Kind::Text),
-    };
     let mut statement = Statement::new(dialect);
     let alias = statement.alias();
-    let place = Place::Owned(use_id.to_owned(), field.to_owned());
-    let operand = operand(served, &alias, &place, &kind);
-    let (Some(column), Some(bound)) = (operand.column.clone(), comparable(&kind, value, dialect))
+    let Some((kind, column, bound)) = owned_bound(served, &alias, use_id, field, value, dialect)
     else {
         return Ok(None);
     };
@@ -1286,7 +1265,7 @@ pub(crate) fn reached(
         return Ok(None);
     };
     let mut conditions: Vec<String> = live(referrer, &alias).into_iter().collect();
-    conditions.push(statement.equals(&operand, &column, key));
+    conditions.push(statement.equals(&operand.kind, &column, key));
     let sql = format!(
         "SELECT {alias}.* FROM {} AS {alias} WHERE {}",
         quote(&referrer.table.table),

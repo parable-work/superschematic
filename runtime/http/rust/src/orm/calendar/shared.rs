@@ -127,9 +127,7 @@ fn eq(value: Value) -> Value {
     json!({ "eq": value })
 }
 
-fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
+use crate::sql_text::quote_identifier as quote;
 
 /// Reads the calendar as `principal` (D152) through `host`, which reads as
 /// `principal` already: every source's entries whose start lies in
@@ -697,33 +695,8 @@ fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
         .collect()
 }
 
-/// A URL component's percent-decoded text, `+` a space.
 #[cfg(feature = "server")]
-fn decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => {
-                let hex = text
-                    .get(i + 1..i + 3)
-                    .and_then(|h| u8::from_str_radix(h, 16).ok());
-                match hex {
-                    Some(byte) => {
-                        out.push(byte);
-                        i += 2;
-                    }
-                    None => out.push(b'%'),
-                }
-            }
-            other => out.push(other),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
+use crate::encoding::percent::orm_form_decode as decode;
 
 #[cfg(feature = "server")]
 fn feed_answer(base: &str, issued: &IssuedCalendarFeed) -> Value {

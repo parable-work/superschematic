@@ -164,13 +164,9 @@ mod postgres {
             let tx = client.transaction().await?;
             match scope {
                 Scope::Tenant(tenant) => {
-                    tx.execute("SELECT set_config('app.tenant_id', $1, true)", &[&tenant])
-                        .await?;
+                    crate::orm::postgres::enter_tenant(&tx, Some(tenant)).await?
                 }
-                Scope::Bypass => {
-                    tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
-                        .await?;
-                }
+                Scope::Bypass => crate::orm::postgres::bypass_tenant(&tx).await?,
             }
             Ok(Conn::Scoped(tx))
         }

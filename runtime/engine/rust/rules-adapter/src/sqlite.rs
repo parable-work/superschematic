@@ -1186,7 +1186,23 @@ mod tests {
                 cx.lock("LockedReads/fence")?;
                 match name {
                     "linked" => {
-                        let page = cx.read_linked("Item", "ownerId", "u1", None)?;
+                        let page = if params["caller"] == true {
+                            let request = superschematic_rules::ReadRequest::Linked {
+                                type_name: "Item".into(),
+                                field: "ownerId".into(),
+                                key: "filtered".into(),
+                                after: Some("f0".into()),
+                                limit: 1,
+                                as_caller: true,
+                            };
+                            let superschematic_rules::Answer::Linked(page) = cx.read(&request)?
+                            else {
+                                panic!("a linked page");
+                            };
+                            page
+                        } else {
+                            cx.read_linked("Item", "ownerId", "u1", None)?
+                        };
                         Ok(json!({
                             "keys": page.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
                             "more": page.more
@@ -1322,6 +1338,74 @@ mod tests {
         .expect("linked succeeds after retry");
         assert_eq!(res.attempts, 2);
         assert_eq!(res.result, json!({"keys": ["i1", "i2"], "more": false}));
+
+        // Filtered pages hold the same caller predicate and parameters
+        // across row, count and more checks. A hidden change is immaterial.
+        conn.execute_batch(
+            "INSERT INTO item (id, owner_id, lr_tag) VALUES
+                ('f0', 'filtered', 'shown'), ('f1', 'filtered', 'hidden')",
+        )
+        .expect("filtered rows");
+        for (sql, keys, more, attempts) in [
+            (
+                "INSERT INTO item (id, owner_id, lr_tag) VALUES ('f3', 'filtered', 'hidden')",
+                json!([]),
+                false,
+                1,
+            ),
+            (
+                "INSERT INTO item (id, owner_id, lr_tag) VALUES ('f2', 'filtered', 'shown')",
+                json!(["f2"]),
+                false,
+                2,
+            ),
+            (
+                "INSERT INTO item (id, owner_id, lr_tag) VALUES ('f4', 'filtered', 'shown')",
+                json!(["f2"]),
+                true,
+                2,
+            ),
+            (
+                "UPDATE item SET lr_tag = 'hidden' WHERE id = 'f2'",
+                json!(["f4"]),
+                false,
+                2,
+            ),
+        ] {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let calls = AtomicUsize::new(0);
+            let filtered = Host::new(&core, &layout).with_read_filter(|name, offset| {
+                assert_eq!((name, offset), ("Item", 2));
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok((vec!["lr_tag = ?3".into()], vec![json!("shown")]))
+            });
+            let result = finish(run::execute(
+                &filtered,
+                &Moving::new(&conn, sql, Vec::new(), 1),
+                "Item",
+                Command::new(
+                    alice(),
+                    1000,
+                    Action::Operation {
+                        key: "i1".into(),
+                        use_id: "LockedReads".into(),
+                        operation: "linked".into(),
+                        params: json!({"caller": true}),
+                    },
+                ),
+                &ExecuteOptions::default(),
+            ))
+            .expect("the caller sees the filtered page");
+            assert_eq!(result.attempts, attempts, "{sql}");
+            assert_eq!(
+                calls.load(Ordering::Relaxed),
+                attempts,
+                "one filter per read"
+            );
+            assert_eq!(result.result, json!({"keys":keys,"more":more}), "{sql}");
+        }
+        conn.execute_batch("DELETE FROM item WHERE owner_id = 'filtered'")
+            .expect("clean up");
 
         // 2. holding under lock retries when a concurrent insert adds a matching row.
         let inserting_holding = Moving::new(

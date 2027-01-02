@@ -245,14 +245,11 @@ mod postgres {
             .await
             .map_err(failed)?;
         let (named, bypass): (String, String) = (row.get(0), row.get(1));
-        let set = "SELECT set_config('app.tenant_id', $1, true), set_config('app.tenant_bypass', $2, true)";
-        client
-            .execute(set, &[&tenant.tenant_id(), &""])
+        crate::orm::postgres::set_tenant_scope(client, tenant.tenant_id(), "")
             .await
             .map_err(failed)?;
         let teams = teams_of(client, definition, ids).await?;
-        client
-            .execute(set, &[&named, &bypass])
+        crate::orm::postgres::set_tenant_scope(client, &named, &bypass)
             .await
             .map_err(failed)?;
         Ok(teams)
@@ -379,7 +376,7 @@ pub mod sqlite {
         };
         let (team, member) = (column("team")?, column("member")?);
         let table = &members.table;
-        let tenant = format!("\"{}\"", members.tenant_column_name().replace('"', "\"\""));
+        let tenant = crate::sql_text::quote_identifier(members.tenant_column_name());
         Ok(format!(
             "WITH RECURSIVE teams(id) AS (\
              SELECT m.{team} FROM {table} AS m \

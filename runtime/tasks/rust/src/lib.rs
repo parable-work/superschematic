@@ -19,7 +19,9 @@ mod error;
 mod model;
 mod pattern;
 
-pub use canonical::{canonical_json, canonical_json_value, encode_indented};
+pub use canonical::{
+    canonical_json, canonical_json_value, encode_indented, hex_encode, sha256_hex,
+};
 pub use digest::{complete_key, digest_image, digest_paths, digest_value, AwaitedValue};
 pub use error::Error;
 pub use model::{

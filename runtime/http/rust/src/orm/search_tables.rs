@@ -450,15 +450,6 @@ fn clean(text: Option<&str>) -> Option<String> {
     (!out.trim().is_empty()).then_some(out)
 }
 
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-fn hex_sha256(text: &str) -> String {
-    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, text.as_bytes())
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 /// Search as an MCP tool (D155): what `tools/list` answers of it.
 pub fn search_mcp_tool() -> Value {
     json!({
@@ -586,31 +577,7 @@ mod shared {
     }
 
     #[cfg(feature = "server")]
-    fn decode(text: &str) -> String {
-        let bytes = text.as_bytes();
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'+' => out.push(b' '),
-                b'%' if i + 2 < bytes.len() => {
-                    match text
-                        .get(i + 1..i + 3)
-                        .and_then(|h| u8::from_str_radix(h, 16).ok())
-                    {
-                        Some(byte) => {
-                            out.push(byte);
-                            i += 2;
-                        }
-                        None => out.push(b'%'),
-                    }
-                }
-                other => out.push(other),
-            }
-            i += 1;
-        }
-        String::from_utf8_lossy(&out).into_owned()
-    }
+    use crate::encoding::percent::orm_form_decode as decode;
 
     #[cfg(feature = "server")]
     pub(super) fn query_pairs(parts: &Parts) -> Vec<(String, String)> {

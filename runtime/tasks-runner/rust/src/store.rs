@@ -64,14 +64,7 @@ pub async fn sha256_file(path: &Path) -> Result<(String, u64), Error> {
     Ok((hex_encode(&hasher.finalize()), total))
 }
 
-/// Formats raw digest bytes as lowercase hexadecimal.
-pub fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
+pub use superschematic_tasks::hex_encode;
 
 /// Opens an [`OutputStore`] from an optional URL (`file://...`, `http(s)://...`,
 /// or `gs://bucket[/prefix]`), defaulting to [`LocalFileStore`] at `fallback_dir`.
