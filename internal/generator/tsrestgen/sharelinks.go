@@ -91,8 +91,7 @@ func (o *APIOutput) checkShareDeps(deps DepsInfo) error {
 // rendered by a builder of its own, so they add no import to interfaces.ts,
 // which has no method for it.
 func (b *builder) shareEndpoint(ep apigen.EndpointInfo) (EndpointInfo, error) {
-	own := newBuilder(b.schema, b.opts)
-	endpoint, err := own.endpoint(ep)
+	endpoint, err := b.runtimeBuilder().endpoint(ep)
 	if err != nil {
 		return endpoint, err
 	}
@@ -107,11 +106,6 @@ func (b *builder) shareEndpoint(ep apigen.EndpointInfo) (EndpointInfo, error) {
 		return endpoint, fmt.Errorf("tsrestgen: %s.%s serves a row's %s (#1360) and its marker is not whole; the loader fills it, so load the schema before generating", route.Set, ep.Operation.Name, route.What())
 	}
 	endpoint.Share = route
-	for pkg, symbols := range own.validatorImports {
-		for symbol := range symbols {
-			b.addImport(b.validatorImports, pkg, symbol)
-		}
-	}
 	return endpoint, nil
 }
 

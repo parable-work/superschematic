@@ -1,12 +1,12 @@
 package cloudflare
 
 import (
-	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 // The Cloudflare Durable Object memory store platform (D75, #652): a
@@ -51,12 +51,9 @@ const (
 	DrainerMemoryStoreConnector = "cloudflare.drainer-memorystore"
 )
 
-//go:embed memorystore-object.js
-var memoryStoreObjectScript string
-
 // MemoryStoreObjectScript returns the embedded Worker + SQLite Durable Object
 // module deployed for every `cloudflare.memorystore` deployable.
-func MemoryStoreObjectScript() string { return memoryStoreObjectScript }
+func MemoryStoreObjectScript() string { return workerdconfig.MemoryStoreObjectScript }
 
 // memoryStoreSettings is the JSON Schema of a memory store's settings on
 // `cloudflare.memorystore`: Workers Logs (on by default) and an optional
@@ -98,7 +95,7 @@ func lowerMemoryStore(ctx registry.PlatformContext) (registry.Lowered, error) {
 		"modules": []any{map[string]any{
 			"name":          MemoryStoreModule,
 			"contentType":   "application/javascript+module",
-			"contentBase64": base64.StdEncoding.EncodeToString([]byte(memoryStoreObjectScript)),
+			"contentBase64": base64.StdEncoding.EncodeToString([]byte(workerdconfig.MemoryStoreObjectScript)),
 		}},
 		"compatibilityDate": settingString(d.Settings, "compatibilityDate", CompatibilityDate),
 		// Use declarative `exports` (not legacy imperative `migrations`) so

@@ -1726,190 +1726,78 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 	var moderationOperations []*ir.ModerationOperation
 	var erasureOperations []*ir.ErasureOperation
 	for _, ep := range apiOutput.Endpoints {
-		// The user model's operations are the identity runtime's (D50): the
-		// implementation interfaces leave them out, and the router mounts
-		// each with the runtime's handler.
-		if ep.IdentityOperation != "" {
+		// Runtime operations share the router's endpoint table but have no
+		// implementation method. Keep the namespace and manual routes below
+		// exclusive to operations implemented by the application.
+		op := ep.Operation
+		var endpoint EndpointInfo
+		var err error
+		implemented := false
+		switch {
+		case ep.IdentityOperation != "":
 			if output.Identity == nil {
 				return nil, fmt.Errorf("tsrestgen: operation %s.%s is the user model's %s, which the identity runtime serves from the User table of the API's authDb (%s); Options.AuthDB holds none", ep.Namespace, ep.Name, ep.IdentityOperation, authDBName(schema))
 			}
-			endpoint := b.identityEndpoint(ep)
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
+			endpoint = b.identityEndpoint(ep)
 			output.Identity.Routes++
-			continue
-		}
-		// A batch (#819) and an export (#820) run through the handler of
-		// the operation they repeat, and have no implementation method.
-		if op := ep.Operation; op != nil && (op.BatchOperation != nil || op.ExportOperation != nil) {
-			endpoint, err := b.repeatedEndpoint(ep)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			row := ep
-			row.Name = schema.RepeatedOperation(op).Name
-			repeats[endpoint.Key] = keyOf(row)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			continue
-		}
-		// A behavior operation runs through the database's repositories
-		// (D103): the implementation interfaces leave it out too, and the
-		// router mounts it with a handler that calls the repository.
-		if op := ep.BehaviorOperation(); op != nil {
-			endpoint, err := b.behaviorEndpoint(ep, op)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			if endpoint.WebhookProvider != "" {
-				webhookProviders[endpoint.WebhookProvider] = struct{}{}
-			}
-			continue
-		}
-		// A table operation runs through the database's repositories too
-		// (D106), with the runtime's handler of its kind and no
-		// implementation method: the interfaces leave it out, and the
-		// router mounts it over RouterOptions.orm.
-		// A graph operation runs through the graph's facade (D138), with
-		// the runtime's handler of the operation and no implementation
-		// method: the interfaces leave it out, and the router mounts it
-		// over RouterOptions.orm and RouterOptions.graphs.
-		if op := ep.GraphOperation(); op != nil {
-			endpoint, err := b.graphEndpoint(ep, op, output)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			continue
-		}
-		// A row feature operation runs through the database's references
-		// and attachments (#723), with the runtime's handler and no
-		// implementation method: the interfaces leave it out, and the
-		// router mounts it over RouterOptions.orm.
-		if ep.Operation != nil && ep.Operation.RowFeatureOperation != nil {
-			endpoint, err := b.rowFeatureEndpoint(ep, ep.Operation.RowFeatureOperation)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			continue
-		}
-		// The active grants run through the database's repositories (#735),
-		// with the runtime's handler and no implementation method: the
-		// interfaces leave it out, and the router mounts it over
-		// RouterOptions.orm.
-		if ep.Operation != nil && ep.Operation.AccessGrantsOperation != nil {
-			endpoint, err := b.accessGrantsEndpoint(ep, ep.Operation.AccessGrantsOperation)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			continue
-		}
-		// A table's share links and invitations run through the database's
-		// repositories (#1360), with the runtime's handlers and no
-		// implementation method, as the active grants do.
-		if ep.Operation != nil && (ep.Operation.ShareLinkOperation != nil || ep.Operation.InvitationOperation != nil) {
-			endpoint, err := b.shareEndpoint(ep)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			continue
-		}
-		// A triage operation runs through the inbound path (#746), with
-		// the runtime's handler and no implementation method: the
-		// interfaces leave it out, and the router mounts it over
-		// RouterOptions.inbound.
-		if ep.Operation != nil && ep.Operation.TriageOperation != nil {
-			endpoint, err := b.triageEndpoint(ep, ep.Operation.TriageOperation)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			output.HasPages = output.HasPages || endpoint.Page != nil
-			continue
-		}
-		if ep.Operation != nil && ep.Operation.ErasureOperation != nil {
-			erasureOperations = append(erasureOperations, ep.Operation.ErasureOperation)
-			endpoint, err := b.erasureEndpoint(ep, ep.Operation.ErasureOperation)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			continue
-		}
-		if ep.Operation != nil && ep.Operation.ModerationOperation != nil {
-			moderationOperations = append(moderationOperations, ep.Operation.ModerationOperation)
-			endpoint, err := b.moderationEndpoint(ep, ep.Operation.ModerationOperation)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			output.HasPages = output.HasPages || endpoint.Page != nil
-			continue
-		}
-		// An operation of the webhook endpoints runs through the runtime's
-		// service (#821), with no implementation method: the interfaces
-		// leave it out, and the router mounts it over
-		// RouterOptions.webhookEndpoints.
-		if ep.Operation != nil && ep.Operation.WebhookEndpointOperation != nil {
-			endpoint, err := b.webhookEndpoint(ep, ep.Operation.WebhookEndpointOperation)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			output.HasPages = output.HasPages || endpoint.Page != nil
+		case op != nil && (op.BatchOperation != nil || op.ExportOperation != nil):
+			endpoint, err = b.repeatedEndpoint(ep)
+		case ep.BehaviorOperation() != nil:
+			endpoint, err = b.behaviorEndpoint(ep, ep.BehaviorOperation())
+		case ep.GraphOperation() != nil:
+			endpoint, err = b.graphEndpoint(ep, ep.GraphOperation(), output)
+		case op != nil && op.RowFeatureOperation != nil:
+			endpoint, err = b.rowFeatureEndpoint(ep, op.RowFeatureOperation)
+		case op != nil && op.AccessGrantsOperation != nil:
+			endpoint, err = b.accessGrantsEndpoint(ep, op.AccessGrantsOperation)
+		case op != nil && (op.ShareLinkOperation != nil || op.InvitationOperation != nil):
+			endpoint, err = b.shareEndpoint(ep)
+		case op != nil && op.TriageOperation != nil:
+			endpoint, err = b.triageEndpoint(ep, op.TriageOperation)
+		case op != nil && op.ErasureOperation != nil:
+			erasureOperations = append(erasureOperations, op.ErasureOperation)
+			endpoint, err = b.erasureEndpoint(ep, op.ErasureOperation)
+		case op != nil && op.ModerationOperation != nil:
+			moderationOperations = append(moderationOperations, op.ModerationOperation)
+			endpoint, err = b.moderationEndpoint(ep, op.ModerationOperation)
+		case op != nil && op.WebhookEndpointOperation != nil:
+			endpoint, err = b.webhookEndpoint(ep, op.WebhookEndpointOperation)
 			if set := schema.WebhookEndpointSet(); set != nil {
 				output.webhookEndpointManage = set.WebhookEndpointOperations.ManagePermission
 			}
-			continue
+		case ep.ImportOperation() != nil:
+			endpoint, err = b.importEndpoint(ep)
+		case op != nil && op.TableOperation != nil:
+			endpoint, err = b.tableEndpoint(ep, op.TableOperation)
+		default:
+			implemented = true
+			endpoint, err = b.endpoint(ep)
 		}
-		if ep.ImportOperation() != nil {
-			endpoint, err := b.importEndpoint(ep)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			continue
-		}
-		if ep.Operation != nil && ep.Operation.TableOperation != nil {
-			endpoint, err := b.tableEndpoint(ep, ep.Operation.TableOperation)
-			if err != nil {
-				return nil, err
-			}
-			endpoint.Key = keyOf(ep)
-			output.Endpoints = append(output.Endpoints, endpoint)
-			output.HasPages = output.HasPages || endpoint.Page != nil
-			output.HasSortedPages = output.HasSortedPages || (endpoint.Page != nil && endpoint.Page.Sort != nil)
-			output.HasFilters = output.HasFilters || endpoint.Filter != nil
-			continue
-		}
-		endpoint, err := b.endpoint(ep)
 		if err != nil {
 			return nil, err
 		}
 		endpoint.Key = keyOf(ep)
 		output.Endpoints = append(output.Endpoints, endpoint)
-		output.HasPages = output.HasPages || endpoint.Page != nil
-		output.HasSortedPages = output.HasSortedPages || (endpoint.Page != nil && endpoint.Page.Sort != nil)
-		output.HasUnpagedSorts = output.HasUnpagedSorts || endpoint.Sort != nil
-		output.HasFilters = output.HasFilters || endpoint.Filter != nil
-		output.HasDownloads = output.HasDownloads || (endpoint.Download != nil && !endpoint.ManualRouteRegistration)
-		if endpoint.WebhookProvider != "" {
+		if endpoint.Batch != nil || endpoint.Export != nil {
+			row := ep
+			row.Name = schema.RepeatedOperation(op).Name
+			repeats[endpoint.Key] = keyOf(row)
+		}
+		if implemented || endpoint.Table != nil || endpoint.Triage != nil || endpoint.Moderation != nil || endpoint.WebhookEndpoint != nil {
+			output.HasPages = output.HasPages || endpoint.Page != nil
+		}
+		if implemented || endpoint.Table != nil {
+			output.HasSortedPages = output.HasSortedPages || (endpoint.Page != nil && endpoint.Page.Sort != nil)
+			output.HasFilters = output.HasFilters || endpoint.Filter != nil
+		}
+		if (implemented || endpoint.Behavior != nil) && endpoint.WebhookProvider != "" {
 			webhookProviders[endpoint.WebhookProvider] = struct{}{}
 		}
+		if !implemented {
+			continue
+		}
+		output.HasUnpagedSorts = output.HasUnpagedSorts || endpoint.Sort != nil
+		output.HasDownloads = output.HasDownloads || (endpoint.Download != nil && !endpoint.ManualRouteRegistration)
 		if endpoint.ManualRouteRegistration {
 			output.ManualEndpoints = append(output.ManualEndpoints, endpoint)
 			continue
@@ -2045,6 +1933,15 @@ func newBuilder(schema *ir.Schema, opts Options) *builder {
 		routerScalarImports: map[string]struct{}{},
 		filterScalarImports: map[string]struct{}{},
 	}
+}
+
+// runtimeBuilder isolates a runtime handler's types from the implementation
+// interfaces. Only the validators used when the router decodes the request
+// are imported by default. Behavior handlers also select their result types.
+func (b *builder) runtimeBuilder() *builder {
+	own := newBuilder(b.schema, b.opts)
+	own.validatorImports = b.validatorImports
+	return own
 }
 
 // operationKeys returns each endpoint's key in the router's flat tables
@@ -2263,7 +2160,7 @@ var identifierPattern = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
 // interfaces.ts, which has no method for it: its input's validators, its
 // result (the handler's cast) and its key's scalar go to router.ts alone.
 func (b *builder) behaviorEndpoint(ep apigen.EndpointInfo, op *ir.BehaviorOperation) (EndpointInfo, error) {
-	own := newBuilder(b.schema, b.opts)
+	own := b.runtimeBuilder()
 	endpoint, err := own.endpoint(ep)
 	if err != nil {
 		return endpoint, err
@@ -2316,17 +2213,13 @@ func (b *builder) behaviorEndpoint(ep apigen.EndpointInfo, op *ir.BehaviorOperat
 	// The handler hands the repository the decoded input as its
 	// parameters, which take the input's wire values, with no cast to the
 	// input's type: the router imports the input's validators alone.
-	merge := func(into, from map[string]map[string]struct{}, skip string) {
-		for pkg, symbols := range from {
-			for symbol := range symbols {
-				if symbol != skip {
-					b.addImport(into, pkg, symbol)
-				}
+	for pkg, symbols := range own.routerTypeImports {
+		for symbol := range symbols {
+			if symbol != ep.InputType {
+				b.addImport(b.routerTypeImports, pkg, symbol)
 			}
 		}
 	}
-	merge(b.routerTypeImports, own.routerTypeImports, ep.InputType)
-	merge(b.validatorImports, own.validatorImports, "")
 	for symbol := range own.scalarImports {
 		b.routerScalarImports[symbol] = struct{}{}
 	}
@@ -2346,8 +2239,7 @@ func (b *builder) behaviorEndpoint(ep apigen.EndpointInfo, op *ir.BehaviorOperat
 // did not go through it is refused here, naming the operation, since a
 // handler written from half of it would serve something else.
 func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (EndpointInfo, error) {
-	own := newBuilder(b.schema, b.opts)
-	endpoint, err := own.endpoint(ep)
+	endpoint, err := b.runtimeBuilder().endpoint(ep)
 	if err != nil {
 		return endpoint, err
 	}
@@ -2562,14 +2454,6 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	route.Own = slices.Clone(op.Own)
 	endpoint.Table = route
 
-	// The handler reads the request the route decoded, with no cast: the
-	// router imports the input's validators, which its table of
-	// operations parses the body with, and no type of the operation's.
-	for pkg, symbols := range own.validatorImports {
-		for symbol := range symbols {
-			b.addImport(b.validatorImports, pkg, symbol)
-		}
-	}
 	return endpoint, nil
 }
 
@@ -3511,7 +3395,8 @@ const ConfigFile = "config.ts"
 
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"tsString": tsString,
+		"serverCompilerOptions": tsutil.ServerCompilerOptions,
+		"tsString":              tsString,
 		// moderationTarget is a reportable table's config (#931).
 		"moderationTarget": ModerationTargetLiteral,
 		// erasureTable is a table an erasure reaches (#926).

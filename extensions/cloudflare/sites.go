@@ -2,7 +2,6 @@ package cloudflare
 
 import (
 	"context"
-	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -16,6 +15,7 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/resname"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 // The site platform (section 18.8, D55, D64): a static site is a Worker,
@@ -97,13 +97,10 @@ var siteOAuthWorkerFirst = []any{
 // bindingAssets is the binding type of a Worker's static assets.
 const bindingAssets = "assets"
 
-//go:embed site.js
-var siteScript string
-
 // SiteScript returns the script every site's Worker runs: an ES module
 // whose fetch handler answers a path that names no file of the site's
 // build (section 18.8).
-func SiteScript() string { return siteScript }
+func SiteScript() string { return workerdconfig.SiteScript }
 
 // siteSettings is the schema of a site's settings on Cloudflare:
 //
@@ -187,7 +184,7 @@ func lowerSite(ctx registry.PlatformContext) (registry.Lowered, error) {
 		"modules": []any{map[string]any{
 			"name":          SiteModule,
 			"contentType":   "application/javascript+module",
-			"contentBase64": base64.StdEncoding.EncodeToString([]byte(siteScript)),
+			"contentBase64": base64.StdEncoding.EncodeToString([]byte(workerdconfig.SiteScript)),
 		}},
 		"compatibilityDate": CompatibilityDate,
 		"assets": map[string]any{

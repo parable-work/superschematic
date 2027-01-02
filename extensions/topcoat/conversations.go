@@ -24,8 +24,6 @@ type conversationsModel struct {
 	OwnParams     []string
 	PageParams    []string
 	RecordImports []string
-	NeedIsoTime   bool
-	NeedEpochTime bool
 	NeedChoices   bool
 	NeedControls  bool
 }
@@ -398,9 +396,6 @@ func conversationsOf(api *generator.RustAPI, schemas schemaSet, out *crate) (*co
 		registerThreadControls(out.Pages, t, m)
 	}
 	m.Threads = threads
-	if len(m.Threads) > 0 {
-		m.NeedEpochTime = true
-	}
 
 	// 2. Triage held-message cards and D157 message timelines.
 	for _, r := range out.Pages.Resources {
@@ -411,9 +406,6 @@ func conversationsOf(api *generator.RustAPI, schemas schemaSet, out *crate) (*co
 					m.TriageCards = append(m.TriageCards, card)
 					r.TriageCardFn = r.Ident + "_triage_card"
 					recordImports[rec.Name] = true
-					if card.ReceivedAtField != nil {
-						m.NeedIsoTime = true
-					}
 				}
 			}
 		}
@@ -429,9 +421,6 @@ func conversationsOf(api *generator.RustAPI, schemas schemaSet, out *crate) (*co
 						}
 						recordImports[rec.Name] = true
 						m.NeedChoices = true
-						if tl.TimestampField != nil {
-							m.NeedIsoTime = true
-						}
 					}
 				}
 			}

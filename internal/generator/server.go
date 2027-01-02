@@ -197,9 +197,7 @@ func (r run) generateServers() error {
 	}
 
 	targets := []*serverTarget{planner.targets[APILanguageGo], planner.targets[APILanguageTypeScript], planner.targets[APILanguageRust]}
-	count := 0
 	for _, target := range targets {
-		count += len(target.entries)
 		for _, write := range target.scaffolds {
 			if err := write(); err != nil {
 				return err
@@ -220,10 +218,10 @@ func (r run) generateServers() error {
 		r.noteIgnoredLockfile()
 	}
 	dir := servergen.StackDir(r.Options.OutputRoot, st.Name)
-	if err := os.RemoveAll(dir); err != nil {
+	if err := servergen.PruneStack(dir, planner.entrypoints); err != nil {
 		return fmt.Errorf("stack %s: %w", st.Name, err)
 	}
-	if count == 0 {
+	if len(planner.entrypoints) == 0 {
 		// The stack's Rust servers are gone, if it had any: the workspace's
 		// root names the other stacks' alone, or is removed, and so do the
 		// implementations' mirrors, and no environment has a binary to hold
@@ -535,16 +533,7 @@ func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, se
 	for _, svc := range services {
 		hasNotifier := false
 		if r.Options.LoadDependency != nil {
-			var dbs []string
-			if svc.AuthDB != nil {
-				dbs = append(dbs, svc.AuthDB.Name)
-			}
-			for _, dep := range svc.Dependencies {
-				if dep.Kind == ir.SchemaKindDB {
-					dbs = append(dbs, dep.Name)
-				}
-			}
-			for _, dbName := range dbs {
+			for _, dbName := range serviceDatabases(svc) {
 				if dbSchema, err := r.Options.LoadDependency(dbName); err == nil && dbSchema != nil {
 					if dbSchema.UsesNotifications() && dbSchema.NotifierTable(ir.NotifierDispatch) != nil {
 						hasNotifier = true
@@ -673,21 +662,8 @@ func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, se
 		if len(goWorkers) == 0 {
 			continue
 		}
-		db := w.Worker.Database
+		db := workerDatabase(w, services)
 		var methods []string
-		for _, svc := range services {
-			if svc.Name != api {
-				continue
-			}
-			if db == "" && svc.AuthDB != nil {
-				db = svc.AuthDB.Name
-			}
-			for _, dep := range svc.Dependencies {
-				if db == "" && dep.Kind == ir.SchemaKindDB {
-					db = dep.Name
-				}
-			}
-		}
 		events := false
 		for _, worker := range goWorkers {
 			if worker.BehaviorWorker == nil {
@@ -1041,21 +1017,17 @@ func withJobRun(j *ir.ResolvedDeployable, services []stack.Service) {
 // resolution gives it, or else its API's, its authDb or its one DB
 // dependency. Empty when the API connects to none.
 func workerDatabase(w *ir.ResolvedDeployable, services []stack.Service) string {
-	db := w.Worker.Database
+	if db := w.Worker.Database; db != "" {
+		return db
+	}
 	for _, svc := range services {
-		if svc.Name != w.Worker.API || db != "" {
-			continue
-		}
-		if svc.AuthDB != nil {
-			db = svc.AuthDB.Name
-		}
-		for _, dep := range svc.Dependencies {
-			if db == "" && dep.Kind == ir.SchemaKindDB {
-				db = dep.Name
+		if svc.Name == w.Worker.API {
+			if dbs := serviceDatabases(svc); len(dbs) > 0 {
+				return dbs[0]
 			}
 		}
 	}
-	return db
+	return ""
 }
 
 // checkRustQueue refuses a Rust worker whose queue the Rust types of its

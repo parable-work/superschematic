@@ -181,8 +181,7 @@ func (o *APIOutput) checkGraphDeps(deps DepsInfo) error {
 // request whole. The loader fills the marker; IR that did not go through
 // it is refused here, naming the operation.
 func (b *builder) graphEndpoint(ep apigen.EndpointInfo, op *ir.GraphOperation, output *APIOutput) (EndpointInfo, error) {
-	own := newBuilder(b.schema, b.opts)
-	endpoint, err := own.endpoint(ep)
+	endpoint, err := b.runtimeBuilder().endpoint(ep)
 	if err != nil {
 		return endpoint, err
 	}
@@ -207,11 +206,6 @@ func (b *builder) graphEndpoint(ep apigen.EndpointInfo, op *ir.GraphOperation, o
 		Var:       set.Var,
 		By:        op.By,
 		Override:  op.OverridePermission,
-	}
-	for pkg, symbols := range own.validatorImports {
-		for symbol := range symbols {
-			b.addImport(b.validatorImports, pkg, symbol)
-		}
 	}
 	return endpoint, nil
 }

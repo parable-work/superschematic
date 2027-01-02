@@ -47,3 +47,26 @@ func TestWorkerdServicePathsAndBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestApplicationWorkerModulesAndFlags(t *testing.T) {
+	var b strings.Builder
+	modules := workerdconfig.BundleModules("dist/api/main.js", []string{"z.wasm", "a.wasm"})
+	workerdconfig.WriteWorkerStart(&b, "app\"name", modules, "2026-09-15", []string{"nodejs_compat", "x\"y"})
+	want := `    (name = "app\"name", worker = (
+      modules = [
+        (name = "main.js", esModule = embed "dist/api/main.js"),
+        (name = "z.wasm", wasm = embed "dist/api/z.wasm"),
+        (name = "a.wasm", wasm = embed "dist/api/a.wasm"),
+      ],
+      compatibilityDate = "2026-09-15",
+      compatibilityFlags = ["nodejs_compat", "x\"y"],
+`
+	if b.String() != want {
+		t.Errorf("application worker start:\n%s\nwant:\n%s", b.String(), want)
+	}
+	b.Reset()
+	workerdconfig.WriteWorkerStart(&b, "local", []workerdconfig.Module{{Name: "runner.js", Path: "runner.js"}}, "2026-09-15", nil)
+	if !strings.Contains(b.String(), `(name = "runner.js", esModule = embed "runner.js")`) || strings.Contains(b.String(), "compatibilityFlags") {
+		t.Errorf("local worker start:\n%s", b.String())
+	}
+}

@@ -95,3 +95,15 @@ func TestLiteralLength(t *testing.T) {
 		}
 	}
 }
+
+func TestNetworkSlug(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"macMini", "mac-mini"}, {"HTTPRelay2API", "httprelay2-api"},
+		{"---Shop__Stage.API", "shop-stage-api"}, {"edge7Peer", "edge7-peer"},
+		{"alpha/Beta Server", "alpha-beta-server"}, {"AéB", "a-b"}, {"--", ""},
+	} {
+		if got := resname.NetworkSlug(tc.input); got != tc.want {
+			t.Errorf("NetworkSlug(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}

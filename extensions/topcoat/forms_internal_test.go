@@ -381,7 +381,7 @@ func TestRowButtonsFollowTheDefaultButton(t *testing.T) {
 // TestAFormHoldsBoundedRows bounds every list a form holds: by its
 // listMax, or by MAX_ROWS for a list without one or with one above it. A
 // form reads one row past the limit, a row button adds none at it, and
-// forms.rs declares MAX_ROWS only when a list's limit is it.
+// support.rs and the rendered controls share a single limit.
 func TestAFormHoldsBoundedRows(t *testing.T) {
 	three, many := 3, 5000
 	schema := &ir.Schema{Types: map[string]*ir.TypeDef{
@@ -418,13 +418,17 @@ func TestAFormHoldsBoundedRows(t *testing.T) {
 			t.Errorf("the add button is bounded: no %q in\n%s", want, r.String())
 		}
 	}
-	c := &crate{FormStructs: []*formStruct{st, b.structs["Line"]}}
-	if !c.FormsUse("maxRows") {
-		t.Error("forms.rs declares no MAX_ROWS for a list without a listMax")
+	tmpl, err := parseTemplates()
+	if err != nil {
+		t.Fatal(err)
 	}
-	st.Fields = st.Fields[:1]
-	if c.FormsUse("maxRows") {
-		t.Error("forms.rs declares MAX_ROWS, which no list's limit is")
+	var support strings.Builder
+	c := &crate{Forms: []form{{Struct: st}}, FormStructs: []*formStruct{st, b.structs["Line"]}}
+	if err := tmpl.ExecuteTemplate(&support, "support.tmpl", c); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(support.String(), fmt.Sprintf("const MAX_ROWS: usize = %d;", maxRows)) {
+		t.Error("support.rs row limit differs from the generated controls")
 	}
 }
 
@@ -483,7 +487,7 @@ func TestReservedNames(t *testing.T) {
 		endpoint := generator.RustEndpoint{
 			Namespace: "things",
 			Name:      "make",
-			Input:     &generator.RustInput{RustType: "types::Input", Parse: "types::validators::parse_input", Required: true},
+			Input:     &generator.RustInput{TypeName: "Input", RustType: "CustomRendering", Parse: "types::validators::parse_input", Required: true},
 		}
 		_, _, err := formsOf(schemaSet{schema}, []declared{{endpoint: endpoint}}, func(string, ...any) {})
 		got := ""

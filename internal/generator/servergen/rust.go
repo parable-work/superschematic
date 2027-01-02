@@ -1485,14 +1485,14 @@ func PlanRust(in RustInput) (*RustServer, error) {
 		if a.Implementation.Dir == "" {
 			continue
 		}
-		m, err := planRustMirror(in.OutputRoot, a)
+		m, err := planRustMirror(in.OutputRoot, a, nil)
 		if err != nil {
 			return nil, fmt.Errorf("stack %s: %s %s: %w", in.Stack, s.Kind, in.Server, err)
 		}
 		s.Mirrors = append(s.Mirrors, m)
 	}
 	if s.App != nil && in.App.Implementation.Dir != "" {
-		m, err := planRustAppMirror(in.OutputRoot, in.APIs[0], in.App)
+		m, err := planRustMirror(in.OutputRoot, in.APIs[0], in.App)
 		if err != nil {
 			return nil, fmt.Errorf("stack %s: app %s: %w", in.Stack, in.Server, err)
 		}
@@ -1844,84 +1844,17 @@ func planRustDocker(in RustInput, s *RustServer, dir string) (*RustDocker, strin
 		return nil, why, nil
 	}
 	d.Include = append(d.Include, behaviors...)
-	if s.App != nil {
-		crates, why, err := appDockerIncludes(in, s, d.Include, rel)
-		if err != nil || why != "" {
+	if s.App != nil && in.App != nil && in.App.Implementation.Manifest != nil {
+		if why, err := d.planAppCrates(in.App.Implementation.Manifest, s.Mirrors, rel); err != nil || why != "" {
 			return nil, why, err
 		}
-		d.Include = append(d.Include, crates...)
-		usesTopcoat, err := appUsesTopcoat(in, s)
-		if err != nil {
-			return nil, "", err
-		}
-		if usesTopcoat {
-			d.TopcoatAssets = true
+		if d.TopcoatAssets {
 			d.TopcoatCLIVersion = TopcoatCLIVersion
 		}
 	}
 	slices.Sort(d.Include)
 	d.Include = slices.Compact(d.Include)
 	return d, "", nil
-}
-
-// appUsesTopcoat reports whether an app crate, or any crate it reaches by
-// path through its mirror's re-based dependencies, depends on the `topcoat`
-// package (#654).
-func appUsesTopcoat(in RustInput, s *RustServer) (bool, error) {
-	if s.App == nil || in.App == nil || in.App.Implementation.Manifest == nil {
-		return false, nil
-	}
-	var rootDoc map[string]any
-	if _, err := toml.Decode(string(in.App.Implementation.Manifest), &rootDoc); err != nil {
-		return false, nil
-	}
-	if manifestDependsOnPackage(rootDoc, "topcoat") {
-		return true, nil
-	}
-	var mirror *RustMirror
-	for _, m := range s.Mirrors {
-		if m.App != "" {
-			mirror = m
-			break
-		}
-	}
-	if mirror == nil {
-		return false, nil
-	}
-	queue, err := mirror.pathDependencies(in.App.Implementation.Manifest)
-	if err != nil {
-		return false, err
-	}
-	seen := map[string]bool{}
-	for len(queue) > 0 {
-		dir := queue[0]
-		queue = queue[1:]
-		if seen[dir] {
-			continue
-		}
-		seen[dir] = true
-		data, err := os.ReadFile(filepath.Join(dir, RustManifestFile))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return false, err
-		}
-		var doc map[string]any
-		if _, err := toml.Decode(string(data), &doc); err != nil {
-			return false, fmt.Errorf("the crate at %s, which %s reaches by path: Cargo.toml: %w", dir, mirror.what(), err)
-		}
-		if manifestDependsOnPackage(doc, "topcoat") {
-			return true, nil
-		}
-		for _, dep := range pathDependencies(doc) {
-			p := filepath.FromSlash(dep.path)
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(dir, p)
-			}
-			queue = append(queue, filepath.Clean(p))
-		}
-	}
-	return false, nil
 }
 
 // manifestDependsOnPackage reports whether doc declares a normal or build
@@ -1945,66 +1878,105 @@ func manifestDependsOnPackage(doc map[string]any, target string) bool {
 	return false
 }
 
-// appDockerIncludes are the crates an app's image reads that the context
-// takes in for no other entrypoint (D78): each crate the app's crate
-// reaches by path, through its mirror's re-based path dependencies and
-// theirs in turn, that no pattern of include already holds. A crate an
-// extension writes under the output root, such as the Topcoat crate at
-// <output-root>/topcoat/<api>, is one; so is a crate of the project's own
-// beside the app's. Each is taken in whole. A crate not yet written is
-// left out, so cargo, not the context, says it is missing.
-func appDockerIncludes(in RustInput, s *RustServer, include []string, rel func(string) (string, bool)) ([]string, string, error) {
-	var mirror *RustMirror
-	for _, m := range s.Mirrors {
-		if m.App != "" {
-			mirror = m
+// planAppCrates finds the path dependencies the image needs (D78) and
+// whether they call for a Topcoat asset bundle (#654). The two searches
+// share the rebased roots and read each Cargo.toml at most once. Keep
+// their breadth-first order and different stopping rules: Docker need
+// not descend into an already included crate, but it might use Topcoat.
+func (d *RustDocker) planAppCrates(source []byte, mirrors []*RustMirror, rel func(string) (string, bool)) (string, error) {
+	i := slices.IndexFunc(mirrors, func(m *RustMirror) bool { return m.App != "" })
+	var root map[string]any
+	if _, err := toml.Decode(string(source), &root); err != nil {
+		if i >= 0 {
+			return "", mirrors[i].errorf("has a Cargo.toml that does not parse: %w", err)
 		}
+		return "", nil
 	}
-	if mirror == nil || in.App == nil || in.App.Implementation.Manifest == nil {
-		return nil, "", nil
+	d.TopcoatAssets = manifestDependsOnPackage(root, "topcoat")
+	if i == -1 {
+		return "", nil
 	}
-	queue, err := mirror.pathDependencies(in.App.Implementation.Manifest)
+	mirror := mirrors[i]
+	roots, err := mirror.pathDependencies(root)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
-	var out []string
-	seen := map[string]bool{}
-	for len(queue) > 0 {
-		dir := queue[0]
-		queue = queue[1:]
-		if seen[dir] {
-			continue
-		}
-		seen[dir] = true
-		r, ok := rel(dir)
-		if !ok {
-			return nil, fmt.Sprintf("the crate at %s, which %s reaches by path, lies outside the repository root, the build context", dir, mirror.what()), nil
-		}
-		// A crate whose manifest the context already takes in, such as
-		// its API's crate, is the other patterns' to take in whole.
-		if manifest := r + "/" + RustManifestFile; includes(include, manifest) || includes(out, manifest) {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, RustManifestFile))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return nil, "", err
-		}
-		out = append(out, r)
-		var doc map[string]any
-		if _, err := toml.Decode(string(data), &doc); err != nil {
-			return nil, "", fmt.Errorf("the crate at %s, which %s reaches by path: Cargo.toml: %w", dir, mirror.what(), err)
-		}
-		for _, dep := range pathDependencies(doc) {
-			p := filepath.FromSlash(dep.path)
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(dir, p)
+	crates := make(map[string]*appPathCrate)
+	walk := func(findTopcoat bool) (string, error) {
+		seen := map[string]bool{}
+		queue := slices.Clone(roots)
+		for len(queue) > 0 {
+			dir := queue[0]
+			queue = queue[1:]
+			if seen[dir] {
+				continue
 			}
-			queue = append(queue, filepath.Clean(p))
+			seen[dir] = true
+			var path string
+			if !findTopcoat {
+				var ok bool
+				path, ok = rel(dir)
+				if !ok {
+					return fmt.Sprintf("the crate at %s, which %s reaches by path, lies outside the repository root, the build context", dir, mirror.what()), nil
+				}
+				if includes(d.Include, path+"/"+RustManifestFile) {
+					continue
+				}
+			}
+			crate, known := crates[dir]
+			if !known {
+				crate, err = mirror.readAppPathCrate(dir)
+				if err != nil {
+					return "", err
+				}
+				crates[dir] = crate
+			}
+			if crate == nil {
+				continue
+			}
+			if !findTopcoat {
+				d.Include = append(d.Include, path)
+			} else if crate.topcoat {
+				d.TopcoatAssets = true
+				break
+			}
+			queue = append(queue, crate.paths...)
 		}
+		return "", nil
 	}
-	return out, "", nil
+	if why, err := walk(false); err != nil || why != "" || d.TopcoatAssets {
+		return why, err
+	}
+	return walk(true)
+}
+
+type appPathCrate struct {
+	topcoat bool
+	paths   []string
+}
+
+// A crate not yet written is left out, so cargo reports its absence.
+func (m *RustMirror) readAppPathCrate(dir string) (*appPathCrate, error) {
+	data, err := os.ReadFile(filepath.Join(dir, RustManifestFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var doc map[string]any
+	if _, err := toml.Decode(string(data), &doc); err != nil {
+		return nil, fmt.Errorf("the crate at %s, which %s reaches by path: Cargo.toml: %w", dir, m.what(), err)
+	}
+	crate := &appPathCrate{topcoat: manifestDependsOnPackage(doc, "topcoat")}
+	for _, dep := range pathDependencies(doc) {
+		p := filepath.FromSlash(dep.path)
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p)
+		}
+		crate.paths = append(crate.paths, filepath.Clean(p))
+	}
+	return crate, nil
 }
 
 // includes reports whether a pattern of include, as the ignore file
@@ -2690,9 +2662,6 @@ func (a *RustAPI) ImplementationsLet() string {
 // claim loop (worker.rs.tmpl); every main.rs template takes the functions
 // they share from wiring.rs.tmpl.
 func WriteRust(s *RustServer, dir string) error {
-	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
-		return fmt.Errorf("servergen: %w", err)
-	}
 	main := "main.rs.tmpl"
 	switch {
 	case s.Job != nil:
@@ -2706,17 +2675,15 @@ func WriteRust(s *RustServer, dir string) error {
 	case s.App != nil:
 		main = "app_main.rs.tmpl"
 	}
-	files := []struct{ template, name string }{
+	files := []entryFile{
 		{main, RustMainFile},
 		{"Cargo.toml.tmpl", RustManifestFile},
 	}
 	if s.Docker != nil {
-		files = append(files, struct{ template, name string }{"Dockerfile.rs.tmpl", DockerFile}, struct{ template, name string }{"dockerignore.rs.tmpl", DockerIgnoreFile})
+		files = append(files, entryFile{"Dockerfile.rs.tmpl", DockerFile}, entryFile{"dockerignore.rs.tmpl", DockerIgnoreFile})
 	}
-	for _, f := range files {
-		if err := render(f.template, filepath.Join(dir, filepath.FromSlash(f.name)), s); err != nil {
-			return fmt.Errorf("servergen: %s %s: %w", s.Kind, s.Name, err)
-		}
+	if err := writeEntrypoint(dir, s, files); err != nil {
+		return fmt.Errorf("servergen: %s %s: %w", s.Kind, s.Name, err)
 	}
 	return nil
 }

@@ -217,7 +217,7 @@ func viewOf(schema *ir.Schema, db *tableDatabase, owner, what, typeName string, 
 		r.errorf("", "%s: its %s %s is a plain type; @tableOperation reads and writes @source views of a table of %s, and writes no handler for anything else", owner, what, td.Name, db.name)
 		return nil, false
 	}
-	service, name := splitTarget(td.Source.Target)
+	service, name := ir.SplitSourceTarget(td.Source.Target)
 	if service != db.name {
 		from := service
 		if from == "" {

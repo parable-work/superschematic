@@ -755,117 +755,30 @@ func (c *crate) HasForms() bool { return len(c.Forms) > 0 || len(c.ArgForms) > 0
 // choices, so the crate writes choices.rs, which forms.rs re-exports.
 func (c *crate) HasChoices() bool { return c.HasForms() || len(c.Views) > 0 }
 
-// FormsUse reports whether a form uses item, so forms.rs declares what it
-// needs: a kind of an input form's field ("value", "object", "objectRows",
-// "valueRows", "group"); a reader ("text", "integer", "number", "boolean",
-// "yes_no", "date_time", "json_text", an amount's "minor_amount",
-// "money_<code>" or "signed_money_<code>"), "read" for any; "put", "list" and
-// "rows" for writing an input form; "first", "values", "postedText" and
-// "postedRows" for reading a post, and "maxRows" when a list's limit is
-// MAX_ROWS; "args", "argsSingle", "argsList", "argsInput" and "query" for
-// argument forms; "noRows", "choosable"; "picks" for a search picker's
-// form, and "pickRows" for one with rows, whose removal numbers the
-// pickers' texts again; and what a rendered control needs ("checked",
-// "localDateTime", "showsAll", "showsRow", "showsRows"); and "filters"
-// for a form with a filter's controls (D106), "filterChoices" for one of
-// choices and "filterEqual" for one that reads an equality.
-func (c *crate) FormsUse(item string) bool {
-	return c.formUses()[item]
+// formFeatures lists the choices that change form APIs, imports or the
+// syntax of posted names. Reader functions are shared by every form.
+type formFeatures struct {
+	Choosable, Picks, PickPost, PickRows bool
+	Paged, Query, ArgsInput, Filters     bool
 }
 
-// formUses is every item a form of the crate uses (FormsUse).
-func (c *crate) formUses() map[string]bool {
-	uses := map[string]bool{}
+func (c *crate) FormFeatures() formFeatures {
+	var uses formFeatures
 	for _, f := range c.Forms {
-		uses["choosable"] = uses["choosable"] || f.Choosable
-		uses["picks"] = uses["picks"] || f.Picks
-		uses["pickPost"] = uses["pickPost"] || f.Picks
-		uses["pickRows"] = uses["pickRows"] || f.Picks && f.Struct.Rows
-	}
-	for _, st := range c.FormStructs {
-		if st.Rows {
-			uses["rows"], uses["postedText"] = true, true
-		}
-		for _, f := range st.Fields {
-			shown := st.Shown && !f.Hidden
-			uses[f.Kind] = true
-			switch f.Kind {
-			case kindValue:
-				uses["put"], uses["postedText"] = true, true
-			case kindValueRows:
-				uses["list"], uses["postedRows"], uses["postedText"], uses["noRows"], uses["showsRow"] = true, true, true, true, uses["showsRow"] || shown
-			case kindObjectRows:
-				uses["list"], uses["postedRows"], uses["showsRows"] = true, true, uses["showsRows"] || shown
-				uses["noRows"] = uses["noRows"] || !f.Child.Rows
-			case kindGroup:
-				uses["list"], uses["values"] = true, true
-			}
-			if f.Kind == kindValue || f.Kind == kindValueRows {
-				uses["read"], uses[f.Read] = true, true
-			}
-			if (f.Kind == kindValueRows || f.Kind == kindObjectRows) && f.Limit() == "MAX_ROWS" {
-				uses["maxRows"] = true
-			}
-			if shown {
-				addRendered(uses, f)
-			}
-		}
+		uses.Choosable = uses.Choosable || f.Choosable
+		uses.Picks = uses.Picks || f.Picks
+		uses.PickPost = uses.PickPost || f.Picks
+		uses.PickRows = uses.PickRows || f.Picks && f.Struct.Rows
 	}
 	for _, f := range c.ArgForms {
-		uses["args"], uses["choosable"] = true, uses["choosable"] || f.Choosable
-		uses["picks"] = uses["picks"] || f.Picks
-		uses["pickPost"] = uses["pickPost"] || f.Picks && !f.IsGet()
-		uses["pickRows"] = uses["pickRows"] || f.Picks && f.Input != nil && f.Input.Struct.Picks && f.Input.Struct.Rows
-		uses["query"] = uses["query"] || f.IsGet()
-		uses["argsInput"] = uses["argsInput"] || f.Input != nil
-		if f.Paged {
-			uses["paged"], uses["first"] = true, true
-		}
-		for _, a := range f.Fields {
-			uses["read"], uses[a.Read] = true, true
-			if a.IsList() {
-				uses["values"], uses["argsList"] = true, true
-			} else {
-				uses["first"], uses["argsSingle"] = true, true
-			}
-			if a.Kind != kindPath {
-				addRendered(uses, a.formField)
-				if a.Kind == kindRepeated {
-					uses["showsAll"] = true
-				}
-			}
-		}
-		// A filter's controls (D106): the bracket form's names, and what
-		// reads each control's values from them.
-		for _, c := range f.Filters {
-			uses["filters"], uses["first"] = true, true
-			switch c.Operator {
-			case filterIn:
-				uses["filterChoices"], uses["filterEqual"], uses["values"], uses["argsList"], uses["checked"] = true, true, true, true, true
-			case filterEq:
-				uses["filterEqual"], uses["argsSingle"] = true, true
-				uses["localDateTime"] = uses["localDateTime"] || c.Control == "datetime-local"
-			}
-			if c.Decoded() {
-				uses["read"], uses[c.Read] = true, true
-			}
-			if c.HasRange {
-				uses["argsSingle"], uses["read"], uses[c.Read] = true, true, true
-				uses["localDateTime"] = uses["localDateTime"] || c.Control == "datetime-local"
-			}
-			if c.HasNegation {
-				uses["read"], uses[c.Read] = true, true
-				if c.IsGroup() {
-					uses["filterNotChoices"], uses["values"], uses["argsList"], uses["checked"] = true, true, true, true
-				} else {
-					uses["argsSingle"] = true
-					uses["localDateTime"] = uses["localDateTime"] || c.Control == "datetime-local"
-				}
-			}
-			if c.HasIsNull {
-				uses["argsSingle"], uses["read"], uses["yes_no"] = true, true, true
-			}
-		}
+		uses.Choosable = uses.Choosable || f.Choosable
+		uses.Picks = uses.Picks || f.Picks
+		uses.PickPost = uses.PickPost || f.Picks && !f.IsGet()
+		uses.PickRows = uses.PickRows || f.Picks && f.Input != nil && f.Input.Struct.Picks && f.Input.Struct.Rows
+		uses.Paged = uses.Paged || f.Paged
+		uses.Query = uses.Query || f.IsGet()
+		uses.ArgsInput = uses.ArgsInput || f.Input != nil
+		uses.Filters = uses.Filters || len(f.Filters) > 0
 	}
 	return uses
 }
@@ -939,20 +852,8 @@ func (c *crate) markPicks() error {
 	return nil
 }
 
-// addRendered adds what a rendered control of f needs.
-func addRendered(uses map[string]bool, f *formField) {
-	switch {
-	case f.Kind == kindGroup:
-		uses["checked"], uses["showsAll"] = true, true
-	case f.Control == "textarea":
-		uses["showsAll"] = true
-	case f.Control == "datetime-local":
-		uses["localDateTime"] = true
-	}
-}
-
 // ControlledProcedures are the procedures whose routes have a traffic
-// control: each gets a ProcedureControls layer on its path.
+// control: each gets a route layer on its path.
 func (c *crate) ControlledProcedures() []procedure {
 	var out []procedure
 	for _, p := range c.Procedures {
@@ -987,13 +888,13 @@ func (c *crate) SetupLayers() string {
 		expr += ")"
 	}
 	if len(c.ControlledProcedures()) > 0 {
-		wrap("procedures::route_controls", c.ControlsUse("rate_limit"))
+		wrap("procedures::route_controls", c.ProcedureLimits())
 	}
 	if c.ControlledPages() {
-		wrap("pages::route_controls", c.Pages.ControlsUse("rate_limit"))
+		wrap("pages::route_controls", c.Pages.PageLimits())
 	}
 	if c.ControlledPicks() {
-		wrap("references::route_controls", c.References.PicksUse("rate_limit"))
+		wrap("references::route_controls", c.References.PickLimits())
 	}
 	return expr
 }
@@ -1001,8 +902,8 @@ func (c *crate) SetupLayers() string {
 // LayersTakeLimits reports whether a layer `<service>(...)` adds takes the
 // app's registry of limiters, so the setup keeps a clone of it.
 func (c *crate) LayersTakeLimits() bool {
-	return c.ControlsUse("rate_limit") || c.ControlledPages() && c.Pages.ControlsUse("rate_limit") ||
-		c.ControlledPicks() && c.References.PicksUse("rate_limit")
+	return c.ProcedureLimits() || c.ControlledPages() && c.Pages.PageLimits() ||
+		c.ControlledPicks() && c.References.PickLimits()
 }
 
 // ControlledPicks reports whether a picker's shard meets its options
@@ -1012,20 +913,15 @@ func (c *crate) ControlledPicks() bool {
 	return c.References != nil && len(c.References.PickControlled()) > 0
 }
 
-// ControlsUse reports whether a procedure's route has the control
-// ("rate_limit", "body_limit" or "timeout"), so procedures.rs declares
-// ProcedureControls' builder method for it, and, for a rate limit, its
-// route_controls takes the app's registry of limiters.
-func (c *crate) ControlsUse(control string) bool {
-	for _, p := range c.Procedures {
-		switch {
-		case control == "rate_limit" && p.RateLimit > 0,
-			control == "body_limit" && p.BodyLimit > 0,
-			control == "timeout" && p.Timeout > 0:
-			return true
-		}
-	}
-	return false
+// ProcedureLimits reports whether the procedure layers need the app's
+// limiter registry, shared with the JSON API and pages.
+func (c *crate) ProcedureLimits() bool {
+	return slices.ContainsFunc(c.Procedures, func(p procedure) bool { return p.RateLimit > 0 })
+}
+
+// HasControls also gates the dependency on Tokio's timer.
+func (c *crate) HasControls() bool {
+	return len(c.ControlledProcedures()) > 0 || c.ControlledPages() || c.ControlledPicks()
 }
 
 // write renders the crate into dir.
@@ -1034,6 +930,7 @@ func (c *crate) write(dir string) error {
 		{"cargo.tmpl", "Cargo.toml"},
 		{"lib.tmpl", filepath.Join("src", "lib.rs")},
 		{"operations.tmpl", filepath.Join("src", "operations.rs")},
+		{"support.tmpl", filepath.Join("src", "support.rs")},
 	}
 	if c.HasRecords() {
 		files = append(files,

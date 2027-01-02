@@ -22,6 +22,10 @@ type ParamInfo struct {
 	// struct's field.
 	Name  string
 	Field string
+	// TypeName is the canonical schema element type, independent of Rust
+	// wrappers. Optional reports whether the Args field is an Option.
+	TypeName string
+	Optional bool
 	// RustType is the field's type: the element type in its Vec levels,
 	// inside a HashMap for a map, and in Option for an optional argument.
 	RustType string
@@ -38,6 +42,8 @@ type ParamInfo struct {
 // body and is parsed by its type's generated parse_<type> (or parse_<type>_bytes
 // when the handler streams directly from raw request bytes).
 type InputInfo struct {
+	TypeName   string // schema name before Rust qualification or wrapping
+	Optional   bool   // the Args field is an Option
 	RustType   string // types::<Input>, in Option when the input is optional
 	Parse      string // the parse function, or a closure that only decodes
 	ParseBytes string // the parse_<type>_bytes function, or a closure that decodes from &[u8]
@@ -319,11 +325,13 @@ func (b *builder) param(p apigen.Param, place paramPlace, prefix string) (ParamI
 // the scalar's and its spec carries the scalar's parse in place of the
 // scalar's IR rules, which the parse decides for it.
 func (b *builder) paramAs(p apigen.Param, place paramPlace, prefix string, parsed *ParsedScalar) (ParamInfo, error) {
-	info := ParamInfo{
-		Name:  p.Name,
-		Field: rustutil.Identifier(p.Name, "value"),
-	}
 	required := p.Required || place == inPath
+	info := ParamInfo{
+		Name:     p.Name,
+		Field:    rustutil.Identifier(p.Name, "value"),
+		TypeName: p.Type,
+		Optional: !required,
+	}
 	if p.IsMap && place != inBody {
 		// apigen refuses a map outside the body; the query string and the
 		// path have no encoding for one.
@@ -531,7 +539,7 @@ func (b *builder) input(typeName string, required, allowsUnknownFields bool) (*I
 	if !b.declares(typeName) {
 		return nil, fmt.Errorf("input type %s is not declared by the schema or its dependencies", typeName)
 	}
-	input := &InputInfo{RustType: "types::" + typeName, Required: required}
+	input := &InputInfo{TypeName: typeName, Optional: !required, RustType: "types::" + typeName, Required: required}
 	if !required {
 		input.RustType = rustutil.WrapOptionalType(input.RustType)
 	}

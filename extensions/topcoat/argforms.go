@@ -482,12 +482,12 @@ func (s schemaSet) argForm(e generator.RustEndpoint, op *ir.FieldDef, inputs map
 	// The input's fields and the arguments share the form's names.
 	names := map[string]string{}
 	if input := e.Input; input != nil {
-		name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(input.RustType, "Option<"), "types::"), ">")
+		name := input.TypeName
 		st, ok := inputs[name]
 		if !ok {
 			return argForm{}, fmt.Sprintf("its input %s has no form", name), nil
 		}
-		f.Input = &argInput{Struct: st, Optional: !input.Required}
+		f.Input = &argInput{Struct: st, Optional: input.Optional}
 		for _, field := range st.Fields {
 			names[field.JSONName] = "its input's field " + field.JSONName
 		}
@@ -602,7 +602,7 @@ func (s schemaSet) filterControl(field *ir.FilterField, member, shape, rustType 
 		c.Operator, ref.IsArray = filterIn, true
 	}
 	arg := &ir.ArgumentDef{Name: field.Name, TypeRef: ref}
-	param := generator.RustParam{Name: field.Name, Field: "filter_" + strings.TrimPrefix(member, "r#"), RustType: "Option<" + rustType + ">"}
+	param := generator.RustParam{Name: field.Name, Field: "filter_" + strings.TrimPrefix(member, "r#"), TypeName: ref.Name, Optional: true}
 	c.formField = s.argField(arg, param, "query", true).formField
 	c.JSONName, c.Hint, c.Choosable = ir.FilterParam+"["+field.Name+"]", "", false
 	plain := func() {
@@ -651,7 +651,7 @@ func (s schemaSet) argField(arg *ir.ArgumentDef, param generator.RustParam, loca
 	// The model requires an argument the operation requires; the crate
 	// requires one its Args struct holds outside an Option.
 	held := *arg
-	held.Required = !strings.HasPrefix(param.RustType, "Option<")
+	held.Required = !param.Optional
 	mf := uimodel.NewForms(s.ui(), nil).ArgumentField(&held)
 	f := &formField{
 		Name:      param.Field,

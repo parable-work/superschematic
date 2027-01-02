@@ -181,8 +181,7 @@ func (f pageForms) inputFormOf(d declared) *form {
 	if d.endpoint.Input == nil {
 		return nil
 	}
-	name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(d.endpoint.Input.RustType, "Option<"), "types::"), ">")
-	return f.inputs[name]
+	return f.inputs[d.endpoint.Input.TypeName]
 }
 
 // classify groups the operations a page can call into resources, by their

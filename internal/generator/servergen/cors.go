@@ -1,8 +1,6 @@
 package servergen
 
 import (
-	"fmt"
-	"path/filepath"
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
@@ -78,16 +76,4 @@ func mergeMethods(base, extra []string) []string {
 	}
 	slices.Sort(out)
 	return out
-}
-
-// writeCORS writes cors.go into dir when a site calls an API of s. A
-// job's never answers CORS: it serves no request.
-func writeCORS(s *Server, dir string) error {
-	if !slices.ContainsFunc(s.APIs, func(a *API) bool { return a.CORS }) {
-		return nil
-	}
-	if err := render("cors.go.tmpl", filepath.Join(dir, CORSFile), s); err != nil {
-		return fmt.Errorf("servergen: server %s: %w", s.Name, err)
-	}
-	return nil
 }

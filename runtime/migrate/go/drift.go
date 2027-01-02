@@ -440,14 +440,15 @@ var castSuffix = regexp.MustCompile(`::[a-z ]+(\([0-9, ]+\))?(\[\])*`)
 func normalDefault(def string) string {
 	def = strings.ToLower(strings.TrimSpace(def))
 	def = castSuffix.ReplaceAllString(def, "")
-	for strings.HasPrefix(def, "(") && strings.HasSuffix(def, ")") && balanced(def[1:len(def)-1]) {
-		def = strings.TrimSpace(def[1 : len(def)-1])
-	}
-	return def
+	return unwrapParens(def)
 }
 
-func balanced(s string) bool {
+// scanTopLevel visits operators outside parentheses and SQL string literals
+// and reports whether the expression is balanced. An unmatched closing paren
+// invalidates the balance check but leaves subsequent operators at top level.
+func scanTopLevel(s, op string, visit func(int)) bool {
 	depth := 0
+	valid := true
 	inSingle := false
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
@@ -467,13 +468,19 @@ func balanced(s string) bool {
 		case '(':
 			depth++
 		case ')':
-			depth--
-			if depth < 0 {
-				return false
+			if depth > 0 {
+				depth--
+			} else {
+				valid = false
+			}
+		default:
+			if depth == 0 && op != "" && strings.HasPrefix(s[i:], op) {
+				visit(i)
+				i += len(op) - 1
 			}
 		}
 	}
-	return depth == 0 && !inSingle
+	return valid && depth == 0 && !inSingle
 }
 
 var (
@@ -517,7 +524,7 @@ func normalizePolicyAtom(s string) string {
 
 func unwrapParens(s string) string {
 	s = strings.TrimSpace(s)
-	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") && balanced(s[1:len(s)-1]) {
+	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") && scanTopLevel(s[1:len(s)-1], "", nil) {
 		s = strings.TrimSpace(s[1 : len(s)-1])
 	}
 	return s
@@ -525,77 +532,20 @@ func unwrapParens(s string) string {
 
 func splitTopLevelOp(s, op string) []string {
 	var parts []string
-	depth := 0
-	inSingle := false
 	start := 0
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if inSingle {
-			if ch == '\'' {
-				if i+1 < len(s) && s[i+1] == '\'' {
-					i++
-				} else {
-					inSingle = false
-				}
-			}
-			continue
-		}
-		switch ch {
-		case '\'':
-			inSingle = true
-		case '(':
-			depth++
-		case ')':
-			if depth > 0 {
-				depth--
-			}
-		default:
-			if depth == 0 && strings.HasPrefix(s[i:], op) {
-				parts = append(parts, strings.TrimSpace(s[start:i]))
-				i += len(op) - 1
-				start = i + 1
-			}
-		}
-	}
+	scanTopLevel(s, op, func(i int) {
+		parts = append(parts, strings.TrimSpace(s[start:i]))
+		start = i + len(op)
+	})
 	if len(parts) == 0 {
 		return nil
 	}
-	parts = append(parts, strings.TrimSpace(s[start:]))
-	return parts
+	return append(parts, strings.TrimSpace(s[start:]))
 }
 
 func lastTopLevelCast(s string) int {
-	depth := 0
-	inSingle := false
 	found := -1
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if inSingle {
-			if ch == '\'' {
-				if i+1 < len(s) && s[i+1] == '\'' {
-					i++
-				} else {
-					inSingle = false
-				}
-			}
-			continue
-		}
-		switch ch {
-		case '\'':
-			inSingle = true
-		case '(':
-			depth++
-		case ')':
-			if depth > 0 {
-				depth--
-			}
-		case ':':
-			if depth == 0 && i+1 < len(s) && s[i+1] == ':' {
-				found = i
-				i++
-			}
-		}
-	}
+	scanTopLevel(s, "::", func(i int) { found = i })
 	return found
 }
 

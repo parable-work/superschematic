@@ -91,10 +91,8 @@ func renderWorkerdComposedCapnp(in WorkerdInput, cfg workerdconfig.Config, port 
 			capnpStr(path.Clean(cfg.Assets.Directory)), capnpStr(string(assets)), capnpStr(app))
 	}
 
-	fmt.Fprintf(&b, "    (name = %s, worker = (\n", capnpStr(app))
-	workerdconfig.WriteModules(&b, path.Clean(cfg.Main), in.modules())
-	fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpStr(cfg.CompatibilityDate))
-	fmt.Fprintf(&b, "      compatibilityFlags = [%s],\n", capnpStrs(cfg.CompatibilityFlags))
+	modules := workerdconfig.BundleModules(path.Clean(cfg.Main), in.modules())
+	workerdconfig.WriteWorkerStart(&b, app, modules, cfg.CompatibilityDate, cfg.CompatibilityFlags)
 	b.WriteString("      bindings = [\n")
 	for _, name := range slices.Sorted(maps.Keys(cfg.Vars)) {
 		fmt.Fprintf(&b, "        %s,\n", workerdconfig.TextBinding(name, cfg.Vars[name]))

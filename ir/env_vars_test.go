@@ -109,3 +109,12 @@ func TestTheEnvVarsTypeIsTheOneNoOtherExtends(t *testing.T) {
 		t.Errorf("a nil schema's EnvVarsType = %v, %v", got, err)
 	}
 }
+
+func TestJoinAnd(t *testing.T) {
+	items := []string{"a", "b", "c", "d"}
+	for i, want := range []string{"", "a", "a and b", "a, b and c", "a, b, c and d"} {
+		if got := JoinAnd(items[:i]); got != want {
+			t.Errorf("JoinAnd(%q) = %q, want %q", items[:i], got, want)
+		}
+	}
+}

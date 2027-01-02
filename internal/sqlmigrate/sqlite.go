@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // sqliteDialect plans for SQLite. Its ALTER TABLE renames a table or a
@@ -505,7 +507,7 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 	if len(copied) == 1 {
 		blocking(step, fmt.Sprintf("Copying %s holds the database's write lock for time that grows with the table.", copied[0]))
 	} else {
-		blocking(step, fmt.Sprintf("Copying %s holds the database's write lock for time that grows with the tables.", joinAnd(copied)))
+		blocking(step, fmt.Sprintf("Copying %s holds the database's write lock for time that grows with the tables.", ir.JoinAnd(copied)))
 	}
 	if len(rb.dropRawSQL) > 0 {
 		hasRawHazard := false
@@ -556,15 +558,15 @@ func (d sqliteDialect) rebuildReason(rb *tableRebuild) string {
 			referencing = append(referencing, rt.name)
 		}
 	}
-	what := joinAnd(cannot[changed[0]])
+	what := ir.JoinAnd(cannot[changed[0]])
 	if len(changed) > 1 {
 		parts := make([]string, len(changed))
 		for i, table := range changed {
-			parts[i] = joinAnd(cannot[table]) + " in " + table
+			parts[i] = ir.JoinAnd(cannot[table]) + " in " + table
 		}
 		what = strings.Join(parts, ", nor ")
 	}
-	reason := fmt.Sprintf("SQLite's ALTER TABLE cannot %s, so the step rebuilds %s", what, joinAnd(changed))
+	reason := fmt.Sprintf("SQLite's ALTER TABLE cannot %s, so the step rebuilds %s", what, ir.JoinAnd(changed))
 	if len(rb.tables) == 1 {
 		return reason + ": it copies the rows into a new table, drops the old one and renames the new one."
 	}
@@ -573,7 +575,7 @@ func (d sqliteDialect) rebuildReason(rb *tableRebuild) string {
 		it = "them"
 	}
 	if len(referencing) > 0 {
-		reason += fmt.Sprintf(" with the tables that reference %s, directly or through another table: %s", it, joinAnd(referencing))
+		reason += fmt.Sprintf(" with the tables that reference %s, directly or through another table: %s", it, ir.JoinAnd(referencing))
 	}
 	reason += "."
 	switch len(dropped) {
@@ -581,7 +583,7 @@ func (d sqliteDialect) rebuildReason(rb *tableRebuild) string {
 	case 1:
 		reason += fmt.Sprintf(" The phase drops %s, which references %s too, so the step drops it without copying it.", dropped[0], it)
 	default:
-		reason += fmt.Sprintf(" The phase drops %s, which reference %s too, so the step drops them without copying them.", joinAnd(dropped), it)
+		reason += fmt.Sprintf(" The phase drops %s, which reference %s too, so the step drops them without copying them.", ir.JoinAnd(dropped), it)
 	}
 	return reason + " It copies the rows of each table it keeps into a new table, drops the old tables and renames the new ones."
 }
@@ -765,10 +767,10 @@ func sqliteCannot(c *change) string {
 			}
 		}
 		if len(retyped) > 0 {
-			what = append(what, "change the type of "+joinAnd(retyped))
+			what = append(what, "change the type of "+ir.JoinAnd(retyped))
 		}
 		if len(converted) > 0 {
-			what = append(what, "convert the elements of "+joinAnd(converted))
+			what = append(what, "convert the elements of "+ir.JoinAnd(converted))
 		}
 		return strings.Join(what, " and ")
 	case opAddForeignKey:
@@ -799,15 +801,4 @@ func sqliteCannot(c *change) string {
 		return "drop what the table's definition holds and the model has no form of (" + strings.Join(c.unmodeled, "; ") + ")"
 	}
 	return string(c.op) + " " + c.subject
-}
-
-// joinAnd joins items as a list in a sentence: "a", "a and b", "a, b and c".
-func joinAnd(items []string) string {
-	switch len(items) {
-	case 0:
-		return ""
-	case 1:
-		return items[0]
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 }

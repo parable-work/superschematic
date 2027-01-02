@@ -11,13 +11,13 @@ require {{ .Naming.HTTPRuntimeGoModule }} {{ .Pins.Version .Naming.HTTPRuntimeGo
 {{- end}}
 
 {{- if .TypesReplacePath}}
-replace {{.TypesModule}} => {{.TypesReplacePath}}
+replace {{.TypesModule}} => {{goModQuote .TypesReplacePath}}
 {{- end}}
 {{- range .RuntimeReplaces}}
-replace {{.Module}} => {{.RelPath}}
+replace {{.Module}} => {{goModQuote .RelPath}}
 {{- end}}
 {{- range .TypeModuleReplaces}}
-replace {{.Module}} => {{.RelPath}}
+replace {{.Module}} => {{goModQuote .RelPath}}
 {{- end}}
 {{- if .Pins}}
 

@@ -157,7 +157,7 @@ func WriteAppScaffold(output *APIOutput, app, dir string, names naming.Naming) (
 	}
 	for _, file := range []struct{ template, name string }{
 		{"app-package.tmpl", "package.json"},
-		{"app-tsconfig.tmpl", "tsconfig.json"},
+		{"implementation-tsconfig.tmpl", "tsconfig.json"},
 		{"app-index.tmpl", ImplementationFile},
 	} {
 		target := filepath.Join(dir, file.name)

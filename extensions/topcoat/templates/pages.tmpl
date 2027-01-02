@@ -48,17 +48,14 @@
 //! is semantic HTML with `ss-` classes and ships no styles.
 
 use std::fmt::Write as _;
-{{- if .Pages.Uses "controls" }}
-use std::sync::Arc;
-use std::time::Duration;
-{{- end }}
 
 {{- if .Pages.Uses "runtime" }}
 use crate::api::runtime;
 {{- end }}
 {{- if .Pages.Uses "controls" }}
-use crate::api::runtime::{ApiError, RateLimiter};
-{{- if .Pages.ControlsUse "rate_limit" }}
+use crate::api::runtime::ApiError;
+use crate::support::{Controls, html_refusal};
+{{- if .Pages.PageLimits }}
 use crate::api::runtime::RateLimits;
 {{- end }}
 {{- end }}
@@ -106,13 +103,11 @@ use topcoat::router::{Slot, StatusCode, layout, page, path_param};
 use topcoat::router::{Slot, StatusCode, layout, page};
 {{- end }}
 {{- if .Pages.Uses "controls" }}
-use topcoat::router::error::ContentTooLargeError;
-use topcoat::router::request::headers;
 use topcoat::router::response::Response;
 {{- if .Pages.ControlledShards }}
-use topcoat::router::{Body, BodyLimit, HeaderValue, Layer, LayerFn, LayerFuture, Next, Path, RouterBuilder, header, to_bytes};
+use topcoat::router::{Body, Layer, LayerFn, LayerFuture, Next, Path, RouterBuilder};
 {{- else }}
-use topcoat::router::{Body, BodyLimit, HeaderValue, Layer, LayerFuture, Next, Path, RouterBuilder, header, to_bytes};
+use topcoat::router::{Body, Layer, LayerFuture, Next, Path, RouterBuilder};
 {{- end }}
 {{- end }}
 {{- if and .Pages.Live (.Pages.Uses "sorting") }}
@@ -1929,7 +1924,7 @@ pub async fn {{ $r.Ident }}_{{ .Field }}_page(cx: &Cx, Form(form): Form<{{ .ArgF
 /// controls (@rateLimit, @bodyLimit, @timeout) of the operation the page is
 /// for and of the options operations its references call (D61), which the
 /// page names in its route's context (`Meets`).
-{{- if .Pages.ControlsUse "rate_limit" }} Each rate
+{{- if .Pages.PageLimits }} Each rate
 /// limit is the operation's limiter in `limits`, the app's registry, which
 /// the JSON API's routes and the procedures take from too (D44, amended).
 {{- end }}
@@ -1938,7 +1933,7 @@ pub async fn {{ $r.Ident }}_{{ .Field }}_page(cx: &Cx, Form(form): Form<{{ .ArgF
 /// `with(...)`), so a layer on its path carries what it meets.
 {{- end }}
 /// `{{ .SetupMethod }}` calls it.
-pub(crate) fn route_controls(router: RouterBuilder{{ if .Pages.ControlsUse "rate_limit" }}, limits: &RateLimits{{ end }}) -> RouterBuilder {
+pub(crate) fn route_controls(router: RouterBuilder{{ if .Pages.PageLimits }}, limits: &RateLimits{{ end }}) -> RouterBuilder {
     router
         .layer(PageControls {
             controls: vec![
@@ -1981,84 +1976,6 @@ fn carries<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
 }
 {{- end }}
 
-{{- if .Pages.ControlsUse "rate_from" }}
-
-/// How a page takes an API dependency's operation's limiter at a request:
-/// from the dependency's crate's setup, none when the app does not set it
-/// up (D61, amended).
-type LimiterFrom = fn(&Cx) -> Option<Arc<RateLimiter>>;
-{{- end }}
-
-/// The traffic controls of an operation's route, which a page that calls
-/// it meets as the route's request does (`RouteControls`, D35): the rate
-/// limit, the body limit, read before the page decodes its form, then the
-/// timeout around the page. The page's in-process call checks the caller
-/// and the arguments.
-#[derive(Default)]
-struct Controls {
-    /// The operation's limiter, at its route's rate, from the app's
-    /// registry: the one its JSON API route and its procedure take from, so
-    /// every page and shard that calls the operation shares each client's
-    /// budget with them. It counts each client by its IP address as Topcoat
-    /// reads it (`client_key`), the key the route reads too.
-    rate_limit: Option<Arc<RateLimiter>>,
-    /// The limit in bytes, which the page's context carries too
-    /// (`BodyLimit`), so the page reads its form up to it.
-    body_limit: Option<usize>,
-    timeout: Option<Duration>,
-{{- if .Pages.ControlsUse "rate_from" }}
-    /// The limiter of an API dependency's operation (D61, amended), which
-    /// its crate's setup holds in the router's context: taken at the request,
-    /// none when the app does not set the crate up.
-    rate_from: Option<LimiterFrom>,
-{{- end }}
-}
-
-impl Controls {
-{{- if .Pages.ControlsUse "rate_limit" }}
-    /// `@rateLimit({ requestsPerMinute })`, as the operation's limiter in
-    /// the app's registry (`RateLimits::of`).
-    fn rate_limiter(mut self, limiter: Option<Arc<RateLimiter>>) -> Self {
-        self.rate_limit = limiter;
-        self
-    }
-{{- end }}
-{{- if .Pages.ControlsUse "rate_from" }}
-{{- if .Pages.ControlsUse "rate_limit" }}
-{{ end }}
-    /// `@rateLimit({ requestsPerMinute })` of an API dependency's operation,
-    /// as its limiter in its crate's registry (D61, amended), taken at the
-    /// request.
-    fn rate_limiter_from(mut self, from: LimiterFrom) -> Self {
-        self.rate_from = Some(from);
-        self
-    }
-
-    /// The operation's limiter, at the request: its own, or a dependency's
-    /// from its crate's setup.
-    fn limiter(&self, cx: &Cx) -> Option<Arc<RateLimiter>> {
-        self.rate_limit.clone().or_else(|| self.rate_from.and_then(|from| from(cx)))
-    }
-{{- end }}
-{{- if .Pages.ControlsUse "body_limit" }}
-
-    /// `@bodyLimit({ megabytes })`, in mebibytes as the route counts them.
-    fn body_limit_megabytes(mut self, megabytes: usize) -> Self {
-        let bytes = megabytes.saturating_mul(1024 * 1024);
-        self.body_limit = Some(bytes);
-        self
-    }
-{{- end }}
-{{- if .Pages.ControlsUse "timeout" }}
-
-    /// `@timeout({ seconds })`.
-    fn timeout_seconds(mut self, seconds: u64) -> Self {
-        self.timeout = Some(Duration::from_secs(seconds));
-        self
-    }
-{{- end }}
-}
-
 /// The controls of each operation a page calls whose route has one, which
 /// every page that calls the operation shares. A request meets those its
 /// route's context names (`Meets`), a HEAD's those of its GET, whose route
@@ -2073,77 +1990,23 @@ impl Layer for PageControls {
     }
 
     fn handle<'a>(&'a self, cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
-        Box::pin(async move {
-            let Some(&Meets { own, called }) = try_context::<Meets>(cx) else {
-                return next.run(cx, body).await;
-            };
-            let own = own.map(|at| &self.controls[at]);
-            // Each operation's limiter counts the request, the page's own
-            // first, as each route would count its call; the page's own
-            // operation bounds its body, which no other call carries; and
-            // the tightest timeout covers the page.
-            let every = || own.into_iter().chain(called.iter().map(|&at| &self.controls[at]));
-{{- if .Pages.ControlsUse "rate_from" }}
-            for limiter in every().filter_map(|controls| controls.limiter(cx)) {
-{{- else }}
-            for limiter in every().filter_map(|controls| controls.rate_limit.as_ref()) {
-{{- end }}
-                if let Err(retry_after) = limiter.take(&crate::client_key(cx)) {
-                    let mut response = control_refusal(&ApiError::too_many_requests("Too Many Requests"));
-                    response.headers_mut().insert(header::RETRY_AFTER, retry_after.into());
-                    return Ok(response);
-                }
-            }
-            // The body is read up to the limit before the page decodes its
-            // form: one that declares more, or sends more, is refused.
-            let (body, extractor_limit) = match own.and_then(|controls| controls.body_limit) {
-                Some(limit) => {
-                    let too_large = || ApiError::payload_too_large("Request body exceeds the accepted size");
-                    let declared = headers(cx)
-                        .get(header::CONTENT_LENGTH)
-                        .and_then(|value| value.to_str().ok())
-                        .and_then(|value| value.parse::<u64>().ok());
-                    if declared.is_some_and(|length| length > limit as u64) {
-                        return Ok(control_refusal(&too_large()));
-                    }
-                    match to_bytes(body, limit).await {
-                        Ok(bytes) => (Body::from(bytes), Some(BodyLimit::max(limit))),
-                        Err(err) if err.is::<ContentTooLargeError>() => return Ok(control_refusal(&too_large())),
-                        Err(_) => return Ok(control_refusal(&ApiError::bad_request("The request body could not be read"))),
-                    }
-                }
-                None => (body, None),
-            };
-            let page = async move {
-                match extractor_limit {
-                    Some(limit) => next.run(&cx.with(limit), body).await,
-                    None => next.run(cx, body).await,
-                }
-            };
-            match every().filter_map(|controls| controls.timeout).min() {
-                Some(timeout) => match tokio::time::timeout(timeout, page).await {
-                    Ok(response) => response,
-                    Err(_) => Ok(control_refusal(&ApiError::gateway_timeout("Gateway Timeout"))),
-                },
-                None => page.await,
-            }
-        })
+        let Some(&Meets { own, called }) = try_context::<Meets>(cx) else {
+            return next.run(cx, body);
+        };
+        Controls::run(
+            own.map(|at| &self.controls[at]),
+            called.iter().map(|&at| &self.controls[at]),
+            cx, body, next, control_refusal,
+        )
     }
 }
 
-/// A route control's refusal as the pages show a refusal: its status, and
-/// a section with its heading and its message. The page did not run, so no
-/// layout frames it.
-fn control_refusal(err: &ApiError) -> Response {
-    let message = err.message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let html = format!(
+/// A refusal before the page runs has no layout to frame it.
+fn control_refusal(_: &Cx, err: ApiError) -> topcoat::Result<Response> {
+    Ok(html_refusal(&err, |message| format!(
         r#"<section class="ss-refusal" data-status="{}"><h1>{}</h1><p>{message}</p></section>"#,
         err.status.as_str(),
         heading(err.status),
-    );
-    let mut response = Response::new(Body::from(html));
-    *response.status_mut() = err.status;
-    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-    response
+    )))
 }
 {{- end }}

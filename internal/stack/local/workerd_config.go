@@ -38,11 +38,7 @@ type workerdExternal struct {
 	Address     string // e.g. "127.0.0.1:20002"
 }
 
-type workerdModule struct {
-	Name string // e.g. "main.js" or "superscalar_wasm_bg.wasm"
-	Path string // path relative to WorkDir (or absolute)
-	Wasm bool
-}
+type workerdModule = workerdconfig.Module
 
 type workerdWorkflow struct {
 	Name      string // e.g. "shop-orders-ship-orders-job-run"
@@ -245,26 +241,7 @@ func renderWorkerdCapnp(spec workerdSpec) (string, error) {
 
 	// TypeScript deployable workers (servers, queue/behavior workers, jobs).
 	for _, w := range spec.Workers {
-		compatDate := workerdconfig.CompatibilityDate(w.CompatDate)
-		fmt.Fprintf(&b, "    (name = %s, worker = (\n", capnpQuote(w.ServiceName))
-		b.WriteString("      modules = [\n")
-		for _, mod := range w.Modules {
-			relPath := filepath.ToSlash(mod.Path)
-			if mod.Wasm {
-				fmt.Fprintf(&b, "        (name = %s, wasm = embed %s),\n", capnpQuote(mod.Name), capnpQuote(relPath))
-			} else {
-				fmt.Fprintf(&b, "        (name = %s, esModule = embed %s),\n", capnpQuote(mod.Name), capnpQuote(relPath))
-			}
-		}
-		b.WriteString("      ],\n")
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpQuote(compatDate))
-		if len(w.CompatFlags) > 0 {
-			flags := make([]string, len(w.CompatFlags))
-			for i, f := range w.CompatFlags {
-				flags[i] = capnpQuote(f)
-			}
-			fmt.Fprintf(&b, "      compatibilityFlags = [%s],\n", strings.Join(flags, ", "))
-		}
+		workerdconfig.WriteWorkerStart(&b, w.ServiceName, w.Modules, workerdconfig.CompatibilityDate(w.CompatDate), w.CompatFlags)
 		if len(w.Workflows) > 0 {
 			b.WriteString("      workflowsEngine = (\n")
 			b.WriteString("        actorClass = (name = \"workflows\", entrypoint = \"Engine\"),\n")

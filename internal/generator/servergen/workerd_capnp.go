@@ -91,45 +91,7 @@ func planWorkerdMultiIsolate(in WorkerdInput, port int, compatDate string) (*Wor
 	// Minimal multi-arch workerd Dockerfile (`Dockerfile`).
 	files["Dockerfile"] = []byte(renderWorkerdCapnpDockerfile(in, port, hasMemoryStore))
 
-	// package.json & tsconfig.json.
-	pkg := map[string]any{
-		"name":    "@superschematic/workerd-" + workerdSlug(in.Stack+"-"+in.Environment),
-		"private": true,
-		"type":    "module",
-		"scripts": map[string]string{
-			"bundle": "bun bundle.ts ./dist",
-			"check":  "bun bundle.ts --check",
-		},
-	}
-	pkgBytes, err := json.MarshalIndent(pkg, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	files["package.json"] = append(pkgBytes, '\n')
-
-	tsconfig := map[string]any{
-		"compilerOptions": map[string]any{
-			"target":           "ES2022",
-			"module":           "ESNext",
-			"moduleResolution": "bundler",
-			"strict":           true,
-			"noEmit":           true,
-			"skipLibCheck":     true,
-		},
-		"include": []string{"router.ts", "isolates/**/*.ts"},
-	}
-	tsBytes, err := json.MarshalIndent(tsconfig, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	files["tsconfig.json"] = append(tsBytes, '\n')
-
-	return &WorkerdBundle{
-		Stack:       in.Stack,
-		Environment: in.Environment,
-		Dir:         in.Dir,
-		Files:       files,
-	}, nil
+	return finishWorkerdBundle(in, files, "router.ts", "isolates/**/*.ts")
 }
 
 // capnpStr writes s as a Cap'n Proto string, which reads no \u escape
@@ -176,20 +138,14 @@ func renderWorkerdCapnpConfig(
 		b.WriteString("    )),\n")
 	}
 
-	flagsList := capnpStrs(compatFlags)
-
 	// Isolated server workers: each server gets its own V8 isolate and ONLY
 	// its own declared vars, secrets, databases, buckets, memory stores, and
 	// downstream service bindings.
 	for _, srv := range in.Servers {
 		slug := workerdSlug(srv.Deployable)
 		svcName := "srv-" + slug
-		fmt.Fprintf(&b, "    (name = %s, worker = (\n", capnpStr(svcName))
-		workerdconfig.WriteModules(&b, "dist/"+slug+"/main.js", srv.Modules)
-		fmt.Fprintf(&b, "      compatibilityDate = %s,\n", capnpStr(compatDate))
-		if len(compatFlags) > 0 {
-			fmt.Fprintf(&b, "      compatibilityFlags = [%s],\n", flagsList)
-		}
+		modules := workerdconfig.BundleModules("dist/"+slug+"/main.js", srv.Modules)
+		workerdconfig.WriteWorkerStart(&b, svcName, modules, compatDate, compatFlags)
 		b.WriteString("      bindings = [\n")
 		for _, k := range slices.Sorted(maps.Keys(srv.Vars)) {
 			fmt.Fprintf(&b, "        %s,\n", workerdconfig.TextBinding(k, srv.Vars[k]))
@@ -283,15 +239,6 @@ func renderWorkerdCapnpConfig(
 // The services and bindings a multi-isolate workerd.capnp and a composed one
 // (workerd_composed_capnp.go) both define.
 
-// capnpStrs is a list of Cap'n Proto strings, without its brackets.
-func capnpStrs(list []string) string {
-	quoted := make([]string, len(list))
-	for i, s := range list {
-		quoted[i] = capnpStr(s)
-	}
-	return strings.Join(quoted, ", ")
-}
-
 // capnpPostgresNetwork is the network node-postgres's sockets go through
 // (workerdPostgresNetworkTS). A Worker's own network is the public internet
 // alone, and a database is most often on a private address; the link-local
@@ -332,32 +279,14 @@ func renderWorkerdCapnpRouter(in WorkerdInput, d1ByBinding map[string]WorkerdD1I
 	b.WriteString(renderWorkerdRoute(in) + "\n")
 
 	if len(d1ByBinding) > 0 {
-		b.WriteString("async function handleD1AdminMigrate(request: Request, env: Record<string, any>): Promise<Response> {\n")
-		b.WriteString("  const token = env.WORKERD_MIGRATE_TOKEN;\n")
-		b.WriteString("  if (!token || request.headers.get('authorization') !== 'Bearer ' + token) {\n")
-		b.WriteString("    return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'content-type': 'application/json' } });\n")
-		b.WriteString("  }\n")
-		b.WriteString("  const body = (await request.json()) as { binding?: string; statements?: string[] };\n")
-		b.WriteString("  const binding = body.binding ?? '';\n")
-		b.WriteString("  const db = env[binding];\n")
-		b.WriteString("  if (!db || typeof db.prepare !== 'function') {\n")
-		b.WriteString("    return new Response(JSON.stringify({ error: 'unknown D1 binding: ' + binding }), { status: 404, headers: { 'content-type': 'application/json' } });\n")
-		b.WriteString("  }\n")
-		b.WriteString("  const stmts = (body.statements ?? []).map((sql) => db.prepare(sql));\n")
-		b.WriteString("  if (stmts.length > 0) {\n")
-		b.WriteString("    await db.batch(stmts);\n")
-		b.WriteString("  }\n")
-		b.WriteString("  return new Response(JSON.stringify({ ok: true, applied: stmts.length }), { status: 200, headers: { 'content-type': 'application/json' } });\n")
-		b.WriteString("}\n\n")
+		b.WriteString(workerdD1Admin)
 	}
 
 	b.WriteString("export default {\n")
 	b.WriteString("  async fetch(request: Request, env: Record<string, any>): Promise<Response> {\n")
 	b.WriteString("    const url = new URL(request.url);\n")
 	if len(d1ByBinding) > 0 {
-		b.WriteString("    if (request.method === 'POST' && url.pathname === '/__superschematic/admin/d1-migrate') {\n")
-		b.WriteString("      return handleD1AdminMigrate(request, env);\n")
-		b.WriteString("    }\n")
+		b.WriteString(workerdD1Route)
 	}
 	b.WriteString("    const server = (name: string): Fetch => forwarded => env[SERVICES[name]!].fetch(forwarded);\n")
 	b.WriteString("    if (url.pathname === '/healthz') return healthy();\n")

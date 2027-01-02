@@ -2973,9 +2973,6 @@ func AppPackage(n naming.Naming, service, app, dir string) (string, error) {
 // fetch.ts (D64), and a worker some environment places on Workers drain.ts
 // (D92).
 func WriteTypeScript(s *TypeScriptServer, dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("servergen: %w", err)
-	}
 	main := "main.ts.tmpl"
 	switch {
 	case s.Job != nil:
@@ -2989,20 +2986,20 @@ func WriteTypeScript(s *TypeScriptServer, dir string) error {
 	case s.App != nil:
 		main = "app_main.ts.tmpl"
 	}
-	files := []struct{ template, name string }{
+	files := []entryFile{
 		{main, TypeScriptMainFile},
 		{"package.json.tmpl", TypeScriptPackageFile},
 		{"tsconfig.json.tmpl", TypeScriptConfigFile},
 	}
 	if s.Docker != nil {
-		files = append(files, struct{ template, name string }{"Dockerfile.ts.tmpl", DockerFile}, struct{ template, name string }{"dockerignore.ts.tmpl", DockerIgnoreFile})
+		files = append(files, entryFile{"Dockerfile.ts.tmpl", DockerFile}, entryFile{"dockerignore.ts.tmpl", DockerIgnoreFile})
 	}
 	if s.Workers && s.Job != nil {
 		// A job's Workers entrypoint runs on its Cron Trigger (D64).
 		files = append(files,
-			struct{ template, name string }{"scheduled.ts.tmpl", TypeScriptScheduledFile},
-			struct{ template, name string }{"bundle.ts.tmpl", TypeScriptBundleFile},
-			struct{ template, name string }{"workers.d.ts.tmpl", TypeScriptWorkersTypesFile},
+			entryFile{"scheduled.ts.tmpl", TypeScriptScheduledFile},
+			entryFile{"bundle.ts.tmpl", TypeScriptBundleFile},
+			entryFile{"workers.d.ts.tmpl", TypeScriptWorkersTypesFile},
 		)
 	} else if s.Workers && s.Worker != nil {
 		// A worker's claims for a window at each firing of its Cron
@@ -3013,21 +3010,19 @@ func WriteTypeScript(s *TypeScriptServer, dir string) error {
 			drain = "behavior_drain.ts.tmpl"
 		}
 		files = append(files,
-			struct{ template, name string }{drain, TypeScriptDrainFile},
-			struct{ template, name string }{"bundle.ts.tmpl", TypeScriptBundleFile},
-			struct{ template, name string }{"workers.d.ts.tmpl", TypeScriptWorkersTypesFile},
+			entryFile{drain, TypeScriptDrainFile},
+			entryFile{"bundle.ts.tmpl", TypeScriptBundleFile},
+			entryFile{"workers.d.ts.tmpl", TypeScriptWorkersTypesFile},
 		)
 	} else if s.Workers {
 		files = append(files,
-			struct{ template, name string }{"fetch.ts.tmpl", TypeScriptFetchFile},
-			struct{ template, name string }{"bundle.ts.tmpl", TypeScriptBundleFile},
-			struct{ template, name string }{"workers.d.ts.tmpl", TypeScriptWorkersTypesFile},
+			entryFile{"fetch.ts.tmpl", TypeScriptFetchFile},
+			entryFile{"bundle.ts.tmpl", TypeScriptBundleFile},
+			entryFile{"workers.d.ts.tmpl", TypeScriptWorkersTypesFile},
 		)
 	}
-	for _, f := range files {
-		if err := render(f.template, filepath.Join(dir, f.name), s); err != nil {
-			return fmt.Errorf("servergen: %s %s: %w", s.Kind, s.Name, err)
-		}
+	if err := writeEntrypoint(dir, s, files); err != nil {
+		return fmt.Errorf("servergen: %s %s: %w", s.Kind, s.Name, err)
 	}
 	return nil
 }

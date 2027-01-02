@@ -1003,16 +1003,94 @@ func (p *planJob) write(w *yamlWriter) {
 	step{name: "Plan the commit", id: "keys", run: p.script}.write(w)
 }
 
+// A task and one unit of a matrix use the same runner selection, service
+// containers, inputs, pass cache and artifact handling. A matrix supplies
+// its unit name and keys at run time. Only plain jobs export job outputs.
+type githubJob struct {
+	name            string
+	task            tasks.Task
+	family          *tasks.Family
+	platform, image string
+	reuse           bool
+	plan            *planJob
+}
+
 // writeTaskJob writes the job of one task. plan is the workflow's plan
 // job, nil for a workflow that reuses nothing.
 func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githubTasksSection, plan *planJob, name string) error {
-	task := file.Tasks[name]
-	// reuse is set for a task whose pass the workflow keeps: one with a
-	// key (or pre-key), in a workflow that plans.
-	reuse := plan.has(name)
-	pending := plan.isPending(name)
-	hasContent := reuse && plan.graph.hasContentOutput[name]
-	needsKey := reuse && plan.graph.needsKeyOutput[name]
+	return (githubJob{
+		name: name, task: file.Tasks[name], plan: plan, reuse: plan.has(name),
+		platform: file.PlatformOf(name), image: file.ImageOf(name),
+	}).write(w, service, file, section)
+}
+
+// writeFamilyJob writes one GitHub Actions matrix job for task family name.
+func writeFamilyJob(w *yamlWriter, service string, file *tasks.File, section githubTasksSection, plan *planJob, name string) error {
+	family := file.Families[name]
+	task := tasks.Task{
+		Run: family.Run, Env: family.Env, Sections: family.Sections,
+		Uses: family.Uses, Services: family.Services, Outputs: family.Outputs,
+	}
+	for _, after := range family.After {
+		switch {
+		case after.Task != "":
+			task.After = append(task.After, after.Task)
+		case after.Family != "":
+			task.After = append(task.After, after.Family)
+		default:
+			return fmt.Errorf("after names neither a task nor a task family")
+		}
+	}
+	return (githubJob{
+		name: name, task: task, family: &family, plan: plan, reuse: plan != nil && plan.reuse && family.Hermetic,
+		platform: file.PlatformOfFamily(name), image: file.ImageOfFamily(name),
+	}).write(w, service, file, section)
+}
+
+// matrixOverrides checks units in sorted order. A per-unit expression
+// is only needed for fields that differ from the family.
+func matrixOverrides(family *tasks.Family, own githubTaskSection) (bool, bool, error) {
+	if family == nil {
+		return false, false, nil
+	}
+	hasUnitRunsOn := false
+	hasUnitTimeout := false
+	checkUnitSection := func(label string, raw json.RawMessage) error {
+		var unitSec githubTaskSection
+		if err := strictJSON(raw, &unitSec); err != nil {
+			return fmt.Errorf("%s: %w", label, err)
+		}
+		if unitSec.RunsOn != "" && unitSec.RunsOn != own.RunsOn {
+			hasUnitRunsOn = true
+		}
+		if unitSec.TimeoutMinutes > 0 && unitSec.TimeoutMinutes != own.TimeoutMinutes {
+			hasUnitTimeout = true
+		}
+		return nil
+	}
+	for _, unitName := range slices.Sorted(maps.Keys(family.UnitSections)) {
+		raw, ok := family.UnitSections[unitName][GitHubRenderer]
+		if !ok {
+			continue
+		}
+		if err := checkUnitSection(fmt.Sprintf("unitSections[%q].sections.%s", unitName, GitHubRenderer), raw); err != nil {
+			return false, false, err
+		}
+	}
+	for _, unitName := range slices.Sorted(maps.Keys(family.UnitOverrides)) {
+		raw, ok := family.UnitOverrides[unitName].Sections[GitHubRenderer]
+		if !ok {
+			continue
+		}
+		if err := checkUnitSection(fmt.Sprintf("unitOverrides[%q].sections.%s", unitName, GitHubRenderer), raw); err != nil {
+			return false, false, err
+		}
+	}
+	return hasUnitRunsOn, hasUnitTimeout, nil
+}
+
+func (j githubJob) writeHeader(w *yamlWriter, section githubTasksSection, envNames []string) error {
+	name, task, plan := j.name, j.task, j.plan
 	var own githubTaskSection
 	if raw, ok := task.Sections[GitHubRenderer]; ok {
 		if err := strictJSON(raw, &own); err != nil {
@@ -1020,6 +1098,10 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 		}
 	}
 
+	hasUnitRunsOn, hasUnitTimeout, err := matrixOverrides(j.family, own)
+	if err != nil {
+		return err
+	}
 	// GitHub reads ${{ }} in a workflow before any shell does, so a
 	// command or a variable that holds one would not run as written.
 	for _, arg := range task.Run {
@@ -1027,7 +1109,6 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 			return fmt.Errorf("its command holds %q, and GitHub would read the ${{ }} as an expression before the command runs", arg)
 		}
 	}
-	envNames := slices.Sorted(maps.Keys(task.Env))
 	for _, key := range envNames {
 		switch {
 		case key == taskOutputsEnv || key == taskUsesEnv || key == taskArtifactsEnv || key == taskPassEnv || key == taskKeyEnv:
@@ -1042,14 +1123,14 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 		runsOn = section.RunsOn
 	}
 	if runsOn == "" {
-		platform := file.PlatformOf(name)
+		platform := j.platform
 		hosted, ok := runnerOf[platform]
 		if !ok {
 			return fmt.Errorf("runs on platform %s, which no GitHub-hosted runner the renderer knows is; name its runner in sections.%s.runsOn", platform, GitHubRenderer)
 		}
 		runsOn = hosted
 	}
-	image := file.ImageOf(name)
+	image := j.image
 	if image != "" && section.ImageRepository == "" {
 		return fmt.Errorf("runs from image %s, and GitHub pulls an image by its repository and digest; give @tasks sections.%s.imageRepository, the repository that holds it", image, GitHubRenderer)
 	}
@@ -1066,20 +1147,49 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 	for _, after := range task.After {
 		needs[after] = true
 	}
-	if reuse {
+	if j.reuse || j.family != nil {
 		needs[plan.id] = true
 	}
 
 	w.line(1, name+":")
-	w.line(2, "name: "+scalar(name))
+	if j.family != nil {
+		w.line(2, "name: ${{ matrix.name }}")
+	} else {
+		w.line(2, "name: "+scalar(name))
+	}
 	if len(needs) > 0 {
 		w.line(2, "needs: ["+strings.Join(slices.Sorted(maps.Keys(needs)), ", ")+"]")
 	}
-	if own.If != "" {
+	if j.family != nil {
+		jobIf := "needs." + plan.id + ".outputs." + name + " != '[]'"
+		if own.If != "" {
+			cond := strings.TrimSpace(own.If)
+			if strings.HasPrefix(cond, "${{") && strings.HasSuffix(cond, "}}") {
+				cond = strings.TrimSpace(cond[3 : len(cond)-2])
+			}
+			jobIf = "(" + jobIf + ") && (" + cond + ")"
+		}
+
+		w.line(2, "if: "+scalar(jobIf))
+		w.line(2, "strategy:")
+		w.line(3, "fail-fast: false")
+		w.line(3, "matrix:")
+		w.line(4, "include: ${{ fromJSON(needs."+plan.id+".outputs."+name+") }}")
+	} else if own.If != "" {
 		w.line(2, "if: "+scalar(own.If))
 	}
-	w.line(2, "runs-on: "+scalar(runsOn))
-	if own.TimeoutMinutes > 0 {
+	if hasUnitRunsOn {
+		w.line(2, "runs-on: "+scalar("${{ matrix.sections."+GitHubRenderer+".runsOn || "+ghExprString(runsOn)+" }}"))
+	} else {
+		w.line(2, "runs-on: "+scalar(runsOn))
+	}
+	if hasUnitTimeout {
+		defaultTimeout := own.TimeoutMinutes
+		if defaultTimeout == 0 {
+			defaultTimeout = githubDefaultTimeoutMinutes
+		}
+		w.line(2, fmt.Sprintf("timeout-minutes: ${{ matrix.sections.%s.timeoutMinutes || %d }}", GitHubRenderer, defaultTimeout))
+	} else if own.TimeoutMinutes > 0 {
 		w.line(2, fmt.Sprintf("timeout-minutes: %d", own.TimeoutMinutes))
 	}
 	if image != "" {
@@ -1095,6 +1205,57 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 			w.line(4, "image: "+scalar(svc.Image))
 		}
 	}
+	return nil
+}
+
+// passSetup takes the plan's key or completes it once upstream outputs arrive.
+func (j githubJob) passSetup(hasContent bool) step {
+	plan, name := j.plan, j.name
+	key := "${{ needs." + plan.id + ".outputs." + name + " }}"
+	preKey := "${{ needs." + plan.id + ".outputs.pre_" + name + " }}"
+	if j.family != nil {
+		key, preKey = "${{ matrix.key }}", "${{ matrix.preKey }}"
+	}
+	if plan.isPending(name) {
+		return completeKeyStep(preKey, plan.graph.awaits[name], hasContent)
+	}
+	mkdirDirs := `"$RUNNER_TEMP/task/pass/outputs" "$RUNNER_TEMP/task/uses" "$RUNNER_TEMP/task/artifacts"`
+	if hasContent {
+		mkdirDirs = `"$RUNNER_TEMP/task/pass/outputs" "$RUNNER_TEMP/task/pass/digests" "$RUNNER_TEMP/task/uses" "$RUNNER_TEMP/task/artifacts"`
+	}
+	return step{
+		// A key the plan did not give would be every commit's:
+		// the job stops before it looks a pass up under none.
+		name: "Name the task's directories",
+		env:  [][2]string{{taskKeyEnv, key}},
+		run: strings.Join([]string{
+			`test -n "$` + taskKeyEnv + `"`,
+			`mkdir -p ` + mkdirDirs,
+			`{`,
+			`  echo "` + taskKeyEnv + `=$` + taskKeyEnv + `"`,
+			`  echo "` + taskPassEnv + `=$RUNNER_TEMP/task/pass"`,
+			`  echo "` + taskOutputsEnv + `=$RUNNER_TEMP/task/pass/outputs"`,
+			`  echo "` + taskUsesEnv + `=$RUNNER_TEMP/task/uses"`,
+			`  echo "` + taskArtifactsEnv + `=$RUNNER_TEMP/task/artifacts"`,
+			`} >> "$GITHUB_ENV"`,
+		}, "\n"),
+	}
+}
+
+func (j githubJob) write(w *yamlWriter, service string, file *tasks.File, section githubTasksSection) error {
+	name, task, plan, reuse := j.name, j.task, j.plan, j.reuse
+	envNames := slices.Sorted(maps.Keys(task.Env))
+	if err := j.writeHeader(w, section, envNames); err != nil {
+		return err
+	}
+	matrix := j.family != nil
+	unit := name
+	if matrix {
+		unit = "${{ matrix.name }}"
+	}
+	contentKeys := reuse && !matrix
+	hasContent := contentKeys && plan.graph.hasContentOutput[name]
+	needsKey := contentKeys && plan.graph.needsKeyOutput[name]
 	var packed, values, contentOutputs []tasks.Output
 	for _, out := range task.Outputs {
 		if out.Kind == tasks.OutputPaths || out.Kind == "" {
@@ -1102,19 +1263,21 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 		} else {
 			values = append(values, out)
 		}
-		if reuse && out.OutputKeyBy() == tasks.OutputKeyByContent {
+		if contentKeys && out.OutputKeyBy() == tasks.OutputKeyByContent {
 			contentOutputs = append(contentOutputs, out)
 		}
 	}
 	var jobOutputs []string
-	for _, out := range values {
-		jobOutputs = append(jobOutputs, out.Name)
-	}
-	for _, out := range contentOutputs {
-		jobOutputs = append(jobOutputs, "_digest_"+out.Name)
-	}
-	if needsKey {
-		jobOutputs = append(jobOutputs, "_key")
+	if !matrix {
+		for _, out := range values {
+			jobOutputs = append(jobOutputs, out.Name)
+		}
+		for _, out := range contentOutputs {
+			jobOutputs = append(jobOutputs, "_digest_"+out.Name)
+		}
+		if needsKey {
+			jobOutputs = append(jobOutputs, "_key")
+		}
 	}
 	sort.Strings(jobOutputs)
 	if len(jobOutputs) > 0 {
@@ -1138,39 +1301,13 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 	switch {
 	case reuse:
 		archives = taskPassEnv
-		var initStep step
-		if pending {
-			initStep = completeKeyStep("${{ needs."+plan.id+".outputs.pre_"+name+" }}", plan.graph.awaits[name], hasContent)
-		} else {
-			mkdirDirs := `"$RUNNER_TEMP/task/pass/outputs" "$RUNNER_TEMP/task/uses" "$RUNNER_TEMP/task/artifacts"`
-			if hasContent {
-				mkdirDirs = `"$RUNNER_TEMP/task/pass/outputs" "$RUNNER_TEMP/task/pass/digests" "$RUNNER_TEMP/task/uses" "$RUNNER_TEMP/task/artifacts"`
-			}
-			initStep = step{
-				// A key the plan did not give would be every commit's:
-				// the job stops before it looks a pass up under none.
-				name: "Name the task's directories",
-				env:  [][2]string{{taskKeyEnv, "${{ needs." + plan.id + ".outputs." + name + " }}"}},
-				run: strings.Join([]string{
-					`test -n "$` + taskKeyEnv + `"`,
-					`mkdir -p ` + mkdirDirs,
-					`{`,
-					`  echo "` + taskKeyEnv + `=$` + taskKeyEnv + `"`,
-					`  echo "` + taskPassEnv + `=$RUNNER_TEMP/task/pass"`,
-					`  echo "` + taskOutputsEnv + `=$RUNNER_TEMP/task/pass/outputs"`,
-					`  echo "` + taskUsesEnv + `=$RUNNER_TEMP/task/uses"`,
-					`  echo "` + taskArtifactsEnv + `=$RUNNER_TEMP/task/artifacts"`,
-					`} >> "$GITHUB_ENV"`,
-				}, "\n"),
-			}
-		}
 		steps = append(steps,
-			initStep,
+			j.passSetup(hasContent),
 			step{
 				name: "Look for a pass under the task's key",
 				id:   "pass",
 				uses: &actionCacheRestore,
-				with: [][2]string{{"path", "${{ env." + taskPassEnv + " }}"}, {"key", passKey(service, name)}},
+				with: [][2]string{{"path", "${{ env." + taskPassEnv + " }}"}, {"key", passKey(service, unit)}},
 			},
 			ran(step{name: "Check out", uses: &actionCheckout}))
 	case len(task.Uses) > 0 || len(task.Outputs) > 0:
@@ -1191,22 +1328,33 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 
 	// What the task uses, in place before its command starts: the files
 	// of a paths output at their paths, and a value as a file.
-	useSteps, err := buildUsesSteps(file, task.Uses, false, ran)
+	useSteps, err := buildUsesSteps(file, task.Uses, matrix, ran)
 	if err != nil {
 		return err
 	}
 	steps = append(steps, useSteps...)
 
-	run := step{name: "Run", run: shellCommand(task.Run)}
-	for _, key := range envNames {
-		run.env = append(run.env, [2]string{key, task.Env[key]})
+	if matrix {
+		steps = append(steps, ran(familyRunStep(task.Run, task.Env, envNames)))
+	} else {
+		run := step{name: "Run", run: shellCommand(task.Run)}
+		for _, key := range envNames {
+			run.env = append(run.env, [2]string{key, task.Env[key]})
+		}
+		steps = append(steps, ran(run))
 	}
-	steps = append(steps, ran(run))
 
 	for _, out := range packed {
 		patterns := make([]string, 0, len(out.Paths))
+		var used placeholderUsage
 		for _, pattern := range out.Paths {
-			patterns = append(patterns, shellGlob(pattern))
+			if matrix {
+				p, u := shellGlobWithPlaceholders(pattern)
+				patterns = append(patterns, p)
+				used.merge(u)
+			} else {
+				patterns = append(patterns, shellGlob(pattern))
+			}
 		}
 		archive := fmt.Sprintf(`"$%s/%s.tar"`, archives, out.Name)
 		// A pattern is the shell's to expand, and one that matches
@@ -1215,9 +1363,10 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 		steps = append(steps, ran(step{
 			name:  "Pack " + out.Name,
 			shell: "bash",
+			env:   used.envPairs(),
 			run:   "shopt -s globstar nullglob dotglob\ntar -cf " + archive + " -- " + strings.Join(patterns, " "),
 		}))
-		if reuse && out.OutputKeyBy() == tasks.OutputKeyByContent {
+		if contentKeys && out.OutputKeyBy() == tasks.OutputKeyByContent {
 			steps = append(steps, ran(digestPathsStep(out, patterns)))
 		}
 	}
@@ -1230,7 +1379,7 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 		var keep []string
 		for _, out := range values {
 			keep = append(keep, fmt.Sprintf(`test -f "$%s/%s"`, taskOutputsEnv, out.Name))
-			if out.OutputKeyBy() == tasks.OutputKeyByContent {
+			if contentKeys && out.OutputKeyBy() == tasks.OutputKeyByContent {
 				switch out.Kind {
 				case tasks.OutputValue:
 					keep = append(keep,
@@ -1257,7 +1406,7 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 			ran(step{
 				name: "Keep the pass under the task's key",
 				uses: &actionCacheSave,
-				with: [][2]string{{"path", "${{ env." + taskPassEnv + " }}"}, {"key", passKey(service, name)}},
+				with: [][2]string{{"path", "${{ env." + taskPassEnv + " }}"}, {"key", passKey(service, unit)}},
 			}))
 	}
 	// An output goes on from where it was packed, or from the pass the
@@ -1267,7 +1416,7 @@ func writeTaskJob(w *yamlWriter, service string, file *tasks.File, section githu
 			name: "Upload " + out.Name,
 			uses: &actionUpload,
 			with: [][2]string{
-				{"name", name + "." + out.Name},
+				{"name", unit + "." + out.Name},
 				{"path", "${{ env." + archives + " }}/" + out.Name + ".tar"},
 				{"if-no-files-found", "error"},
 			},
@@ -1380,270 +1529,6 @@ func buildUsesSteps(file *tasks.File, uses []tasks.Use, isFamily bool, ran func(
 		steps = append(steps, ran(step{name: "Put what the task uses in place", env: placeEnv, run: strings.Join(place, "\n")}))
 	}
 	return steps, nil
-}
-
-// writeFamilyJob writes one GitHub Actions matrix job for task family name.
-func writeFamilyJob(w *yamlWriter, service string, file *tasks.File, section githubTasksSection, plan *planJob, name string) error {
-	family := file.Families[name]
-	reuse := plan != nil && plan.reuse && family.Hermetic
-	pending := reuse && plan.isPending(name)
-
-	var own githubTaskSection
-	if raw, ok := family.Sections[GitHubRenderer]; ok {
-		if err := strictJSON(raw, &own); err != nil {
-			return fmt.Errorf("sections.%s: %w", GitHubRenderer, err)
-		}
-	}
-	hasUnitRunsOn := false
-	hasUnitTimeout := false
-	checkUnitSection := func(label string, raw json.RawMessage) error {
-		var unitSec githubTaskSection
-		if err := strictJSON(raw, &unitSec); err != nil {
-			return fmt.Errorf("%s: %w", label, err)
-		}
-		if unitSec.RunsOn != "" && unitSec.RunsOn != own.RunsOn {
-			hasUnitRunsOn = true
-		}
-		if unitSec.TimeoutMinutes > 0 && unitSec.TimeoutMinutes != own.TimeoutMinutes {
-			hasUnitTimeout = true
-		}
-		return nil
-	}
-	for _, unitName := range slices.Sorted(maps.Keys(family.UnitSections)) {
-		raw, ok := family.UnitSections[unitName][GitHubRenderer]
-		if !ok {
-			continue
-		}
-		if err := checkUnitSection(fmt.Sprintf("unitSections[%q].sections.%s", unitName, GitHubRenderer), raw); err != nil {
-			return err
-		}
-	}
-	for _, unitName := range slices.Sorted(maps.Keys(family.UnitOverrides)) {
-		raw, ok := family.UnitOverrides[unitName].Sections[GitHubRenderer]
-		if !ok {
-			continue
-		}
-		if err := checkUnitSection(fmt.Sprintf("unitOverrides[%q].sections.%s", unitName, GitHubRenderer), raw); err != nil {
-			return err
-		}
-	}
-
-	for _, arg := range family.Run {
-		if strings.Contains(arg, "${{") {
-			return fmt.Errorf("its command holds %q, and GitHub would read the ${{ }} as an expression before the command runs", arg)
-		}
-	}
-	envNames := slices.Sorted(maps.Keys(family.Env))
-	for _, key := range envNames {
-		switch {
-		case key == taskOutputsEnv || key == taskUsesEnv || key == taskArtifactsEnv || key == taskPassEnv || key == taskKeyEnv:
-			return fmt.Errorf("its env sets %s, which the workflow sets for every task", key)
-		case strings.Contains(family.Env[key], "${{"):
-			return fmt.Errorf("its env %s holds %q, and GitHub would read the ${{ }} as an expression", key, family.Env[key])
-		}
-	}
-
-	defaultRunsOn := own.RunsOn
-	if defaultRunsOn == "" {
-		defaultRunsOn = section.RunsOn
-	}
-	if defaultRunsOn == "" {
-		platform := file.PlatformOfFamily(name)
-		hosted, ok := runnerOf[platform]
-		if !ok {
-			return fmt.Errorf("runs on platform %s, which no GitHub-hosted runner the renderer knows is; name its runner in sections.%s.runsOn", platform, GitHubRenderer)
-		}
-		defaultRunsOn = hosted
-	}
-	image := file.ImageOfFamily(name)
-	if image != "" && section.ImageRepository == "" {
-		return fmt.Errorf("runs from image %s, and GitHub pulls an image by its repository and digest; give @tasks sections.%s.imageRepository, the repository that holds it", image, GitHubRenderer)
-	}
-
-	needs := map[string]bool{plan.id: true}
-	for _, use := range family.Uses {
-		if use.Task != "" {
-			needs[use.Task] = true
-		} else if use.Family != "" {
-			needs[use.Family] = true
-		}
-	}
-	for _, after := range family.After {
-		switch {
-		case after.Task != "":
-			needs[after.Task] = true
-		case after.Family != "":
-			needs[after.Family] = true
-		default:
-			return fmt.Errorf("after names neither a task nor a task family")
-		}
-	}
-
-	jobIf := "needs." + plan.id + ".outputs." + name + " != '[]'"
-	if own.If != "" {
-		cond := strings.TrimSpace(own.If)
-		if strings.HasPrefix(cond, "${{") && strings.HasSuffix(cond, "}}") {
-			cond = strings.TrimSpace(cond[3 : len(cond)-2])
-		}
-		jobIf = "(" + jobIf + ") && (" + cond + ")"
-	}
-
-	w.line(1, name+":")
-	w.line(2, "name: ${{ matrix.name }}")
-	w.line(2, "needs: ["+strings.Join(slices.Sorted(maps.Keys(needs)), ", ")+"]")
-	w.line(2, "if: "+scalar(jobIf))
-	w.line(2, "strategy:")
-	w.line(3, "fail-fast: false")
-	w.line(3, "matrix:")
-	w.line(4, "include: ${{ fromJSON(needs."+plan.id+".outputs."+name+") }}")
-	if hasUnitRunsOn {
-		w.line(2, "runs-on: "+scalar("${{ matrix.sections."+GitHubRenderer+".runsOn || "+ghExprString(defaultRunsOn)+" }}"))
-	} else {
-		w.line(2, "runs-on: "+scalar(defaultRunsOn))
-	}
-	if hasUnitTimeout {
-		defaultTimeout := own.TimeoutMinutes
-		if defaultTimeout == 0 {
-			defaultTimeout = githubDefaultTimeoutMinutes
-		}
-		w.line(2, fmt.Sprintf("timeout-minutes: ${{ matrix.sections.%s.timeoutMinutes || %d }}", GitHubRenderer, defaultTimeout))
-	} else if own.TimeoutMinutes > 0 {
-		w.line(2, fmt.Sprintf("timeout-minutes: %d", own.TimeoutMinutes))
-	}
-	if image != "" {
-		w.line(2, "container: "+scalar(section.ImageRepository+"@"+image))
-	}
-	if len(family.Services) > 0 {
-		w.line(2, "services:")
-		for _, svc := range family.Services {
-			if !serviceID.MatchString(svc.Name) {
-				return fmt.Errorf("service container %q has a name GitHub does not take as a service's id: letters, digits, hyphens and underscores, not beginning with a digit or a hyphen", svc.Name)
-			}
-			w.line(3, svc.Name+":")
-			w.line(4, "image: "+scalar(svc.Image))
-		}
-	}
-
-	var packed, values []tasks.Output
-	for _, out := range family.Outputs {
-		if out.Kind == tasks.OutputPaths || out.Kind == "" {
-			packed = append(packed, out)
-		} else {
-			values = append(values, out)
-		}
-	}
-
-	var steps []step
-	ran := func(s step) step {
-		if reuse {
-			s.cond = passMissed
-		}
-		return s
-	}
-	archives := taskArtifactsEnv
-	matrixPassKey := passKey(service, "${{ matrix.name }}")
-	switch {
-	case reuse:
-		archives = taskPassEnv
-		var initStep step
-		if pending {
-			initStep = completeKeyStep("${{ matrix.preKey }}", plan.graph.awaits[name], false)
-		} else {
-			initStep = step{
-				name: "Name the task's directories",
-				env:  [][2]string{{taskKeyEnv, "${{ matrix.key }}"}},
-				run: strings.Join([]string{
-					`test -n "$` + taskKeyEnv + `"`,
-					`mkdir -p "$RUNNER_TEMP/task/pass/outputs" "$RUNNER_TEMP/task/uses" "$RUNNER_TEMP/task/artifacts"`,
-					`{`,
-					`  echo "` + taskKeyEnv + `=$` + taskKeyEnv + `"`,
-					`  echo "` + taskPassEnv + `=$RUNNER_TEMP/task/pass"`,
-					`  echo "` + taskOutputsEnv + `=$RUNNER_TEMP/task/pass/outputs"`,
-					`  echo "` + taskUsesEnv + `=$RUNNER_TEMP/task/uses"`,
-					`  echo "` + taskArtifactsEnv + `=$RUNNER_TEMP/task/artifacts"`,
-					`} >> "$GITHUB_ENV"`,
-				}, "\n"),
-			}
-		}
-		steps = append(steps,
-			initStep,
-			step{
-				name: "Look for a pass under the task's key",
-				id:   "pass",
-				uses: &actionCacheRestore,
-				with: [][2]string{{"path", "${{ env." + taskPassEnv + " }}"}, {"key", matrixPassKey}},
-			},
-			ran(step{name: "Check out", uses: &actionCheckout}))
-	case len(family.Uses) > 0 || len(family.Outputs) > 0:
-		steps = append(steps, step{name: "Check out", uses: &actionCheckout}, step{
-			name: "Name the task's directories",
-			run: strings.Join([]string{
-				`mkdir -p "$RUNNER_TEMP/task/outputs" "$RUNNER_TEMP/task/uses" "$RUNNER_TEMP/task/artifacts"`,
-				`{`,
-				`  echo "` + taskOutputsEnv + `=$RUNNER_TEMP/task/outputs"`,
-				`  echo "` + taskUsesEnv + `=$RUNNER_TEMP/task/uses"`,
-				`  echo "` + taskArtifactsEnv + `=$RUNNER_TEMP/task/artifacts"`,
-				`} >> "$GITHUB_ENV"`,
-			}, "\n"),
-		})
-	default:
-		steps = append(steps, step{name: "Check out", uses: &actionCheckout})
-	}
-
-	useSteps, err := buildUsesSteps(file, family.Uses, true, ran)
-	if err != nil {
-		return err
-	}
-	steps = append(steps, useSteps...)
-
-	steps = append(steps, ran(familyRunStep(family.Run, family.Env, envNames)))
-
-	for _, out := range packed {
-		patterns := make([]string, 0, len(out.Paths))
-		var used placeholderUsage
-		for _, pattern := range out.Paths {
-			p, u := shellGlobWithPlaceholders(pattern)
-			patterns = append(patterns, p)
-			used.merge(u)
-		}
-		archive := fmt.Sprintf(`"$%s/%s.tar"`, archives, out.Name)
-		steps = append(steps, ran(step{
-			name:  "Pack " + out.Name,
-			shell: "bash",
-			env:   used.envPairs(),
-			run:   "shopt -s globstar nullglob dotglob\ntar -cf " + archive + " -- " + strings.Join(patterns, " "),
-		}))
-	}
-	if reuse {
-		var keep []string
-		for _, out := range values {
-			keep = append(keep, fmt.Sprintf(`test -f "$%s/%s"`, taskOutputsEnv, out.Name))
-		}
-		keep = append(keep, fmt.Sprintf(`printf '%%s\n' "$%s" > "$%s/key"`, taskKeyEnv, taskPassEnv))
-		steps = append(steps,
-			ran(step{name: "Record the pass", run: strings.Join(keep, "\n")}),
-			ran(step{
-				name: "Keep the pass under the task's key",
-				uses: &actionCacheSave,
-				with: [][2]string{{"path", "${{ env." + taskPassEnv + " }}"}, {"key", matrixPassKey}},
-			}))
-	}
-	for _, out := range packed {
-		steps = append(steps, step{
-			name: "Upload " + out.Name,
-			uses: &actionUpload,
-			with: [][2]string{
-				{"name", "${{ matrix.name }}." + out.Name},
-				{"path", "${{ env." + archives + " }}/" + out.Name + ".tar"},
-				{"if-no-files-found", "error"},
-			},
-		})
-	}
-	w.line(2, "steps:")
-	for _, s := range steps {
-		s.write(w)
-	}
-	return nil
 }
 
 // passKey is the cache key a task's pass is kept under: the workflow's

@@ -9,6 +9,8 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // steps orders the changes, renders them through the dialect and numbers
@@ -159,7 +161,7 @@ func (d *differ) rawSQLAfterRebuilds(phase Phase, rebuilds map[string]*tableRebu
 	step.Hazards = []*Hazard{{
 		ID: HazardID(HazardRawSQL, step.Subject, ""), Class: HazardRawSQL, Subject: step.Subject,
 		Reason: fmt.Sprintf("The phase rebuilds %s, which drops what raw SQL made on them, so the step runs the raw SQL again: %s; the planner cannot judge what it does.",
-			joinAnd(tables), strings.Join(ids, ", ")),
+			ir.JoinAnd(tables), strings.Join(ids, ", ")),
 	}}
 	return step
 }
@@ -330,7 +332,7 @@ func (d *differ) rebuilds(phase Phase, changes []*change) (map[string]*tableRebu
 				if len(p.Down) == 0 {
 					return nil, fmt.Errorf(
 						"sqlmigrate: cannot rebuild %s: raw SQL %s (%s) references it in a SQLite view or external trigger and has no down; add down to @rawSql %q",
-						joinAnd(rebuiltNames), p.ID, p.Origin, p.ID,
+						ir.JoinAnd(rebuiltNames), p.ID, p.Origin, p.ID,
 					)
 				}
 				for _, dep := range append([]*RawSQL{p}, rawSQLDescendants(p.ID, activeChildren)...) {

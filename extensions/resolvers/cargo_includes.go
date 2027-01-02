@@ -40,7 +40,7 @@ func (c *cargoResolution) schemaReads() error {
 		}
 		reads, cached := c.includes[from]
 		if !cached {
-			data, err := c.tree.Read(from)
+			data, err := c.readSource(from)
 			if err != nil {
 				return err
 			}

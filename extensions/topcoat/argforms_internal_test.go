@@ -25,7 +25,7 @@ func TestArgumentControls(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		ref      ir.TypeRef
-		rustType string
+		optional bool
 		location string
 		filter   bool
 		kind     string
@@ -33,33 +33,33 @@ func TestArgumentControls(t *testing.T) {
 		read     string
 		attrs    string
 	}{
-		{name: "id", ref: ir.TypeRef{Name: "string"}, rustType: "String", location: "path", kind: kindPath, control: "hidden", read: "text"},
-		{name: "note", ref: ir.TypeRef{Name: "string"}, rustType: "Option<String>", location: "body", kind: kindValue, control: "text", read: "text", attrs: ` maxlength="4"`},
-		{name: "shade", ref: ir.TypeRef{Name: "Shade"}, rustType: "types::Shade", location: "body", kind: kindValue, control: "select", read: "text"},
-		{name: "shades", ref: ir.TypeRef{Name: "Shade", IsArray: true}, rustType: "Option<Vec<types::Shade>>", location: "query", filter: true, kind: kindGroup, control: "select", read: "text"},
-		{name: "codes", ref: ir.TypeRef{Name: "string", IsArray: true}, rustType: "Vec<String>", location: "query", filter: true, kind: kindRepeated, control: "text", read: "text", attrs: ` maxlength="4"`},
-		{name: "limit", ref: ir.TypeRef{Name: "number"}, rustType: "Option<f64>", location: "query", filter: true, kind: kindValue, control: "number", read: "number", attrs: ` step="any"`},
-		{name: "all", ref: ir.TypeRef{Name: "boolean"}, rustType: "Option<bool>", location: "query", filter: true, kind: kindValue, control: "select", read: "yes_no"},
-		{name: "notify", ref: ir.TypeRef{Name: "boolean"}, rustType: "Option<bool>", location: "body", kind: kindValue, control: "checkbox", read: "boolean"},
-		{name: "on", ref: ir.TypeRef{Name: "boolean"}, rustType: "bool", location: "path", kind: kindPath, control: "hidden", read: "yes_no"},
-		{name: "at", ref: ir.TypeRef{Name: "Temporal.DateTime"}, rustType: "Option<DateTime>", location: "body", kind: kindValue, control: "datetime-local", read: "date_time"},
-		{name: "labels", ref: ir.TypeRef{Name: "string", IsMap: true}, rustType: "HashMap<String, String>", location: "body", kind: kindValue, control: "textarea", read: "json_text"},
-		{name: "grid", ref: ir.TypeRef{Name: "number", IsArray: true, IsArrayOfArrays: true}, rustType: "Vec<Vec<f64>>", location: "body", kind: kindValue, control: "textarea", read: "json_text"},
-		{name: "point", ref: ir.TypeRef{Name: "Point"}, rustType: "types::Point", location: "body", kind: kindValue, control: "textarea", read: "json_text"},
-		{name: "flags", ref: ir.TypeRef{Name: "boolean", IsArray: true}, rustType: "Vec<bool>", location: "body", kind: kindValue, control: "textarea", read: "json_text"},
-		{name: "extra", ref: ir.TypeRef{Name: "Generic.JSON"}, rustType: "serde_json::Value", location: "body", kind: kindValue, control: "textarea", read: "json_text"},
+		{name: "id", ref: ir.TypeRef{Name: "string"}, location: "path", kind: kindPath, control: "hidden", read: "text"},
+		{name: "note", ref: ir.TypeRef{Name: "string"}, optional: true, location: "body", kind: kindValue, control: "text", read: "text", attrs: ` maxlength="4"`},
+		{name: "shade", ref: ir.TypeRef{Name: "Shade"}, location: "body", kind: kindValue, control: "select", read: "text"},
+		{name: "shades", ref: ir.TypeRef{Name: "Shade", IsArray: true}, optional: true, location: "query", filter: true, kind: kindGroup, control: "select", read: "text"},
+		{name: "codes", ref: ir.TypeRef{Name: "string", IsArray: true}, location: "query", filter: true, kind: kindRepeated, control: "text", read: "text", attrs: ` maxlength="4"`},
+		{name: "limit", ref: ir.TypeRef{Name: "number"}, optional: true, location: "query", filter: true, kind: kindValue, control: "number", read: "number", attrs: ` step="any"`},
+		{name: "all", ref: ir.TypeRef{Name: "boolean"}, optional: true, location: "query", filter: true, kind: kindValue, control: "select", read: "yes_no"},
+		{name: "notify", ref: ir.TypeRef{Name: "boolean"}, optional: true, location: "body", kind: kindValue, control: "checkbox", read: "boolean"},
+		{name: "on", ref: ir.TypeRef{Name: "boolean"}, location: "path", kind: kindPath, control: "hidden", read: "yes_no"},
+		{name: "at", ref: ir.TypeRef{Name: "Temporal.DateTime"}, optional: true, location: "body", kind: kindValue, control: "datetime-local", read: "date_time"},
+		{name: "labels", ref: ir.TypeRef{Name: "string", IsMap: true}, location: "body", kind: kindValue, control: "textarea", read: "json_text"},
+		{name: "grid", ref: ir.TypeRef{Name: "number", IsArray: true, IsArrayOfArrays: true}, location: "body", kind: kindValue, control: "textarea", read: "json_text"},
+		{name: "point", ref: ir.TypeRef{Name: "Point"}, location: "body", kind: kindValue, control: "textarea", read: "json_text"},
+		{name: "flags", ref: ir.TypeRef{Name: "boolean", IsArray: true}, location: "body", kind: kindValue, control: "textarea", read: "json_text"},
+		{name: "extra", ref: ir.TypeRef{Name: "Generic.JSON"}, location: "body", kind: kindValue, control: "textarea", read: "json_text"},
 	} {
 		arg := &ir.ArgumentDef{Name: tc.name, TypeRef: tc.ref}
 		if tc.name == "note" || tc.name == "codes" {
 			arg.ValidateMaxLength = &maxLength
 		}
-		param := generator.RustParam{Name: tc.name, Field: tc.name, RustType: tc.rustType}
+		param := generator.RustParam{Name: tc.name, Field: tc.name, TypeName: tc.ref.Name, Optional: tc.optional, RustType: "CustomRendering"}
 		f := schemas.argField(arg, param, tc.location, tc.filter)
 		if f.Kind != tc.kind || f.Control != tc.control || f.Read != tc.read || f.Attrs != tc.attrs {
 			t.Errorf("%s: kind %q control %q read %q attrs %q; want %q %q %q %q", tc.name, f.Kind, f.Control, f.Read, f.Attrs, tc.kind, tc.control, tc.read, tc.attrs)
 		}
 	}
-	at := schemas.argField(&ir.ArgumentDef{Name: "holdUntil", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}}, generator.RustParam{Name: "holdUntil", Field: "hold_until", RustType: "Option<DateTime>"}, "body", false)
+	at := schemas.argField(&ir.ArgumentDef{Name: "holdUntil", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}}, generator.RustParam{Name: "holdUntil", Field: "hold_until", Optional: true, RustType: "Option<DateTime>"}, "body", false)
 	if at.Label != "Hold until (UTC)" {
 		t.Errorf("a date-time argument's label says it is read as UTC: %q", at.Label)
 	}
@@ -78,7 +78,7 @@ func TestBooleanArguments(t *testing.T) {
 		if filter {
 			location = "query"
 		}
-		return schemas.argField(arg, generator.RustParam{Name: name, Field: name, RustType: "Option<bool>"}, location, filter)
+		return schemas.argField(arg, generator.RustParam{Name: name, Field: name, Optional: true, RustType: "Option<bool>"}, location, filter)
 	}
 	for _, tc := range []struct {
 		field         *argField
@@ -121,8 +121,8 @@ func TestArgumentsTheFormKeeps(t *testing.T) {
 			Name:      "add",
 			Method:    "POST",
 			ArgsName:  "NotesAddArgs",
-			BodyArgs:  []generator.RustParam{{Name: tc.name, Field: tc.field, RustType: "Option<String>"}},
-			Input:     &generator.RustInput{RustType: "types::NoteInput", Required: true},
+			BodyArgs:  []generator.RustParam{{Name: tc.name, Field: tc.field, Optional: true, RustType: "Option<String>"}},
+			Input:     &generator.RustInput{TypeName: "NoteInput", RustType: "CustomRendering", Required: true},
 		}
 		op := &ir.FieldDef{Name: "add", Arguments: []*ir.ArgumentDef{{Name: tc.name, TypeRef: ir.TypeRef{Name: "string"}}}}
 		_, reason, err := schemas.argForm(e, op, inputs)

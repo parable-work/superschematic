@@ -28,14 +28,17 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"text/template"
 
+	"golang.org/x/mod/modfile"
+
+	"github.com/parable-work/superschematic/fsutil"
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/envgen"
+	"github.com/parable-work/superschematic/internal/generator/gomodutil"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
@@ -605,7 +608,7 @@ func (r Replace) Line() string {
 	if r.Version != "" {
 		return r.Path + " => " + r.Path + " " + r.Version
 	}
-	return r.Path + " => " + r.Dir
+	return r.Path + " => " + modfile.AutoQuote(r.Dir)
 }
 
 // API is a served API in main.go.
@@ -1582,7 +1585,7 @@ func (s *Server) planModule(in Input, dir string) error {
 		if m.Dir == "" {
 			continue
 		}
-		rel, err := naming.RelPath(dir, m.Dir)
+		rel, err := gomodutil.ReplacePath(dir, m.Dir)
 		if err != nil {
 			return err
 		}
@@ -1749,9 +1752,6 @@ func checkRoutes(in Input) error {
 // claim loop (worker.go.tmpl, D53). Every main.go template takes the wiring
 // they share from wiring.tmpl.
 func Write(s *Server, dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("servergen: %w", err)
-	}
 	main := "main.go.tmpl"
 	switch {
 	case s.Job != nil:
@@ -1763,34 +1763,35 @@ func Write(s *Server, dir string) error {
 	case s.App != nil:
 		main = "app_main.go.tmpl"
 	}
-	files := []struct{ template, name string }{
+	files := []entryFile{
 		{main, MainFile},
 		{"go.mod.tmpl", ModFile},
 	}
 	if len(s.CloudSQL) > 0 {
-		files = append(files, struct{ template, name string }{"cloudsql.go.tmpl", CloudSQLFile})
+		files = append(files, entryFile{"cloudsql.go.tmpl", CloudSQLFile})
 	}
 	if len(s.Buckets) > 0 {
-		files = append(files, struct{ template, name string }{"buckets.go.tmpl", BucketsFile})
+		files = append(files, entryFile{"buckets.go.tmpl", BucketsFile})
 	}
 	if len(s.MemoryStores) > 0 {
-		files = append(files, struct{ template, name string }{"memorystores.go.tmpl", MemoryStoresFile})
+		files = append(files, entryFile{"memorystores.go.tmpl", MemoryStoresFile})
 	}
 	if s.Docker != nil {
-		files = append(files, struct{ template, name string }{"Dockerfile.tmpl", DockerFile}, struct{ template, name string }{"dockerignore.tmpl", DockerIgnoreFile})
+		files = append(files, entryFile{"Dockerfile.tmpl", DockerFile}, entryFile{"dockerignore.tmpl", DockerIgnoreFile})
 	}
-	for _, f := range files {
-		if err := render(f.template, filepath.Join(dir, f.name), s); err != nil {
-			return fmt.Errorf("servergen: %s %s: %w", s.Kind, s.Name, err)
-		}
+	if slices.ContainsFunc(s.APIs, func(a *API) bool { return a.ServiceAuth }) {
+		files = append(files, entryFile{"serviceauth.go.tmpl", ServiceAuthFile})
 	}
-	if err := writeServiceAuth(s, dir); err != nil {
-		return err
+	if slices.ContainsFunc(s.APIs, func(a *API) bool { return a.Identity }) {
+		files = append(files, entryFile{"identity.go.tmpl", IdentityFile})
 	}
-	if err := writeIdentity(s, dir); err != nil {
-		return err
+	if slices.ContainsFunc(s.APIs, func(a *API) bool { return a.CORS }) {
+		files = append(files, entryFile{"cors.go.tmpl", CORSFile})
 	}
-	return writeCORS(s, dir)
+	if err := writeEntrypoint(dir, s, files); err != nil {
+		return fmt.Errorf("servergen: %s %s: %w", s.Kind, s.Name, err)
+	}
+	return nil
 }
 
 // templates is every template of the package parsed into one set, so that
@@ -1814,12 +1815,13 @@ func render(name, path string, data any) error {
 	if strings.HasSuffix(path, ".go") {
 		formatted, err := format.Source(out)
 		if err != nil {
-			_ = os.WriteFile(path, out, 0o644)
+			_, _ = fsutil.WriteFileIfChanged(path, out)
 			return fmt.Errorf("format %s: %w (unformatted output written for debugging)", path, err)
 		}
 		out = formatted
 	}
-	return os.WriteFile(path, out, 0o644)
+	_, err = fsutil.WriteFileIfChanged(path, out)
+	return err
 }
 
 // ImplementationModule is the module the scaffold of an implementation
@@ -1912,7 +1914,7 @@ func implementationReplaces(moduleDir, implModule string, modules []Module) ([]R
 		if mod.Dir == "" {
 			continue
 		}
-		rel, err := replaceDir(moduleDir, mod.Dir)
+		rel, err := gomodutil.ReplacePath(moduleDir, mod.Dir)
 		if err != nil {
 			return nil, err
 		}
@@ -1920,20 +1922,6 @@ func implementationReplaces(moduleDir, implModule string, modules []Module) ([]R
 	}
 	slices.SortFunc(replaces, func(a, b Replace) int { return strings.Compare(a.Path, b.Path) })
 	return replaces, nil
-}
-
-// replaceDir returns targetDir relative to moduleDir as a go.mod local
-// replace path: slash-separated and prefixed with "./" when it does not
-// already begin with "./", "../", or an absolute path.
-func replaceDir(moduleDir, targetDir string) (string, error) {
-	rel, err := naming.RelPath(moduleDir, targetDir)
-	if err != nil {
-		return "", err
-	}
-	if rel != "" && rel != "." && rel != ".." && !strings.HasPrefix(rel, "./") && !strings.HasPrefix(rel, "../") && !filepath.IsAbs(rel) {
-		rel = "./" + rel
-	}
-	return rel, nil
 }
 
 // MissingImplementationReplaces returns each replace directive that
@@ -1944,15 +1932,18 @@ func replaceDir(moduleDir, targetDir string) (string, error) {
 // implementation package directory itself.
 func MissingImplementationReplaces(moduleDir, implModule string, modules []Module) ([]Replace, error) {
 	path := filepath.Join(moduleDir, ModFile)
-	data, err := os.ReadFile(path)
+	directives, err := gomodutil.Replacements(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	want, err := implementationReplaces(moduleDir, implModule, modules)
 	if err != nil {
 		return nil, err
 	}
-	replaced := parseGoModReplaces(data)
+	replaced := make(map[string]bool, len(directives))
+	for _, rep := range directives {
+		replaced[rep.Old.Path] = true
+	}
 	var missing []Replace
 	for _, rep := range want {
 		if !replaced[rep.Path] {
@@ -1961,130 +1952,6 @@ func MissingImplementationReplaces(moduleDir, implModule string, modules []Modul
 	}
 	return missing, nil
 }
-
-// parseGoModReplaces returns the set of module paths that have a replace
-// directive in a go.mod file's bytes, covering both single-line replace
-// directives and replace ( ... ) blocks.
-func parseGoModReplaces(data []byte) map[string]bool {
-	replaced := map[string]bool{}
-	record := func(tokens []string) {
-		arrow := slices.Index(tokens, "=>")
-		if arrow != 1 && arrow != 2 {
-			return
-		}
-		right := len(tokens) - arrow - 1
-		if right != 1 && right != 2 {
-			return
-		}
-		if tokens[0] != "" {
-			replaced[tokens[0]] = true
-		}
-	}
-	inReplace := false
-	for _, line := range strings.Split(string(data), "\n") {
-		tokens := tokenizeGoModLine(line)
-		if len(tokens) == 0 {
-			continue
-		}
-		if inReplace {
-			if end := slices.Index(tokens, ")"); end >= 0 {
-				if end > 0 {
-					record(tokens[:end])
-				}
-				inReplace = false
-				continue
-			}
-			record(tokens)
-			continue
-		}
-		if tokens[0] != "replace" {
-			continue
-		}
-		rest := tokens[1:]
-		if len(rest) == 0 {
-			continue
-		}
-		if rest[0] == "(" {
-			rest = rest[1:]
-			if end := slices.Index(rest, ")"); end >= 0 {
-				if end > 0 {
-					record(rest[:end])
-				}
-				continue
-			}
-			inReplace = true
-			if len(rest) > 0 {
-				record(rest)
-			}
-			continue
-		}
-		record(rest)
-	}
-	return replaced
-}
-
-// tokenizeGoModLine splits one line of a go.mod file into tokens, stripping
-// trailing // comments outside string literals, breaking out '(' and ')' as
-// standalone tokens, and unquoting double-quoted and backtick-quoted strings.
-func tokenizeGoModLine(line string) []string {
-	var tokens []string
-	for i := 0; i < len(line); {
-		switch c := line[i]; {
-		case c == ' ' || c == '\t' || c == '\r':
-			i++
-		case c == '/' && i+1 < len(line) && line[i+1] == '/':
-			return tokens
-		case c == '(' || c == ')':
-			tokens = append(tokens, string(c))
-			i++
-		case c == '"':
-			start := i
-			i++
-			for i < len(line) && line[i] != '"' {
-				if line[i] == '\\' && i+1 < len(line) {
-					i++
-				}
-				i++
-			}
-			if i < len(line) {
-				i++
-			}
-			raw := line[start:i]
-			if unquoted, err := strconv.Unquote(raw); err == nil {
-				tokens = append(tokens, unquoted)
-			} else {
-				tokens = append(tokens, strings.Trim(raw, `"`))
-			}
-		case c == '`':
-			start := i + 1
-			i++
-			for i < len(line) && line[i] != '`' {
-				i++
-			}
-			tokens = append(tokens, line[start:i])
-			if i < len(line) {
-				i++
-			}
-		default:
-			start := i
-			for i < len(line) {
-				ch := line[i]
-				if ch == ' ' || ch == '\t' || ch == '\r' || ch == '(' || ch == ')' || ch == '"' || ch == '`' {
-					break
-				}
-				if ch == '/' && i+1 < len(line) && line[i+1] == '/' {
-					break
-				}
-				i++
-			}
-			tokens = append(tokens, line[start:i])
-		}
-	}
-	return tokens
-}
-
-// moduleLine reads a go.mod's module path.
-var moduleLine = regexp.MustCompile(`(?m)^\s*module\s+("?)([^\s"]+)("?)\s*(//.*)?$`)
 
 // FindModule returns the module that holds dir: the nearest go.mod at dir
 // or above it, up to root and no further. found is false when none does.
@@ -2100,11 +1967,11 @@ func FindModule(dir, root string) (module, moduleDir string, found bool, err err
 	for cur := dir; ; cur = filepath.Dir(cur) {
 		data, err := os.ReadFile(filepath.Join(cur, ModFile))
 		if err == nil {
-			match := moduleLine.FindSubmatch(data)
-			if match == nil {
+			name := modfile.ModulePath(data)
+			if name == "" {
 				return "", "", false, fmt.Errorf("%s names no module", filepath.Join(cur, ModFile))
 			}
-			return string(match[2]), cur, true, nil
+			return name, cur, true, nil
 		}
 		if !os.IsNotExist(err) {
 			return "", "", false, err
@@ -2133,10 +2000,11 @@ func ImportPath(module, moduleDir, dir string) (string, error) {
 
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"quote":               func(s string) string { return fmt.Sprintf("%q", s) },
-		"capitalize":          func(s string) string { return strings.ToUpper(s[:1]) + s[1:] },
-		"dockerPath":          dockerPath,
-		"dockerignorePattern": dockerignorePattern,
+		"serverCompilerOptions": tsutil.ServerCompilerOptions,
+		"quote":                 func(s string) string { return fmt.Sprintf("%q", s) },
+		"capitalize":            func(s string) string { return strings.ToUpper(s[:1]) + s[1:] },
+		"dockerPath":            dockerPath,
+		"dockerignorePattern":   dockerignorePattern,
 		"serviceList": func(apis []*API) string {
 			names := make([]string, len(apis))
 			for i, a := range apis {

@@ -2,8 +2,9 @@ package keyauth
 
 import (
 	"fmt"
-	"slices"
 	"strings"
+
+	"github.com/parable-work/superschematic/registry"
 )
 
 const (
@@ -54,110 +55,52 @@ func DefaultConfig() Config {
 // rejecting unknown keys and invalid values so typos fail the build early.
 func DecodeConfig(table map[string]any) (Config, error) {
 	cfg := DefaultConfig()
-	if len(table) == 0 {
-		return cfg, nil
-	}
-	for key, val := range table {
-		switch key {
-		case "algorithms":
-			algs, err := decodeStringSlice(val, "algorithms")
-			if err != nil {
-				return Config{}, err
-			}
-			if len(algs) == 0 {
-				return Config{}, fmt.Errorf("[extension.%s] algorithms must not be empty", Name)
-			}
-			seen := map[string]bool{}
-			for _, a := range algs {
-				if a != AlgEd25519 && a != AlgSchnorr {
-					return Config{}, fmt.Errorf("[extension.%s] unsupported algorithm %q (supported: %s, %s)", Name, a, AlgEd25519, AlgSchnorr)
-				}
-				if seen[a] {
-					return Config{}, fmt.Errorf("[extension.%s] duplicate algorithm %q", Name, a)
-				}
-				seen[a] = true
-			}
-			cfg.Algorithms = algs
-		case "max_clock_skew_seconds":
-			n, err := decodePositiveInt(val, "max_clock_skew_seconds")
-			if err != nil {
-				return Config{}, err
-			}
-			cfg.MaxClockSkewSeconds = n
-		case "nonce_replay_store":
-			s, ok := val.(string)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] nonce_replay_store must be a string, got %T", Name, val)
-			}
-			cfg.NonceReplayStore = strings.TrimSpace(s)
-		case "replay_fail_closed":
-			b, ok := val.(bool)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] replay_fail_closed must be a boolean, got %T", Name, val)
-			}
-			cfg.ReplayFailClosed = b
-		case "require_owner_attestation_for_agents":
-			b, ok := val.(bool)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] require_owner_attestation_for_agents must be a boolean, got %T", Name, val)
-			}
-			cfg.RequireOwnerAttestationForAgents = b
-		case "federated_issuer":
-			sub, ok := val.(map[string]any)
-			if !ok {
-				return Config{}, fmt.Errorf("[extension.%s] federated_issuer must be a table, got %T", Name, val)
-			}
-			fi, err := decodeFederatedIssuer(sub)
-			if err != nil {
-				return Config{}, err
-			}
-			cfg.FederatedIssuer = fi
-		default:
-			return Config{}, fmt.Errorf("[extension.%s] unknown key %q (known: algorithms, max_clock_skew_seconds, nonce_replay_store, replay_fail_closed, require_owner_attestation_for_agents, federated_issuer)", Name, key)
+	d := registry.ExtensionTable{Name: Name}
+	d.Strings("algorithms", &cfg.Algorithms, func(algs []string) error {
+		if len(algs) == 0 {
+			return fmt.Errorf("[extension.%s] algorithms must not be empty", Name)
 		}
+		seen := map[string]bool{}
+		for _, a := range algs {
+			if a != AlgEd25519 && a != AlgSchnorr {
+				return fmt.Errorf("[extension.%s] unsupported algorithm %q (supported: %s, %s)", Name, a, AlgEd25519, AlgSchnorr)
+			}
+			if seen[a] {
+				return fmt.Errorf("[extension.%s] duplicate algorithm %q", Name, a)
+			}
+			seen[a] = true
+		}
+		return nil
+	})
+	d.PositiveInt("max_clock_skew_seconds", &cfg.MaxClockSkewSeconds)
+	d.TrimmedString("nonce_replay_store", &cfg.NonceReplayStore)
+	d.Bool("replay_fail_closed", &cfg.ReplayFailClosed)
+	d.Bool("require_owner_attestation_for_agents", &cfg.RequireOwnerAttestationForAgents)
+	d.Field("federated_issuer", func(value any) error {
+		sub, ok := value.(map[string]any)
+		if !ok {
+			return fmt.Errorf("[extension.%s] federated_issuer must be a table, got %T", Name, value)
+		}
+		fi, err := decodeFederatedIssuer(sub)
+		cfg.FederatedIssuer = fi
+		return err
+	})
+	if err := d.Decode(table); err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }
 
 func decodeFederatedIssuer(table map[string]any) (FederatedIssuerConfig, error) {
-	fi := FederatedIssuerConfig{
-		MaxVoucherTTLSeconds: DefaultMaxVoucherTTLSeconds,
-	}
-	for key, val := range table {
-		switch key {
-		case "enabled":
-			b, ok := val.(bool)
-			if !ok {
-				return FederatedIssuerConfig{}, fmt.Errorf("[extension.%s.federated_issuer] enabled must be a boolean, got %T", Name, val)
-			}
-			fi.Enabled = b
-		case "jwks_url":
-			s, ok := val.(string)
-			if !ok {
-				return FederatedIssuerConfig{}, fmt.Errorf("[extension.%s.federated_issuer] jwks_url must be a string, got %T", Name, val)
-			}
-			fi.JWKSURL = strings.TrimSpace(s)
-		case "issuer":
-			s, ok := val.(string)
-			if !ok {
-				return FederatedIssuerConfig{}, fmt.Errorf("[extension.%s.federated_issuer] issuer must be a string, got %T", Name, val)
-			}
-			fi.Issuer = strings.TrimSpace(s)
-		case "audience":
-			s, ok := val.(string)
-			if !ok {
-				return FederatedIssuerConfig{}, fmt.Errorf("[extension.%s.federated_issuer] audience must be a string, got %T", Name, val)
-			}
-			fi.Audience = strings.TrimSpace(s)
-		case "max_voucher_ttl_seconds":
-			n, err := decodePositiveInt(val, "federated_issuer.max_voucher_ttl_seconds")
-			if err != nil {
-				return FederatedIssuerConfig{}, err
-			}
-			fi.MaxVoucherTTLSeconds = n
-		default:
-			return FederatedIssuerConfig{}, fmt.Errorf("[extension.%s.federated_issuer] unknown key %q (known: enabled, jwks_url, issuer, audience, max_voucher_ttl_seconds)", Name, key)
-		}
+	fi := DefaultConfig().FederatedIssuer
+	d := registry.ExtensionTable{Name: Name + ".federated_issuer"}
+	d.Bool("enabled", &fi.Enabled)
+	d.TrimmedString("jwks_url", &fi.JWKSURL)
+	d.TrimmedString("issuer", &fi.Issuer)
+	d.TrimmedString("audience", &fi.Audience)
+	d.PositiveInt("max_voucher_ttl_seconds", &fi.MaxVoucherTTLSeconds)
+	if err := d.Decode(table); err != nil {
+		return FederatedIssuerConfig{}, err
 	}
 	if fi.Enabled {
 		if fi.JWKSURL == "" || (!strings.HasPrefix(fi.JWKSURL, "https://") && !strings.HasPrefix(fi.JWKSURL, "http://")) {
@@ -171,44 +114,4 @@ func decodeFederatedIssuer(table map[string]any) (FederatedIssuerConfig, error) 
 		}
 	}
 	return fi, nil
-}
-
-func decodeStringSlice(val any, key string) ([]string, error) {
-	switch list := val.(type) {
-	case []string:
-		return slices.Clone(list), nil
-	case []any:
-		out := make([]string, 0, len(list))
-		for i, item := range list {
-			s, ok := item.(string)
-			if !ok {
-				return nil, fmt.Errorf("[extension.%s] %s[%d] must be a string, got %T", Name, key, i, item)
-			}
-			out = append(out, s)
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("[extension.%s] %s must be an array of strings, got %T", Name, key, val)
-	}
-}
-
-func decodePositiveInt(val any, key string) (int, error) {
-	var n int64
-	switch v := val.(type) {
-	case int:
-		n = int64(v)
-	case int64:
-		n = v
-	case float64:
-		if float64(int64(v)) != v {
-			return 0, fmt.Errorf("[extension.%s] %s must be an integer, got %v", Name, key, v)
-		}
-		n = int64(v)
-	default:
-		return 0, fmt.Errorf("[extension.%s] %s must be an integer, got %T", Name, key, val)
-	}
-	if n <= 0 {
-		return 0, fmt.Errorf("[extension.%s] %s must be positive, got %d", Name, key, n)
-	}
-	return int(n), nil
 }

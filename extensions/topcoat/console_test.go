@@ -491,9 +491,9 @@ func TestAPickerMeetsItsOptionsControls(t *testing.T) {
 	references, lib := read("references.rs"), read("lib.rs")
 	for _, want := range []string{
 		"pub(crate) fn route_controls(router: RouterBuilder, limits: &RateLimits) -> RouterBuilder {",
-		`path: Path::new("/_superschematic/fixture-console-api/_pick/product"),`,
-		"rate_limit: limits.of(&crate::api::operations::PRODUCT_LIST_PRODUCTS),",
-		"timeout: Some(Duration::from_secs(5)),",
+		`.on("/_superschematic/fixture-console-api/_pick/product", pick_refusal),`,
+		".rate_limiter(limits.of(&crate::api::operations::PRODUCT_LIST_PRODUCTS))",
+		".timeout_seconds(5)",
 	} {
 		if !strings.Contains(references, want) {
 			t.Errorf("references.rs lacks %q", want)
@@ -967,7 +967,7 @@ func TestAReferenceToAnotherAPIsOptions(t *testing.T) {
 			"let page = " + hosted + "::operations::supplier_list_suppliers(cx, args).await.ok()?;",
 			"async fn fixture_console_suppliers_api_supplier_list_suppliers_search(cx: &Cx, text: &str, cursor: Option<&str>) -> Option<Result<Listed, String>> {",
 			"async fn supplier_target_picks(cx: &Cx, wanted: &[PickWant]) -> Vec<Option<Pick>> {",
-			"rate_from: Some(|cx: &Cx| try_context::<" + hosted + "::Setup>(cx)?.rate_limits.of(&" + hosted + "::api::operations::SUPPLIER_LIST_SUPPLIERS)),",
+			".rate_limiter_from(|cx: &Cx| try_context::<" + hosted + "::Setup>(cx)?.rate_limits.of(&" + hosted + "::api::operations::SUPPLIER_LIST_SUPPLIERS))",
 		},
 		"src/pages.rs": {
 			".rate_limiter_from(|cx: &Cx| try_context::<" + hosted + "::Setup>(cx)?.rate_limits.of(&" + hosted + "::api::operations::SUPPLIER_LIST_SUPPLIERS))",

@@ -10,6 +10,22 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
+// serviceDatabases lists the named databases of svc in resolution order:
+// authDb first, then the database dependencies in declaration order.
+// A worker without an explicit database uses the first one.
+func serviceDatabases(svc stack.Service) []string {
+	var databases []string
+	if svc.AuthDB != nil && svc.AuthDB.Name != "" {
+		databases = append(databases, svc.AuthDB.Name)
+	}
+	for _, dep := range svc.Dependencies {
+		if dep.Kind == ir.SchemaKindDB && dep.Name != "" {
+			databases = append(databases, dep.Name)
+		}
+	}
+	return databases
+}
+
 // runtimeQueues collects the queues the implementation check leaves to a
 // generated server. Go checks declared workers of its primary database
 // (authDb, otherwise the first DB). Rust and TypeScript check every DB.
@@ -22,15 +38,7 @@ func (r run) runtimeQueues(services []stack.Service, api, language string) map[s
 		if svc.Name != api {
 			continue
 		}
-		var databases []string
-		if svc.AuthDB != nil && svc.AuthDB.Name != "" {
-			databases = append(databases, svc.AuthDB.Name)
-		}
-		for _, dep := range svc.Dependencies {
-			if dep.Kind == ir.SchemaKindDB && dep.Name != "" {
-				databases = append(databases, dep.Name)
-			}
-		}
+		databases := serviceDatabases(svc)
 		if language == APILanguageGo && len(databases) > 1 {
 			databases = databases[:1]
 		}

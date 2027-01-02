@@ -11,6 +11,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/workerdconfig"
 )
 
 // The wake of a worker on Workers (D151). A worker's Worker drains its
@@ -221,16 +222,13 @@ const (
 	wakeRelayBootstrapCompatibilityDate = "2026-09-15"
 )
 
-//go:embed wake-relay.js
-var wakeRelayScript string
-
 //go:embed wake-relay-bootstrap.js
 var wakeRelayBootstrapScript string
 
 // WakeRelayScript returns the script every wake relay's Worker runs: an ES
 // module whose default entrypoint answers a waker's create with its
 // WORKFLOW binding's (#600).
-func WakeRelayScript() string { return wakeRelayScript }
+func WakeRelayScript() string { return workerdconfig.WakeRelayScript }
 
 // WakeRelayBootstrapScript returns the frozen placeholder script every wake
 // relay deploys once in infrastructure so waking drainers can bind
@@ -293,7 +291,7 @@ func wakeRelay(ctx registry.PlatformContext, v accountValues, logs bool) ([]*ir.
 		"modules": []any{map[string]any{
 			"name":          WakeRelayModule,
 			"contentType":   "application/javascript+module",
-			"contentBase64": base64.StdEncoding.EncodeToString([]byte(wakeRelayScript)),
+			"contentBase64": base64.StdEncoding.EncodeToString([]byte(workerdconfig.WakeRelayScript)),
 		}},
 		"compatibilityDate": CompatibilityDate,
 		"bindings": []any{

@@ -38,7 +38,7 @@ require (
 
 replace (
 {{- range .Replaces }}
-	{{ .Path }} => {{ if .Version }}{{ .Path }} {{ .Version }}{{ else }}{{ .Dir }}{{ end }}
+	{{ .Line }}
 {{- end }}
 )
 {{- end }}

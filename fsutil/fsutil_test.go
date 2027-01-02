@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestWriteFileAtomicWritersOfOnePathLeaveOneWholeFileAndNoTemp(t *testing.T) {
@@ -98,5 +99,57 @@ func TestCleanDirWithKeepPreservesNamedEntriesAndSymlinkTargets(t *testing.T) {
 		if _, err := os.Stat(file); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+func TestWriteFileIfChangedKeepsTimesAndPermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "file")
+	put := func(content string, changed bool) {
+		t.Helper()
+		if wrote, err := WriteFileIfChanged(path, []byte(content)); err != nil || wrote != changed {
+			t.Fatalf("write %q: changed = %v, err = %v", content, wrote, err)
+		}
+	}
+	put("first", true)
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	put("second", true)
+	old := time.Unix(100, 0)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	check := func(mode os.FileMode) {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.ModTime().Equal(old) || info.Mode().Perm() != mode {
+			t.Fatalf("mtime = %v, mode = %v", info.ModTime(), info.Mode())
+		}
+	}
+	put("second", false)
+	check(0o600)
+	if err := SyncFile(path, []byte("second"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check(0o755)
+}
+
+func TestWriteFileIfChangedDoesNotFollowSymlink(t *testing.T) {
+	dir := t.TempDir()
+	link, target := filepath.Join(dir, "link"), filepath.Join(dir, "user")
+	if err := os.WriteFile(target, []byte("user"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if wrote, err := WriteFileIfChanged(link, []byte("generated")); err != nil || !wrote {
+		t.Fatalf("write: changed = %v, err = %v", wrote, err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "user" {
+		t.Fatalf("symlink target contains %q: %v", got, err)
 	}
 }

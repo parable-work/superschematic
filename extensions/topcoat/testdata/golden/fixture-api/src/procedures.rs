@@ -16,7 +16,7 @@
 //!
 //! A procedure meets its route's traffic controls (@rateLimit, @bodyLimit,
 //! @timeout) as the route's request does, each refusal answered as a
-//! `ProblemRecord`: `ProcedureControls`, a layer on the procedure's path,
+//! `ProblemRecord`: a layer on the procedure's path,
 //! which `fixture_api` adds.
 //! A rate limit is the operation's one limiter in the app's registry
 //! (`Setup.rate_limits`, D44, amended), so a client has one budget through
@@ -25,20 +25,17 @@
 #![allow(unused_imports)]
 
 use crate::api::runtime::ApiError;
-use crate::api::runtime::{RateLimiter, RateLimits};
+use crate::api::runtime::RateLimits;
 use crate::operations;
 use crate::records::*;
 use crate::wire;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::sync::Arc;
-use std::time::Duration;
+use crate::support::Controls;
 use topcoat::context::Cx;
 use topcoat::router::content::Json;
-use topcoat::router::error::ContentTooLargeError;
-use topcoat::router::request::headers;
+use topcoat::router::RouterBuilder;
 use topcoat::router::response::{IntoResponse, Response};
-use topcoat::router::{Body, BodyLimit, Layer, LayerFuture, Next, Path, RouterBuilder, header, to_bytes};
 use topcoat::runtime::Surrogated;
 use topcoat::runtime::{procedure, record};
 
@@ -117,139 +114,35 @@ fn decode<T: DeserializeOwned>(argument: &str, value: Value) -> Result<T, Proble
     })
 }
 
-/// Adds a `ProcedureControls` layer on the path of each procedure whose
+/// Adds a controls layer on the path of each procedure whose
 /// route has a traffic control, a rate limit taken from `limits`, the app's
 /// registry, which the JSON API's routes and the pages take from too.
 /// `fixture_api` calls it.
 pub(crate) fn route_controls(router: RouterBuilder, limits: &RateLimits) -> RouterBuilder {
     router
         .layer(
-            ProcedureControls::new("/_superschematic/fixture-api/tenant/list-tenants", refusal::<Vec<TenantViewRecord>>)
+            Controls::default()
                 .rate_limiter(limits.of(&crate::api::operations::TENANT_LIST_TENANTS))
-                .body_limit_megabytes(1),
+                .body_limit_megabytes(1)
+                .on("/_superschematic/fixture-api/tenant/list-tenants", refusal::<Vec<TenantViewRecord>>),
         )
         .layer(
-            ProcedureControls::new("/_superschematic/fixture-api/tenant/get-tenant", refusal::<TenantViewRecord>)
+            Controls::default()
                 .rate_limiter(limits.of(&crate::api::operations::TENANT_GET_TENANT))
                 .body_limit_megabytes(1)
-                .timeout_seconds(5),
+                .timeout_seconds(5)
+                .on("/_superschematic/fixture-api/tenant/get-tenant", refusal::<TenantViewRecord>),
         )
-}
-
-/// The traffic controls of a procedure's route, which a call meets as the
-/// route's request meets them (`RouteControls`, D35): the rate limit, the
-/// body limit, then the timeout around the procedure, the decoding of its
-/// arguments included. Each refusal is the route's (429 with
-/// `Retry-After`, 413, 504), answered as the procedure answers one, as a
-/// `ProblemRecord`. The route's caller checks run in the in-process call.
-struct ProcedureControls {
-    path: &'static Path,
-    answer: Refusal,
-    /// The operation's limiter, at its route's rate, from the app's
-    /// registry: the one the JSON API's route and the pages take from, so
-    /// the three share each client's budget. It counts each client by its
-    /// IP address as Topcoat reads it (`client_key`: the peer's, or the
-    /// client's a trusted proxy names), the key the route reads too.
-    rate_limit: Option<Arc<RateLimiter>>,
-    /// The limit in bytes, which the procedure's context carries too
-    /// (`BodyLimit`), so the procedure reads its arguments up to it.
-    body_limit: Option<usize>,
-    timeout: Option<Duration>,
-}
-
-/// How a procedure answers a refusal: `refusal::<Output>`.
-type Refusal = fn(&Cx, ProblemRecord) -> topcoat::Result<Response>;
-
-impl ProcedureControls {
-    fn new(path: &'static str, answer: Refusal) -> Self {
-        Self { path: Path::new(path), answer, rate_limit: None, body_limit: None, timeout: None }
-    }
-
-    /// `@rateLimit({ requestsPerMinute })`, as the operation's limiter in
-    /// the app's registry (`RateLimits::of`).
-    fn rate_limiter(mut self, limiter: Option<Arc<RateLimiter>>) -> Self {
-        self.rate_limit = limiter;
-        self
-    }
-
-    /// `@bodyLimit({ megabytes })`, in mebibytes as the route counts them.
-    fn body_limit_megabytes(mut self, megabytes: usize) -> Self {
-        let bytes = megabytes.saturating_mul(1024 * 1024);
-        self.body_limit = Some(bytes);
-        self
-    }
-
-    /// `@timeout({ seconds })`.
-    fn timeout_seconds(mut self, seconds: u64) -> Self {
-        self.timeout = Some(Duration::from_secs(seconds));
-        self
-    }
-
-    /// The route's refusal `err`, as the procedure answers it.
-    fn refuse(&self, cx: &Cx, err: ApiError) -> topcoat::Result<Response> {
-        (self.answer)(cx, ProblemRecord::from(err))
-    }
-}
-
-impl Layer for ProcedureControls {
-    fn path(&self) -> Option<&Path> {
-        Some(self.path)
-    }
-
-    fn handle<'a>(&'a self, cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
-        Box::pin(async move {
-            if let Some(limiter) = &self.rate_limit
-                && let Err(retry_after) = limiter.take(&crate::client_key(cx))
-            {
-                let mut response = self.refuse(cx, ApiError::too_many_requests("Too Many Requests"))?;
-                response.headers_mut().insert(header::RETRY_AFTER, retry_after.into());
-                return Ok(response);
-            }
-            // The body is read up to the limit before the procedure decodes
-            // it: one that declares more, or sends more, is refused.
-            let (body, extractor_limit) = match self.body_limit {
-                Some(limit) => {
-                    let too_large = || ApiError::payload_too_large("Request body exceeds the accepted size");
-                    let declared = headers(cx)
-                        .get(header::CONTENT_LENGTH)
-                        .and_then(|value| value.to_str().ok())
-                        .and_then(|value| value.parse::<u64>().ok());
-                    if declared.is_some_and(|length| length > limit as u64) {
-                        return self.refuse(cx, too_large());
-                    }
-                    match to_bytes(body, limit).await {
-                        Ok(bytes) => (Body::from(bytes), Some(BodyLimit::max(limit))),
-                        Err(err) if err.is::<ContentTooLargeError>() => return self.refuse(cx, too_large()),
-                        Err(_) => return self.refuse(cx, ApiError::bad_request("The request body could not be read")),
-                    }
-                }
-                None => (body, None),
-            };
-            let procedure = async move {
-                match extractor_limit {
-                    Some(limit) => next.run(&cx.with(limit), body).await,
-                    None => next.run(cx, body).await,
-                }
-            };
-            match self.timeout {
-                Some(timeout) => match tokio::time::timeout(timeout, procedure).await {
-                    Ok(response) => response,
-                    Err(_) => self.refuse(cx, ApiError::gateway_timeout("Gateway Timeout")),
-                },
-                None => procedure.await,
-            }
-        })
-    }
 }
 
 /// A refusal as a procedure that answers `Result<T, ProblemRecord>` sends
 /// it: its `Err`, in the response a call reads.
-fn refusal<T>(cx: &Cx, problem: ProblemRecord) -> topcoat::Result<Response>
+fn refusal<T>(cx: &Cx, err: ApiError) -> topcoat::Result<Response>
 where
     Result<T, ProblemRecord>: Surrogated,
     <Result<T, ProblemRecord> as Surrogated>::Surrogate: serde::Serialize,
 {
-    Json(Err::<T, ProblemRecord>(problem).into_surrogate()).into_response(cx)
+    Json(Err::<T, ProblemRecord>(ProblemRecord::from(err)).into_surrogate()).into_response(cx)
 }
 
 /// session.currentTenant, called from the browser.

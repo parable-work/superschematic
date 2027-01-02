@@ -39,8 +39,7 @@ func (o *APIOutput) HasErasure() bool {
 }
 
 func (b *builder) erasureEndpoint(ep apigen.EndpointInfo, op *ir.ErasureOperation) (EndpointInfo, error) {
-	own := newBuilder(b.schema, b.opts)
-	endpoint, err := own.endpoint(ep)
+	endpoint, err := b.runtimeBuilder().endpoint(ep)
 	if err != nil {
 		return endpoint, err
 	}
@@ -49,11 +48,6 @@ func (b *builder) erasureEndpoint(ep apigen.EndpointInfo, op *ir.ErasureOperatio
 		return endpoint, fmt.Errorf("tsrestgen: %s.%s serves erasure (#926) and its marker is incomplete (database=%q root=%q op=%q)", owner, ep.Operation.Name, op.Database, op.Root, op.Op)
 	}
 	endpoint.Erasure = &ErasureRoute{Set: owner, Database: op.Database, Op: op.Op, Root: op.Root}
-	for pkg, symbols := range own.validatorImports {
-		for symbol := range symbols {
-			b.addImport(b.validatorImports, pkg, symbol)
-		}
-	}
 	return endpoint, nil
 }
 

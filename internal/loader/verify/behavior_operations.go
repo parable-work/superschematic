@@ -264,7 +264,7 @@ func warnQueuesUnrun(schema *ir.Schema, set *ir.OperationSet, td *ir.TypeDef, db
 	if len(kept) == 0 || behaviorWorkerOf(schema, td.Name) {
 		return
 	}
-	r.warnf("", "%s: %s's behaviors keep %s for a worker to run, and %s declares no @behaviorWorker(%s): nothing runs them until a worker does; declare one on this API or another over %s (%s)", set.Name, td.Name, joinAnd(kept), schema.Name, td.Name, db.Name, decisions)
+	r.warnf("", "%s: %s's behaviors keep %s for a worker to run, and %s declares no @behaviorWorker(%s): nothing runs them until a worker does; declare one on this API or another over %s (%s)", set.Name, td.Name, ir.JoinAnd(kept), schema.Name, td.Name, db.Name, decisions)
 }
 
 // warnListensUnrun warns when set serves td, whose uses hear another

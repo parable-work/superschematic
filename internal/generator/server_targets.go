@@ -25,6 +25,7 @@ type serverPlanner struct {
 	workspace servergen.TypeScriptWorkspace
 
 	targets     map[string]*serverTarget
+	entrypoints map[string]bool
 	scaffolding scaffoldIndex
 	appDirs     map[string]string
 	apps        []*appScaffold
@@ -60,7 +61,7 @@ type entrypointInput struct {
 
 func newServerPlanner(r run, name string, services []stack.Service, facts stackFacts, cors map[string]bool, search *servergen.EnvironmentSearchInput) *serverPlanner {
 	p := &serverPlanner{run: r, stackName: name, services: services, facts: facts, cors: cors, search: search,
-		served: make(map[string]*servedService), scaffolding: make(scaffoldIndex), appDirs: make(map[string]string)}
+		served: make(map[string]*servedService), entrypoints: make(map[string]bool), scaffolding: make(scaffoldIndex), appDirs: make(map[string]string)}
 	n := r.Options.Naming
 	p.targets = map[string]*serverTarget{
 		APILanguageGo:         {appDir: n.GoAppDir, template: "go_app", unit: "package", plan: p.goEntrypoint, checkQueue: r.checkGoQueue},
@@ -127,6 +128,7 @@ func (p *serverPlanner) entry(t *serverTarget, in entrypointInput, app *appScaff
 	if app != nil {
 		p.apps = append(p.apps, app)
 	}
+	p.entrypoints[in.Name] = true
 	t.entries = append(t.entries, func() error {
 		dir := servergen.ServerDir(p.Options.OutputRoot, p.stackName, in.Name)
 		if err := write(dir); err != nil {

@@ -75,7 +75,7 @@ func (r run) warnGoModuleReplaces(what string, impl servergen.Implementation, mo
 		names[i], lines[i] = rep.Path, "    "+rep.Line()
 	}
 	r.Warnf("%s, whose go.mod is at %s, has no replace for %s, which %s; the build does not edit go.mod, so add\n\n%s\n\nto its replace directives (D100)",
-		what, r.repositoryPath(modPath), joinAnd(names), why, strings.Join(lines, "\n"))
+		what, r.repositoryPath(modPath), ir.JoinAnd(names), why, strings.Join(lines, "\n"))
 }
 
 // warnScaffoldLacks warns that the scaffold at dir, what, lacks the
@@ -86,7 +86,7 @@ func (r run) warnScaffoldLacks(what, dir string, names []string, why, manifest, 
 		return
 	}
 	r.Warnf("%s, at %s, does not depend on %s, which %s; the build wrote the %s once and does not write it again, so add\n\n%s\n\nto %s (D100)",
-		what, r.repositoryPath(dir), joinAnd(names), why, manifest, lines, where)
+		what, r.repositoryPath(dir), ir.JoinAnd(names), why, manifest, lines, where)
 }
 
 // repositoryPath is dir from the repository root (or ImplementationRoot

@@ -850,3 +850,16 @@ func TestOptionsFromADependencyAPI(t *testing.T) {
 		}
 	})
 }
+
+func TestSplitSourceTarget(t *testing.T) {
+	for _, tc := range []struct{ target, service, name string }{
+		{"", "", ""},
+		{"Row", "", "Row"},
+		{"app.Row", "app", "Row"},
+		{"app.store.Row", "app.store", "Row"},
+	} {
+		if service, name := SplitSourceTarget(tc.target); service != tc.service || name != tc.name {
+			t.Errorf("SplitSourceTarget(%q) = %q, %q", tc.target, service, name)
+		}
+	}
+}

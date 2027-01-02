@@ -170,17 +170,11 @@ func (r *ImportRoute) Starts() bool { return r.Kind == "start" }
 // importEndpoint is an importer's start or cancel as the router mounts it.
 // The implementation has no method for it.
 func (b *builder) importEndpoint(ep apigen.EndpointInfo) (EndpointInfo, error) {
-	own := newBuilder(b.schema, b.opts)
-	endpoint, err := own.endpoint(ep)
+	endpoint, err := b.runtimeBuilder().endpoint(ep)
 	if err != nil {
 		return endpoint, err
 	}
 	op := ep.ImportOperation()
 	endpoint.Import = &ImportRoute{Set: behaviorSet(b.schema, ep.Operation), Kind: op.Kind, Read: op.Read}
-	for pkg, symbols := range own.validatorImports {
-		for symbol := range symbols {
-			b.addImport(b.validatorImports, pkg, symbol)
-		}
-	}
 	return endpoint, nil
 }

@@ -235,7 +235,7 @@ func resolveSubscribableWatches(schema, db *ir.Schema, queryTablesLock map[strin
 		}
 	default:
 		if td := schema.Types[op.TypeRef.Name]; td != nil && td.Source != nil {
-			svc, target := splitTarget(td.Source.Target)
+			svc, target := ir.SplitSourceTarget(td.Source.Target)
 			if svc == dbName {
 				if src := db.Types[target]; src != nil {
 					switch {
@@ -251,7 +251,7 @@ func resolveSubscribableWatches(schema, db *ir.Schema, queryTablesLock map[strin
 				}
 			}
 		} else if op.TypeRef.Name != "" {
-			svc, target := splitTarget(op.TypeRef.Name)
+			svc, target := ir.SplitSourceTarget(op.TypeRef.Name)
 			if svc == "" || svc == dbName {
 				if target == "" {
 					target = op.TypeRef.Name

@@ -1257,10 +1257,10 @@ func (d *differ) diffGraphs() {
 			}
 			var moves []string
 			if len(joins) > 0 {
-				moves = append(moves, joinAnd(joins)+" "+verb(len(joins), "joins", "join"))
+				moves = append(moves, ir.JoinAnd(joins)+" "+verb(len(joins), "joins", "join"))
 			}
 			if len(leaves) > 0 {
-				moves = append(moves, joinAnd(leaves)+" "+verb(len(leaves), "leaves", "leave"))
+				moves = append(moves, ir.JoinAnd(leaves)+" "+verb(len(leaves), "leaves", "leave"))
 			}
 			c := d.add(&change{op: opGraphContent, phase: Expand, subject: tableSubject(tt.Name)})
 			c.addHazard(HazardHistory, "", fmt.Sprintf(

@@ -34,11 +34,17 @@ func TestAFilteredListsFormFiltersIt(t *testing.T) {
 // query's bracket form by the operator its control writes, builds the
 // typed filter in its parse and writes each as one pair; its component
 // names each control as the query parameter it sends and shows the errors
-// at `filter[field]`; forms.rs reads a bracket's key as a step of a name;
+// at `filter[field]`; support.rs reads a bracket's key as a step of a name;
 // and a call without a form, a procedure's, sends no filter.
 func TestAFilteredListsFormHoldsItsFilter(t *testing.T) {
 	files, _ := readCrate(t, registry.DefaultNaming(), pagedService, pagesOutputs())
 	for file, wants := range map[string][]string{
+		"support.rs": {
+			"fn filter_choices(field: &Posted) -> Vec<String> {\n",
+			"fn filter_not_choices(field: &Posted) -> Vec<String> {\n",
+			"fn filter_equal(field: &Posted) -> Option<String> {\n",
+			"                Err(_) if !digits.is_empty() && !digits.contains(['.', '[']) => Segment::Key(digits.to_owned()),\n",
+		},
 		"forms.rs": {
 			"    /// What `kind` is filtered by (D106), the query's `filter[kind][in]`:\n    /// the values chosen, any one of them.\n    pub filter_kind: Vec<String>,\n",
 			"    /// What `name` is filtered by (D106), the query's `filter[name][contains]`:\n    /// text it holds, in any case.\n    pub filter_name: Option<String>,\n",
@@ -69,10 +75,6 @@ func TestAFilteredListsFormHoldsItsFilter(t *testing.T) {
 			"            pairs.push((\"filter[quantity][lte]\".to_owned(), value.clone()));\n",
 			"            pairs.push((\"filter[retiredOn][isNull]\".to_owned(), value.clone()));\n",
 			"                \"filter\" => matches!(rest, [Segment::Key(field), ..] if matches!(field.as_str(), \"id\" | \"name\" | \"kind\" | \"quantity\" | \"weight\" | \"price\" | \"discontinued\" | \"madeAt\" | \"retiredOn\" | \"supplierId\")),\n",
-			"fn filter_choices(field: &Posted) -> Vec<String> {\n",
-			"fn filter_not_choices(field: &Posted) -> Vec<String> {\n",
-			"fn filter_equal(field: &Posted) -> Option<String> {\n",
-			"                Err(_) if !digits.is_empty() && !digits.contains(['.', '[']) => Segment::Key(digits.to_owned()),\n",
 			`<label class="ss-choice"><input type="checkbox" name="filter[kind][in]" value="nut" checked=(checked(&form.filter_kind, "nut"))>"Nut"</label>`,
 			`<label class="ss-choice"><input type="checkbox" name="filter[kind][notIn]" value="nut" checked=(checked(&form.filter_kind_not_in, "nut"))>"Nut"</label>`,
 			"            for message in errors.under(\"filter[kind]\") {\n",

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 /*
@@ -206,7 +208,7 @@ func (d Drop) String() string { return d.Kind + ":" + d.Name }
 func ParseDrop(value string) (Drop, error) {
 	kind, name, ok := strings.Cut(value, ":")
 	if !ok || name == "" || !slices.Contains(DropKinds, kind) {
-		return Drop{}, fmt.Errorf("drop %q: want <kind>:<name>, the kind one of %s (trigger:audit_order)", value, joinAnd(DropKinds))
+		return Drop{}, fmt.Errorf("drop %q: want <kind>:<name>, the kind one of %s (trigger:audit_order)", value, ir.JoinAnd(DropKinds))
 	}
 	return Drop{Kind: kind, Name: name}, nil
 }

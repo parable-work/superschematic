@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -22,15 +23,53 @@ func WriteDisk(b *strings.Builder, name, dir string) {
 	fmt.Fprintf(b, "    (name = %s, disk = (path = %s, writable = true)),\n", CapnpQuote(name), CapnpQuote(dir))
 }
 
-// WriteModules lists the entrypoint followed by the WebAssembly files
-// bundle.ts placed beside it, in import order.
-func WriteModules(b *strings.Builder, main string, wasm []string) {
-	b.WriteString("      modules = [\n")
-	fmt.Fprintf(b, "        (name = \"main.js\", esModule = embed %s),\n", CapnpQuote(main))
+// Module is a file embedded in a Worker, in entrypoint and import order.
+type Module struct {
+	Name string
+	Path string
+	Wasm bool
+}
+
+// BundleModules names the entrypoint and the WebAssembly files bundle.ts
+// placed beside it. Local runners can instead supply their own module list.
+func BundleModules(main string, wasm []string) []Module {
+	modules := []Module{{Name: "main.js", Path: main}}
 	for _, name := range wasm {
-		fmt.Fprintf(b, "        (name = %s, wasm = embed %s),\n", CapnpQuote(name), CapnpQuote(path.Join(path.Dir(main), name)))
+		modules = append(modules, Module{Name: name, Path: path.Join(path.Dir(main), name), Wasm: true})
+	}
+	return modules
+}
+
+// WriteModules writes a bundle's module list.
+func WriteModules(b *strings.Builder, main string, wasm []string) {
+	writeModules(b, BundleModules(main, wasm))
+}
+
+func writeModules(b *strings.Builder, modules []Module) {
+	b.WriteString("      modules = [\n")
+	for _, m := range modules {
+		kind := "esModule"
+		if m.Wasm {
+			kind = "wasm"
+		}
+		fmt.Fprintf(b, "        (name = %s, %s = embed %s),\n", CapnpQuote(m.Name), kind, CapnpQuote(filepath.ToSlash(m.Path)))
 	}
 	b.WriteString("      ],\n")
+}
+
+// WriteWorkerStart opens an application Worker. The caller appends the
+// target-specific bindings and storage and closes the service.
+func WriteWorkerStart(b *strings.Builder, name string, modules []Module, date string, flags []string) {
+	fmt.Fprintf(b, "    (name = %s, worker = (\n", CapnpQuote(name))
+	writeModules(b, modules)
+	fmt.Fprintf(b, "      compatibilityDate = %s,\n", CapnpQuote(date))
+	if len(flags) > 0 {
+		quoted := make([]string, len(flags))
+		for i, flag := range flags {
+			quoted[i] = CapnpQuote(flag)
+		}
+		fmt.Fprintf(b, "      compatibilityFlags = [%s],\n", strings.Join(quoted, ", "))
+	}
 }
 
 // WriteD1Service adds the SQLite-backed D1 service and its disk.

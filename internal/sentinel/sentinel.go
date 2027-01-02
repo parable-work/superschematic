@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/fsutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
@@ -381,7 +382,7 @@ func EmitHandle(servicePath string, cfg *schemaconfig.SchemaConfig, reg *registr
 	if cfg.Kind != ir.SchemaKindAPI {
 		types = HandleTypes{}
 	}
-	sentinelChanged, err := writeIfChanged(path, HandleContent(cfg.Name, cfg.Kind, n, types))
+	sentinelChanged, err := fsutil.WriteFileIfChanged(path, []byte(HandleContent(cfg.Name, cfg.Kind, n, types)))
 	if err != nil {
 		return false, err
 	}
@@ -522,10 +523,10 @@ func EmitTables(servicePath string, content []byte) (bool, error) {
 			}
 			kept = append(kept, line)
 		}
-		unlisted, err := writeIfChanged(index, strings.Join(kept, "\n"))
+		unlisted, err := fsutil.WriteFileIfChanged(index, []byte(strings.Join(kept, "\n")))
 		return removed || unlisted, err
 	}
-	written, err := writeIfChanged(path, string(content))
+	written, err := fsutil.WriteFileIfChanged(path, content)
 	if err != nil {
 		return false, err
 	}
@@ -534,21 +535,6 @@ func EmitTables(servicePath string, content []byte) (bool, error) {
 		return false, err
 	}
 	return written || listed, nil
-}
-
-// writeIfChanged writes content to path only when the current bytes differ,
-// creating parent directories as needed.
-func writeIfChanged(path, content string) (bool, error) {
-	if current, err := os.ReadFile(path); err == nil && string(current) == content {
-		return false, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false, err
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // ensureIndexExport makes sure src/index.ts re-exports the sentinel. A
@@ -567,7 +553,7 @@ func ensureIndexLine(servicePath, line, singleQuoted, header string) (bool, erro
 	path := filepath.Join(servicePath, "src", "index.ts")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return writeIfChanged(path, header+line+"\n")
+		return fsutil.WriteFileIfChanged(path, []byte(header+line+"\n"))
 	}
 	if err != nil {
 		return false, err

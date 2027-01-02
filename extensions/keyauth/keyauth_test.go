@@ -1004,3 +1004,18 @@ func TestKeyAuthEndToEndAndD200WorkloadApprovalVeto(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedConfigErrors(t *testing.T) {
+	for _, tc := range []struct {
+		fields map[string]any
+		want   string
+	}{
+		{map[string]any{"zzz": false, "issuer": false, "enabled": "yes"}, "[extension.keyauth.federated_issuer] enabled must be a boolean, got string"},
+		{map[string]any{"max_voucher_ttl_seconds": 0}, "[extension.keyauth] federated_issuer.max_voucher_ttl_seconds must be positive, got 0"},
+	} {
+		_, err := keyauth.DecodeConfig(map[string]any{"federated_issuer": tc.fields, "replay_fail_closed": "yes"})
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("nested fields %v yielded %v, want %s", tc.fields, err, tc.want)
+		}
+	}
+}

@@ -39,16 +39,8 @@ const (
 	FormatSHA256 = "sha256"
 )
 
-// TooLargeError is a tree's refusal to read a file over its limit.
-type TooLargeError struct {
-	Path  string
-	Size  int64
-	Limit int64
-}
-
-func (e *TooLargeError) Error() string {
-	return fmt.Sprintf("%s is %d bytes, over the %d a resolver reads of one file", e.Path, e.Size, e.Limit)
-}
+// TooLargeError is the shared resolver error for a file over the read limit.
+type TooLargeError = registry.TaskFileTooLargeError
 
 // tree holds a commit's entries; its read gives an entry's bytes.
 type tree struct {

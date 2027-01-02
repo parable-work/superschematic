@@ -115,8 +115,7 @@ func (b *builder) setModeration(output *APIOutput, operations []*ir.ModerationOp
 // its route, parameters, input, and result decoded as an implemented endpoint's,
 // without adding a method to interfaces.ts.
 func (b *builder) moderationEndpoint(ep apigen.EndpointInfo, op *ir.ModerationOperation) (EndpointInfo, error) {
-	own := newBuilder(b.schema, b.opts)
-	endpoint, err := own.endpoint(ep)
+	endpoint, err := b.runtimeBuilder().endpoint(ep)
 	if err != nil {
 		return endpoint, err
 	}
@@ -130,11 +129,6 @@ func (b *builder) moderationEndpoint(ep apigen.EndpointInfo, op *ir.ModerationOp
 		Target:    op.Table,
 		KeyField:  op.KeyField,
 		Operation: op.Operation,
-	}
-	for pkg, symbols := range own.validatorImports {
-		for symbol := range symbols {
-			b.addImport(b.validatorImports, pkg, symbol)
-		}
 	}
 	return endpoint, nil
 }

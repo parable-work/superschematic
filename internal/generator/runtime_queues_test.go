@@ -134,3 +134,29 @@ func TestRuntimeMCPMembers(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerDatabaseResolutionOrder(t *testing.T) {
+	services := []stack.Service{{Name: "elsewhere", AuthDB: &ir.ServiceRef{Name: "other"}}, {
+		Name: "api", AuthDB: &ir.ServiceRef{Name: "primary"},
+		Dependencies: []ir.ServiceRef{
+			{Kind: ir.SchemaKindAPI, Name: "peer"},
+			{Kind: ir.SchemaKindDB},
+			{Kind: ir.SchemaKindDB, Name: "first"},
+			{Kind: ir.SchemaKindDB, Name: "second"},
+		},
+	}}
+	worker := &ir.ResolvedDeployable{Worker: &ir.ResolvedWorker{API: "api", Database: "explicit"}}
+	check := func(want string) {
+		t.Helper()
+		if got := workerDatabase(worker, services); got != want {
+			t.Fatalf("workerDatabase = %q, want %q", got, want)
+		}
+	}
+	check("explicit")
+	worker.Worker.Database = ""
+	check("primary")
+	services[1].AuthDB.Name = ""
+	check("first")
+	services[1].Dependencies = nil
+	check("")
+}

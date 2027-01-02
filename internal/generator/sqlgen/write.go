@@ -15,6 +15,20 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
+// CreateSQL renders the same create.sql as WriteDDL without writing any files.
+// A schema with no DDL produces an empty string.
+func CreateSQL(schema *ir.Schema, opts Options) (string, error) {
+	output, err := Generate(schema, opts)
+	if err != nil {
+		return "", fmt.Errorf("sql for %s: %w", opts.SchemaName, err)
+	}
+	if output == nil {
+		return "", nil
+	}
+	data, err := renderTemplate("create.tmpl", output)
+	return string(data), err
+}
+
 // WriteDDL writes create.sql and drop.sql into outputDir.
 func WriteDDL(output *DDLOutput, outputDir string) error {
 	files := []codegen.ConditionalFile{
