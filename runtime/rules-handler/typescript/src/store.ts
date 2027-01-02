@@ -25,12 +25,13 @@
 import type { DueDeadline, Layout, QueuedChange, QueuedEvent, StoreRead, StoreWrite, Unit } from './contract.js';
 import { refusalOf, RefusalError, type Store } from './host.js';
 import { encode, JSON_CODEC, raw, RawJson, type Codec } from './json.js';
+import { byCodePoint, createSubTable, Moved, SqlStore, type SqlSteps, type SqlValue } from './sql-store.js';
+import { driveSync } from './steps.js';
+
+export { byCodePoint, Moved, type SqlValue };
 
 /** The version of the layout this store writes, kept in dev_meta: rules-dev's LAYOUT_VERSION. */
 export const LAYOUT_VERSION = '2';
-
-/** A value a statement binds. */
-export type SqlValue = string | number | bigint | null | Uint8Array;
 
 /** A prepared statement of a synchronous SQLite binding. */
 export interface SqliteStatement {
@@ -78,10 +79,7 @@ export const TABLES = `CREATE TABLE IF NOT EXISTS dev_meta (key TEXT PRIMARY KEY
 
 /** The DDL of a behavior's shared sub-table on SQLite. */
 export function subTableDdl(table: string): string {
-  return `CREATE TABLE IF NOT EXISTS "${table}" (
-                   namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL, use_id TEXT NOT NULL, tbl TEXT NOT NULL,
-                   key TEXT NOT NULL, data TEXT NOT NULL,
-                   PRIMARY KEY (namespace, schema, id, use_id, tbl, key));`;
+  return createSubTable(`"${table.replaceAll('"', '""')}"`);
 }
 
 // A store failure as the request's refusal: busy while another writer holds
@@ -99,37 +97,11 @@ function failed(error: unknown): RefusalError {
   return new RefusalError(refusalOf('internal', `the development store failed: ${message}`));
 }
 
-// Why a write stopped short: a fence that did not hold. The Postgres and D1
-// stores (./postgres-store.ts, ./d1-store.ts) stop on it too.
-export class Moved extends Error {}
-
-/** Code point order, as Rust and SQLite's BINARY collation order text. */
-export function byCodePoint(a: string, b: string): number {
-  const end = Math.min(a.length, b.length);
-  for (let i = 0; i < end;) {
-    const x = a.codePointAt(i)!;
-    const y = b.codePointAt(i)!;
-    if (x !== y) return x - y;
-    i += x > 0xffff ? 2 : 1;
-  }
-  return a.length - b.length;
-}
-
-type Row = Record<string, unknown>;
-
-function count(changes: number | bigint): number {
-  return typeof changes === 'bigint' ? Number(changes) : changes;
-}
-
 /** The development layout in a SQLite database. */
-export class SqliteStore implements Store {
+export class SqliteStore extends SqlStore<'sync'> implements Store {
   /** The connection, for a test's or an operator's own SQL. */
   readonly connection: SqliteConnection;
-  readonly #codec: Codec;
-  /** The behaviors whose shared sub-tables the store holds, by name: each one's table. */
-  readonly #subTables = new Map<string, string>();
   readonly #statements = new Map<string, SqliteStatement>();
-  #namespace = 'default';
   #open = false;
 
   /**
@@ -138,56 +110,28 @@ export class SqliteStore implements Store {
    * (HandlerModule.layout).
    */
   constructor(connection: SqliteConnection, layout: Layout, codec: Codec = JSON_CODEC) {
+    super(layout, codec, {
+      table: name => name,
+      bind: () => '?',
+      collation: '',
+      failed,
+      rollbackOnStatementError: true,
+      rollback: 'ROLLBACK TO dev_unit; RELEASE dev_unit',
+      release: 'RELEASE dev_unit',
+    });
     this.connection = connection;
-    this.#codec = codec;
     try {
       connection.exec('PRAGMA busy_timeout = 5000');
       connection.exec(TABLES);
-      this.#run("INSERT INTO dev_meta (key, value) VALUES ('layout', ?) ON CONFLICT (key) DO NOTHING", LAYOUT_VERSION);
-      for (const behavior of [...layout.behaviors].sort((a, b) => byCodePoint(a.name, b.name))) {
-        if (!behavior.rowTables) continue;
-        const table = `dev_sub_${behavior.storageKey}`;
-        connection.exec(subTableDdl(table));
-        this.#subTables.set(behavior.name, table);
+      this.#statement("INSERT INTO dev_meta (key, value) VALUES ('layout', ?) ON CONFLICT (key) DO NOTHING").run(LAYOUT_VERSION);
+      for (const table of this.subTableNames()) {
+        connection.exec(createSubTable(table));
       }
     } catch (error) {
       throw failed(error);
     }
   }
 
-  /** The active namespace this store reads and writes. */
-  namespace(): string {
-    return this.#namespace;
-  }
-
-  /** Selects the active namespace for subsequent reads, writes, and queue queries. */
-  setNamespace(namespace: string): void {
-    this.#namespace = namespace === '' ? 'default' : namespace;
-  }
-
-  /** Every namespace holding state in this SQLite database, sorted. */
-  namespaces(): string[] {
-    try {
-      const seen = new Set<string>([this.#namespace]);
-      const rows = this.#all(
-        `SELECT namespace FROM dev_schema_versions
-         UNION SELECT namespace FROM dev_schema_drafts
-         UNION SELECT namespace FROM dev_instances
-         UNION SELECT namespace FROM dev_deadlines
-         UNION SELECT namespace FROM dev_events
-         UNION SELECT namespace FROM dev_changes
-         UNION SELECT namespace FROM dev_shared`,
-      );
-      for (const row of rows) {
-        seen.add(String(row.namespace));
-      }
-      return [...seen].sort(byCodePoint);
-    } catch (error) {
-      throw failed(error);
-    }
-  }
-
-  /** Closes the connection, when it can be closed. */
   close(): void {
     this.#statements.clear();
     (this.connection as Partial<{ close(): void }>).close?.();
@@ -202,163 +146,19 @@ export class SqliteStore implements Store {
     return statement;
   }
 
-  #all(sql: string, ...params: SqlValue[]): Row[] {
-    return this.#statement(sql).all(...params) as Row[];
-  }
-
-  #get(sql: string, ...params: SqlValue[]): Row | undefined {
-    return (this.#statement(sql).get(...params) as Row | null | undefined) ?? undefined;
-  }
-
-  #run(sql: string, ...params: SqlValue[]): number {
-    return count(this.#statement(sql).run(...params).changes);
-  }
-
-  // one runs a write and holds it to change one row.
-  #one(sql: string, ...params: SqlValue[]): void {
-    if (this.#run(sql, ...params) !== 1) {
-      throw new Moved();
-    }
-  }
-
-  #text(value: unknown): string {
-    return encode(value, this.#codec);
-  }
-
-  #subTable(behavior: string): string {
-    const table = this.#subTables.get(behavior);
-    if (table === undefined) {
-      throw new RefusalError(refusalOf('internal', `the development store keeps no sub-table of ${behavior}, which declares none`));
-    }
-    return table;
-  }
-
-  #rowJson(id: string, row: Row): string {
-    return `{"id":${JSON.stringify(id)},"version":${Number(row.version)},"data":${String(row.data)},"owned":${String(row.owned)}}`;
-  }
-
-  #row(type: string, id: string): string | undefined {
-    const row = this.#get('SELECT version, data, owned FROM dev_instances WHERE namespace = ? AND schema = ? AND id = ?', this.#namespace, type, id);
-    return row === undefined ? undefined : this.#rowJson(id, row);
-  }
-
-  #rows(type: string): string[] {
-    return this.#all('SELECT id, version, data, owned FROM dev_instances WHERE namespace = ? AND schema = ? ORDER BY id', this.#namespace, type).map(row =>
-      this.#rowJson(String(row.id), row),
-    );
-  }
-
-  #subRowsText(type: string, id: string, useId: string, table: string): { key: string; text: string }[] {
-    const out: { key: string; text: string }[] = [];
-    for (const subTable of this.#subTables.values()) {
-      for (const row of this.#all(
-        `SELECT key, data FROM "${subTable}" WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND tbl = ? ORDER BY key`,
-        this.#namespace,
-        type,
-        id,
-        useId,
-        table,
-      )) {
-        const key = String(row.key);
-        out.push({ key, text: `{"key":${JSON.stringify(key)},"values":${String(row.data)}}` });
+  protected execute<T>(steps: SqlSteps<T>): T {
+    return driveSync(steps, command => {
+      if (command.kind === 'exec') {
+        this.connection.exec(command.sql);
+        return;
       }
-    }
-    return out.sort((a, b) => byCodePoint(a.key, b.key));
-  }
-
-  #tableSubRowsText(type: string, useId: string, table: string): string[] {
-    const out: { id: string; key: string; text: string }[] = [];
-    for (const subTable of this.#subTables.values()) {
-      for (const row of this.#all(
-        `SELECT id, key, data FROM "${subTable}" WHERE namespace = ? AND schema = ? AND use_id = ? AND tbl = ? ORDER BY id, key`,
-        this.#namespace,
-        type,
-        useId,
-        table,
-      )) {
-        const id = String(row.id);
-        const key = String(row.key);
-        out.push({ id, key, text: `{"id":${JSON.stringify(id)},"row":{"key":${JSON.stringify(key)},"values":${String(row.data)}}}` });
+      const statement = this.#statement(command.sql);
+      switch (command.kind) {
+        case 'all': return statement.all(...command.params);
+        case 'get': return statement.get(...command.params) ?? undefined;
+        case 'run': return Number(statement.run(...command.params).changes);
       }
-    }
-    return out.sort((a, b) => byCodePoint(a.id, b.id) || byCodePoint(a.key, b.key)).map(entry => entry.text);
-  }
-
-  // The values of a shared table's row with its version, a null among them
-  // left out, as SharedRow::new reads them.
-  #shared(type: string, useId: string, table: string, key: string): { values: Record<string, unknown>; version: number } | undefined {
-    const row = this.#get('SELECT data, version FROM dev_shared WHERE namespace = ? AND schema = ? AND use_id = ? AND tbl = ? AND key = ?', this.#namespace, type, useId, table, key);
-    if (row === undefined) return undefined;
-    const values = this.#codec.parse(String(row.data)) as Record<string, unknown>;
-    for (const [name, value] of Object.entries(values)) {
-      if (value === null) delete values[name];
-    }
-    return { values, version: Number(row.version) };
-  }
-
-  /** A row's rows of one use's sub-table, in key order. */
-  subRows(type: string, id: string, useId: string, table: string): { key: string; values: Record<string, unknown> }[] {
-    return this.#subRowsText(type, id, useId, table).map(entry => this.#codec.parse(entry.text) as { key: string; values: Record<string, unknown> });
-  }
-
-  /** The row of a key of a use's shared table, with its version. */
-  sharedRow(type: string, useId: string, table: string, key: string): { key: string; values: Record<string, unknown>; version: number } | undefined {
-    const held = this.#shared(type, useId, table, key);
-    return held === undefined ? undefined : { key, ...held };
-  }
-
-  /** A row's armed deadlines: each its use, name, time and payload, by use and name. */
-  armed(type: string, id: string): { useId: string; name: string; at: number; payload: unknown }[] {
-    return this.#all('SELECT use_id, name, at, payload FROM dev_deadlines WHERE namespace = ? AND schema = ? AND id = ? ORDER BY use_id, name', this.#namespace, type, id).map(row => ({
-      useId: String(row.use_id),
-      name: String(row.name),
-      at: Number(row.at),
-      payload: this.#codec.parse(String(row.payload)),
-    }));
-  }
-
-  due(now: number): DueDeadline[] {
-    try {
-      return this.#all('SELECT schema, id, use_id, name, at, payload FROM dev_deadlines WHERE namespace = ? AND due <= ? ORDER BY due, schema, id, use_id, name', this.#namespace, now).map(row => ({
-        type: String(row.schema),
-        id: String(row.id),
-        useId: String(row.use_id),
-        name: String(row.name),
-        at: Number(row.at),
-        payload: raw(String(row.payload)),
-      }));
-    } catch (error) {
-      throw failed(error);
-    }
-  }
-
-  queued(): QueuedChange[] {
-    try {
-      return this.#all('SELECT seq, schema, id, change FROM dev_changes WHERE namespace = ? ORDER BY seq', this.#namespace).map(row => ({
-        seq: Number(row.seq),
-        type: String(row.schema),
-        id: String(row.id),
-        change: raw(String(row.change)),
-      }));
-    } catch (error) {
-      throw failed(error);
-    }
-  }
-
-  events(after: number): QueuedEvent[] {
-    try {
-      return this.#all('SELECT seq, schema, id, use_id, kind, at, payload FROM dev_events WHERE namespace = ? AND seq > ? ORDER BY seq', this.#namespace, after).map(row => ({
-        seq: Number(row.seq),
-        type: String(row.schema),
-        id: String(row.id),
-        useId: String(row.use_id),
-        kind: String(row.kind),
-        at: Number(row.at),
-        payload: raw(String(row.payload)),
-      }));
-    } catch (error) {
-      throw failed(error);
-    }
+    });
   }
 
   begin(): void {
@@ -389,300 +189,6 @@ export class SqliteStore implements Store {
       if (!/no transaction is active/i.test(error instanceof Error ? error.message : String(error))) {
         throw failed(error);
       }
-    }
-  }
-
-  read(read: StoreRead): RawJson {
-    try {
-      return raw(this.#read(read));
-    } catch (error) {
-      throw failed(error);
-    }
-  }
-
-  #read(read: StoreRead): string {
-    switch (read.kind) {
-      case 'live': {
-        const versions = this.#all(
-          `SELECT schema, version, document FROM dev_schema_versions AS v
-                         WHERE namespace = ? AND version = (SELECT MAX(version) FROM dev_schema_versions WHERE namespace = v.namespace AND schema = v.schema)
-                         ORDER BY schema`,
-          this.#namespace,
-        ).map(row => `{"type":${JSON.stringify(String(row.schema))},"version":${Number(row.version)},"document":${String(row.document)}}`);
-        return `{"live":[${versions.join(',')}]}`;
-      }
-      case 'draft': {
-        const row = this.#get('SELECT document FROM dev_schema_drafts WHERE namespace = ? AND schema = ?', this.#namespace, read.type);
-        return row === undefined ? '{"draft":null}' : `{"draft":{"type":${JSON.stringify(read.type)},"document":${String(row.document)}}}`;
-      }
-      case 'row':
-        return `{"row":${this.#row(read.type, read.id) ?? 'null'}}`;
-      case 'rows':
-        return `{"rows":[${this.#rows(read.type).join(',')}]}`;
-      case 'subRows':
-        return `{"subRows":[${this.#subRowsText(read.type, read.id, read.useId, read.table)
-          .map(entry => entry.text)
-          .join(',')}]}`;
-      case 'tableSubRows':
-        return `{"tableSubRows":[${this.#tableSubRowsText(read.type, read.useId, read.table).join(',')}]}`;
-      case 'sharedRow': {
-        const held = this.#shared(read.type, read.useId, read.table, read.key);
-        return held === undefined ? '{"sharedRow":null}' : `{"sharedRow":${this.#text({ key: read.key, values: held.values, version: held.version })}}`;
-      }
-      case 'armed': {
-        const row = this.#get('SELECT at, payload FROM dev_deadlines WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND name = ?', this.#namespace, read.type, read.id, read.useId, read.name);
-        return row === undefined ? '{"armed":null}' : `{"armed":{"at":${Number(row.at)},"payload":${String(row.payload)}}}`;
-      }
-      default:
-        throw new RefusalError(refusalOf('internal', `the development store answers no read of this kind: ${JSON.stringify(read)}`));
-    }
-  }
-
-  apply(unit: Unit): boolean {
-    try {
-      this.connection.exec('SAVEPOINT dev_unit');
-    } catch (error) {
-      throw failed(error);
-    }
-    try {
-      for (const write of unit.writes) {
-        this.#apply(write);
-      }
-    } catch (error) {
-      try {
-        this.connection.exec('ROLLBACK TO dev_unit; RELEASE dev_unit');
-      } catch (undo) {
-        throw failed(undo);
-      }
-      if (error instanceof Moved) {
-        return false;
-      }
-      throw failed(error);
-    }
-    try {
-      this.connection.exec('RELEASE dev_unit');
-    } catch (error) {
-      throw failed(error);
-    }
-    return true;
-  }
-
-  #dropRow(type: string, id: string): void {
-    for (const subTable of this.#subTables.values()) {
-      this.#run(`DELETE FROM "${subTable}" WHERE namespace = ? AND schema = ? AND id = ?`, this.#namespace, type, id);
-    }
-    this.#run('DELETE FROM dev_deadlines WHERE namespace = ? AND schema = ? AND id = ?', this.#namespace, type, id);
-  }
-
-  #apply(write: StoreWrite): void {
-    const ns = this.#namespace;
-    switch (write.write) {
-      case 'putDraft':
-        this.#run(
-          `INSERT INTO dev_schema_drafts (namespace, schema, document) VALUES (?, ?, ?)
-                     ON CONFLICT (namespace, schema) DO UPDATE SET document = excluded.document`,
-          ns,
-          write.type,
-          this.#text(write.document),
-        );
-        return;
-      case 'putVersion': {
-        const live = Number(this.#get('SELECT COALESCE(MAX(version), 0) AS live FROM dev_schema_versions WHERE namespace = ? AND schema = ?', ns, write.type)?.live ?? 0);
-        if (live !== write.version - 1) {
-          throw new Moved();
-        }
-        this.#run('INSERT INTO dev_schema_versions (namespace, schema, version, document) VALUES (?, ?, ?, ?)', ns, write.type, write.version, this.#text(write.document));
-        this.#run('DELETE FROM dev_schema_drafts WHERE namespace = ? AND schema = ?', ns, write.type);
-        return;
-      }
-      case 'insert': {
-        if (this.#get('SELECT 1 AS held FROM dev_instances WHERE namespace = ? AND schema = ? AND id = ?', ns, write.type, write.id) !== undefined) {
-          throw new RefusalError(refusalOf('conflict', `${write.type} ${write.id} already exists`));
-        }
-        this.#run('INSERT INTO dev_instances (namespace, schema, id, version, data, owned) VALUES (?, ?, ?, 1, ?, ?)', ns, write.type, write.id, this.#text(write.data), this.#text(write.owned));
-        return;
-      }
-      case 'update':
-        this.#one(
-          `UPDATE dev_instances SET data = ?, owned = ?, version = version + 1
-                 WHERE namespace = ? AND schema = ? AND id = ? AND version = ?`,
-          this.#text(write.data),
-          this.#text(write.owned),
-          ns,
-          write.type,
-          write.id,
-          write.expected,
-        );
-        return;
-      case 'rewrite':
-        this.#one('UPDATE dev_instances SET data = ?, owned = ? WHERE namespace = ? AND schema = ? AND id = ?', this.#text(write.data), this.#text(write.owned), ns, write.type, write.id);
-        return;
-      case 'delete':
-        if (write.expected !== undefined && write.expected !== null) {
-          this.#one('DELETE FROM dev_instances WHERE namespace = ? AND schema = ? AND id = ? AND version = ?', ns, write.type, write.id, write.expected);
-        } else {
-          this.#one('DELETE FROM dev_instances WHERE namespace = ? AND schema = ? AND id = ?', ns, write.type, write.id);
-        }
-        this.#dropRow(write.type, write.id);
-        return;
-      case 'gone':
-        if (this.#row(write.type, write.id) === undefined) {
-          this.#dropRow(write.type, write.id);
-        }
-        return;
-      case 'subRow': {
-        const subTable = this.#subTable(write.behavior);
-        const change = write.change;
-        switch (change.kind) {
-          case 'insert': {
-            const values: Record<string, unknown> = {};
-            for (const [name, value] of Object.entries(change.values)) {
-              if (value !== null) values[name] = value;
-            }
-            this.#one(
-              `INSERT INTO "${subTable}" (namespace, schema, id, use_id, tbl, key, data)
-                                 VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-              ns,
-              write.type,
-              write.id,
-              write.useId,
-              write.table,
-              write.key,
-              this.#text(values),
-            );
-            return;
-          }
-          case 'update': {
-            const held = this.#get(`SELECT data FROM "${subTable}" WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND tbl = ? AND key = ?`, ns, write.type, write.id, write.useId, write.table, write.key);
-            if (held === undefined) {
-              throw new Moved();
-            }
-            const data = this.#codec.parse(String(held.data)) as Record<string, unknown>;
-            for (const [name, value] of Object.entries(change.values)) {
-              if (value === null) delete data[name];
-              else data[name] = value;
-            }
-            this.#one(
-              `UPDATE "${subTable}" SET data = ? WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND tbl = ? AND key = ?`,
-              this.#text(data),
-              ns,
-              write.type,
-              write.id,
-              write.useId,
-              write.table,
-              write.key,
-            );
-            return;
-          }
-          case 'delete':
-            this.#one(`DELETE FROM "${subTable}" WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND tbl = ? AND key = ?`, ns, write.type, write.id, write.useId, write.table, write.key);
-            return;
-          default:
-            throw new RefusalError(refusalOf('internal', `the development store takes no sub-table change of this kind: ${JSON.stringify(change)}`));
-        }
-      }
-      case 'sharedRow': {
-        const change = write.change;
-        switch (change.kind) {
-          case 'insert':
-            this.#one(
-              `INSERT INTO dev_shared (namespace, schema, use_id, tbl, key, data, version)
-                     VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT DO NOTHING`,
-              ns,
-              write.type,
-              write.useId,
-              write.table,
-              write.key,
-              this.#text(change.values),
-            );
-            return;
-          case 'update': {
-            const held = this.#shared(write.type, write.useId, write.table, write.key);
-            if (held === undefined) {
-              throw new Moved();
-            }
-            const data = held.values;
-            for (const [name, value] of Object.entries(change.values)) {
-              if (value === null) delete data[name];
-              else data[name] = value;
-            }
-            this.#one(
-              `UPDATE dev_shared SET data = ?, version = version + 1
-                         WHERE namespace = ? AND schema = ? AND use_id = ? AND tbl = ? AND key = ? AND version = ?`,
-              this.#text(data),
-              ns,
-              write.type,
-              write.useId,
-              write.table,
-              write.key,
-              change.expectedVersion,
-            );
-            return;
-          }
-          // A delete held to its version (D147): one a writer moved or
-          // deleted first deletes nothing, and the command runs again.
-          case 'delete':
-            this.#one(
-              'DELETE FROM dev_shared WHERE namespace = ? AND schema = ? AND use_id = ? AND tbl = ? AND key = ? AND version = ?',
-              ns,
-              write.type,
-              write.useId,
-              write.table,
-              write.key,
-              change.expectedVersion,
-            );
-            return;
-          default:
-            throw new RefusalError(refusalOf('internal', `the development store takes no shared-table change of this kind: ${JSON.stringify(change)}`));
-        }
-      }
-      case 'dropUse': {
-        const subTable = this.#subTables.get(write.behavior);
-        if (subTable !== undefined) {
-          this.#run(`DELETE FROM "${subTable}" WHERE namespace = ? AND schema = ? AND use_id = ?`, ns, write.type, write.useId);
-        }
-        this.#run('DELETE FROM dev_shared WHERE namespace = ? AND schema = ? AND use_id = ?', ns, write.type, write.useId);
-        return;
-      }
-      case 'arm':
-        this.#run(
-          `INSERT INTO dev_deadlines (namespace, schema, id, use_id, name, at, due, payload)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                     ON CONFLICT (namespace, schema, id, use_id, name)
-                     DO UPDATE SET at = excluded.at, due = excluded.due, payload = excluded.payload`,
-          ns,
-          write.type,
-          write.id,
-          write.useId,
-          write.name,
-          write.at,
-          write.at,
-          this.#text(write.payload ?? null),
-        );
-        return;
-      case 'clear':
-        this.#run('DELETE FROM dev_deadlines WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND name = ?', ns, write.type, write.id, write.useId, write.name);
-        return;
-      case 'clearUse':
-        this.#run('DELETE FROM dev_deadlines WHERE namespace = ? AND schema = ? AND use_id = ?', ns, write.type, write.useId);
-        return;
-      case 'spend':
-        this.#one('DELETE FROM dev_deadlines WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND name = ? AND at = ?', ns, write.type, write.id, write.useId, write.name, write.at);
-        return;
-      case 'release':
-        this.#one('UPDATE dev_deadlines SET due = ? WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND name = ?', write.due, ns, write.type, write.id, write.useId, write.name);
-        return;
-      case 'event':
-        this.#run('INSERT INTO dev_events (namespace, schema, id, use_id, kind, at, payload) VALUES (?, ?, ?, ?, ?, ?, ?)', ns, write.type, write.id, write.useId, write.kind, write.at, this.#text(write.payload ?? null));
-        return;
-      case 'change':
-        this.#run('INSERT INTO dev_changes (namespace, schema, id, change) VALUES (?, ?, ?, ?)', ns, write.type, write.id, this.#text(write.change));
-        return;
-      case 'dequeue':
-        this.#one('DELETE FROM dev_changes WHERE namespace = ? AND seq = ?', ns, write.seq);
-        return;
-      default:
-        throw new RefusalError(refusalOf('internal', `the development store takes no write of this kind: ${JSON.stringify(write)}`));
     }
   }
 }

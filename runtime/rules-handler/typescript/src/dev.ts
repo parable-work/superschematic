@@ -4,9 +4,8 @@
 // runs the queues as, the access policy, and the routes over the Fetch
 // API's Request and Response. Each request runs in one transaction; the
 // change queue and the deadlines due run after it, unless the host drains
-// when asked. JavaScript runs one request's transaction to its end before
-// the next starts, since the store answers at once, so the store has one
-// writer, as SQLite has.
+// when asked. The synchronous driver runs to completion in one turn.
+// The asynchronous driver serializes operations on the store connection.
 //
 // The host keeps authentication: authenticate reads the caller from a
 // request, and a request it reads none from is 401. devCallers is
@@ -28,8 +27,9 @@ import type {
   Routed,
 } from './contract.js';
 import { compute, FORMULAS_USE, pendingOf, settlingCaller, type Computed, type FormulaRunner, type FormulaSettling } from './formulas.js';
-import { runDue, runDueAsync, serve, serveAsync, refusalOf, RefusalError, type AsyncStore, type Outcome, type Ran, type ServeOptions, type Store } from './host.js';
+import { runDueSteps, serveSteps, refusalOf, RefusalError, type AsyncStore, type Outcome, type Ran, type ServeOptions, type Store } from './host.js';
 import { encode, JSON_CODEC, type Codec } from './json.js';
+import { drive, driveSync, step, type Result, type Steps, type Timing } from './steps.js';
 import { loadHandler, type HandlerModule, type WasmSource } from './wasm.js';
 
 /** The header development's callers name a subject by. */
@@ -314,10 +314,25 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/** The development host: the handler over a store in one process. */
-export class Dev {
+type EventFrames = { frames: string; next: number; ready: string } | { refused: Refusal };
+type Driver<Mode extends Timing> = <T>(operation: () => Steps<T>) => Result<T, Mode>;
+
+// A host queues only public operations. Each uses yield* for nested work
+// (notably formula settling and draining) without rejoining its own queue.
+function serialDriver(): Driver<'async'> {
+  let queue = Promise.resolve();
+  return async <T>(operation: () => Steps<T>): Promise<T> => {
+    const steps = operation();
+    const run = queue.then(() => drive(steps));
+    queue = run.then(() => undefined, () => undefined);
+    return run;
+  };
+}
+
+class DevHost<S extends AsyncStore, Mode extends Timing> {
+  readonly #execute: Driver<Mode>;
   readonly handler: HandlerModule;
-  readonly store: Store;
+  readonly store: S;
   readonly #policy: Policy;
   readonly #clock: () => number;
   readonly #runner: Caller;
@@ -330,19 +345,10 @@ export class Dev {
   readonly #uuid: () => string;
   readonly #mcp: DevMcp | undefined;
   readonly #formulas: FormulaSettling | undefined;
-  readonly #recalculate: 'afterPublish' | 'whenAsked';
+  readonly #recalculateWhen: 'afterPublish' | 'whenAsked';
 
-  /**
-   * The host over a store. store may be a function that makes one from the
-   * handler's layout, which a SqliteStore is made from.
-   */
-  static async open(store: Store | ((layout: Layout, codec: Codec) => Store), options: DevOptions = {}): Promise<Dev> {
-    const handler = options.handler ?? (await loadHandler(options.wasm));
-    const made = typeof store === 'function' ? store(handler.layout(), options.codec ?? JSON_CODEC) : store;
-    return new Dev(handler, made, options);
-  }
-
-  constructor(handler: HandlerModule, store: Store, options: DevOptions = {}) {
+  constructor(handler: HandlerModule, store: S, options: DevOptions, execute: Driver<Mode>) {
+    this.#execute = execute;
     this.handler = handler;
     this.store = store;
     this.#policy = options.policy ?? 'allowAll';
@@ -357,7 +363,7 @@ export class Dev {
     this.#uuid = options.uuid ?? (() => crypto.randomUUID());
     this.#mcp = options.mcp;
     this.#formulas = options.formulas === undefined ? undefined : { evaluator: options.formulas, caller: this.#runner, fresh: () => ({ request: this.#uuid(), id: this.#uuid() }) };
-    this.#recalculate = options.recalculate ?? 'afterPublish';
+    this.#recalculateWhen = options.recalculate ?? 'afterPublish';
     // A policy the handler cannot read fails here, not at the first request.
     this.#call('events', { mode: 'admit', caller: { ...SYSTEM_CALLER }, query: {}, policy: this.#policy });
   }
@@ -376,34 +382,29 @@ export class Dev {
    * the host drains when asked, runs the queues: what it came to, never
    * thrown. respond asks for the HTTP response the answer is written as.
    */
-  run(caller: Caller, request: HandlerRequest, requestId: string = this.#uuid(), respond?: Answer, namespace = 'default'): Outcome {
+  run(caller: Caller, request: HandlerRequest, requestId?: string, respond?: Answer, namespace = 'default'): Result<Outcome, Mode> {
+    return this.#execute(() => this.#run(caller, request, requestId, respond, namespace));
+  }
+
+  *#run(caller: Caller, request: HandlerRequest, requestId: string = this.#uuid(), respond?: Answer, namespace = 'default'): Steps<Outcome> {
     const ns = namespace || 'default';
-    const outcome = serve(
+    const outcome = yield* serveSteps(
       this.handler,
       this.store,
       request,
       { caller, now: this.#clock(), request: requestId, id: this.#uuid(), namespace: ns },
       { ...this.#serving(), ...(respond === undefined ? {} : { respond: { answer: respond, requestId } }) },
     );
-    if (outcome.ok && request.kind === 'publish' && this.#formulas !== undefined && this.#recalculate === 'afterPublish') {
-      try {
-        this.#recalculateIn(request.type, ns);
-      } catch (error) {
-        if (error instanceof RefusalError) {
-          return { ok: false, refusal: error.refusal };
-        }
-        throw error;
+    try {
+      if (outcome.ok && request.kind === 'publish' && this.#formulas !== undefined && this.#recalculateWhen === 'afterPublish') {
+        yield* this.#recalculateIn(request.type, ns);
       }
-    }
-    if (this.#drain === 'afterEachRequest') {
-      try {
-        this.runDue(ns);
-      } catch (error) {
-        if (error instanceof RefusalError) {
-          return { ok: false, refusal: error.refusal };
-        }
-        throw error;
+      if (this.#drain === 'afterEachRequest') {
+        yield* this.#runDue(ns);
       }
+    } catch (error) {
+      if (error instanceof RefusalError) return { ok: false, refusal: error.refusal };
+      throw error;
     }
     return outcome;
   }
@@ -422,27 +423,31 @@ export class Dev {
    * composes no Formulas. The runner settles holding the permission the
    * type's Formulas config names.
    */
-  recalculate(type: string, namespace = 'default'): Recalculated {
+  recalculate(type: string, namespace = 'default'): Result<Recalculated, Mode> {
+    return this.#execute(() => this.#recalculate(type, namespace || 'default'));
+  }
+
+  *#recalculate(type: string, namespace: string): Steps<Recalculated> {
     if (this.#formulas === undefined) {
       throw new RefusalError(refusalOf('invalid_argument', 'recalculate: this host has no formula evaluator (the formulas option)'));
     }
-    const done = this.#recalculateIn(type, namespace || 'default', true);
+    const done = yield* this.#recalculateIn(type, namespace, true);
     if (this.#drain === 'afterEachRequest') {
-      this.runDue(namespace || 'default');
+      yield* this.#runDue(namespace);
     }
     return done;
   }
 
   // The recalculation itself. A type that composes no Formulas has nothing
   // to compute, which only a caller that asked by name is told.
-  #recalculateIn(type: string, namespace: string, asked = false): Recalculated {
+  *#recalculateIn(type: string, namespace: string, asked = false): Steps<Recalculated> {
     const formulas = this.#formulas;
     const done: Recalculated = { rows: 0, settled: 0, failed: 0 };
     if (formulas === undefined) return done;
-    const as = (caller: Caller) => (request: HandlerRequest): Outcome =>
-      serve(this.handler, this.store, request, { caller, now: this.#clock(), namespace, ...formulas.fresh() }, this.#serving());
+    const as = (caller: Caller) => (request: HandlerRequest): Steps<Outcome> =>
+      serveSteps(this.handler, this.store, request, { caller, now: this.#clock(), namespace, ...formulas.fresh() }, this.#serving());
     // The runner settles holding the permission the type's config names.
-    const described = as(formulas.caller)({ kind: 'describe', type });
+    const described = yield* as(formulas.caller)({ kind: 'describe', type });
     const caller = described.ok ? settlingCaller(formulas.caller, described.response) : undefined;
     if (caller === undefined) {
       if (asked) throw new RefusalError(described.ok ? refusalOf('invalid_argument', `recalculate: ${type} composes no Formulas`) : described.refusal);
@@ -451,7 +456,7 @@ export class Dev {
     const run = as(caller);
     let cursor: string | null = null;
     do {
-      const listed = run(staleFormulasRequest(type, cursor));
+      const listed = yield* run(staleFormulasRequest(type, cursor));
       if (!listed.ok) {
         if (asked) throw new RefusalError(listed.refusal);
         return done;
@@ -460,7 +465,7 @@ export class Dev {
       for (const row of page.rows) {
         const computed = compute(formulas.evaluator, row.pending.items);
         if (computed === undefined) continue;
-        const settled = run(settleOperation(type, row.id, row.pending.basis, computed));
+        const settled = yield* run(settleOperation(type, row.id, row.pending.basis, computed));
         if (settled.ok) tally(done, settled.response);
       }
       cursor = page.next;
@@ -470,7 +475,7 @@ export class Dev {
 
   /** Serves one request as a caller: its answer, or a RefusalError carrying its refusal. */
   async request<R extends HandlerRequest>(caller: Caller, request: R, namespace = 'default'): Promise<ResponseOf<R>> {
-    const outcome = this.run(caller, request, undefined, undefined, namespace);
+    const outcome = await this.run(caller, request, undefined, undefined, namespace);
     if (!outcome.ok) {
       throw new RefusalError(outcome.refusal);
     }
@@ -478,19 +483,23 @@ export class Dev {
   }
 
   /** Runs the change queue and the deadlines due by the host's clock, as its runner. */
-  runDue(namespace?: string): Ran[] {
-    const prev = this.store.namespace?.() ?? 'default';
-    const targets = namespace !== undefined ? [namespace || 'default'] : (this.store.namespaces?.() ?? [prev]);
+  runDue(namespace?: string): Result<Ran[], Mode> {
+    return this.#execute(() => this.#runDue(namespace));
+  }
+
+  *#runDue(namespace?: string): Steps<Ran[]> {
+    const prev = (yield* step(this.store.namespace?.())) ?? 'default';
+    const targets = namespace !== undefined ? [namespace || 'default'] : ((yield* step(this.store.namespaces?.())) ?? [prev]);
     const ran: Ran[] = [];
     try {
       for (const ns of targets) {
-        this.store.setNamespace?.(ns);
+        yield* step(this.store.setNamespace?.(ns));
         ran.push(
-          ...runDue(this.handler, this.store, this.#clock(), this.#runner, () => ({ request: this.#uuid(), id: this.#uuid() }), this.#serving()),
+          ...(yield* runDueSteps(this.handler, this.store, this.#clock(), this.#runner, () => ({ request: this.#uuid(), id: this.#uuid() }), this.#serving())),
         );
       }
     } finally {
-      this.store.setNamespace?.(prev);
+      yield* step(this.store.setNamespace?.(prev));
     }
     return ran;
   }
@@ -511,405 +520,6 @@ export class Dev {
    * its id the X-Request-Id it carries or a fresh one, which its response
    * carries. The routes are the engine's, under the host's prefix.
    */
-  async http(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    const requestId = request.headers.get('x-request-id') || this.#uuid();
-    let path = url.pathname;
-    if (this.#prefix !== '') {
-      if (path !== this.#prefix && !path.startsWith(`${this.#prefix}/`)) {
-        return responseOf(this.#written({ problem: { status: 404, detail: 'Not Found', code: 'not_found' }, requestId }));
-      }
-      path = path.slice(this.#prefix.length) || '/';
-    }
-    const mcpPath = path.endsWith('/mcp');
-    const bytes = await readCapped(request, mcpPath ? MCP_BODY_LIMIT : BODY_LIMIT);
-    if (bytes === undefined) {
-      return responseOf(this.#written({ problem: { status: 413, detail: 'Request body exceeds the accepted size', code: 'payload_too_large' }, requestId }));
-    }
-    const caller = this.#authenticate(request);
-    const headers: [string, string][] = [];
-    request.headers.forEach((value, name) => headers.push([name, value]));
-    const routed = this.#call('route', {
-      request: { method: request.method, path, query: url.search.replace(/^\?/, ''), headers, body: bytes.byteLength === 0 ? undefined : decoder.decode(bytes) },
-      requestId,
-    }) as Routed;
-    if ('response' in routed) {
-      return responseOf(routed.response);
-    }
-    if (caller === undefined) {
-      return responseOf(this.#written({ unauthorized: true, requestId }));
-    }
-    const resolved = callerWithActingFor(caller, request);
-    if (!resolved.ok) {
-      return responseOf(this.#written({ problem: { status: 400, detail: resolved.detail, code: 'bad_request' }, requestId }));
-    }
-    const effectiveCaller = resolved.caller;
-    if ('handle' in routed) {
-      const { namespace = 'default', request: handled, answer } = routed.handle;
-      return responseOf(this.#answer(this.run(effectiveCaller, handled, requestId, answer, namespace), answer, requestId));
-    }
-    if ('events' in routed) {
-      const query = routed.events;
-      const admitted = this.#call('events', { mode: 'admit', caller: effectiveCaller, query, policy: this.#policy }) as { refused?: Refusal };
-      if (admitted.refused !== undefined) {
-        return responseOf(this.#written({ refused: admitted.refused, requestId }));
-      }
-      if (query.stream) {
-        return this.#stream(effectiveCaller, query, request.signal);
-      }
-      return responseOf(this.#answer(this.eventsPage(effectiveCaller, query), { kind: 'data' }, requestId));
-    }
-    if (this.#mcp === undefined) {
-      return responseOf(
-        this.#written({ problem: { status: 404, detail: "This host serves no MCP endpoint: pass DevOptions.mcp, such as @superschematic/http-runtime/mcp's serveMcp", code: 'not_found' }, requestId }),
-      );
-    }
-    const namespace = routed.mcp.namespace ?? 'default';
-    const forwarded = new Request(request.url, { method: request.method, headers: request.headers, ...(bytes.byteLength === 0 ? {} : { body: bytes as BodyInit }) });
-    return this.#mcp.serve(forwarded, this.mcpTools(effectiveCaller, requestId, namespace), { caller: effectiveCaller, requestId, namespace });
-  }
-
-  /** The last cursor the event queue holds in namespace; 0 for none. */
-  eventsHead(namespace = 'default'): number {
-    this.store.setNamespace?.(namespace || 'default');
-    const events = this.store.events(0);
-    return events.length === 0 ? 0 : events[events.length - 1]!.seq;
-  }
-
-  /** A page of the event queue as the caller may read it: { events, next, more }, or its refusal. */
-  eventsPage(caller: Caller, query: EventsQuery): Outcome {
-    try {
-      const ns = query.namespace || 'default';
-      const head = this.eventsHead(ns);
-      const start = query.after === 'head' ? head : query.after;
-      this.store.setNamespace?.(ns);
-      const events = this.store.events(start);
-      const answer = this.#call('events', { mode: 'page', caller, query, events, head, policy: this.#policy }) as { page?: unknown; refused?: Refusal };
-      return answer.refused !== undefined ? { ok: false, refusal: answer.refused } : { ok: true, response: answer.page };
-    } catch (error) {
-      if (error instanceof RefusalError) return { ok: false, refusal: error.refusal };
-      throw error;
-    }
-  }
-
-  /**
-   * What a stream sends after a cursor, as the caller may read it: the
-   * frames of the events it keeps, the cursor it reads on from, and the
-   * ready event at it; or its refusal. The read is asked of the policy
-   * again each time.
-   */
-  eventsSince(caller: Caller, query: EventsQuery, cursor: number): { frames: string; next: number; ready: string } | { refused: Refusal } {
-    this.store.setNamespace?.(query.namespace || 'default');
-    const events = this.store.events(cursor);
-    return this.#call('events', { mode: 'since', caller, query, events, cursor, policy: this.#policy }) as { frames: string; next: number; ready: string } | { refused: Refusal };
-  }
-
-  // A stream reads the queue from its cursor each time it is pulled: what
-  // it holds after the cursor, the ready event once it has caught up, then
-  // a read each poll and a heartbeat comment each heartbeat while nothing
-  // comes. A refusal of a read (the policy changed) ends it, and so does
-  // the client going.
-  #stream(caller: Caller, query: EventsQuery, signal: AbortSignal | undefined): Response {
-    let cursor = query.after === 'head' ? this.eventsHead(query.namespace || 'default') : query.after;
-    let ready = false;
-    let beat = Date.now();
-    let cancelled = false;
-    const heartbeat = this.handler.layout().heartbeat;
-    const body = new ReadableStream<Uint8Array>({
-      pull: async controller => {
-        for (;;) {
-          if (cancelled || signal?.aborted) {
-            controller.close();
-            return;
-          }
-          let since: ReturnType<Dev['eventsSince']>;
-          try {
-            since = this.eventsSince(caller, query, cursor);
-          } catch {
-            controller.close();
-            return;
-          }
-          if ('refused' in since) {
-            controller.close();
-            return;
-          }
-          cursor = since.next;
-          if (since.frames !== '') {
-            beat = Date.now();
-            controller.enqueue(encoder.encode(since.frames));
-            return;
-          }
-          if (!ready) {
-            ready = true;
-            beat = Date.now();
-            controller.enqueue(encoder.encode(since.ready));
-            return;
-          }
-          if (Date.now() - beat >= this.#heartbeat) {
-            beat = Date.now();
-            controller.enqueue(encoder.encode(heartbeat));
-            return;
-          }
-          await sleep(this.#poll, signal);
-        }
-      },
-      cancel: () => {
-        cancelled = true;
-      },
-    });
-    return new Response(body, {
-      status: 200,
-      headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' },
-    });
-  }
-
-  /** The tools the caller may call, each { tool, call }; a RefusalError when the caller may list none. */
-  tools(caller: Caller, namespace = 'default'): ToolEntry[] {
-    const outcome = this.run(caller, { kind: 'tools' }, undefined, undefined, namespace);
-    if (!outcome.ok) {
-      throw new RefusalError(outcome.refusal);
-    }
-    return Array.isArray(outcome.response) ? (outcome.response as ToolEntry[]) : [];
-  }
-
-  /** Calls a tool by its handle with its arguments, as the caller: undefined for a tool the caller is not offered. */
-  callTool(caller: Caller, name: string, args: Readonly<Record<string, unknown>>, namespace = 'default'): Outcome | undefined {
-    const entry = this.tools(caller, namespace).find(tool => tool.tool.name === name);
-    if (entry === undefined) {
-      return undefined;
-    }
-    const made = this.#call('tool', { call: entry.call, arguments: args }) as { request?: HandlerRequest; refused?: Refusal };
-    if (made.refused !== undefined || made.request === undefined) {
-      return { ok: false, refusal: made.refused ?? { code: 'internal', status: 500, class: 'Error', message: 'a tool made no request' } };
-    }
-    return this.run(caller, made.request, undefined, undefined, namespace);
-  }
-
-  /** The caller's tools as an MCP transport asks for them; a refused call's problem carries requestId. */
-  mcpTools(caller: Caller, requestId: string = this.#uuid(), namespace = 'default'): McpToolSet {
-    const unknownTool = this.#mcp?.unknownTool ?? ((message: string) => new Error(message));
-    const asking = (name: string) => this.tools(caller, namespace).find(entry => entry.tool.name === name && entry.confirm === true);
-    return {
-      list: () => this.tools(caller, namespace).map(entry => entry.tool),
-      confirms: name => asking(name)?.tool,
-      check: (name, args) => {
-        const entry = asking(name);
-        if (entry === undefined) {
-          return undefined;
-        }
-        const made = this.#call('tool', { call: entry.call, arguments: args }) as { refused?: Refusal };
-        return made.refused === undefined ? undefined : { problem: JSON.parse(this.#written({ refused: made.refused, requestId }).body) as Record<string, unknown> };
-      },
-      call: async (name, args) => {
-        const called = this.callTool(caller, name, args, namespace);
-        if (called === undefined) {
-          throw unknownTool(`development mode has no tool "${name}"`);
-        }
-        if (called.ok) {
-          return { result: called.response };
-        }
-        return { problem: JSON.parse(this.#written({ refused: called.refusal, requestId }).body) as Record<string, unknown> };
-      },
-    };
-  }
-}
-
-/**
- * The asynchronous development host: drives the handler over an AsyncStore
- * (Postgres, D1, Workers, browsers), serializing transactions so concurrent
- * requests never interleave against a single store connection.
- */
-export class AsyncDev {
-  readonly handler: HandlerModule;
-  readonly store: AsyncStore;
-  readonly #policy: Policy;
-  readonly #clock: () => number;
-  readonly #runner: Caller;
-  readonly #drain: 'afterEachRequest' | 'whenAsked';
-  readonly #codec: Codec;
-  readonly #authenticate: Authenticate;
-  readonly #prefix: string;
-  readonly #poll: number;
-  readonly #heartbeat: number;
-  readonly #uuid: () => string;
-  readonly #mcp: DevMcp | undefined;
-  readonly #formulas: FormulaSettling | undefined;
-  readonly #recalculate: 'afterPublish' | 'whenAsked';
-  #queue: Promise<void> = Promise.resolve();
-
-  static async open(
-    store: AsyncStore | ((layout: Layout, codec: Codec) => AsyncStore | Promise<AsyncStore>),
-    options: DevOptions = {},
-  ): Promise<AsyncDev> {
-    const handler = options.handler ?? (await loadHandler(options.wasm));
-    const made = typeof store === 'function' ? await store(handler.layout(), options.codec ?? JSON_CODEC) : store;
-    return new AsyncDev(handler, made, options);
-  }
-
-  constructor(handler: HandlerModule, store: AsyncStore, options: DevOptions = {}) {
-    this.handler = handler;
-    this.store = store;
-    this.#policy = options.policy ?? 'allowAll';
-    this.#clock = options.clock ?? Date.now;
-    this.#runner = options.runner ?? { ...SYSTEM_CALLER };
-    this.#drain = options.drain ?? 'afterEachRequest';
-    this.#codec = options.codec ?? JSON_CODEC;
-    this.#authenticate = options.authenticate ?? devCallers();
-    this.#prefix = (options.prefix ?? '').replace(/\/+$/, '');
-    this.#poll = options.poll ?? 200;
-    this.#heartbeat = options.heartbeat ?? 5000;
-    this.#uuid = options.uuid ?? (() => crypto.randomUUID());
-    this.#mcp = options.mcp;
-    this.#formulas = options.formulas === undefined ? undefined : { evaluator: options.formulas, caller: this.#runner, fresh: () => ({ request: this.#uuid(), id: this.#uuid() }) };
-    this.#recalculate = options.recalculate ?? 'afterPublish';
-    this.#call('events', { mode: 'admit', caller: { ...SYSTEM_CALLER }, query: {}, policy: this.#policy });
-  }
-
-  get policy(): Policy {
-    return this.#policy;
-  }
-
-  #call(operation: 'route' | 'respond' | 'events' | 'tool', input: unknown): unknown {
-    return this.#codec.parse(this.handler.call(operation, encode(input, this.#codec)));
-  }
-
-  #serialized<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.#queue.then(work, work);
-    this.#queue = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
-  }
-
-  async run(caller: Caller, request: HandlerRequest, requestId: string = this.#uuid(), respond?: Answer, namespace = 'default'): Promise<Outcome> {
-    const ns = namespace || 'default';
-    return this.#serialized(async () => {
-      const outcome = await serveAsync(
-        this.handler,
-        this.store,
-        request,
-        { caller, now: this.#clock(), request: requestId, id: this.#uuid(), namespace: ns },
-        { ...this.#serving(), ...(respond === undefined ? {} : { respond: { answer: respond, requestId } }) },
-      );
-      if (outcome.ok && request.kind === 'publish' && this.#formulas !== undefined && this.#recalculate === 'afterPublish') {
-        try {
-          await this.#recalculateIn(request.type, ns);
-        } catch (error) {
-          if (error instanceof RefusalError) {
-            return { ok: false, refusal: error.refusal };
-          }
-          throw error;
-        }
-      }
-      if (this.#drain === 'afterEachRequest') {
-        try {
-          await this.#runDueUnlocked(ns);
-        } catch (error) {
-          if (error instanceof RefusalError) {
-            return { ok: false, refusal: error.refusal };
-          }
-          throw error;
-        }
-      }
-      return outcome;
-    });
-  }
-
-  // What every run of the host's is served with.
-  #serving(): ServeOptions {
-    return { policy: this.#policy, codec: this.#codec, ...(this.#formulas === undefined ? {} : { formulas: this.#formulas }) };
-  }
-
-  /**
-   * Computes again every row of a type that holds a stale formula field
-   * (#1314), as Dev's recalculate does, over an asynchronous store.
-   */
-  recalculate(type: string, namespace = 'default'): Promise<Recalculated> {
-    return this.#serialized(async () => {
-      if (this.#formulas === undefined) {
-        throw new RefusalError(refusalOf('invalid_argument', 'recalculate: this host has no formula evaluator (the formulas option)'));
-      }
-      const done = await this.#recalculateIn(type, namespace || 'default', true);
-      if (this.#drain === 'afterEachRequest') {
-        await this.#runDueUnlocked(namespace || 'default');
-      }
-      return done;
-    });
-  }
-
-  async #recalculateIn(type: string, namespace: string, asked = false): Promise<Recalculated> {
-    const formulas = this.#formulas;
-    const done: Recalculated = { rows: 0, settled: 0, failed: 0 };
-    if (formulas === undefined) return done;
-    const as = (caller: Caller) => (request: HandlerRequest): Promise<Outcome> =>
-      serveAsync(this.handler, this.store, request, { caller, now: this.#clock(), namespace, ...formulas.fresh() }, this.#serving());
-    const described = await as(formulas.caller)({ kind: 'describe', type });
-    const caller = described.ok ? settlingCaller(formulas.caller, described.response) : undefined;
-    if (caller === undefined) {
-      if (asked) throw new RefusalError(described.ok ? refusalOf('invalid_argument', `recalculate: ${type} composes no Formulas`) : described.refusal);
-      return done;
-    }
-    const run = as(caller);
-    let cursor: string | null = null;
-    do {
-      const listed = await run(staleFormulasRequest(type, cursor));
-      if (!listed.ok) {
-        if (asked) throw new RefusalError(listed.refusal);
-        return done;
-      }
-      const page = stalePage(listed.response);
-      for (const row of page.rows) {
-        const computed = compute(formulas.evaluator, row.pending.items);
-        if (computed === undefined) continue;
-        const settled = await run(settleOperation(type, row.id, row.pending.basis, computed));
-        if (settled.ok) tally(done, settled.response);
-      }
-      cursor = page.next;
-    } while (cursor !== null);
-    return done;
-  }
-
-  async request<R extends HandlerRequest>(caller: Caller, request: R, namespace = 'default'): Promise<ResponseOf<R>> {
-    const outcome = await this.run(caller, request, undefined, undefined, namespace);
-    if (!outcome.ok) {
-      throw new RefusalError(outcome.refusal);
-    }
-    return outcome.response as ResponseOf<R>;
-  }
-
-  async #runDueUnlocked(namespace?: string): Promise<Ran[]> {
-    const prev = (await this.store.namespace?.()) ?? 'default';
-    const targets = namespace !== undefined ? [namespace || 'default'] : ((await this.store.namespaces?.()) ?? [prev]);
-    const ran: Ran[] = [];
-    try {
-      for (const ns of targets) {
-        await this.store.setNamespace?.(ns);
-        ran.push(
-          ...(await runDueAsync(this.handler, this.store, this.#clock(), this.#runner, () => ({ request: this.#uuid(), id: this.#uuid() }), this.#serving())),
-        );
-      }
-    } finally {
-      await this.store.setNamespace?.(prev);
-    }
-    return ran;
-  }
-
-  runDue(namespace?: string): Promise<Ran[]> {
-    return this.#serialized(() => this.#runDueUnlocked(namespace));
-  }
-
-  #written(input: Record<string, unknown>): HttpResponseJson {
-    return this.#call('respond', input) as HttpResponseJson;
-  }
-
-  #answer(outcome: Outcome, answer: Answer, requestId: string): HttpResponseJson {
-    if (outcome.http !== undefined) {
-      return outcome.http;
-    }
-    return this.#written(outcome.ok ? { answer, response: outcome.response, requestId } : { answer, refused: outcome.refusal, requestId });
-  }
-
   async http(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const requestId = request.headers.get('x-request-id') || this.#uuid();
@@ -968,25 +578,27 @@ export class AsyncDev {
     return this.#mcp.serve(forwarded, this.mcpTools(effectiveCaller, requestId, namespace), { caller: effectiveCaller, requestId, namespace });
   }
 
-  async eventsHead(namespace = 'default'): Promise<number> {
-    return this.#serialized(async () => {
-      await this.store.setNamespace?.(namespace || 'default');
-      const events = await this.store.events(0);
-      return events.length === 0 ? 0 : events[events.length - 1]!.seq;
-    });
+  /** The last cursor the event queue holds in namespace; 0 for none. */
+  eventsHead(namespace = 'default'): Result<number, Mode> {
+    return this.#execute(() => this.#eventsHead(namespace));
   }
 
-  async eventsPage(caller: Caller, query: EventsQuery): Promise<Outcome> {
+  *#eventsHead(namespace: string): Steps<number> {
+    yield* step(this.store.setNamespace?.(namespace || 'default'));
+    const events = yield* step(this.store.events(0));
+    return events.length === 0 ? 0 : events[events.length - 1]!.seq;
+  }
+
+  /** A page of the event queue as the caller may read it: { events, next, more }, or its refusal. */
+  eventsPage(caller: Caller, query: EventsQuery): Result<Outcome, Mode> {
+    return this.#execute(() => this.#eventsPage(caller, query));
+  }
+
+  *#eventsPage(caller: Caller, query: EventsQuery): Steps<Outcome> {
     try {
-      const ns = query.namespace || 'default';
-      const { head, events } = await this.#serialized(async () => {
-        await this.store.setNamespace?.(ns);
-        const all = await this.store.events(0);
-        const head = all.length === 0 ? 0 : all[all.length - 1]!.seq;
-        const start = query.after === 'head' ? head : query.after;
-        const events = await this.store.events(start);
-        return { head, events };
-      });
+      const head = yield* this.#eventsHead(query.namespace || 'default');
+      const start = query.after === 'head' ? head : query.after;
+      const events = yield* step(this.store.events(start));
       const answer = this.#call('events', { mode: 'page', caller, query, events, head, policy: this.#policy }) as { page?: unknown; refused?: Refusal };
       return answer.refused !== undefined ? { ok: false, refusal: answer.refused } : { ok: true, response: answer.page };
     } catch (error) {
@@ -995,15 +607,27 @@ export class AsyncDev {
     }
   }
 
-  async eventsSince(caller: Caller, query: EventsQuery, cursor: number): Promise<{ frames: string; next: number; ready: string } | { refused: Refusal }> {
-    const ns = query.namespace || 'default';
-    const events = await this.#serialized(async () => {
-      await this.store.setNamespace?.(ns);
-      return this.store.events(cursor);
-    });
-    return this.#call('events', { mode: 'since', caller, query, events, cursor, policy: this.#policy }) as { frames: string; next: number; ready: string } | { refused: Refusal };
+  /**
+   * What a stream sends after a cursor, as the caller may read it: the
+   * frames of the events it keeps, the cursor it reads on from, and the
+   * ready event at it; or its refusal. The read is asked of the policy
+   * again each time.
+   */
+  eventsSince(caller: Caller, query: EventsQuery, cursor: number): Result<EventFrames, Mode> {
+    return this.#execute(() => this.#eventsSince(caller, query, cursor));
   }
 
+  *#eventsSince(caller: Caller, query: EventsQuery, cursor: number): Steps<EventFrames> {
+    yield* step(this.store.setNamespace?.(query.namespace || 'default'));
+    const events = yield* step(this.store.events(cursor));
+    return this.#call('events', { mode: 'since', caller, query, events, cursor, policy: this.#policy }) as EventFrames;
+  }
+
+  // A stream reads the queue from its cursor each time it is pulled: what
+  // it holds after the cursor, the ready event once it has caught up, then
+  // a read each poll and a heartbeat comment each heartbeat while nothing
+  // comes. A refusal of a read (the policy changed) ends it, and so does
+  // the client going.
   async #stream(caller: Caller, query: EventsQuery, signal: AbortSignal | undefined): Promise<Response> {
     let cursor = query.after === 'head' ? await this.eventsHead(query.namespace || 'default') : query.after;
     let ready = false;
@@ -1017,7 +641,7 @@ export class AsyncDev {
             controller.close();
             return;
           }
-          let since: Awaited<ReturnType<AsyncDev['eventsSince']>>;
+          let since: EventFrames;
           try {
             since = await this.eventsSince(caller, query, cursor);
           } catch {
@@ -1058,16 +682,26 @@ export class AsyncDev {
     });
   }
 
-  async tools(caller: Caller, namespace = 'default'): Promise<ToolEntry[]> {
-    const outcome = await this.run(caller, { kind: 'tools' }, undefined, undefined, namespace);
+  /** The tools the caller may call, each { tool, call }; a RefusalError when the caller may list none. */
+  tools(caller: Caller, namespace = 'default'): Result<ToolEntry[], Mode> {
+    return this.#execute(() => this.#tools(caller, namespace));
+  }
+
+  *#tools(caller: Caller, namespace: string): Steps<ToolEntry[]> {
+    const outcome = yield* this.#run(caller, { kind: 'tools' }, undefined, undefined, namespace);
     if (!outcome.ok) {
       throw new RefusalError(outcome.refusal);
     }
     return Array.isArray(outcome.response) ? (outcome.response as ToolEntry[]) : [];
   }
 
-  async callTool(caller: Caller, name: string, args: Readonly<Record<string, unknown>>, namespace = 'default'): Promise<Outcome | undefined> {
-    const entry = (await this.tools(caller, namespace)).find(tool => tool.tool.name === name);
+  /** Calls a tool by its handle with its arguments, as the caller: undefined for a tool the caller is not offered. */
+  callTool(caller: Caller, name: string, args: Readonly<Record<string, unknown>>, namespace = 'default'): Result<Outcome | undefined, Mode> {
+    return this.#execute(() => this.#callTool(caller, name, args, namespace));
+  }
+
+  *#callTool(caller: Caller, name: string, args: Readonly<Record<string, unknown>>, namespace: string): Steps<Outcome | undefined> {
+    const entry = (yield* this.#tools(caller, namespace)).find(tool => tool.tool.name === name);
     if (entry === undefined) {
       return undefined;
     }
@@ -1075,23 +709,29 @@ export class AsyncDev {
     if (made.refused !== undefined || made.request === undefined) {
       return { ok: false, refusal: made.refused ?? { code: 'internal', status: 500, class: 'Error', message: 'a tool made no request' } };
     }
-    return this.run(caller, made.request, undefined, undefined, namespace);
+    return yield* this.#run(caller, made.request, undefined, undefined, namespace);
   }
 
+  /** The caller's tools as an MCP transport asks for them; a refused call's problem carries requestId. */
   mcpTools(caller: Caller, requestId: string = this.#uuid(), namespace = 'default'): McpToolSet {
     const unknownTool = this.#mcp?.unknownTool ?? ((message: string) => new Error(message));
-    const asking = async (name: string) => (await this.tools(caller, namespace)).find(entry => entry.tool.name === name && entry.confirm === true);
+    // A synchronous host also answers list, confirms and check immediately.
+    const select = <T>(read: (entries: ToolEntry[]) => T): T | Promise<T> => {
+      const entries = this.tools(caller, namespace);
+      return Array.isArray(entries) ? read(entries) : entries.then(read);
+    };
+    const asking = (entries: ToolEntry[], name: string) => entries.find(entry => entry.tool.name === name && entry.confirm === true);
     return {
-      list: async () => (await this.tools(caller, namespace)).map(entry => entry.tool),
-      confirms: async name => (await asking(name))?.tool,
-      check: async (name, args) => {
-        const entry = await asking(name);
+      list: () => select(entries => entries.map(entry => entry.tool)),
+      confirms: name => select(entries => asking(entries, name)?.tool),
+      check: (name, args) => select(entries => {
+        const entry = asking(entries, name);
         if (entry === undefined) {
           return undefined;
         }
         const made = this.#call('tool', { call: entry.call, arguments: args }) as { refused?: Refusal };
         return made.refused === undefined ? undefined : { problem: JSON.parse(this.#written({ refused: made.refused, requestId }).body) as Record<string, unknown> };
-      },
+      }),
       call: async (name, args) => {
         const called = await this.callTool(caller, name, args, namespace);
         if (called === undefined) {
@@ -1103,5 +743,42 @@ export class AsyncDev {
         return { problem: JSON.parse(this.#written({ refused: called.refusal, requestId }).body) as Record<string, unknown> };
       },
     };
+  }
+}
+
+/** The development host: the handler over a store in one process. */
+export class Dev extends DevHost<Store, 'sync'> {
+  /**
+   * The host over a store. store may be a function that makes one from the
+   * handler's layout, which a SqliteStore is made from.
+   */
+  static async open(store: Store | ((layout: Layout, codec: Codec) => Store), options: DevOptions = {}): Promise<Dev> {
+    const handler = options.handler ?? (await loadHandler(options.wasm));
+    const made = typeof store === 'function' ? store(handler.layout(), options.codec ?? JSON_CODEC) : store;
+    return new Dev(handler, made, options);
+  }
+
+  constructor(handler: HandlerModule, store: Store, options: DevOptions = {}) {
+    super(handler, store, options, operation => driveSync(operation()));
+  }
+}
+
+/**
+ * The asynchronous development host: drives the handler over an AsyncStore
+ * (Postgres, D1, Workers, browsers), serializing transactions so concurrent
+ * requests never interleave against a single store connection.
+ */
+export class AsyncDev extends DevHost<AsyncStore, 'async'> {
+  static async open(
+    store: AsyncStore | ((layout: Layout, codec: Codec) => AsyncStore | Promise<AsyncStore>),
+    options: DevOptions = {},
+  ): Promise<AsyncDev> {
+    const handler = options.handler ?? (await loadHandler(options.wasm));
+    const made = typeof store === 'function' ? await store(handler.layout(), options.codec ?? JSON_CODEC) : store;
+    return new AsyncDev(handler, made, options);
+  }
+
+  constructor(handler: HandlerModule, store: AsyncStore, options: DevOptions = {}) {
+    super(handler, store, options, serialDriver());
   }
 }

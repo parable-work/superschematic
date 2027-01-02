@@ -18,5 +18,10 @@ serde = { version = "1.0.228", features = ["derive"] }
 # engine wrote them.
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
 
+# Read the serde declarations in contract_vectors to generate host types.
+[dev-dependencies]
+heck = "0.5"
+syn = { version = "2", features = ["full"] }
+
 [lints]
 workspace = true

@@ -29,7 +29,6 @@ export const layout: ${type} = ${JSON.stringify(layout, null, 2)};
     const project = join(dir, 'tsconfig.json');
     writeFileSync(project, JSON.stringify({
       extends: '../tsconfig.contract.json',
-      compilerOptions: { rootDir: '..' },
       include: ['*.ts'],
     }));
     const tsc = join(root, 'node_modules/typescript/bin/tsc');

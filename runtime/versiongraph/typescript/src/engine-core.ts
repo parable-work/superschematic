@@ -2526,4 +2526,4 @@ export * from "./errors.js";
 export * from "./json.js";
 export * from "./storage.js";
 export type { Finding, FindingCode, Take } from "./contract.js";
-export { VersionGraphError } from "./index.js";
+export { VersionGraphError } from "./core.js";

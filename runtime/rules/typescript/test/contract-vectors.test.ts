@@ -1,9 +1,4 @@
-// The contract's types held to the Rust types they copy: superschematic-rules
-// writes a value of each type, every member present and every variant of each
-// enum, to runtime/http/testdata/rules_contract.json (its
-// tests/contract_vectors.rs), and contract-vectors.testing.ts writes the same
-// values out as src/contract.ts types them, which tsc -p tsconfig.test.json
-// holds to the types.
+// Check the shared TypeScript vectors against serde's actual output.
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
