@@ -54,10 +54,13 @@ TEST_COMMAND = r"\b(?:bun (?:run )?test|cargo test|go test|pytest)\b"
 # What runs a suite's tests besides a test command in its directory.
 RUNNERS = {
     GO: r"scripts/go-test-shard\.sh(?! --modules)",
+    "runtime/http/rust": r"scripts/rust-checks\.sh http(?:-stores)?(?![\w-])",
     "runtime/engine/rust": r"scripts/rules_rust_shards\.py run",
     "runtime/versiongraph/go": r"\bmake versiongraph-scenarios(?![\w-])",
     "runtime/versiongraph/python": r"\bmake versiongraph-scenarios-python\b",
-    "runtime/versiongraph/rust-engine": r"\bmake versiongraph-scenarios-rust\b",
+    "runtime/versiongraph/rust-engine": (
+        r"\bmake versiongraph-scenarios-rust\b|scripts/rust-checks\.sh versiongraph-(?:sqlite|ordered)\b"
+    ),
     "runtime/versiongraph/typescript": r"\bmake versiongraph-scenarios-ts\b",
 }
 

@@ -111,7 +111,9 @@ func TestDeployBuildsImages(t *testing.T) {
 		"build shop-api: schemas/dist/server/shop-stack/shop-api/Dockerfile",
 		"build shop-orders-ship-orders: schemas/dist/server/shop-stack/shop-orders-ship-orders/Dockerfile",
 	}
-	if !slices.Equal(calls[:3], want) || !strings.HasPrefix(calls[3], "render") {
+	// The independent builds may start in any order. All must finish
+	// before the first render.
+	if len(calls) < 4 || !slices.Equal(slices.Sorted(slices.Values(calls[:3])), want) || !strings.HasPrefix(calls[3], "render") {
 		t.Fatalf("the first deploy ran:\n%s\nwant the three builds before the render", strings.Join(calls, "\n"))
 	}
 	job := f.ext.Provisioner.Rendered().Resources.Resource(stacktest.ShipOrdersJob + ".job")
@@ -364,7 +366,7 @@ func TestBuildExtendsAnImage(t *testing.T) {
 		"build shop-api: schemas/dist/server/shop-stack/shop-api/Dockerfile, extended with docker/shop-api/Dockerfile",
 		"build " + stacktest.ShipOrdersJob + ": schemas/dist/server/shop-stack/" + stacktest.ShipOrdersJob + "/Dockerfile",
 	}
-	if got := builds(f.calls(from)); !slices.Equal(got, want) {
+	if got := builds(f.calls(from)); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Errorf("the builds were\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	// The ignore file takes in go/shop-api and the entrypoint alone, and

@@ -45,7 +45,7 @@ const (
 // migrates one, and wants its connection string in the variable the bundle
 // reads it from. It serves the console over the D1 databases' files
 // (workerdConsoleLive) unless --console-port is 0.
-func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvironment, flags *stackDevFlags) error {
+func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, version *schemaVersion, env *ir.ResolvedEnvironment, flags *stackDevFlags) error {
 	out := cmd.OutOrStdout()
 	stateDir, err := local.EnsureStateDir(p.schemasRoot, env.Stack, env.Environment)
 	if err != nil {
@@ -190,7 +190,8 @@ func runStackDevWorkerd(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnv
 	// Apply local D1 SQLite migrations via the live admin hook so the dev
 	// database always matches the current schema.
 	modelsDir := workerdModels(stateDir, isMultiIsolate)
-	hosted, err := migrateWorkerdDevD1Databases(ctx, out, p, env, modelsDir, baseURL, migrateToken)
+	hosted, err := migrateWorkerdDevD1Databases(ctx, out, version, env, modelsDir, baseURL, migrateToken)
+	version.close()
 	if err != nil {
 		return errors.Join(err, stopWorkerdDev(process))
 	}
@@ -374,7 +375,7 @@ func waitForWorkerdDevReady(ctx context.Context, process *procexec.Process, base
 func migrateWorkerdDevD1Databases(
 	ctx context.Context,
 	out io.Writer,
-	p *stackProject,
+	version *schemaVersion,
 	env *ir.ResolvedEnvironment,
 	modelsDir, baseURL, token string,
 ) (map[string]console.Service, error) {
@@ -421,12 +422,6 @@ func migrateWorkerdDevD1Databases(
 	if len(d1Services) == 0 {
 		return hosted, nil
 	}
-
-	version, err := openSchemaVersion(p.servicesRoot, p.names, p.reg)
-	if err != nil {
-		return nil, err
-	}
-	defer version.close()
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	for _, item := range d1Services {

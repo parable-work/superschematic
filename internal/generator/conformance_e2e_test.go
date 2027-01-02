@@ -14,6 +14,7 @@ import (
 	"github.com/parable-work/superschematic/internal/conformance"
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/jsonschemas"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
@@ -1192,7 +1193,7 @@ async fn rust_conformance_end_to_end() {
 		targetDir := filepath.Join(paths.HTTPRuntimeRust, "target")
 		cmd.Env = append(
 			os.Environ(),
-			"RUSTUP_TOOLCHAIN=1.99.0",
+			"RUSTUP_TOOLCHAIN="+rustutil.RustVersion,
 			"CARGO_TARGET_DIR="+targetDir,
 			"SUPERSCHEMATIC_CONFORMANCE_TRACE="+tracePath,
 		)

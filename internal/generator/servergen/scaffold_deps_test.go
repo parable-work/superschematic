@@ -214,7 +214,7 @@ func TestMissingImplementationReplacesParsing(t *testing.T) {
 	}
 	goMod := `module example.com/project
 
-go 1.27.3
+go ` + servergen.GoVersion + `
 
 replace example.com/single => ./schemas/dist/api/single // trailing comment
 replace "example.com/quoted" v0.0.0-00010101000000-000000000000 => "./schemas/dist/quoted"
@@ -316,7 +316,7 @@ func TestAGoScaffoldWarnsOfMissingModuleReplaces(t *testing.T) {
 		f := loadFixture(t, servicesRoot)
 		paths := fakePaths(repoRoot)
 		rootMod := filepath.Join(repoRoot, servergen.ModFile)
-		rootModContent := "module example.com/myproject\n\ngo 1.27.3\n"
+		rootModContent := "module example.com/myproject\n\ngo " + servergen.GoVersion + "\n"
 		if err := os.WriteFile(rootMod, []byte(rootModContent), 0o644); err != nil {
 			t.Fatal(err)
 		}

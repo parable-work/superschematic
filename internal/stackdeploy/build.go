@@ -1,15 +1,20 @@
 package stackdeploy
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	ir "github.com/parable-work/superschematic/ir"
@@ -21,10 +26,10 @@ import (
 // wrote (docs/stack-model.md, sections 8.2 and 11.2). A job's image is
 // built the same way, from the Dockerfile beside its entrypoint (D52). A
 // server's or a job's image is built again only when its context changed:
-// the deploy writes the context's archive, and when its digest is the one
-// the manifest records for the image the deployable runs, it keeps that
-// image. One whose Dockerfile the build has not written keeps the
-// manifest's image or takes one from --image.
+// the deploy checks the context's digest, and when it is the one the
+// manifest records for the image the deployable runs, it keeps that
+// image without writing an archive. One whose Dockerfile the build has
+// not written keeps the manifest's image or takes one from --image.
 
 // Sources says where a stack's build wrote each server's and job's
 // Dockerfile, and the directory every image builds from.
@@ -127,7 +132,7 @@ func (p *imagePlan) wanted() map[string]string {
 // empty) whose Dockerfile exists and whose context changed since the
 // image the manifest records, or every such server when force is set;
 // then the manifest's image.
-func (s *session) planImages(prev *Manifest, given map[string]string, src *Sources, only []string, force bool) (*imagePlan, error) {
+func (s *session) planImages(ctx context.Context, prev *Manifest, given map[string]string, src *Sources, only []string, force bool) (*imagePlan, error) {
 	p := &imagePlan{images: map[string]string{}, contexts: map[string]string{}}
 	if prev != nil {
 		for server, image := range prev.Images {
@@ -157,9 +162,14 @@ func (s *session) planImages(prev *Manifest, given map[string]string, src *Sourc
 		delete(p.contexts, d.Name)
 	}
 	if src == nil {
-		return p, nil
+		return p, ctx.Err()
 	}
+	var candidates []*ir.ResolvedDeployable
+	previous := map[string]string{}
 	for _, d := range s.env.Deployables {
+		if err := ctx.Err(); err != nil {
+			return p, err
+		}
 		// The deployable's target builds its image: a guest provider's
 		// for a deployable of a guest's (D63, issue #643).
 		if !runsImage(d) || s.targetOf(d.Name).Builder == nil {
@@ -175,8 +185,6 @@ func (s *session) planImages(prev *Manifest, given map[string]string, src *Sourc
 			continue
 		}
 		what := string(d.Kind) + " " + d.Name
-		var archive string
-		var c *Context
 		if src.Prepared != nil {
 			// The context `stack prepare` wrote, with no credentials
 			// (D47, amended).
@@ -187,10 +195,6 @@ func (s *session) planImages(prev *Manifest, given map[string]string, src *Sourc
 				}
 				s.logf("%s: %s holds no build context of it, so its image comes from --image or the manifest", what, src.Prepared.Dir)
 				continue
-			}
-			var err error
-			if archive, c, err = src.Prepared.context(pc); err != nil {
-				return p, fmt.Errorf("%s: %w", what, err)
 			}
 		} else {
 			dockerfile := src.Dockerfile(s.env.Stack, d.Name)
@@ -210,81 +214,212 @@ func (s *session) planImages(prev *Manifest, given map[string]string, src *Sourc
 				}
 				p.dir = dir
 			}
-			archive = filepath.Join(p.dir, d.Name+".tar.gz")
-			var err error
-			if c, err = writeContextFile(archive, src.RepositoryRoot, dockerfile, src.Extension(d)); err != nil {
-				return p, fmt.Errorf("%s: %w", what, err)
-			}
 		}
+		if !force && p.images[d.Name] != "" {
+			previous[d.Name] = p.contexts[d.Name]
+		}
+		candidates = append(candidates, d)
+	}
+
+	contexts, err := imageContexts(ctx, src, s.env.Stack, p.dir, candidates, previous)
+	if err != nil {
+		return p, err
+	}
+	for i, b := range contexts {
+		d := candidates[i]
+		what := string(d.Kind) + " " + d.Name
+		c := b.context
 		if d.Image != nil && d.Image.Extend != "" && c.Extend == "" {
 			// A context `stack prepare` wrote before the stack extended
 			// the image would build it unextended.
 			return p, fmt.Errorf("%s: the stack extends its image with %s, and its build context names no Dockerfile that extends it; run `superschematic build-all` and `superschematic stack prepare` again (D144)", what, d.Image.Extend)
 		}
-		if !force && p.images[d.Name] != "" && p.contexts[d.Name] == c.Digest {
+		if previous[d.Name] == c.Digest {
 			s.logf("%s: context %s is the one %s was built from; keeping it", what, shortDigest(c.Digest), p.images[d.Name])
 			p.unchanged = append(p.unchanged, d.Name)
 			continue
 		}
 		s.logf("%s: context %s, %d files, %s", what, shortDigest(c.Digest), c.Files, byteSize(c.Size))
-		p.builds = append(p.builds, &serverBuild{server: d.Name, archive: archive, context: c})
+		p.builds = append(p.builds, b)
 	}
 	return p, nil
 }
 
-// writeContextFile writes a build context's archive to path, with the
-// Dockerfile at extend in it when one extends the image (D144).
-func writeContextFile(path, root, dockerfile, extend string) (*Context, error) {
+// Limit simultaneous repository walks and remote builds. In particular,
+// one large stack must not submit an unbounded number of cloud builds.
+const imageParallelism = 4
+
+// parallelImages runs a phase, canceling its siblings on the first error.
+// Wait for them even on failure: the caller owns their files and results.
+func parallelImages(ctx context.Context, n int, work func(context.Context, int) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(n, imageParallelism) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				i := int(next.Add(1) - 1)
+				if i >= n {
+					return
+				}
+				if err := work(ctx, i); err != nil {
+					cancel(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+// imageContexts writes or checks the archives in parallel. Each worker
+// owns its slot, so callers can apply the results in deployable order.
+func imageContexts(ctx context.Context, src *Sources, stack, dir string, images []*ir.ResolvedDeployable, previous map[string]string) ([]*serverBuild, error) {
+	builds := make([]*serverBuild, len(images))
+	err := parallelImages(ctx, len(images), func(ctx context.Context, i int) error {
+		d := images[i]
+		b := &serverBuild{server: d.Name}
+		var err error
+		if src.Prepared != nil && dir == "" {
+			b.archive, b.context, err = src.Prepared.context(ctx, src.Prepared.Contexts[d.Name])
+		} else {
+			b.archive = filepath.Join(dir, d.Name+".tar.gz")
+			b.context, err = writeContextFile(ctx, b.archive, src.RepositoryRoot, src.Dockerfile(stack, d.Name), src.Extension(d), previous[d.Name])
+		}
+		if err != nil {
+			return fmt.Errorf("%s %s: %w", d.Kind, d.Name, err)
+		}
+		builds[i] = b
+		return nil
+	})
+	return builds, err
+}
+
+// writeContextFile skips gzip and disk output for an unchanged context.
+// Only a changed image with a prior digest needs a second pass. Always
+// record the digest of the bytes actually archived, even if a file changed
+// between the check and the write.
+func writeContextFile(ctx context.Context, path, root, dockerfile, extend, previous string) (*Context, error) {
+	dir := filepath.Dir(path)
+	if previous != "" {
+		c, err := writeContext(ctx, io.Discard, root, dockerfile, dir, extend)
+		if err != nil || c.Digest == previous {
+			return c, err
+		}
+	}
 	f, err := os.Create(path)
 	if err != nil {
 		return nil, err
 	}
-	c, err := WriteContext(f, root, dockerfile, extend)
+	c, err := writeContext(ctx, f, root, dockerfile, dir, extend)
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(path)
 	}
 	return c, err
 }
 
-// runBuilds builds each image the plan holds through the target's
-// builder, and records each in the plan.
+// A builder may split a progress line over several writes. Give each
+// active build a bounded line buffer and serialize writes to the shared
+// log, which need not itself be safe for concurrent use.
+type buildLog struct {
+	mu  *sync.Mutex
+	out *bufio.Writer
+}
+
+func (l *buildLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	end := bytes.LastIndexByte(p, '\n') + 1
+	if end > 0 {
+		if n, err := l.out.Write(p[:end]); err != nil {
+			return n, err
+		}
+		if err := l.out.Flush(); err != nil {
+			return end, err
+		}
+	}
+	n, err := l.out.Write(p[end:])
+	return end + n, err
+}
+
+func (l *buildLog) finish() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.out.Buffered() != 0 {
+		_ = l.out.WriteByte('\n')
+		_ = l.out.Flush()
+	}
+}
+
+// runBuilds resolves each run before starting any builder: runOf can
+// populate the session's cache of a guest provider's credentials. As in
+// planning, commit only after the phase succeeds, in the original order.
 func (s *session) runBuilds(ctx context.Context, p *imagePlan) error {
-	for _, b := range p.builds {
+	var logMu sync.Mutex
+	requests := make([]registry.BuildRequest, len(p.builds))
+	for i, b := range p.builds {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		run, err := s.runOf(ctx, b.server)
 		if err != nil {
 			return err
 		}
-		target := s.targetOf(b.server)
-		req := registry.BuildRequest{
+		run.Parameters = maps.Clone(run.Parameters)
+		if s.guestOf(b.server) == nil {
+			run.Env = maps.Clone(run.Env)
+		}
+		requests[i] = registry.BuildRequest{
 			Run:           run,
 			Deployable:    b.server,
 			Context:       b.archive,
 			ContextDigest: b.context.Digest,
 			Dockerfile:    b.context.Dockerfile,
 			Extend:        b.context.Extend,
-			Log:           s.log,
 		}
-		if err := req.Check(); err != nil {
+		if err := requests[i].Check(); err != nil {
 			return err
 		}
+	}
+	images := make([]string, len(requests))
+	err := parallelImages(ctx, len(requests), func(ctx context.Context, i int) error {
+		req := requests[i]
+		// Do not let bufio reuse a caller's own *bufio.Writer as the
+		// individual builder's line buffer.
+		log := &buildLog{mu: &logMu, out: bufio.NewWriter(struct{ io.Writer }{s.log})}
+		defer log.finish()
+		req.Log = log
+		target := s.targetOf(req.Deployable)
 		if req.Extend != "" {
-			s.logf("build %s from %s, extended with %s", b.server, b.context.Dockerfile, req.Extend)
+			_, _ = fmt.Fprintf(log, "build %s from %s, extended with %s\n", req.Deployable, req.Dockerfile, req.Extend)
 		} else {
-			s.logf("build %s from %s", b.server, b.context.Dockerfile)
+			_, _ = fmt.Fprintf(log, "build %s from %s\n", req.Deployable, req.Dockerfile)
 		}
 		image, err := target.Builder.Build(ctx, req)
 		if err != nil {
-			return fmt.Errorf("build the image of %s: %w", b.server, err)
+			return fmt.Errorf("build the image of %s: %w", req.Deployable, err)
 		}
 		repo, digest, err := SplitImage(image)
 		if err != nil {
-			return fmt.Errorf("the image target %s built for %s: %w", target.Name, b.server, err)
+			return fmt.Errorf("the image target %s built for %s: %w", target.Name, req.Deployable, err)
 		}
-		image = repo + "@" + digest
-		s.logf("built %s: %s", b.server, image)
-		p.images[b.server] = image
-		p.contexts[b.server] = b.context.Digest
-		p.built = append(p.built, b.server)
+		images[i] = repo + "@" + digest
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for i, image := range images {
+		req := requests[i]
+		s.logf("built %s: %s", req.Deployable, image)
+		p.images[req.Deployable] = image
+		p.contexts[req.Deployable] = req.ContextDigest
+		p.built = append(p.built, req.Deployable)
 	}
 	return nil
 }
@@ -398,7 +533,7 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 	}
 	out := &BuildResult{Run: s.run.Name(), Images: map[string]string{}}
 	if s.buildsImages() {
-		p, err := s.planImages(prev, nil, &src, o.Deployables, o.Force)
+		p, err := s.planImages(ctx, prev, nil, &src, o.Deployables, o.Force)
 		defer p.cleanup()
 		if err != nil {
 			return nil, err

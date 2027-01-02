@@ -169,7 +169,7 @@ func TestGoAppBuildAndScaffold(t *testing.T) {
 	}
 
 	// CheckScaffoldDependencies detects missing replace in existing app go.mod.
-	if err := os.WriteFile(filepath.Join(appDir, servergen.ModFile), []byte("module example.com/schemas/apps/desk-app-api-backoffice\n\ngo 1.27.3\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(appDir, servergen.ModFile), []byte("module example.com/schemas/apps/desk-app-api-backoffice\n\ngo "+servergen.GoVersion+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	warnings := generator.CheckScaffoldDependencies(f.schemas[appAPI], f.configs[appAPI], f.options(repoRoot, fakePaths(repoRoot)))

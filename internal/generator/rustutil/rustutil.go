@@ -9,7 +9,12 @@ import (
 	"unicode"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/toolsenv"
 )
+
+// RustVersion is the rust-version of generated crates and the Rust toolchain
+// used for server images and static archives.
+const RustVersion = toolsenv.RustVersion
 
 // IsRustKeyword reports whether value is a Rust keyword (strict or reserved).
 func IsRustKeyword(value string) bool {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/parable-work/superschematic/internal/buildcache"
 	"github.com/parable-work/superschematic/internal/buildplan"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
@@ -74,10 +75,10 @@ config must enable outputs.api and the types of that language. Pair it with
 Use --with-deps to also build every schema service the target transitively
 depends on (declared dependencies, authDb and calls), dependencies first. The
 closure is resolved from the sibling services under the target's parent
-directory with the discovery and ordering build-all uses; siblings outside
-the closure are not built. A container image or CI job that needs one
-service's generated packages builds them with one command instead of
-listing the dependencies by hand.
+directory with the discovery and ordering build-all uses. Services outside
+the closure are left alone. A service whose local build stamp matches and
+whose outputs are present is up to date. This also applies to stack dev
+and binary stack build. Only build-all --cache uses the shared cache.
 
 Use --rewrite-migration <stamp> on a DB service to write a projection's
 migration pair again, and record it again in projections.lock, when the
@@ -257,7 +258,7 @@ func runBuild(cmd *cobra.Command, a *app, flags *buildFlags, servicePath string)
 	outputRoot = absOutputRoot
 
 	if flags.withDeps {
-		return runBuildWithDeps(cmd, reg, names, importCatalog, flags, servicePath, outputRoot, schemasRoot)
+		return runBuildWithDeps(cmd, reg, names, importCatalog, flags, servicePath, outputRoot, schemasRoot, a.toolDigest)
 	}
 	implementationRoot := ""
 	if flags.scaffold {
@@ -338,7 +339,7 @@ func apiLanguageFlag(value string) (string, error) {
 // in which order. Unlike build-all it writes no dependency graph and runs no
 // build-all hooks: both describe the whole services root, and a closure is a
 // slice of it.
-func runBuildWithDeps(cmd *cobra.Command, reg *registry.Registry, names naming.Naming, importCatalog *importedCatalog, flags *buildFlags, servicePath, outputRoot, schemasRoot string) error {
+func runBuildWithDeps(cmd *cobra.Command, reg *registry.Registry, names naming.Naming, importCatalog *importedCatalog, flags *buildFlags, servicePath, outputRoot, schemasRoot, toolDigest string) error {
 	absServicePath, err := filepath.Abs(servicePath)
 	if err != nil {
 		return fmt.Errorf("resolving service path: %w", err)
@@ -365,6 +366,7 @@ func runBuildWithDeps(cmd *cobra.Command, reg *registry.Registry, names naming.N
 	}
 
 	opts := closureBuild{
+		toolDigest:    toolDigest,
 		outputRoot:    outputRoot,
 		schemasRoot:   schemasRoot,
 		profile:       flags.profile,
@@ -380,6 +382,10 @@ func runBuildWithDeps(cmd *cobra.Command, reg *registry.Registry, names naming.N
 
 // closureBuild is how buildClosure builds.
 type closureBuild struct {
+	toolDigest string
+	// version is owned by the stack command, from reading its references
+	// through generating its services and writing the migration models.
+	version     *schemaVersion
 	outputRoot  string
 	schemasRoot string
 	profile     bool
@@ -414,23 +420,10 @@ func buildClosure(cmd *cobra.Command, reg *registry.Registry, names naming.Namin
 		}
 	}
 
-	// The catalog is build-all's: a document that references another service
-	// by name resolves it against every discovered service, not only the
-	// closure, because a reference is an identity, not a build edge.
-	catalog := make(map[string]registry.SchemaCatalogEntry, len(services))
-	serviceByName := make(map[string]buildplan.Service, len(services))
-	for _, service := range services {
-		catalog[service.Name] = registry.SchemaCatalogEntry{Kind: string(service.Config.Kind), AuthDB: service.Config.AuthDB}
-		serviceByName[service.Name] = service
-	}
-
 	ctx := buildAllTaskContext{
 		outputRoot:          opts.outputRoot,
 		schemasRoot:         opts.schemasRoot,
 		repoRoot:            filepath.Dir(opts.schemasRoot),
-		loadOpts:            []loader.Option{loader.WithSchemaCatalog(catalog), loader.WithNaming(names), loader.WithRegistry(reg)},
-		schemaCache:         newSharedSchemaCache(),
-		serviceByName:       serviceByName,
 		profileWriter:       cmd.ErrOrStderr(),
 		profileEnabled:      opts.profile,
 		skipFormat:          opts.skipFormat,
@@ -441,19 +434,29 @@ func buildClosure(cmd *cobra.Command, reg *registry.Registry, names naming.Namin
 		forceWorkersBundles: opts.forceWorkersBundles,
 		imports:             opts.importCatalog,
 	}
-	tsServiceDirs, err := tsServiceDirectories(closure)
+	cfg := buildcache.Config{SchemasRoot: opts.schemasRoot, OutputRoot: opts.outputRoot, ToolDigest: opts.toolDigest}
+	plan, err := ctx.plan(cmd, services, closure, cfg, opts.apiLanguage, true)
 	if err != nil {
 		return err
 	}
-	if len(tsServiceDirs) > 0 {
-		ctx.tsProgramCache = tsreader.NewProgramCache(tsServiceDirs)
-		defer ctx.tsProgramCache.Close()
-	}
-	// The build orders outputs: each API's server builds after the SDKs
-	// of the APIs it calls (docs/stack-model.md, section 3.3).
-	for _, step := range buildplan.Steps(closure) {
-		task := buildAllTask{service: step.Service, apiLanguage: opts.apiLanguage[step.Service.Name]}
-		if _, err := executeBuildAllStep(cmd, task, step.Stage, ctx); err != nil {
+	if len(plan.remaining) > 0 {
+		if v := opts.version; v != nil {
+			ctx.schemaCache = &sharedSchemaCache{schemas: v.schemas, configs: v.configs}
+			ctx.tsProgramCache = v.programs
+			ctx.loadOpts = v.loadOpts
+		} else {
+			ctx.schemaCache = newSharedSchemaCache()
+			ctx.loadOpts = serviceLoadOptions(services, names, reg, opts.importCatalog)
+			tsServiceDirs, err := tsServiceDirectories(closure)
+			if err != nil {
+				return err
+			}
+			if len(tsServiceDirs) > 0 {
+				ctx.tsProgramCache = tsreader.NewProgramCache(tsServiceDirs)
+				defer ctx.tsProgramCache.Close()
+			}
+		}
+		if err := executeBuildSteps(cmd, buildplan.Steps(plan.remaining), plan.tasks, ctx); err != nil {
 			return err
 		}
 	}

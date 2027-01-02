@@ -323,7 +323,7 @@ func (c *rustCrate) manifest() string {
 	}
 	sort.Slice(deps, func(i, j int) bool { return deps[i].name < deps[j].name })
 	var b strings.Builder
-	fmt.Fprintf(&b, "[package]\nname = %s\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.99.0\"\n", codegen.QuoteTOML(c.crate))
+	fmt.Fprintf(&b, "[package]\nname = %s\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = %s\n", codegen.QuoteTOML(c.crate), codegen.QuoteTOML(rustutil.RustVersion))
 	fmt.Fprintf(&b, "description = %s\nlicense = \"UNLICENSED\"\n", codegen.QuoteTOML("Generated Rust definitions of the channels and keys of the "+c.in.Store+" memory store"))
 	// The doc comments carry the schema's descriptions, which no doctest
 	// runs (#1223).

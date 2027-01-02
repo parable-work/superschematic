@@ -204,7 +204,7 @@ func openDeployContext(cmd *cobra.Command, a *app, flags *stackFlags, environmen
 	if err != nil {
 		return nil, err
 	}
-	version, err := openSchemaVersion(p.servicesRoot, p.names, p.reg)
+	version, err := p.openVersion()
 	if err != nil {
 		return nil, err
 	}

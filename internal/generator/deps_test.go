@@ -13,6 +13,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/goldentest"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
@@ -172,7 +173,7 @@ func TestDepsAndScaffoldCompile(t *testing.T) {
 	names := naming.Default()
 	implDir := filepath.Join(root, "go")
 	var gomod strings.Builder
-	gomod.WriteString("module example.com/impl\n\ngo 1.27.3\n")
+	gomod.WriteString("module example.com/impl\n\ngo " + goutil.GoVersion + "\n")
 	local := map[string]string{
 		names.GoAPIModule("deps-orders"):    APIDir(outputRoot, "deps-orders"),
 		names.GoAPIModule("deps-catalog"):   APIDir(outputRoot, "deps-catalog"),

@@ -23,7 +23,7 @@ func writeRulesCheckout(t *testing.T, checkout string) {
 	}
 	for name, content := range map[string]string{
 		rulesSourcesFile:                                                 string(sources),
-		"tools.env":                                                      "# The toolchain pins.\nGO_VERSION=1.27.3\nRUST_VERSION=1.99.0\n",
+		"tools.env":                                                      "# The toolchain pins.\nGO_VERSION=" + GoVersion + "\nRUST_VERSION=" + RustVersion + "\n",
 		"runtime/engine/rust/Cargo.toml":                                 "[workspace]\nmembers = [\"ifc\", \"rules\", \"rules-behaviors\", \"rules-wasm\"]\n",
 		"runtime/engine/rust/Cargo.lock":                                 "version = 4\n",
 		"runtime/engine/rust/ifc/Cargo.toml":                             "[package]\nname = \"superschematic-ifc\"\n",

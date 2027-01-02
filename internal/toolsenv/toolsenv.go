@@ -8,6 +8,12 @@ import (
 	"strings"
 )
 
+// These mirrors of tools.env are compiled into the CLI so it can generate
+// modules without reading files from the superschematic checkout. Update
+// both with scripts/bump_version.py sync-toolchains.
+const GoVersion = "1.27.3"
+const RustVersion = "1.99.0"
+
 // Parse returns the KEY=VALUE lines of data. A line counts when it starts
 // with its key, as $GITHUB_ENV and scripts/prebuilt_deps.py's tools_env read
 // it: a line that starts with # is a comment, and one with no = is skipped.

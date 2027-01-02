@@ -464,7 +464,7 @@ func TestTheScaffoldNeverOverwrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	mod := filepath.Join(dir, servergen.ModFile)
-	editedMod := []byte("module example.com/mine/orders\n\ngo 1.27.3\n")
+	editedMod := []byte("module example.com/mine/orders\n\ngo " + servergen.GoVersion + "\n")
 	if err := os.WriteFile(mod, editedMod, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1509,6 +1509,42 @@ func TestToolchainPinsMatchToolsEnv(t *testing.T) {
 	}
 	if pins["TOPCOAT_CLI_VERSION"] != servergen.TopcoatCLIVersion {
 		t.Errorf("tools.env pins Topcoat CLI %s; servergen.TopcoatCLIVersion is %s", pins["TOPCOAT_CLI_VERSION"], servergen.TopcoatCLIVersion)
+	}
+}
+
+// A literal matching tools.env today would pass the golden tests but go
+// stale at the next bump. Require a shared pin in each manifest template.
+func TestManifestTemplatesUseToolchainPins(t *testing.T) {
+	root := testpaths.RepoRoot(t)
+	for _, site := range []struct{ pattern, directive, pin string }{
+		{"internal/generator/*/templates/module.tmpl", "go ", "goVersion"},
+		{"internal/generator/*/templates/*go.mod.tmpl", "go ", ".GoVersion"},
+		{"internal/generator/*/templates/*cargo.tmpl", "rust-version =", "rustVersion"},
+		{"internal/generator/*/templates/*Cargo.toml.tmpl", "rust-version =", ".RustVersion"},
+		{"extensions/*/templates/cargo.tmpl", "rust-version =", "rustVersion"},
+	} {
+		paths, err := filepath.Glob(filepath.Join(root, site.pattern))
+		if err != nil || len(paths) == 0 {
+			t.Fatalf("finding templates for %s: %v", site.pattern, err)
+		}
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for line := range strings.Lines(string(data)) {
+				if strings.HasPrefix(line, site.directive) {
+					found = true
+					if !strings.Contains(line, site.pin) {
+						t.Errorf("%s: %q must use %s", path, strings.TrimSpace(line), site.pin)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("%s: missing %s", path, site.directive)
+			}
+		}
 	}
 }
 

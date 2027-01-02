@@ -62,7 +62,7 @@ that needs an extension this binary does not link is refused unless
 			if err != nil {
 				return err
 			}
-			version, err := openSchemaVersion(p.servicesRoot, p.names, p.reg)
+			version, err := p.openVersion()
 			if err != nil {
 				return err
 			}

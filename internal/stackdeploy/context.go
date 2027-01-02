@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -64,6 +65,16 @@ type Context struct {
 // file takes in by name, and holds the files a symbolic link on the way to
 // one points at (checkTakenIn).
 func WriteContext(w io.Writer, root, dockerfile string, extend ...string) (*Context, error) {
+	return writeContext(context.Background(), w, root, dockerfile, "", extend...)
+}
+
+// writeContext hashes the same tar stream in both modes. A digest check
+// writes to io.Discard and skips compression. Never walk the output
+// directory of this batch, even for an unfiltered repository context.
+func writeContext(ctx context.Context, w io.Writer, root, dockerfile, outputDir string, extend ...string) (*Context, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -128,19 +139,29 @@ func WriteContext(w io.Writer, root, dockerfile string, extend ...string) (*Cont
 		return nil, fmt.Errorf("%s: %w", ignorePath, err)
 	}
 
-	gz, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
-	if err != nil {
-		return nil, err
-	}
 	sum := sha256.New()
 	counter := &countWriter{}
-	tw := tar.NewWriter(io.MultiWriter(gz, sum, counter))
+	var gz *gzip.Writer
+	if w != io.Discard {
+		gz, err = gzip.NewWriterLevel(w, gzip.BestSpeed)
+		if err != nil {
+			return nil, err
+		}
+		w = gz
+	}
+	tw := tar.NewWriter(contextWriter{ctx, io.MultiWriter(w, sum, counter)})
 	// write writes what dir holds, as the context's directory at.
 	var write func(dir, at string) error
 	write = func(dir, at string) error {
 		return filepath.WalkDir(dir, func(p string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if p == outputDir && entry.IsDir() {
+				return filepath.SkipDir
 			}
 			if p == dir {
 				return nil
@@ -199,8 +220,10 @@ func WriteContext(w io.Writer, root, dockerfile string, extend ...string) (*Cont
 	if err := tw.Close(); err != nil {
 		return nil, err
 	}
-	if err := gz.Close(); err != nil {
-		return nil, err
+	if gz != nil {
+		if err := gz.Close(); err != nil {
+			return nil, err
+		}
 	}
 	out.Digest = "sha256:" + hex.EncodeToString(sum.Sum(nil))
 	out.Size = counter.n
@@ -345,6 +368,20 @@ func writeFile(tw *tar.Writer, name string, content []byte) error {
 	}
 	_, err := tw.Write(content)
 	return err
+}
+
+// contextWriter also stops a copy in the middle of a large file, or
+// while verifying a prepared archive.
+type contextWriter struct {
+	ctx context.Context
+	dst io.Writer
+}
+
+func (w contextWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.dst.Write(p)
 }
 
 type countWriter struct{ n int64 }

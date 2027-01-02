@@ -16,14 +16,18 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/profile"
+	"github.com/parable-work/superschematic/internal/toolsenv"
 )
 
 // BaseTemplateFuncs returns the base set of template functions shared across
-// all generators. These are language-agnostic string manipulation functions.
+// all generators, including the toolchain pins used in generated manifests.
 // Each generator can extend this with language-specific functions by merging
 // with the returned FuncMap.
 func BaseTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
+		"goVersion":   func() string { return toolsenv.GoVersion },
+		"rustVersion": func() string { return toolsenv.RustVersion },
+
 		// String manipulation
 		"lower":     strings.ToLower,
 		"upper":     strings.ToUpper,

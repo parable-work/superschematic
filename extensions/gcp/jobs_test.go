@@ -200,12 +200,24 @@ func TestDeployBuildsAndMigratesOnGCP(t *testing.T) {
 		"cloud run job job --job gs://" + stateBucket + "/superschematic/migrations/shop/Staging/shop-db/contract-<hex>.json",
 		"apply exposure",
 	}
-	if got := steps(f.prov.Calls()); !slices.Equal(got, want) {
+	got := steps(f.prov.Calls())
+	// Only the four independent image builds can change order. They
+	// follow the runner build and must all finish before rendering.
+	if len(got) == len(want) {
+		slices.Sort(got[1:5])
+	}
+	if !slices.Equal(got, want) {
 		t.Fatalf("the deploy ran:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
 	// The servers' builds: their contexts, by the builder account.
-	build := f.cloud.builds[1]
+	index := slices.IndexFunc(f.cloud.builds, func(b BuildSpecRecord) bool {
+		return strings.HasPrefix(b.Image, shopRepo+"orders:")
+	})
+	if index < 0 {
+		t.Fatal("no build for Orders")
+	}
+	build := f.cloud.builds[index]
 	if build.Project != "acme-staging" || build.Region != "us-east1" || build.Bucket != stateBucket ||
 		build.Dockerfile != "schemas/dist/server/Shop/Orders/Dockerfile" ||
 		build.ServiceAccount != "shop-builder@acme-staging.iam.gserviceaccount.com" ||
@@ -723,7 +735,8 @@ func TestBuilder(t *testing.T) {
 		t.Errorf("the next deploy ran %d builds in all and runs Orders at %s, want stack build's %s", len(f.cloud.builds), m2.Images["Orders"], built.Images["Orders"])
 	}
 
-	// A server's build that fails stops the deploy before anything.
+	// If one build fails, other builds may have started but the deploy
+	// must stop before rendering or applying anything.
 	f2 := newJobFixture(t, gcp.Extension{MigrateVersion: "1.2.3"})
 	f2.ready(t)
 	o.Registry = f2.reg
@@ -731,7 +744,10 @@ func TestBuilder(t *testing.T) {
 	if _, err := stack.Deploy(context.Background(), o); err == nil || !strings.Contains(err.Error(), "the compiler failed") {
 		t.Fatalf("deploy = %v", err)
 	}
-	if got := steps(f2.prov.Calls()); !slices.Equal(got, []string{"cloud build " + migrateRepo + ":1.2.3", "cloud build " + shopRepo + "orders:context-<hex>"}) {
+	got := steps(f2.prov.Calls())
+	if len(got) < 2 || got[0] != "cloud build "+migrateRepo+":1.2.3" ||
+		!slices.Contains(got, "cloud build "+shopRepo+"orders:context-<hex>") ||
+		slices.ContainsFunc(got[1:], func(call string) bool { return !strings.HasPrefix(call, "cloud build "+shopRepo) }) {
 		t.Errorf("a failed build went on to:\n%s", strings.Join(got, "\n"))
 	}
 }

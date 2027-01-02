@@ -303,7 +303,7 @@ func (p *Prepared) CheckFor(stack, environment string, build bool) error {
 
 // context returns the archive of a prepared build context, checked
 // against its digest, and the context.
-func (p *Prepared) context(pc *PreparedContext) (string, *Context, error) {
+func (p *Prepared) context(ctx context.Context, pc *PreparedContext) (string, *Context, error) {
 	archive := filepath.Join(p.Dir, filepath.FromSlash(pc.Archive))
 	f, err := os.Open(archive)
 	if err != nil {
@@ -314,8 +314,9 @@ func (p *Prepared) context(pc *PreparedContext) (string, *Context, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("the prepared build context %s: %w", archive, err)
 	}
+	defer func() { _ = gz.Close() }()
 	sum := sha256.New()
-	if _, err := io.Copy(sum, gz); err != nil {
+	if _, err := io.Copy(contextWriter{ctx, sum}, gz); err != nil {
 		return "", nil, fmt.Errorf("the prepared build context %s: %w", archive, err)
 	}
 	if got := "sha256:" + hex.EncodeToString(sum.Sum(nil)); got != pc.Digest {
@@ -392,6 +393,9 @@ type PrepareOptions struct {
 // one frozen install of the workspace, each with no credential in its
 // environment.
 func Prepare(ctx context.Context, o PrepareOptions) (*Prepared, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s := &session{log: o.Log}
 	if s.log == nil {
 		s.log = io.Discard
@@ -445,6 +449,7 @@ func (p *Prepared) build(ctx context.Context, s *session, src *Sources, envs []*
 	}
 	// The contexts come first, as a deploy writes them before it builds
 	// a site or a bundle, whose output may lie in the repository.
+	var candidates []*ir.ResolvedDeployable
 	for _, name := range slices.Sorted(maps.Keys(images)) {
 		d := images[name]
 		what := string(d.Kind) + " " + name
@@ -455,14 +460,28 @@ func (p *Prepared) build(ctx context.Context, s *session, src *Sources, envs []*
 		} else if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Join(p.Dir, "contexts"), 0o755); err != nil {
+		candidates = append(candidates, d)
+	}
+	dir := filepath.Join(p.Dir, "contexts")
+	if len(candidates) != 0 {
+		if err := os.Mkdir(dir, 0o755); err != nil {
 			return err
 		}
-		rel := "contexts/" + name + ".tar.gz"
-		c, err := writeContextFile(filepath.Join(p.Dir, filepath.FromSlash(rel)), src.RepositoryRoot, dockerfile, src.Extension(d))
-		if err != nil {
-			return fmt.Errorf("%s: %w", what, err)
+	}
+	contexts, err := imageContexts(ctx, src, p.Stack, dir, candidates, nil)
+	if err != nil {
+		// All writers have returned. A failed batch must not leave a
+		// partial prepare that resetPrepared will refuse on the retry.
+		if len(candidates) != 0 {
+			_ = os.RemoveAll(dir)
 		}
+		return err
+	}
+	for i, b := range contexts {
+		name := b.server
+		what := string(candidates[i].Kind) + " " + name
+		c := b.context
+		rel := "contexts/" + name + ".tar.gz"
 		s.logf("%s: context %s, %d files, %s", what, shortDigest(c.Digest), c.Files, byteSize(c.Size))
 		if p.Contexts == nil {
 			p.Contexts = map[string]*PreparedContext{}

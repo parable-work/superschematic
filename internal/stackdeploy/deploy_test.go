@@ -539,8 +539,10 @@ func TestPlan(t *testing.T) {
 	if got := out.Expected(); got["shop-db"] != out.Databases[0].Hash {
 		t.Errorf("Expected = %v", got)
 	}
-	if calls := f.calls(0); slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "apply") || strings.HasPrefix(c, "migrate") }) {
-		t.Errorf("plan applied something: %v", calls)
+	if calls := f.calls(0); slices.ContainsFunc(calls, func(c string) bool {
+		return strings.HasPrefix(c, "apply") || strings.HasPrefix(c, "migrate") || strings.HasPrefix(c, "build ")
+	}) {
+		t.Errorf("plan built or applied something: %v", calls)
 	}
 
 	f.setSecret(t, env, "PaymentsSecrets.STRIPE_KEY", "sk")

@@ -1100,6 +1100,7 @@ func (c *crate) write(dir string) error {
 // call.
 func parseTemplates() (*template.Template, error) {
 	funcs := template.FuncMap{
+		"rustVersion":  func() string { return generator.RustVersion },
 		"rustString":   rustString,
 		"escapeBraces": escapeBraces,
 		// rustFormatText is schema text inside a format string literal.
