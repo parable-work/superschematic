@@ -29,6 +29,7 @@ export { FieldKeyring, parseFieldKeys } from './fieldcrypt.js';
 export function openNodeSqlite(path: string, options: OpenSqliteOptions = {}): SqliteDatabase {
   const db = new DatabaseSync(path);
   const driver: SqliteDriver = {
+    exclusive: true,
     prepare: sql => db.prepare(sql),
     exec: sql => db.exec(sql),
     close: () => db.close(),

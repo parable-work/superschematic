@@ -13,6 +13,8 @@
 //   `(branch, commitSha, migrationHash, targetEnvironment)`.
 //
 // Zero node:* imports — safe for Cloudflare Workers (workerd), Bun, and Node.
+import { base64url } from './encoding.js';
+import { subtleSha256Hex } from './sha256.js';
 import {
   DEFAULT_ACTION_TTL_SECONDS,
   validateActionSpec,
@@ -24,39 +26,9 @@ import {
 import type { Principal } from './auth.js';
 import { serveMcp, type McpCallOutcome, type McpTool, type McpToolSet } from './mcp.js';
 import { canonicalJson } from './mcpconfirm.js';
-import {
-  AGENT_PLANES,
-  BUILDER_BLOCKED_PROD_SECRET_PATTERNS,
-  PLATFORM_PERMISSIONS,
-  PLATFORM_TOOL_PREFIXES,
-  PlaneEscalationError,
-  hasExplicitPlatformPermission,
-  isBlockedBuilderSecretName,
-  isPlatformPermission,
-  isPlatformToolName,
-  requirePlane2Caller,
-  stripBuilderProdSecrets,
-  stripPlatformPermissions,
-  type AgentPlane,
-  type PlatformPermission,
-} from './planes.js';
+import { PLATFORM_PERMISSIONS, PlaneEscalationError, hasExplicitPlatformPermission, requirePlane2Caller, type PlatformPermission } from './planes.js';
 
-export {
-  AGENT_PLANES,
-  BUILDER_BLOCKED_PROD_SECRET_PATTERNS,
-  PLATFORM_PERMISSIONS,
-  PLATFORM_TOOL_PREFIXES,
-  PlaneEscalationError,
-  hasExplicitPlatformPermission,
-  isBlockedBuilderSecretName,
-  isPlatformPermission,
-  isPlatformToolName,
-  requirePlane2Caller,
-  stripBuilderProdSecrets,
-  stripPlatformPermissions,
-  type AgentPlane,
-  type PlatformPermission,
-};
+export * from './planes.js';
 
 /** Error thrown by Plane 2 Builder Control Plane operations. */
 export class BuilderError extends Error {
@@ -103,19 +75,6 @@ export interface MigrationSafetyReport {
   readonly markdown: string;
   readonly findings: readonly MigrationSafetyFinding[];
   readonly blocked: readonly string[];
-}
-
-const textEncoder = new TextEncoder();
-
-async function sha256Hex(text: string): Promise<string> {
-  const bytes = textEncoder.encode(text);
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-  const view = new Uint8Array(digest);
-  let out = '';
-  for (let i = 0; i < view.length; i++) {
-    out += view[i]!.toString(16).padStart(2, '0');
-  }
-  return out;
 }
 
 function readDollarTag(sql: string, start: number): string | null {
@@ -586,7 +545,7 @@ function classifySqlStatement(stmt: string): MigrationSafetyFinding[] {
 export async function analyzeMigrationSql(sqlText: string, opts: MigrationSafetyOptions = {}): Promise<MigrationSafetyReport> {
   const stmts = splitSqlStatements(sqlText);
   const normalized = stmts.join(';\n');
-  const migrationHash = `sha256:${await sha256Hex(normalized)}`;
+  const migrationHash = `sha256:${await subtleSha256Hex(normalized)}`;
   const allowSet = new Set(opts.allow ?? []);
 
   const findings: MigrationSafetyFinding[] = [];
@@ -668,7 +627,7 @@ export async function computeDeployPinHash(input: DeployPinInput): Promise<strin
     migrationHash: input.migrationHash,
     targetEnvironment: input.targetEnvironment,
   });
-  return `sha256:${await sha256Hex(payload)}`;
+  return `sha256:${await subtleSha256Hex(payload)}`;
 }
 
 export type DeploymentState =
@@ -875,10 +834,7 @@ export interface BuilderControlPlane {
 
 function randomShortId(prefix: string): string {
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
-  const slug = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-  return `${prefix}${slug}`;
+  return prefix + base64url(bytes);
 }
 
 /** Creates the Plane 2 Builder Control Plane enforcing strict two-plane isolation, migration gating, SHA-pinned approvals, and 1-tap rollback. */

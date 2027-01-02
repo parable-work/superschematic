@@ -1,7 +1,8 @@
+import { base64url } from './encoding.js';
 import type { Authenticator, GrantReach, Principal, PrincipalKind } from './auth.js';
 import { armSeam, hashConformanceLabel } from './conformance.js';
 import type { RequestContext } from './operation.js';
-import type { PlainRepository } from './orm.js';
+import { repositoriesOf, repositoryOfType, type PlainRepository } from './orm.js';
 import { unauthorized } from './problem.js';
 import { sha256Hex } from './sha256.js';
 import { idKey } from './uuid.js';
@@ -83,22 +84,9 @@ interface OrmShape {
   asSystem(): OrmShape;
 }
 
-/** The repositories of orm, by member: its members that hold a table's definition. */
-function repositoriesOf(orm: object): [string, RepositoryShape][] {
-  return Object.entries(orm).filter((entry): entry is [string, RepositoryShape] => {
-    const value = entry[1] as RepositoryShape | undefined;
-    return typeof value === 'object' && value !== null && typeof value.def === 'object' && typeof value.findOne === 'function';
-  });
-}
-
 /** The repository of orm whose table is to access what kind says, or undefined. */
 function accessRepository(orm: object, kind: 'grants' | 'log' | 'roles'): RepositoryShape | undefined {
-  return repositoriesOf(orm).find(([, repository]) => repository.def?.access === kind)?.[1];
-}
-
-/** The repository of orm whose table is the type name, or undefined. */
-function repositoryOfType(orm: object, type: string): RepositoryShape | undefined {
-  return repositoriesOf(orm).find(([, repository]) => repository.def?.name === type)?.[1];
+  return repositoriesOf<RepositoryShape>(orm).find(([, repository]) => repository.def?.access === kind)?.[1];
 }
 
 /** The ORM as the system actor: what access reads and writes through, which no caller's audience or grants hold. */
@@ -108,12 +96,6 @@ function system(orm: object): object {
 
 /** The prefix of a grant's token, which tells a person and a secret scanner what it is. */
 export const GRANT_TOKEN_PREFIX = 'grant_';
-
-function base64url(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
-}
 
 /** The SHA-256 of a token's text, as the grant's tokenHash holds it: lowercase hex. */
 export function grantTokenHash(token: string): string {
@@ -197,7 +179,7 @@ function grantEndedByTarget(grant: GrantRow, targets: ReadonlyMap<string, Values
 
 /** The rows of type whose keys ids name, in one read, by idKey; undefined when orm has no keyed table of type. */
 async function grantTargets(db: object, type: string, ids: readonly unknown[]): Promise<Map<string, Values> | undefined> {
-  const target = repositoryOfType(db, type);
+  const target = repositoryOfType<RepositoryShape>(db, type);
   const key = target?.def?.key;
   if (!target || !key) return undefined;
   const unique = [...new Map(ids.map(id => [idKey(id), id] as const)).values()];
@@ -270,6 +252,16 @@ export interface ActiveGrantsFilter {
  * holder, of a target, or every one, read as the system actor.
  */
 export async function activeGrants(orm: object, filter: ActiveGrantsFilter = {}): Promise<Values[]> {
+  return readGrants(orm, filter);
+}
+
+/** @internal Read a fan-out's grants without merging the holders' reach. */
+export function grantsForHolders(orm: object, holders: readonly string[], now: Date): Promise<Values[]> {
+  const ids = [...new Map(holders.map(id => [idKey(id), id])).values()];
+  return ids.length ? readGrants(orm, { now }, ids) : Promise.resolve([]);
+}
+
+async function readGrants(orm: object, filter: ActiveGrantsFilter, holders?: readonly string[]): Promise<Values[]> {
   const db = system(orm);
   const grants = accessRepository(db, 'grants');
   if (!grants) throw new Error('activeGrants: the ORM has no @accessGrants table');
@@ -277,12 +269,19 @@ export async function activeGrants(orm: object, filter: ActiveGrantsFilter = {})
   const where: Values = {
     revokedAt: { isNull: true },
     startsAt: { lte: now },
-    ...(filter.holder !== undefined ? { holder: { eq: filter.holder } } : {}),
+    ...(holders ? { holder: { in: holders } } : filter.holder !== undefined ? { holder: { eq: filter.holder } } : {}),
     ...(filter.targetType !== undefined ? { targetType: { eq: filter.targetType } } : {}),
     ...(filter.targetId !== undefined ? { targetId: { eq: filter.targetId } } : {}),
     anyOf: [{ endsAt: { isNull: true } }, { endsAt: { gt: now } }],
   };
   const { rows } = await grants.findMany(where, { count: false, limit: 10000 });
+  // A full page may truncate a holder. Split the group until each
+  // result is complete or we reach the existing single-holder limit.
+  if (holders && holders.length > 1 && rows.length >= 10000) {
+    const mid = Math.floor(holders.length / 2);
+    const left = await readGrants(orm, filter, holders.slice(0, mid));
+    return left.concat(await readGrants(orm, filter, holders.slice(mid)));
+  }
   const current = rows.filter(row => grantEndedByDate(row as unknown as GrantRow, now) === undefined);
   // The targets of the grants that end on a target's state: one read per target type.
   const ending = new Map<string, unknown[]>();

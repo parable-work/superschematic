@@ -1,3 +1,4 @@
+import { hex } from './encoding.js';
 import { intersectPermissions, type GrantReach, type Principal } from './auth.js';
 import type { SqlDatabase, SqlValue } from './d1.js';
 import { parseWebFieldKeys, type FieldKeys, type FieldKeyringLike } from './fieldcrypt-web.js';
@@ -265,8 +266,8 @@ export async function mcpEventRowId(eventId: string): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-1', input as unknown as BufferSource)).slice(0, 16);
   hash[6] = (hash[6]! & 0x0f) | 0x50;
   hash[8] = (hash[8]! & 0x3f) | 0x80;
-  const hex = [...hash].map(b => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  const encoded = hex(hash);
+  return `${encoded.slice(0, 8)}-${encoded.slice(8, 12)}-${encoded.slice(12, 16)}-${encoded.slice(16, 20)}-${encoded.slice(20, 32)}`;
 }
 
 /** A message of the @mcpEvents("deliveries") queue: one webhook POST of one occurrence to one subscription. */

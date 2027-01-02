@@ -1,3 +1,4 @@
+import { base64, decodeBase64, timingSafeEqual } from './encoding.js';
 import { authorize, hasAnyPermission, type PermissionMatcher, type Principal } from './auth.js';
 import { checkWebhookUrl, WebhookRefusal, type McpWebhookPolicy } from './mcp-webhook-policy.js';
 
@@ -167,26 +168,9 @@ export function validateWebhookCallbackUrl(
 
 function decodeStandardWebhookSecret(secret: string): Uint8Array {
   if (secret.startsWith('whsec_')) {
-    const b64 = secret.slice('whsec_'.length);
-    const bin = atob(b64);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
+    return decodeBase64(secret.slice('whsec_'.length));
   }
   return new TextEncoder().encode(secret);
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
-}
-
-function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  return diff === 0;
 }
 
 /**
@@ -210,7 +194,7 @@ export async function signStandardWebhook(
   const signatures: string[] = [];
   for (const each of typeof secret === 'string' ? [secret] : secret) {
     const cryptoKey = await crypto.subtle.importKey('raw', decodeStandardWebhookSecret(each) as unknown as BufferSource, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    signatures.push(`v1,${toBase64(new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, payload as unknown as BufferSource)))}`);
+    signatures.push(`v1,${base64(new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, payload as unknown as BufferSource)))}`);
   }
   return {
     'webhook-id': webhookId,
@@ -234,10 +218,8 @@ export async function verifyStandardWebhook(
   const ts = Number(tsRaw);
   if (!Number.isInteger(ts) || Math.abs(nowSeconds - ts) > toleranceSeconds) return false;
   const expected = await signStandardWebhook(secret, id, ts, rawBody);
-  const expectedBytes = new TextEncoder().encode(expected['webhook-signature']);
   for (const part of sigHeader.split(/\s+/)) {
-    const partBytes = new TextEncoder().encode(part);
-    if (timingSafeEqual(expectedBytes, partBytes)) return true;
+    if (timingSafeEqual(expected['webhook-signature'], part)) return true;
   }
   return false;
 }

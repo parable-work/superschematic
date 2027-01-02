@@ -1,3 +1,4 @@
+import { base64url, decodeCanonicalBase64url } from './encoding.js';
 import { OperationResult } from './envelope.js';
 import { HttpProblem, badRequest } from './problem.js';
 
@@ -98,7 +99,6 @@ const MAX_KEY_DEPTH = 128;
 /** A lone surrogate, which a JSON \u escape can spell and the Go and Rust readers cannot read. */
 const LONE_SURROGATE = /\p{Cs}/u;
 const INTEGER_TEXT = /^[+-]?[0-9]+$/;
-const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 /** The query a router reads the page from: a URLSearchParams, or each key's values as Hono's queries() gives them. */
 export type PageQuery = URLSearchParams | Readonly<Record<string, string | readonly string[] | undefined>>;
@@ -281,7 +281,7 @@ export function encodeCursor(key: unknown): string {
   if (text === undefined) throw new TypeError('encodeCursor: the key does not encode as JSON');
   const problem = keyProblem(JSON.parse(text));
   if (problem !== undefined) throw new RangeError(`encodeCursor: ${problem}, which no router reads back`);
-  const out = encodeBase64url(new TextEncoder().encode(text));
+  const out = base64url(new TextEncoder().encode(text));
   if (out.length > PAGE_CURSOR_MAX_LENGTH) {
     throw new RangeError(`encodeCursor: its cursor is ${out.length} characters, past the ${PAGE_CURSOR_MAX_LENGTH} a router reads`);
   }
@@ -293,39 +293,6 @@ export function refusedCursor(): HttpProblem {
   return badRequest(REFUSED_CURSOR_DETAIL, {
     details: { location: 'query', parameter: 'cursor', reason: REFUSED_CURSOR_REASON },
   });
-}
-
-/** The unpadded base64url of bytes. */
-function encodeBase64url(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i]! << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
-    const chars = Math.min(bytes.length - i, 3) + 1;
-    for (let j = 0; j < chars; j++) out += ALPHABET[(n >> (18 - 6 * j)) & 63];
-  }
-  return out;
-}
-
-/** The bytes of a canonical unpadded base64url text, or null. */
-function decodeBase64url(text: string): Uint8Array | null {
-  if (text.length % 4 === 1) return null;
-  const out = new Uint8Array(Math.floor((text.length * 3) / 4));
-  let bits = 0;
-  let count = 0;
-  let at = 0;
-  for (const char of text) {
-    const value = ALPHABET.indexOf(char);
-    if (value < 0) return null;
-    bits = (bits << 6) | value;
-    count += 6;
-    if (count >= 8) {
-      count -= 8;
-      out[at++] = (bits >> count) & 0xff;
-      bits &= (1 << count) - 1;
-    }
-  }
-  // The bits past the last byte are zero in the canonical text.
-  return bits === 0 ? out : null;
 }
 
 /**
@@ -340,8 +307,8 @@ function decodeBase64url(text: string): Uint8Array | null {
  */
 export function decodeCursor<K>(cursor: string): K {
   if (cursor.length === 0 || cursor.length > PAGE_CURSOR_MAX_LENGTH || !CURSOR_PATTERN.test(cursor)) throw refusedCursor();
-  const bytes = decodeBase64url(cursor);
-  if (bytes === null) throw refusedCursor();
+  const bytes = decodeCanonicalBase64url(cursor);
+  if (bytes === undefined) throw refusedCursor();
   let text: string;
   try {
     // A byte-order mark is kept, so JSON.parse refuses it as the Go and Rust decoders do.
@@ -418,13 +385,13 @@ export function bindCursor(cursor: string, sort: SortInput): string {
   const text = sortText(sort);
   if (parseSort(text) === undefined) throw new RangeError(`bindCursor: the sort ${JSON.stringify(text)} is not a valid sort expression`);
   // The key's bytes as the cursor holds them, which decodeCursor read.
-  const key = decodeBase64url(cursor)!;
+  const key = decodeCanonicalBase64url(cursor)!;
   const head = new TextEncoder().encode(`{"sort":"${text}","key":`);
   const bytes = new Uint8Array(head.length + key.length + BOUND_SUFFIX.length);
   bytes.set(head);
   bytes.set(key, head.length);
   bytes.set(BOUND_SUFFIX, head.length + key.length);
-  const bound = encodeBase64url(bytes);
+  const bound = base64url(bytes);
   if (bound.length > PAGE_CURSOR_MAX_LENGTH) {
     throw new RangeError(
       `bindCursor: its cursor under ${text} is ${bound.length} characters, past the ${PAGE_CURSOR_MAX_LENGTH} a router reads`
@@ -444,8 +411,8 @@ export function bindCursor(cursor: string, sort: SortInput): string {
  */
 export function unbindCursor(cursor: string, sort: SortInput): string {
   if (cursor.length === 0 || cursor.length > PAGE_CURSOR_MAX_LENGTH || !CURSOR_PATTERN.test(cursor)) throw refusedCursor();
-  const bytes = decodeBase64url(cursor);
-  if (bytes === null || !startsWith(bytes, BOUND_PREFIX)) throw refusedCursor();
+  const bytes = decodeCanonicalBase64url(cursor);
+  if (bytes === undefined || !startsWith(bytes, BOUND_PREFIX)) throw refusedCursor();
   const end = bytes.indexOf(0x22, BOUND_PREFIX.length);
   if (end < 0) throw refusedCursor();
   // Bytes past ASCII fail the pattern, whatever they spell.
@@ -456,7 +423,7 @@ export function unbindCursor(cursor: string, sort: SortInput): string {
   const keyEnd = bytes.length - BOUND_SUFFIX.length;
   if (keyEnd <= keyAt || !startsWith(bytes, BOUND_SUFFIX, keyEnd)) throw refusedCursor();
   if (text !== sortText(sort)) throw sortedCursor();
-  return encodeBase64url(bytes.subarray(keyAt, keyEnd));
+  return base64url(bytes.subarray(keyAt, keyEnd));
 }
 
 function isPage(value: unknown): value is Page<unknown> {

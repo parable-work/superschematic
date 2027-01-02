@@ -32,6 +32,8 @@ one transaction at a time on the connection.
 export interface SqliteDriverStatement {
   all(...params: unknown[]): unknown[];
   get(...params: unknown[]): unknown;
+  /** Bun statements can release their native resources at eviction. */
+  finalize?(): void;
   /** bun:sqlite's: every row as an array of its columns' values. */
   values?(...params: unknown[]): unknown[][];
   /** bun:sqlite's: the columns the statement returns. */
@@ -42,6 +44,8 @@ export interface SqliteDriverStatement {
 
 /** An open connection of bun:sqlite (Database) or node:sqlite (DatabaseSync), as sqliteDatabaseOf calls it. */
 export interface SqliteDriver {
+  /** Only this wrapper executes statements on the connection. */
+  readonly exclusive?: boolean;
   prepare(sql: string): SqliteDriverStatement;
   /** Runs a statement with no values bound. bun:sqlite's Database names it run as well. */
   exec(sql: string): unknown;
@@ -144,7 +148,7 @@ class SqliteStatement implements SqlPreparedStatement {
   first<T = Record<string, unknown>>(): Promise<T | null>;
   first<T = unknown>(column: string): Promise<T | null>;
   async first<T>(column?: string): Promise<T | null> {
-    const row = this.owner.statement(this.sql).get(...this.params()) as Record<string, unknown> | null | undefined;
+    const row = this.owner.untrackedStatement(this.sql).get(...this.params()) as Record<string, unknown> | null | undefined;
     if (row === null || row === undefined) return null;
     if (column === undefined) return readableRow(row) as T;
     if (!(column in row)) {
@@ -164,7 +168,7 @@ class SqliteStatement implements SqlPreparedStatement {
   raw<T = unknown[]>(options?: { readonly columnNames?: false }): Promise<T[]>;
   raw<T = unknown[]>(options: { readonly columnNames: true }): Promise<[string[], ...T[]]>;
   async raw<T = unknown[]>(options?: { readonly columnNames?: boolean }): Promise<T[] | [string[], ...T[]]> {
-    const statement = this.owner.statement(this.sql);
+    const statement = this.owner.untrackedStatement(this.sql);
     // bun:sqlite reads each row as an array; node:sqlite's row object holds
     // its columns in order.
     const arrays = typeof statement.values === 'function' ? statement.values(...this.params()) : statement.all(...this.params()).map(row => Object.values(row as Record<string, unknown>));
@@ -206,6 +210,8 @@ export function extractSqliteDmlTables(sql: string): string[] {
 const SQLITE_COMMIT_RE = /^\s*(?:COMMIT|END)(?:\s+TRANSACTION)?\s*;?\s*$/i;
 const SQLITE_ROLLBACK_RE = /^\s*ROLLBACK(?:\s+TRANSACTION)?\s*;?\s*$/i;
 
+const STATEMENT_LIMIT = 128;
+
 class SqliteConnection implements SqliteDatabase {
   // It runs BEGIN and SAVEPOINT, so the repositories run their transactions
   // on it (sqliteOrmPool, D182).
@@ -214,6 +220,7 @@ class SqliteConnection implements SqliteDatabase {
   private readonly commitListeners = new Set<(tables: readonly string[]) => void>();
   private readonly pendingTables = new Set<string>();
   private closed = false;
+  private lastTotal: number | undefined;
   /** How many batches are open in savepoints, which names each one. */
   private depth = 0;
 
@@ -251,21 +258,48 @@ class SqliteConnection implements SqliteDatabase {
     }
   }
 
-  /** The prepared statement of sql, prepared once. */
-  statement(sql: string): SqliteDriverStatement {
+  /** first and raw skip metadata, and can run statements with RETURNING. */
+  untrackedStatement(sql: string): SqliteDriverStatement {
+    this.lastTotal = undefined;
+    return this.statement(sql);
+  }
+
+  /** Keep recently used SQL, including the metadata query, bounded per connection. */
+  private statement(sql: string): SqliteDriverStatement {
     if (this.closed) throw new Error(`the SQLite database ${this.path} is closed`);
     let statement = this.statements.get(sql);
-    if (statement === undefined) {
+    if (statement) {
+      this.statements.delete(sql);
+    } else {
       statement = this.driver.prepare(sql);
-      this.statements.set(sql, statement);
+      if (this.statements.size >= STATEMENT_LIMIT) {
+        const oldest = this.statements.keys().next().value!;
+        const evicted = this.statements.get(oldest)!;
+        this.statements.delete(oldest);
+        evicted.finalize?.();
+      }
     }
+    this.statements.set(sql, statement);
     return statement;
+  }
+
+  /** A failed statement can still change total_changes(). Clear the baseline
+   * until we have observed the result. Shared drivers need a fresh reading. */
+  private beforeChanges(): number {
+    const before = this.lastTotal;
+    this.lastTotal = undefined;
+    return before ?? this.totalChanges();
+  }
+
+  private rememberTotal(n: number): number {
+    if (this.driver.exclusive) this.lastTotal = n;
+    return n;
   }
 
   /** Runs a statement, its rows and what the run reports. */
   execute<T>(statement: SqliteStatement): SqlResult<T> {
     const started = performance.now();
-    const before = this.totalChanges();
+    const before = this.beforeChanges();
     const prepared = this.statement(statement.sql);
     // A statement with no columns answers no rows; all runs it either way.
     const results = prepared.all(...statement.params()).map(row => readableRow(row as Record<string, unknown>) as T);
@@ -273,9 +307,11 @@ class SqliteConnection implements SqliteDatabase {
     // which leaves out a trigger's writes, once total_changes() says the
     // statement wrote at all (changes() still holds the last write's count
     // after a read).
-    const changed = this.totalChanges() !== before;
-    const changes = !changed ? 0 : Number((this.statement('SELECT changes() AS n').get() as { n: number | bigint }).n);
-    const { id } = this.statement('SELECT last_insert_rowid() AS id').get() as { id: number | bigint };
+    const { total, direct, id } = this.statement(
+      'SELECT total_changes() AS total, changes() AS direct, last_insert_rowid() AS id'
+    ).get() as Record<'total' | 'direct' | 'id', number | bigint>;
+    const changed = this.rememberTotal(Number(total)) !== before;
+    const changes = changed ? Number(direct) : 0;
     if (SQLITE_ROLLBACK_RE.test(statement.sql)) {
       this.pendingTables.clear();
     } else if (SQLITE_COMMIT_RE.test(statement.sql)) {
@@ -348,14 +384,14 @@ class SqliteConnection implements SqliteDatabase {
     for (const line of sql.split('\n')) {
       const trimmed = line.trim();
       if (trimmed === '') continue;
-      const before = this.totalChanges();
+      const before = this.beforeChanges();
       this.driver.exec(line);
       count++;
       if (SQLITE_ROLLBACK_RE.test(trimmed)) {
         this.pendingTables.clear();
       } else if (SQLITE_COMMIT_RE.test(trimmed)) {
         if (!this.inTransaction()) this.flushCommit();
-      } else if (this.totalChanges() !== before) {
+      } else if (this.rememberTotal(this.totalChanges()) !== before) {
         this.recordMutation(trimmed);
         if (!this.inTransaction()) this.flushCommit();
       }
@@ -368,6 +404,7 @@ class SqliteConnection implements SqliteDatabase {
     this.closed = true;
     this.commitListeners.clear();
     this.pendingTables.clear();
+    for (const statement of this.statements.values()) statement.finalize?.();
     this.statements.clear();
     this.driver.close();
   }

@@ -13,7 +13,8 @@ import {
   type PutResult,
   type SignedUrlOptions,
 } from './bucket.js';
-import { hex, subtleSha256Hex } from './sha256.js';
+import { subtleSha256Hex } from './sha256.js';
+import { presignV4 as presign, s3Escape as s3Encode } from './sigv4.js';
 import type { BucketConnection, R2Credential } from './stackconfig.js';
 
 /*
@@ -23,7 +24,7 @@ through the binding. signedUrl presigns a V4 query-string URL for R2's S3
 API, https://<account>.r2.cloudflarestorage.com/<bucket>/<object>, or
 https://<account>.<jurisdiction>.r2.cloudflarestorage.com/<bucket>/<object>
 for a bucket in a jurisdiction (eu, fedramp), with
-WebCrypto's HMAC, since a Worker has no identity to sign with: the bucket
+the same signing code as S3, since a Worker has no identity to sign with: the bucket
 edge's account token, scoped to the bucket's objects, is the credential.
 R2 takes the token's id as the access key and the hex SHA-256 of its value
 as the secret, which this computes once per bucket.
@@ -209,28 +210,12 @@ function objectOf(object: R2ObjectLike, contentType?: string): BucketObject {
   };
 }
 
-const encoder = new TextEncoder();
-
-async function hmac(key: BufferSource, data: string): Promise<ArrayBuffer> {
-  const imported = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return crypto.subtle.sign('HMAC', imported, encoder.encode(data));
-}
-
 /** R2's S3 secret access key for an account token: the hex SHA-256 of its value. */
 export function r2SecretAccessKey(token: string): Promise<string> {
   return subtleSha256Hex(token);
 }
 
-/** S3's URI encoding: every byte but A-Z, a-z, 0-9, -, ., _ and ~ as %XX, and / too unless keepSlash. */
-export function s3Encode(value: string, keepSlash = false): string {
-  let out = '';
-  for (const byte of encoder.encode(value)) {
-    const c = String.fromCharCode(byte);
-    if (/[A-Za-z0-9\-._~]/u.test(c) || (keepSlash && c === '/')) out += c;
-    else out += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
-  }
-  return out;
-}
+export { s3Encode };
 
 /** What presignV4 signs. */
 export interface PresignV4Request {
@@ -242,6 +227,8 @@ export interface PresignV4Request {
   readonly region: string;
   readonly accessKeyId: string;
   readonly secretAccessKey: string;
+  /** A temporary credential's session token, signed with the query. */
+  readonly sessionToken?: string;
   /** When the signature is made. */
   readonly date: Date;
   readonly expiresInSeconds: number;
@@ -255,36 +242,8 @@ export interface PresignV4Request {
  * host, and content-type when given, are signed headers.
  */
 export async function presignV4(request: PresignV4Request): Promise<string> {
-  const stamp = request.date.toISOString().replace(/[-:]/gu, '').replace(/\.\d{3}/u, '');
-  const day = stamp.slice(0, 8);
-  const scope = `${day}/${request.region}/s3/aws4_request`;
-  const headers: [string, string][] = [['host', request.host]];
-  if (request.contentType !== undefined) headers.unshift(['content-type', request.contentType]);
-  const signedHeaders = headers.map(([name]) => name).join(';');
-  const query: [string, string][] = [
-    ['X-Amz-Algorithm', 'AWS4-HMAC-SHA256'],
-    ['X-Amz-Credential', `${request.accessKeyId}/${scope}`],
-    ['X-Amz-Date', stamp],
-    ['X-Amz-Expires', String(request.expiresInSeconds)],
-    ['X-Amz-SignedHeaders', signedHeaders],
-  ];
-  const canonicalQuery = query
-    .map(([name, value]) => [s3Encode(name), s3Encode(value)] as const)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([name, value]) => `${name}=${value}`)
-    .join('&');
-  const canonicalPath = s3Encode(request.path, true);
-  const canonicalRequest = [
-    request.method,
-    canonicalPath,
-    canonicalQuery,
-    headers.map(([name, value]) => `${name}:${value.trim()}\n`).join(''),
-    signedHeaders,
-    'UNSIGNED-PAYLOAD',
-  ].join('\n');
-  const stringToSign = ['AWS4-HMAC-SHA256', stamp, scope, await subtleSha256Hex(canonicalRequest)].join('\n');
-  let key: BufferSource = encoder.encode(`AWS4${request.secretAccessKey}`);
-  for (const part of [day, request.region, 's3', 'aws4_request']) key = await hmac(key, part);
-  const signature = hex(await hmac(key, stringToSign));
-  return `https://${request.host}${canonicalPath}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+  // Keep the supplied host and unencoded path verbatim until S3 escaping.
+  // A URL constructor would normalize dot segments and default ports.
+  const url = { protocol: 'https:', host: request.host, pathname: s3Encode(request.path, true) };
+  return presign(request.method, url, request, request.region, request.contentType, request.expiresInSeconds, request.date);
 }

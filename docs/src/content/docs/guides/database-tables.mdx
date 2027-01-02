@@ -1613,6 +1613,46 @@ deleted rows among them, and returns how many rows it resealed. A row a
 write changes meanwhile keeps the write's envelope. Once every table's
 `Reencrypt` has run, drop the old keys from the secret.
 
+### Rebuilding typed blind indexes after upgrading
+
+Typed `Encrypted<T>` fields now use the same compact JSON for sealing and
+equality lookups in Go, TypeScript and Rust. Object keys sort by UTF-8
+bytes, strings keep U+2028 and U+2029 unescaped, and doubles use
+JavaScript number text (for example `0.000001` and `1e+21`). Use the same
+numeric value in each runtime. JavaScript numbers can lose precision for
+integers outside the safe range.
+
+Existing envelopes still open. Older tokens can miss `eq` and `in` matches
+for typed values containing those separators, object keys mixing
+supplementary characters with U+E000 through U+FFFF, or numbers previously
+written with different decimal or exponent spelling. Raw
+`Encrypted<string>` values are unaffected.
+
+For affected `@blindIndex` fields, back up the database, pause writes and
+equality lookups on those fields, and upgrade all readers and writers.
+Keep the old keys available throughout the backfill.
+
+1. Scan by primary key in batches for each tenant, including soft-deleted
+   rows. Skip null fields. Read and decrypt each value with its schema type.
+2. For live rows, explicitly set the field to that typed value with the
+   upgraded ORM's single-row update. This reseals the canonical payload and
+   writes its `<col>_bidx` token together. Guard the update by row version
+   or hold a write lock while reading and updating the row.
+3. For soft-deleted rows that the ORM cannot update, use an authorized
+   maintenance transaction. Serialize the decoded value with the updated
+   field serializer, such as `fieldcrypt.CanonicalJSON` in Go. Use the
+   keyring's `SealValue` and `BlindIndexValue` with that same payload and
+   schema type tag. Bind the envelope to the original cell. Update both
+   columns together, matching the tenant, primary key and old envelope.
+   Keep the row deleted and retry any changed rows.
+4. Verify that recomputing the current key's token from each decrypted
+   value matches the stored column and that equality lookups find live rows
+   in each runtime. Then resume traffic.
+
+SQL `REINDEX` only rebuilds the database index on the stored tokens.
+Key rotation can skip current-key rows or reuse an old serialized payload.
+Neither operation alone recomputes all affected tokens.
+
 ## Inserts
 
 `CreateOne` inserts only the optional fields a row sets, so an unset

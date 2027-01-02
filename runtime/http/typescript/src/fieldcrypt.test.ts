@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { inspect } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { FieldEncryptionError, FieldKeyring, fieldKeyId, newRowKey, parseFieldKeys } from './fieldcrypt';
+import { FieldEncryptionError, FieldKeyring, canonicalJson, fieldKeyId, newRowKey, parseFieldKeys } from './fieldcrypt';
 import { SECRET_MASK, SecretValue, revealed } from './secret';
 
 /*
@@ -46,6 +46,7 @@ interface Vectors {
     table: string;
     field: string;
     typeTag?: string;
+    input?: string;
     value: string;
     current: string;
     all: string[];
@@ -126,6 +127,7 @@ describe('field envelopes match the Go runtime (D85)', () => {
   for (const b of vectors.blindIndexes) {
     test(`blind index: ${b.name}`, () => {
       const ring = FieldKeyring.parse(b.keyring);
+      if (b.input !== undefined) expect(canonicalJson(JSON.parse(b.input))).toBe(b.value);
       const current = b.typeTag ? ring.blindIndexValue(b.table, b.field, b.typeTag, b.value) : ring.blindIndex(b.table, b.field, b.value);
       const all = b.typeTag ? ring.blindIndexValueAll(b.table, b.field, b.typeTag, b.value) : ring.blindIndexAll(b.table, b.field, b.value);
       expect(current).toBe(b.current);
@@ -193,4 +195,12 @@ describe('a SecretValue', () => {
     // Another copy of the class, as an env config generates one, reveals alike.
     expect(revealed({ reveal: () => 'other' })).toBe('other');
   });
+});
+
+test('typed JSON retains exact integers and rejects unsupported field values', () => {
+  const value = { integer: 9007199254740993n, missing: undefined, list: [undefined, -0], time: new Date(0) };
+  expect(canonicalJson(value)).toBe('{"integer":9007199254740993,"list":[null,0],"time":"1970-01-01T00:00:00.000Z"}');
+  expect(() => canonicalJson({ invalid: NaN })).toThrow('canonicalJson: non-finite number');
+  expect(() => canonicalJson(Infinity)).toThrow(RangeError);
+  expect(() => canonicalJson(undefined)).toThrow(TypeError);
 });

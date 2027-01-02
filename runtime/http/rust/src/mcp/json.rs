@@ -23,24 +23,46 @@ use std::cmp::Ordering;
 /// writes in full, and a number serde_json reads as another double than
 /// JavaScript does.
 pub fn canonical_json(value: &Value) -> String {
+    write_json(value, Profile::Js)
+}
+
+/// Typed field payloads and blind indexes use UTF-8 key order. Strings
+/// (including raw U+2028 and U+2029) and doubles follow the JS profile.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) fn field_json(value: &Value) -> String {
+    write_json(value, Profile::Field)
+}
+
+#[derive(Clone, Copy)]
+enum Profile {
+    Js,
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    Field,
+}
+
+fn write_json(value: &Value, profile: Profile) -> String {
     let mut out = String::new();
-    write_value(value, &mut out);
+    write_value(value, &mut out, profile);
     out
 }
 
 /// [`canonical_json`] of an object, given as its map.
 pub(super) fn canonical_object(members: &Map<String, Value>) -> String {
     let mut out = String::new();
-    write_object(members, &mut out);
+    write_object(members, &mut out, Profile::Js);
     out
 }
 
-fn write_value(value: &Value, out: &mut String) {
+fn write_value(value: &Value, out: &mut String, profile: Profile) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
-        Value::Number(number) => out.push_str(&number_text(number)),
+        Value::Number(number) => out.push_str(&match profile {
+            Profile::Js => number_text(number),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            Profile::Field => field_number(number),
+        }),
         Value::String(text) => write_string(text, out),
         Value::Array(items) => {
             out.push('[');
@@ -48,17 +70,21 @@ fn write_value(value: &Value, out: &mut String) {
                 if index > 0 {
                     out.push(',');
                 }
-                write_value(item, out);
+                write_value(item, out, profile);
             }
             out.push(']');
         }
-        Value::Object(members) => write_object(members, out),
+        Value::Object(members) => write_object(members, out, profile),
     }
 }
 
-fn write_object(members: &Map<String, Value>, out: &mut String) {
+fn write_object(members: &Map<String, Value>, out: &mut String, profile: Profile) {
     let mut sorted: Vec<(&String, &Value)> = members.iter().collect();
-    sorted.sort_by(|(a, _), (b, _)| utf16_order(a, b));
+    match profile {
+        Profile::Js => sorted.sort_by(|(a, _), (b, _)| utf16_order(a, b)),
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        Profile::Field => sorted.sort_by_key(|(key, _)| *key),
+    }
     out.push('{');
     for (index, (key, value)) in sorted.into_iter().enumerate() {
         if index > 0 {
@@ -66,7 +92,7 @@ fn write_object(members: &Map<String, Value>, out: &mut String) {
         }
         write_string(key, out);
         out.push(':');
-        write_value(value, out);
+        write_value(value, out, profile);
     }
     out.push('}');
 }
@@ -116,19 +142,45 @@ pub(super) fn number_text(number: &Number) -> String {
         .map_or_else(|| "null".to_owned(), js_number)
 }
 
+// Use serde_json's shortest decimal for floating point fields. Like JS,
+// it rounds halfway cases to even (Rust's {:e} rounds them up). Keep
+// exact integers and out-of-range literals held by arbitrary_precision.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn field_number(number: &Number) -> String {
+    if !number.is_f64() {
+        return number.to_string();
+    }
+    let Some(value) = number.as_f64() else {
+        return number.to_string();
+    };
+    let Some(shortest) = Number::from_f64(value.abs()) else {
+        return number.to_string();
+    };
+    format_double(value, &shortest.to_string())
+}
+
 // js_number is JavaScript's `String(value)` of a finite double (ECMA-262,
 // Number::toString): the shortest digits that read back, written in full
 // for an exponent from -6 to 21 and in exponent form outside it; `0` for
 // either zero.
 fn js_number(value: f64) -> String {
+    format_double(value, &format!("{:e}", value.abs()))
+}
+
+// Apply JS's fixed/exponent cutoffs to a shortest decimal magnitude.
+// serde_json may already use fixed notation inside the JS fixed range.
+fn format_double(value: f64, magnitude: &str) -> String {
     if value == 0.0 {
         return "0".to_owned();
     }
-    // Rust's exponent form holds the same shortest digits: `d.ddde-7`.
-    let scientific = format!("{:e}", value.abs());
-    let (mantissa, exponent) = scientific
-        .split_once('e')
-        .unwrap_or((scientific.as_str(), "0"));
+    let Some((mantissa, exponent)) = magnitude.split_once('e') else {
+        let fixed = magnitude.strip_suffix(".0").unwrap_or(magnitude);
+        return if value < 0.0 {
+            format!("-{fixed}")
+        } else {
+            fixed.to_owned()
+        };
+    };
     let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
     let exponent: i64 = exponent.parse().unwrap_or(0);
     // The value is 0.digits * 10^point.

@@ -1,3 +1,4 @@
+import { isObject } from '../encoding.js';
 import { parseGoURL } from './url.js';
 
 /*
@@ -116,10 +117,6 @@ export class IdentityConfigError extends Error {
 }
 
 type JsonObject = Record<string, unknown>;
-
-function isObject(value: unknown): value is JsonObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /** Reads a config from its JSON text. A number with a fraction or an exponent is refused, as Go refuses 1.0 for an integer. */
 export function parseIdentityConfigJSON(text: string): IdentityConfig {

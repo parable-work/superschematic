@@ -1,3 +1,4 @@
+import { isObject as isPlainObject } from './encoding.js';
 import type { PermissionMatcher, Principal } from './auth.js';
 import type { ParamSpec } from './params.js';
 import type { RequestBinding } from './request-binding.js';
@@ -98,10 +99,6 @@ export interface InputShapeSpec {
   readonly root: string;
   readonly types: Readonly<Record<string, InputObjectShape>>;
   readonly unions?: Readonly<Record<string, InputUnionShape>>;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function joinFieldPath(parent: string, child: string): string {

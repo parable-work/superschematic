@@ -1,7 +1,8 @@
 import type { Bucket, ContentBucket } from './bucket.js';
 import { behaviorCaller, type BehaviorCaller } from './behavior-routes.js';
 import type { RequestContext } from './operation.js';
-import { HttpProblem, forbidden, internal, notFound } from './problem.js';
+import { HttpProblem, internal, notFound } from './problem.js';
+import { repositoryProblem } from './orm-problem.js';
 import { calledOrm } from './orm.js';
 import { uuidValue } from './uuid.js';
 
@@ -245,15 +246,10 @@ export async function rowFeatureOperation(
 
 /** The problem an error of the references or the attachments is. */
 function problemOf(operation: RowFeatureOperation, error: unknown): unknown {
-  if (error instanceof HttpProblem) return error;
+  const problem = repositoryProblem(error, operation.type, 'feature');
+  if (problem) return problem;
   if (error === null || typeof error !== 'object') return error;
   const { name, code, message, details } = error as { name?: unknown; code?: unknown; message?: unknown; details?: unknown };
-  if (name === 'NotFoundError') return notFound(typeof message === 'string' && message !== '' ? message : `${operation.type} not found`, { cause: error });
-  // A row its caller reads and may not change so, with the level it lacks (#1324).
-  if (name === 'AccessRefusedError') {
-    const { needs } = error as { needs?: unknown };
-    return forbidden(typeof message === 'string' ? message : undefined, { cause: error, ...(typeof needs === 'string' ? { details: { needs } } : {}) });
-  }
   if (name === 'RowFeatureError' && typeof code === 'string') {
     const status = code === 'attachment_processing' ? 409 : 422;
     return new HttpProblem(status, typeof message === 'string' ? message : code, {

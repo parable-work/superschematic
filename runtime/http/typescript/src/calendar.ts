@@ -3,7 +3,7 @@ import { GRANT_TOKEN_PREFIX, grantEnded, grantTokenHash, issueGrant, revokeGrant
 import { requestIdOf } from './envelope.js';
 import { badRequest, notFound, problemResponse, unauthorized, type HttpProblem } from './problem.js';
 import { sha256 } from './sha256.js';
-import { heldQuery, ormDialect, type PlainRepository } from './orm.js';
+import { heldQuery, ormDialect, repositoriesOf, type PlainRepository } from './orm.js';
 import { withStanding } from './people.js';
 import { quoteIdentifier as quote } from './sql-text.js';
 import { uuidFromDb } from './uuid.js';
@@ -110,16 +110,13 @@ interface OrmShape {
   query(text: string, values?: readonly unknown[]): Promise<{ rows: Values[] }>;
 }
 
-function repositoriesOf(orm: object): RepositoryShape[] {
-  return Object.values(orm).filter((value): value is RepositoryShape => {
-    const repository = value as RepositoryShape | undefined;
-    return typeof repository === 'object' && repository !== null && typeof repository.def === 'object' && typeof repository.findMany === 'function';
-  });
+function calendarRepositories(orm: object): RepositoryShape[] {
+  return repositoriesOf<RepositoryShape>(orm, 'findMany').map(([, repository]) => repository);
 }
 
 /** Every calendar source of orm's tables, with its repository. */
 export function calendarSourcesOf(orm: object): { readonly source: CalendarSourceDefinition; readonly type: string }[] {
-  return repositoriesOf(orm).flatMap(repository => (repository.def?.calendar ?? []).map(source => ({ source, type: repository.def!.name ?? '' })));
+  return calendarRepositories(orm).flatMap(repository => (repository.def?.calendar ?? []).map(source => ({ source, type: repository.def!.name ?? '' })));
 }
 
 function instant(value: Date | string | number, what: string): Date {
@@ -148,7 +145,7 @@ export async function readCalendar(orm: object, principal: Principal | null, rea
   const db = (orm as unknown as OrmShape).as(principal);
   const entries: CalendarEntry[] = [];
   let more = false;
-  for (const repository of repositoriesOf(db)) {
+  for (const repository of calendarRepositories(db)) {
     const def = repository.def!;
     for (const source of def.calendar ?? []) {
       if (read.sources && !read.sources.includes(source.name)) continue;
@@ -308,7 +305,7 @@ export async function issueCalendarFeed(orm: object, input: IssueCalendarFeedInp
 
 /** Reads a feed's grant by its id, as the system; null when it is none or no feed's. */
 async function feedGrant(orm: object, id: string): Promise<GrantRow | null> {
-  const grants = repositoriesOf((orm as OrmShape).asSystem()).find(repository => (repository.def as { access?: string } | undefined)?.access === 'grants');
+  const grants = calendarRepositories((orm as OrmShape).asSystem()).find(repository => (repository.def as { access?: string } | undefined)?.access === 'grants');
   if (!grants) throw new Error('calendar: the ORM has no @accessGrants table');
   const grant = (await grants.findOne({ id: { eq: id } })) as unknown as GrantRow | null;
   return grant !== null && isCalendarFeed(grant.targetType) ? grant : null;
@@ -340,7 +337,7 @@ export async function rotateCalendarFeed(orm: object, holder: string, id: string
 export async function calendarFeedOf(orm: object, token: string, now = new Date()): Promise<{ readonly principal: Principal; readonly scope: CalendarFeedScope } | { readonly refused: string }> {
   if (!token.startsWith(GRANT_TOKEN_PREFIX)) return { refused: 'no such feed' };
   const db = (orm as OrmShape).asSystem();
-  const repositories = repositoriesOf(db);
+  const repositories = calendarRepositories(db);
   const grants = repositories.find(repository => (repository.def as { access?: string } | undefined)?.access === 'grants');
   const roles = repositories.find(repository => (repository.def as { access?: string } | undefined)?.access === 'roles');
   if (!grants || !roles) throw new Error('calendar: the ORM has no @accessGrants table or no UserRole table');

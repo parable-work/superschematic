@@ -3,9 +3,10 @@ import { behaviorCaller, coreOperation } from './behavior-routes.js';
 import { CHECK_VIOLATION, FOREIGN_KEY_VIOLATION, INSUFFICIENT_PRIVILEGE, NOT_NULL_VIOLATION, UNIQUE_VIOLATION, databaseError } from './database-error.js';
 import type { FieldFilter, FieldFilters, RequestFilter } from './filter.js';
 import type { RequestContext } from './operation.js';
-import { calledOrm, type ColumnLink, type MergeableRepository, type PlainRepository } from './orm.js';
+import { calledOrm, repositoryOfType, type ColumnLink, type MergeableRepository, type PlainRepository } from './orm.js';
 import { decodeCursor, encodeCursor, refusedCursor, sortTerms, type Page, type PageRequest } from './page.js';
 import { HttpProblem, badRequest, conflict, forbidden, membersRefusal, notFound, refusedCheck, unauthorized, unprocessableEntity } from './problem.js';
+import { repositoryProblem } from './orm-problem.js';
 import { HOLDS, SEAT } from './row-rule.js';
 import { revealed } from './secret.js';
 import { NoTenantError, currentTenant } from './tenancy.js';
@@ -399,7 +400,6 @@ function refusalOf(
 ): unknown {
   if (error instanceof HttpProblem) return error;
   const name = error instanceof Error ? error.name : undefined;
-  if (name === 'NoTenantError') return forbidden('Tenant context is required', { cause: error });
   // A create or a move under a row the caller does not see, or none holds:
   // answered as the foreign key's violation is.
   if (name === 'NotFoundError' && typeof (error as { member?: unknown }).member === 'string') {
@@ -407,14 +407,8 @@ function refusalOf(
     if (!operation.parents?.includes(member) && operation.body?.includes(member)) return memberRefusal(member, 'reference', `names no ${type ?? 'row'}`, error);
     return notFound(`${type ?? 'row'} not found`, { cause: error });
   }
-  if (name === 'NotFoundError') return notFound(`${operation.type} not found`, { cause: error });
-  if (name === 'VersionConflictError') {
-    return conflict(error instanceof Error && error.message !== '' ? error.message : `${operation.type} conflicts with a concurrent write`, { cause: error });
-  }
-  if (name === 'ListLimitError') {
-    return unprocessableEntity(error instanceof Error && error.message !== '' ? error.message : `${operation.type} list limit exceeded`, { cause: error });
-  }
-  if (name === 'NoUserError') return unauthorized(undefined, { cause: error });
+  const problem = repositoryProblem(error, operation.type, 'table');
+  if (problem) return problem;
   if (name === 'PageKeyError') return refusedCursor();
   // A merge that would write a row of another table the caller may not write (D156).
   if (name === 'MergeError' && (error as { code?: unknown }).code === 'out_of_reach') {
@@ -422,8 +416,6 @@ function refusalOf(
   }
   // A merge of a row into itself, or into a row under it (D147).
   if (name === 'MergeError') return conflict(error instanceof Error ? error.message : `${operation.type} cannot be merged so`, { cause: error });
-  // A party's or an agent run's write that leaves a row its grants do not reach (D156).
-  if (name === 'AccessRefusedError') return forbidden(`${operation.type}: the row is not one the caller's grants reach`, { cause: error });
   // A create that gives a row its times, from a caller who may not (#1044).
   if (name === 'ImportForbiddenError') return forbidden(`${operation.type}: its caller may not give a row its times`, { cause: error });
   // A row that breaks a @check of its table. A delete that keeps the row, by
@@ -564,7 +556,7 @@ async function liveParents(operation: TableOperation, columns: readonly ColumnSh
     const relation = columns.find(candidate => candidate.name === parent)?.relation;
     if (relation === undefined) continue;
     system ??= tx.asSystem?.() ?? tx;
-    const target = Object.values(system).find(candidate => typeof candidate === 'object' && candidate?.def?.name === relation) as RepositoryShape | undefined;
+    const target = repositoryOfType<RepositoryShape>(system, relation);
     if (!target?.def?.softDelete) continue;
     const key = target.def.key ?? target.def.columns?.find(candidate => candidate.key)?.name;
     if (key === undefined) continue;
@@ -1270,7 +1262,9 @@ async function probeForeignKeys(operation: TableOperation, repository: Repositor
  * default that the database fills in.
  */
 async function names(system: TxShape, column: ColumnShape, values: Values): Promise<boolean | undefined> {
-  const target = Object.values(system).find(candidate => typeof candidate === 'object' && candidate?.def?.name === namedBy(column)) as RepositoryShape | undefined;
+  const type = namedBy(column);
+  if (type === undefined) return undefined;
+  const target = repositoryOfType<RepositoryShape>(system, type);
   const member = column.link?.value ?? target?.def?.columns?.find(candidate => candidate.key)?.name;
   if (!target || member === undefined) return undefined;
   const filter: Record<string, { eq: unknown }> = { [member]: { eq: values[column.name] } };
@@ -1279,6 +1273,27 @@ async function names(system: TxShape, column: ColumnShape, values: Values): Prom
     filter[theirs] = { eq: values[mine] };
   }
   return (await target.findOne(filter, { includeDeleted: true })) !== null;
+}
+
+function setCallerMembers(operation: TableOperation, ctx: RequestContext, columns: readonly ColumnShape[], input: Values): void {
+  // The row rule's members name the caller in the new row (D108):
+  // createdBy as the repository stamps it, each other one set here. A
+  // path names rows of other tables, which a create does not set (D156).
+  for (const member of operation.by ?? []) {
+    if (member.includes('.') || member.startsWith(SEAT_PREFIX)) continue;
+    const column = columns.find(candidate => candidate.name === member);
+    if (column?.audit !== undefined) continue;
+    const { subject, agentWithoutUser } = rowRuleSubject(ctx.principal);
+    if (agentWithoutUser) {
+      throw forbidden(`${operation.type}: its ${member} requires a user actingFor principal, not an agent run`);
+    }
+    if (subject === undefined || subject === '') throw unauthorized();
+    if (column?.uuid === true && uuidValue(subject) === undefined) {
+      throw forbidden(`${operation.type}: its ${member} names who it is for by id, and the caller has none`);
+    }
+    // A list of ids the rule names holds the caller alone (#735).
+    input[member] = column?.list === true ? [subject] : subject;
+  }
 }
 
 /**
@@ -1298,25 +1313,8 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
       if (value !== undefined && value !== null) input[member] = value;
     }
     for (const [parent, value] of parentValues(operation, request)) input[parent] = value;
-    // The row rule's members name the caller in the new row (D108):
-    // createdBy as the repository stamps it, each other one set here. A
-    // path names rows of other tables, which a create does not set (D156).
     const columns = columnsOf(repository);
-    for (const member of operation.by ?? []) {
-      if (member.includes('.') || member.startsWith(SEAT_PREFIX)) continue;
-      const column = columns.find(candidate => candidate.name === member);
-      if (column?.audit !== undefined) continue;
-      const { subject, agentWithoutUser } = rowRuleSubject(ctx.principal);
-      if (agentWithoutUser) {
-        throw forbidden(`${operation.type}: its ${member} requires a user actingFor principal, not an agent run`);
-      }
-      if (subject === undefined || subject === '') throw unauthorized();
-      if (column?.uuid === true && uuidValue(subject) === undefined) {
-        throw forbidden(`${operation.type}: its ${member} names who it is for by id, and the caller has none`);
-      }
-      // A list of ids the rule names holds the caller alone (#735).
-      input[member] = column?.list === true ? [subject] : subject;
-    }
+    setCallerMembers(operation, ctx, columns, input);
     let behaviors: Values | undefined;
     if (operation.behaviors && Object.hasOwn(body, 'behaviors')) {
       const raw = body.behaviors;
@@ -1395,6 +1393,26 @@ function refuseMoves(operation: TableOperation, row: Row, patch: Values): void {
   }
 }
 
+/** The write and check must observe the same row rules and version. Only a write needs relations for the response. */
+async function versionedRow(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest, action: 'updates' | 'deletes' | 'restores', withInclude: boolean) {
+  const requested = expectedVersionOf(ctx, request);
+  const row = action === 'restores' ? await deletedRow(repository, operation, ctx, request) : await liveRow(repository, operation, ctx, request, withInclude);
+  const columns = columnsOf(repository);
+  const version = columns.some(column => column.name === '_version') && typeof row._version === 'number' ? row._version : undefined;
+  if (requested !== undefined) {
+    if (version === undefined) throw badRequest(`${operation.type} does not support version-fenced ${action}`);
+    if (version !== requested) throw conflict(`${operation.type} is at version ${version}, not ${requested}`);
+  }
+  return { row, columns, expectedVersion: version };
+}
+
+async function updating(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest, withInclude: boolean) {
+  const target = await versionedRow(repository, operation, ctx, request, 'updates', withInclude);
+  const update = patchOf(operation, target.columns, request);
+  refuseMoves(operation, target.row, update);
+  return { ...target, update };
+}
+
 /**
  * An update (D106): of the live row under the path's key and parents, 404
  * without one, the members the body sets. A member the request left out
@@ -1405,22 +1423,8 @@ function refuseMoves(operation: TableOperation, row: Row, patch: Values): void {
  */
 export function tableUpdate(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
   return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
-    const requestedVersion = expectedVersionOf(ctx, request);
-    const row = await liveRow(repository, operation, ctx, request, true);
-    const columns = columnsOf(repository);
-    const hasVersion = columns.some(column => column.name === '_version') && typeof row._version === 'number';
-    if (requestedVersion !== undefined) {
-      if (!hasVersion) {
-        throw badRequest(`${operation.type} does not support version-fenced updates`);
-      }
-      if (row._version !== requestedVersion) {
-        throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
-      }
-    }
-    const update = patchOf(operation, columns, request);
+    const { row, columns, update, expectedVersion } = await updating(repository, operation, ctx, request, true);
     if (Object.keys(update).length === 0) return (await viewsOf(operation, repository, [row], ctx, tx))[0];
-    refuseMoves(operation, row, update);
-    const expectedVersion = requestedVersion ?? (hasVersion ? (row._version as number) : undefined);
     let updated: Row;
     try {
       updated =
@@ -1436,6 +1440,55 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
   });
 }
 
+async function upserting(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest, write: boolean) {
+  const key = operation.key;
+  if (key === undefined) throw new Error(`table operation: an upsert of ${operation.type} names no key`);
+  if (write && typeof repository.upsertOne !== 'function') {
+    throw new Error(`table operation: ${operation.type}'s repository has no upsertOne`);
+  }
+  const body = bodyOf(operation, request);
+  const columns = columnsOf(repository);
+  const input: Values = { [key]: request.path[key] };
+  const update: Values = {};
+  for (const member of operation.body ?? []) {
+    const colRequired = columns.find(column => column.name === member)?.required === true;
+    if (!Object.hasOwn(body, member) || body[member] === undefined) {
+      if (!colRequired) update[member] = null;
+      continue;
+    }
+    const value = body[member];
+    if (value === null) {
+      if (colRequired) {
+        throw memberRefusal(member, 'required', 'required field', undefined);
+      }
+      update[member] = null;
+      continue;
+    }
+    input[member] = value;
+    update[member] = value;
+  }
+  if (write) {
+    for (const [parent, value] of parentValues(operation, request)) input[parent] = value;
+  }
+  setCallerMembers(operation, ctx, columns, input);
+  const parents = parentsOf(operation, request);
+  const reach = reachOf(operation, repository, ctx);
+  if (Object.keys(parents).length > 0 || reach !== undefined || operation.transitions) {
+    const existing = await repository.findOne({ [key]: { eq: request.path[key] } });
+    if (existing !== null) {
+      if (reach === NO_ROW) throw notFound(`${operation.type} not found`);
+      const reachable = await repository.findOne({
+        ...parents,
+        [key]: { eq: request.path[key] },
+        ...(reach === undefined ? {} : { allOf: [reach] }),
+      });
+      if (reachable === null) throw notFound(`${operation.type} not found`);
+      refuseMoves(operation, reachable, update);
+    }
+  }
+  return { key, input, update, columns };
+}
+
 /**
  * An upsert by PUT (D106, #679): inserts the row under the path's key and
  * parents when no row holds the key, or replaces the body's members on the
@@ -1444,76 +1497,10 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
  */
 export function tableUpsert(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
   return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
-    const key = operation.key;
-    if (key === undefined) throw new Error(`table operation: an upsert of ${operation.type} names no key`);
-    if (typeof repository.upsertOne !== 'function') {
-      throw new Error(`table operation: ${operation.type}'s repository has no upsertOne`);
-    }
-    const body = bodyOf(operation, request);
-    const columns = columnsOf(repository);
-    const input: Values = { [key]: request.path[key] };
-    const update: Values = {};
-    for (const member of operation.body ?? []) {
-      const colRequired = columns.find(column => column.name === member)?.required === true;
-      if (!Object.hasOwn(body, member) || body[member] === undefined) {
-        if (!colRequired) update[member] = null;
-        continue;
-      }
-      const value = body[member];
-      if (value === null) {
-        if (colRequired) {
-          throw memberRefusal(member, 'required', 'required field', undefined);
-        }
-        update[member] = null;
-        continue;
-      }
-      input[member] = value;
-      update[member] = value;
-    }
-    for (const [parent, value] of parentValues(operation, request)) {
-      input[parent] = value;
-    }
-    for (const member of operation.by ?? []) {
-      if (member.includes('.') || member.startsWith(SEAT_PREFIX)) continue;
-      const column = columns.find(candidate => candidate.name === member);
-      if (column?.audit !== undefined) continue;
-      const { subject, agentWithoutUser } = rowRuleSubject(ctx.principal);
-      if (agentWithoutUser) {
-        throw forbidden(`${operation.type}: its ${member} requires a user actingFor principal, not an agent run`);
-      }
-      if (subject === undefined || subject === '') throw unauthorized();
-      if (column?.uuid === true && uuidValue(subject) === undefined) {
-        throw forbidden(`${operation.type}: its ${member} names who it is for by id, and the caller has none`);
-      }
-      input[member] = column?.list === true ? [subject] : subject;
-    }
-    const parents = parentsOf(operation, request);
-    const reach = reachOf(operation, repository, ctx);
-    if (Object.keys(parents).length > 0 || reach !== undefined || operation.transitions) {
-      const existing = await repository.findOne({ [key]: { eq: request.path[key] } });
-      if (existing !== null) {
-        if (reach === NO_ROW) throw notFound(`${operation.type} not found`);
-        const reachable = await repository.findOne({
-          ...parents,
-          [key]: { eq: request.path[key] },
-          ...(reach === undefined ? {} : { allOf: [reach] }),
-        });
-        if (reachable === null) throw notFound(`${operation.type} not found`);
-        if (operation.transitions) {
-          for (const [member, canTransition] of Object.entries(operation.transitions)) {
-            if (!Object.hasOwn(update, member)) continue;
-            const from = reachable[member] ?? null;
-            const to = update[member] ?? null;
-            if (!(canTransition as (from: unknown, to: unknown) => boolean)(from, to)) {
-              throw conflict(`${operation.type}.${member} cannot move from ${String(from)} to ${String(to)}`);
-            }
-          }
-        }
-      }
-    }
+    const { key, input, update, columns } = await upserting(repository, operation, ctx, request, true);
     let upserted: Row;
     try {
-      upserted = await repository.upsertOne(input, [key], update);
+      upserted = await repository.upsertOne!(input, [key], update);
     } catch (error) {
       await probeForeignKeys(operation, repository, tx, input, error);
       throw error;
@@ -1521,6 +1508,16 @@ export function tableUpsert(orm: object, operation: TableOperation, ctx: Request
     const hydrated = await hydrateWrittenRow(repository, operation, columns, upserted);
     return (await viewsOf(operation, repository, [hydrated], ctx, tx))[0];
   });
+}
+
+async function merging(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest, checkOnly: boolean) {
+  const key = operation.key!;
+  if (!repository.mergeInto) throw new Error(`table operation: ${operation.type}'s repository has no mergeInto: the table does not implement Mergeable`);
+  const from = await liveRow(repository, operation, ctx, request);
+  const into = await liveRow(repository, operation, ctx, { ...request, path: { ...request.path, [key]: request.path.into } });
+  // The actual merge leaves self-reference conflicts to the repository.
+  if (checkOnly && from[key] === into[key]) throw conflict(`${operation.type} cannot be merged into itself`);
+  return { key, from, into };
 }
 
 /**
@@ -1536,11 +1533,8 @@ export function tableUpsert(orm: object, operation: TableOperation, ctx: Request
  */
 export function tableMerge(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
   return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
-    const key = operation.key!;
-    if (!repository.mergeInto) throw new Error(`table operation: ${operation.type}'s repository has no mergeInto: the table does not implement Mergeable`);
-    const from = await liveRow(repository, operation, ctx, request);
-    const into = await liveRow(repository, operation, ctx, { ...request, path: { ...request.path, [key]: request.path.into } });
-    await repository.mergeInto({ from: from[key], into: into[key] });
+    const { key, from, into } = await merging(repository, operation, ctx, request, false);
+    await repository.mergeInto!({ from: from[key], into: into[key] });
     const include = ormIncludeOf(operation.include);
     const stays = include !== undefined ? await repository.findOne({ [key]: { eq: into[key] } }, { include }) : await repository.findOne({ [key]: { eq: into[key] } });
     if (stays === null) throw notFound(`${operation.type} not found`);
@@ -1556,22 +1550,10 @@ export function tableMerge(orm: object, operation: TableOperation, ctx: RequestC
  */
 export function tableDelete(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
   return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
-    const requestedVersion = expectedVersionOf(ctx, request);
-    const row = await liveRow(repository, operation, ctx, request, true);
-    const columns = columnsOf(repository);
-    const hasVersion = columns.some(column => column.name === '_version') && typeof row._version === 'number';
-    if (requestedVersion !== undefined) {
-      if (!hasVersion) {
-        throw badRequest(`${operation.type} does not support version-fenced deletes`);
-      }
-      if (row._version !== requestedVersion) {
-        throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
-      }
-    }
+    const { row, expectedVersion } = await versionedRow(repository, operation, ctx, request, 'deletes', true);
     // The view is the row's as it was: a @computed member is read before
     // the delete, while the row is there to read (#812).
     const [view] = await viewsOf(operation, repository, [row], ctx, tx);
-    const expectedVersion = requestedVersion ?? (hasVersion ? (row._version as number) : undefined);
     if (expectedVersion !== undefined && typeof repository.deleteOneIfVersion === 'function') {
       await repository.deleteOneIfVersion(row[operation.key!], expectedVersion);
     } else {
@@ -1587,18 +1569,11 @@ export function tableDelete(orm: object, operation: TableOperation, ctx: Request
  * machines, and the version the write is fenced on, If-Match's or the one
  * the row was read at.
  */
-async function restoring(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<{ row: Row; patch: Values; expectedVersion: number | undefined }> {
-  const requestedVersion = expectedVersionOf(ctx, request);
-  const row = await deletedRow(repository, operation, ctx, request);
-  const columns = columnsOf(repository);
-  const hasVersion = columns.some(column => column.name === '_version') && typeof row._version === 'number';
-  if (requestedVersion !== undefined) {
-    if (!hasVersion) throw badRequest(`${operation.type} does not support version-fenced restores`);
-    if (row._version !== requestedVersion) throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
-  }
-  const patch = operation.body === undefined ? {} : patchOf(operation, columns, request);
-  refuseMoves(operation, row, patch);
-  return { row, patch, expectedVersion: requestedVersion ?? (hasVersion ? (row._version as number) : undefined) };
+async function restoring(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest) {
+  const target = await versionedRow(repository, operation, ctx, request, 'restores', false);
+  const patch = operation.body === undefined ? {} : patchOf(operation, target.columns, request);
+  refuseMoves(operation, target.row, patch);
+  return { ...target, patch };
 }
 
 /**
@@ -1611,8 +1586,7 @@ async function restoring(repository: RepositoryShape, operation: TableOperation,
  */
 export function tableRestore(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
   return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
-    const { row, patch, expectedVersion } = await restoring(repository, operation, ctx, request);
-    const columns = columnsOf(repository);
+    const { row, patch, expectedVersion, columns } = await restoring(repository, operation, ctx, request);
     let restored: Row;
     try {
       restored = await repository.restore!(row[operation.key!], patch, expectedVersion !== undefined ? { expectedVersion } : {});
@@ -1644,20 +1618,7 @@ export async function tableRestoreCheck(orm: object, operation: TableOperation, 
  */
 export async function tableUpdateCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
   await inTransaction(orm, operation, ctx, request, async repository => {
-    const requestedVersion = expectedVersionOf(ctx, request);
-    const row = await liveRow(repository, operation, ctx, request);
-    const columns = columnsOf(repository);
-    if (requestedVersion !== undefined) {
-      const hasVersion = columns.some(column => column.name === '_version') && typeof row._version === 'number';
-      if (!hasVersion) {
-        throw badRequest(`${operation.type} does not support version-fenced updates`);
-      }
-      if (row._version !== requestedVersion) {
-        throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
-      }
-    }
-    const update = patchOf(operation, columns, request);
-    refuseMoves(operation, row, update);
+    await updating(repository, operation, ctx, request, false);
   });
 }
 
@@ -1668,59 +1629,7 @@ export async function tableUpdateCheck(orm: object, operation: TableOperation, c
  */
 export async function tableUpsertCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
   await inTransaction(orm, operation, ctx, request, async repository => {
-    const key = operation.key;
-    if (key === undefined) throw new Error(`table operation: an upsert of ${operation.type} names no key`);
-    const body = bodyOf(operation, request);
-    const columns = columnsOf(repository);
-    const update: Values = {};
-    for (const member of operation.body ?? []) {
-      const colRequired = columns.find(column => column.name === member)?.required === true;
-      if (!Object.hasOwn(body, member) || body[member] === undefined) {
-        if (!colRequired) update[member] = null;
-        continue;
-      }
-      if (body[member] === null && colRequired) {
-        throw memberRefusal(member, 'required', 'required field', undefined);
-      }
-      update[member] = body[member];
-    }
-    for (const member of operation.by ?? []) {
-      if (member.includes('.') || member.startsWith(SEAT_PREFIX)) continue;
-      const column = columns.find(candidate => candidate.name === member);
-      if (column?.audit !== undefined) continue;
-      const { subject, agentWithoutUser } = rowRuleSubject(ctx.principal);
-      if (agentWithoutUser) {
-        throw forbidden(`${operation.type}: its ${member} requires a user actingFor principal, not an agent run`);
-      }
-      if (subject === undefined || subject === '') throw unauthorized();
-      if (column?.uuid === true && uuidValue(subject) === undefined) {
-        throw forbidden(`${operation.type}: its ${member} names who it is for by id, and the caller has none`);
-      }
-    }
-    const parents = parentsOf(operation, request);
-    const reach = reachOf(operation, repository, ctx);
-    if (Object.keys(parents).length > 0 || reach !== undefined || operation.transitions) {
-      const existing = await repository.findOne({ [key]: { eq: request.path[key] } });
-      if (existing !== null) {
-        if (reach === NO_ROW) throw notFound(`${operation.type} not found`);
-        const reachable = await repository.findOne({
-          ...parents,
-          [key]: { eq: request.path[key] },
-          ...(reach === undefined ? {} : { allOf: [reach] }),
-        });
-        if (reachable === null) throw notFound(`${operation.type} not found`);
-        if (operation.transitions) {
-          for (const [member, canTransition] of Object.entries(operation.transitions)) {
-            if (!Object.hasOwn(update, member)) continue;
-            const from = reachable[member] ?? null;
-            const to = update[member] ?? null;
-            if (!(canTransition as (from: unknown, to: unknown) => boolean)(from, to)) {
-              throw conflict(`${operation.type}.${member} cannot move from ${String(from)} to ${String(to)}`);
-            }
-          }
-        }
-      }
-    }
+    await upserting(repository, operation, ctx, request, false);
   });
 }
 
@@ -1731,17 +1640,7 @@ export async function tableUpsertCheck(orm: object, operation: TableOperation, c
  */
 export async function tableDeleteCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
   await inTransaction(orm, operation, ctx, request, async repository => {
-    const requestedVersion = expectedVersionOf(ctx, request);
-    const row = await liveRow(repository, operation, ctx, request);
-    if (requestedVersion !== undefined) {
-      const hasVersion = columnsOf(repository).some(column => column.name === '_version') && typeof row._version === 'number';
-      if (!hasVersion) {
-        throw badRequest(`${operation.type} does not support version-fenced deletes`);
-      }
-      if (row._version !== requestedVersion) {
-        throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
-      }
-    }
+    await versionedRow(repository, operation, ctx, request, 'deletes', false);
   });
 }
 
@@ -1752,13 +1651,7 @@ export async function tableDeleteCheck(orm: object, operation: TableOperation, c
  */
 export async function tableMergeCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
   await inTransaction(orm, operation, ctx, request, async repository => {
-    const key = operation.key!;
-    if (!repository.mergeInto) throw new Error(`table operation: ${operation.type}'s repository has no mergeInto: the table does not implement Mergeable`);
-    const from = await liveRow(repository, operation, ctx, request);
-    const into = await liveRow(repository, operation, ctx, { ...request, path: { ...request.path, [key]: request.path.into } });
-    if (from[key] === into[key]) {
-      throw conflict(`${operation.type} cannot be merged into itself`);
-    }
+    await merging(repository, operation, ctx, request, true);
   });
 }
 
@@ -1796,52 +1689,13 @@ function effectiveAddMax(operation: TableOperation): number {
   return operation.max !== undefined && operation.max > 0 ? operation.max : DEFAULT_TABLE_OPERATION_MAX;
 }
 
-/**
- * An add (#814): appends the caller (`of: 'caller'`) or `{member}` to the live
- * row's ID-list column `member` bounded by `max` (default 500), idempotently
- * without bumping `_version` or `updatedAt` when already present. Answers the
- * row's view, 404 when unreachable, or 422 when adding would exceed `max`.
- */
-export function tableAdd(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
-    const { member, id } = resolveMemberTarget(operation, ctx, request);
-    const row = await liveRow(repository, operation, ctx, request);
-    const updated = await repository.updateOne(row[operation.key!], {
-      [member]: { add: [id], max: effectiveAddMax(operation) },
-    });
-    const hydrated = await hydrateWrittenRow(repository, operation, columnsOf(repository), updated);
-    return (await viewsOf(operation, repository, [hydrated], ctx, tx))[0];
-  });
-}
-
-/**
- * A remove (#814): removes the caller (`of: 'caller'`) or `{member}` from the
- * live row's ID-list column `member`, idempotently without bumping `_version`
- * or `updatedAt` when absent. Answers the row's view, or 404 when unreachable.
- */
-export function tableRemove(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
-    const { member, id } = resolveMemberTarget(operation, ctx, request);
-    const row = await liveRow(repository, operation, ctx, request);
-    const updated = await repository.updateOne(row[operation.key!], {
-      [member]: { remove: [id] },
-    });
-    const hydrated = await hydrateWrittenRow(repository, operation, columnsOf(repository), updated);
-    return (await viewsOf(operation, repository, [hydrated], ctx, tx))[0];
-  });
-}
-
-/**
- * Dry-run pre-check for tableAdd (D98, #814): verifies the target row exists
- * and is reachable by the caller, resolves the target ID, and checks that
- * adding it would not exceed `max` (returning 422 if full and not already
- * present) without writing to the database.
- */
-export async function tableAddCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
-  await inTransaction(orm, operation, ctx, request, async repository => {
-    const { member, id } = resolveMemberTarget(operation, ctx, request);
-    const row = await liveRow(repository, operation, ctx, request);
-    const max = effectiveAddMax(operation);
+async function changingMembership(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest, action: 'add' | 'remove', checkOnly: boolean) {
+  const { member, id } = resolveMemberTarget(operation, ctx, request);
+  const row = await liveRow(repository, operation, ctx, request);
+  if (action === 'remove') return { row, patch: { [member]: { remove: [id] } } };
+  const max = effectiveAddMax(operation);
+  // The actual write checks the limit against the row at write time.
+  if (checkOnly) {
     const rawCurrent = row[member];
     const current = Array.isArray(rawCurrent) ? (rawCurrent as readonly unknown[]) : [];
     const targetKey = uuidValue(id) !== undefined ? uuidToDb(id) : id;
@@ -1853,6 +1707,47 @@ export async function tableAddCheck(orm: object, operation: TableOperation, ctx:
     if (!present && current.length >= max) {
       throw unprocessableEntity(`${member} holds at most ${max} entries`);
     }
+  }
+  return { row, patch: { [member]: { add: [id], max } } };
+}
+
+function changeMembership(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest, action: 'add' | 'remove'): Promise<unknown> {
+  return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
+    const { row, patch } = await changingMembership(repository, operation, ctx, request, action, false);
+    const updated = await repository.updateOne(row[operation.key!], patch);
+    const hydrated = await hydrateWrittenRow(repository, operation, columnsOf(repository), updated);
+    return (await viewsOf(operation, repository, [hydrated], ctx, tx))[0];
+  });
+}
+
+/**
+ * An add (#814): appends the caller (`of: 'caller'`) or `{member}` to the live
+ * row's ID-list column `member` bounded by `max` (default 500), idempotently
+ * without bumping `_version` or `updatedAt` when already present. Answers the
+ * row's view, 404 when unreachable, or 422 when adding would exceed `max`.
+ */
+export function tableAdd(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
+  return changeMembership(orm, operation, ctx, request, 'add');
+}
+
+/**
+ * A remove (#814): removes the caller (`of: 'caller'`) or `{member}` from the
+ * live row's ID-list column `member`, idempotently without bumping `_version`
+ * or `updatedAt` when absent. Answers the row's view, or 404 when unreachable.
+ */
+export function tableRemove(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
+  return changeMembership(orm, operation, ctx, request, 'remove');
+}
+
+/**
+ * Dry-run pre-check for tableAdd (D98, #814): verifies the target row exists
+ * and is reachable by the caller, resolves the target ID, and checks that
+ * adding it would not exceed `max` (returning 422 if full and not already
+ * present) without writing to the database.
+ */
+export async function tableAddCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
+  await inTransaction(orm, operation, ctx, request, async repository => {
+    await changingMembership(repository, operation, ctx, request, 'add', true);
   });
 }
 
@@ -1863,7 +1758,6 @@ export async function tableAddCheck(orm: object, operation: TableOperation, ctx:
  */
 export async function tableRemoveCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
   await inTransaction(orm, operation, ctx, request, async repository => {
-    resolveMemberTarget(operation, ctx, request);
-    await liveRow(repository, operation, ctx, request);
+    await changingMembership(repository, operation, ctx, request, 'remove', true);
   });
 }

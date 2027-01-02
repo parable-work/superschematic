@@ -1,3 +1,4 @@
+import { isObject } from './encoding.js';
 import type { MiddlewareHandler } from 'hono';
 import { HttpProblem, badRequest, payloadTooLarge, serviceUnavailable } from './problem.js';
 import { parseDuration } from './queue-core.js';
@@ -278,10 +279,6 @@ function jsonSegment(segment: string): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function jwkBytes(value: string | undefined): Uint8Array | undefined {

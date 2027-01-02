@@ -1,3 +1,4 @@
+import { base64, decodeBase64 } from './encoding.js';
 import { decodeJSONText, formatDuration, parseDuration } from './queue-core.js';
 import { intervalText, localDateTimeOfDate, localDateTimeText, parseArray, parseInterval, parsePoint, pointText } from './pgtext.js';
 import { uuidFromDb, uuidToDb } from './uuid.js';
@@ -238,23 +239,10 @@ function decodeScalar(value: unknown, codec: ValueCodec): unknown {
   return value;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
-  return btoa(binary);
-}
-
-function base64ToBytes(text: string): Uint8Array {
-  const binary = atob(text);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
-
 function decodeBinary(value: unknown): string {
-  if (value instanceof Uint8Array) return bytesToBase64(value);
-  if (value instanceof ArrayBuffer) return bytesToBase64(new Uint8Array(value));
-  if (Array.isArray(value)) return bytesToBase64(Uint8Array.from(value as number[]));
+  if (value instanceof Uint8Array) return base64(value);
+  if (value instanceof ArrayBuffer) return base64(new Uint8Array(value));
+  if (Array.isArray(value)) return base64(Uint8Array.from(value as number[]));
   if (typeof value === 'string') {
     if (value.startsWith('\\x') || value.startsWith('\\X')) {
       const hex = value.slice(2);
@@ -265,9 +253,9 @@ function decodeBinary(value: unknown): string {
         if (Number.isNaN(byte)) throw new Error(`${JSON.stringify(value)} is no hex bytea`);
         bytes[i] = byte;
       }
-      return bytesToBase64(bytes);
+      return base64(bytes);
     }
-    return bytesToBase64(base64ToBytes(value));
+    return base64(decodeBase64(value));
   }
   throw new Error(`${JSON.stringify(value)} is no binary value`);
 }
@@ -276,9 +264,9 @@ function encodeBinary(value: unknown, asBase64Text: boolean): Uint8Array | strin
   let bytes: Uint8Array;
   if (value instanceof Uint8Array) bytes = value;
   else if (value instanceof ArrayBuffer) bytes = new Uint8Array(value);
-  else if (typeof value === 'string') bytes = base64ToBytes(value);
+  else if (typeof value === 'string') bytes = decodeBase64(value);
   else throw new Error(`${JSON.stringify(value)} is no binary value`);
-  return asBase64Text ? bytesToBase64(bytes) : bytes;
+  return asBase64Text ? base64(bytes) : bytes;
 }
 
 /**

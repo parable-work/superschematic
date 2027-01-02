@@ -1,6 +1,7 @@
 // Pure-TypeScript `/tmp/` spill management, smart previews, byte-quota enforcement,
 // and checkpoint snapshot export/restore for `./vfs` sessions.
 // Zero `node:*` imports — compatible with Node, Bun, and Cloudflare Workers.
+import { isObject as isPlainObject } from '../encoding.js';
 import type { InMemoryFs } from 'just-bash/browser';
 
 const textEncoder = new TextEncoder();
@@ -86,10 +87,6 @@ export function sliceUtf8Bytes(text: string, maxBytes: number): string {
     else hi = mid - 1;
   }
   return text.slice(0, lo);
-}
-
-function isPlainObject(val: unknown): val is Record<string, unknown> {
-  return val !== null && typeof val === 'object' && !Array.isArray(val);
 }
 
 function countLines(text: string): number {

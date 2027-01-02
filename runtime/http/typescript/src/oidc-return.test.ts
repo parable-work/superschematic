@@ -6,11 +6,11 @@ script of a site's Worker on Cloudflare, which puts the API's path before a
 bare path the API answers.
 */
 
-import { beforeAll, describe, expect, it } from 'bun:test';
+import { beforeAll, describe, expect, it, spyOn } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
-import { base64UrlEncode, createOidcAuthRoutes, createOidcSignInRoutes, type OidcConfig } from './oidc.js';
+import { base64UrlEncode, createOidcAuthRoutes, createOidcSignInRoutes, OidcSessionCipher, pkceChallengeS256, type OidcVerifierOptions } from './oidc.js';
 import type { PublicJwk } from './serviceauth.js';
 
 interface ReturnCase {
@@ -33,6 +33,7 @@ const corpus = JSON.parse(readFileSync(fileURLToPath(new URL('../../testdata/oid
 
 const ISSUER = 'https://login.example.net';
 const CLIENT_ID = 'client-1';
+const SESSION_SECRET = 'super-secret-session-key-at-least-32-chars';
 const REDIRECT_URI = 'https://app.example.com/auth/callback';
 const ROUTES = ['the backend-for-frontend routes', 'the sign-in routes'] as const;
 type Routes = (typeof ROUTES)[number];
@@ -54,12 +55,12 @@ async function token(typ: string, nonce: string): Promise<string> {
 }
 
 /** The routes, against an issuer that answers tokens with the nonce issued holds. */
-function routesOf(routes: Routes, options: Partial<OidcConfig> & { readonly refusalReturnTo?: string }, issued: { nonce: string }): Hono {
+function routesOf(routes: Routes, options: Partial<OidcVerifierOptions> & { readonly refusalReturnTo?: string }, issued: { nonce: string }): Hono {
   const all = {
     issuerUrl: ISSUER,
     clientId: CLIENT_ID,
     redirectUri: REDIRECT_URI,
-    sessionSecret: 'super-secret-session-key-at-least-32-chars',
+    sessionSecret: SESSION_SECRET,
     staticKeys: [jwk],
     fetch: (async () => Response.json({ access_token: await token('at+jwt', issued.nonce), id_token: await token('JWT', issued.nonce) })) as unknown as typeof fetch,
     ...options,
@@ -84,6 +85,94 @@ async function signIn(send: Send, redirectUri: string, issued: { nonce: string }
   at.searchParams.set('state', sent.get('state')!);
   return send(at.href, { cookie: started.headers.getSetCookie()[0]!.split(';')[0]! });
 }
+
+// Drive either abort signal while the in-process token endpoint has the
+// request. Keep the simulated deadline local to this request.
+async function interruptExchange(
+  source: 'client' | 'timeout',
+  run: (fetcher: typeof fetch, signal: AbortSignal) => Promise<Response>
+) {
+  const client = new AbortController();
+  const deadline = new AbortController();
+  const timeout = spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  const calls: RequestInit[] = [];
+  const fetcher = (async (_url: string, init: RequestInit) => {
+    calls.push(init);
+    (source === 'client' ? client : deadline).abort(new Error(source));
+    init.signal?.throwIfAborted();
+    throw new Error('token exchange was not interrupted');
+  }) as unknown as typeof fetch;
+  try {
+    const response = await run(fetcher, client.signal);
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    expect(calls).toHaveLength(1);
+    const post = calls[0]!;
+    expect(post.signal?.aborted).toBe(true);
+    expect(post.signal?.reason.message).toBe(source);
+    return { response, post, form: new URLSearchParams(post.body as string) };
+  } finally {
+    timeout.mockRestore();
+  }
+}
+
+describe('authorization code exchange', () => {
+  for (const routes of ROUTES) {
+    const builtIn = routes === 'the sign-in routes';
+    for (const source of ['client', 'timeout'] as const) {
+      it(`${routes}: ${source} cancellation reaches the token endpoint`, async () => {
+        let challenge: string | null = null;
+        const { response, post, form } = await interruptExchange(source, async (fetch, signal) => {
+          const app = routesOf(routes, { fetch }, { nonce: '' });
+          const login = await app.request('/login');
+          const query = new URL(login.headers.get('location')!).searchParams;
+          challenge = query.get('code_challenge');
+          const cookie = login.headers.getSetCookie()[0]!.split(';')[0]!;
+          return app.request(`/callback?code=one&state=${query.get('state')}`, { headers: { cookie }, signal });
+        });
+        expect(post.redirect).toBe(builtIn ? 'manual' : undefined);
+        expect(form.get('client_id')).toBe(CLIENT_ID);
+        expect(form.get('code')).toBe('one');
+        expect(form.get('redirect_uri')).toBe(REDIRECT_URI);
+        expect(await pkceChallengeS256(form.get('code_verifier')!)).toBe(challenge);
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({
+          error: 'authentication_failed',
+          error_description: builtIn ? "The identity provider's answer did not verify" : source,
+        });
+        const cookies = response.headers.getSetCookie();
+        expect(cookies).toHaveLength(1);
+        expect(cookies[0]).toStartWith('oidc_session_tx=;');
+        expect(cookies[0]!.includes('Secure')).toBe(builtIn);
+      });
+    }
+
+    it(`${routes}: provider errors retain the route's state checks and response`, async () => {
+      const app = routesOf(routes, {}, { nonce: '' });
+      const response = await app.request('/callback?error=access_denied&error_description=cancelled');
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe(builtIn ? 'no-store' : null);
+      expect(await response.json()).toEqual(builtIn
+        ? { error: 'invalid_request', error_description: 'Missing authorization state' }
+        : { error: 'access_denied', error_description: 'cancelled' });
+    });
+  }
+
+  it('refresh and automatic renewal share the token deadline and keep their own 401 responses', async () => {
+    const sealed = await new OidcSessionCipher(SESSION_SECRET).seal({ accessToken: 'expired', refreshToken: 'refresh', expiresAt: 0 });
+    const headers = { cookie: `oidc_session=${sealed}` };
+    for (const path of ['/refresh', '/me']) {
+      const { response, form } = await interruptExchange('timeout', async (fetch, signal) => {
+        const app = routesOf('the backend-for-frontend routes', { fetch }, { nonce: '' });
+        return app.request(path, { method: path === '/refresh' ? 'POST' : 'GET', headers, signal });
+      });
+      expect(form.get('grant_type')).toBe('refresh_token');
+      expect(form.get('refresh_token')).toBe('refresh');
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual(path === '/refresh' ? { error: 'refresh_failed' } : { authenticated: false });
+      expect(response.headers.getSetCookie()[0]).toStartWith('oidc_session=;');
+    }
+  });
+});
 
 describe('where the callback sends the browser', () => {
   for (const routes of ROUTES) {

@@ -1,3 +1,4 @@
+import { hex } from './encoding.js';
 import type { GrantReach, Principal } from './auth.js';
 import { covers } from './auth.js';
 import { activeGrants, permissionsOf as rolePermissions, reachesOf, rolesById, rolesByName } from './access.js';
@@ -7,7 +8,7 @@ import { quietSecondsAt } from './quiet-hours.js';
 import { createReplyInterpreter, referenceInText } from './reply-interpreter.js';
 import type { AgentTool } from './agents.js';
 import { createLogger, type Logger } from './logger.js';
-import { ormTenantScope, type EventDefinition, type PlainRepository } from './orm.js';
+import { repositoriesOf, repositoryOfType, ormTenantScope, type EventDefinition, type PlainRepository } from './orm.js';
 import type { ChannelAdapter, DeliveryState, InboundMessage, OutboundWake, PushPlatform, WakePriority, WebhookRequest } from './providers/channel.js';
 import type { Providers } from './providers/registry.js';
 import type { QueueDefinition } from './queue-core.js';
@@ -15,7 +16,7 @@ import { claimsOver, enqueue, workerQueueOf, type QueueSource } from './queue-or
 import { revealed } from './secret.js';
 import { sha256Hex } from './sha256.js';
 import { mentionedPeople, mentionsDefinitionOf, peopleWhoRead } from './mentions.js';
-import { isActiveMember, readerOf as personReader, withStanding } from './people.js';
+import { isActiveMember, notificationReaders, readerOf as personReader, withStanding } from './people.js';
 import { idKey, uuidValue } from './uuid.js';
 import type { WorkerQueue } from './worker.js';
 
@@ -526,13 +527,6 @@ export class NotifierError extends Error {
   }
 }
 
-function repositoriesOf(orm: object): [string, RepositoryShape][] {
-  return Object.entries(orm).filter((entry): entry is [string, RepositoryShape] => {
-    const value = entry[1] as RepositoryShape | undefined;
-    return typeof value === 'object' && value !== null && typeof value.def === 'object' && typeof value.findOne === 'function';
-  });
-}
-
 /** The same id in one form, whatever form a UUID came in. */
 export function sameId(id: unknown): string {
   return idKey(id);
@@ -580,7 +574,7 @@ function newId(): string {
 function randomCapability(): string {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
-  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return hex(bytes);
 }
 
 function isWakeChannel(adapter: ChannelAdapter): boolean {
@@ -804,7 +798,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
   const addressKinds = { ...DEFAULT_ADDRESS_KINDS, ...(options.addressKinds ?? {}) };
   const addressKindOf = (channel: string): 'email' | 'phone' | 'handle' => addressKinds[channel] ?? 'handle';
 
-  const all = repositoriesOf(orm);
+  const all = repositoriesOf<RepositoryShape>(orm);
   const memberOf = (part: string): string | undefined => all.find(([, r]) => r.def.notifier === part)?.[0];
   const parts = {
     inbox: memberOf('inbox'),
@@ -820,7 +814,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
   for (const part of ['inbox', 'deliveries', 'routes'] as const) {
     if (!parts[part]) throw new TypeError(`createNotifier: the ORM has no @notifier("${part}") table`);
   }
-  const tableMember = (db: any, type: string): string | undefined => repositoriesOf(db).find(([, r]) => r.def.name === type)?.[0];
+  const tableMember = (db: any, type: string): string | undefined => repositoriesOf<RepositoryShape>(db).find(([, r]) => r.def.name === type)?.[0];
   const repo = (db: any, member: string | undefined): RepositoryShape => {
     if (!member) throw new NotifierError('the database declares no such notifier table');
     return db[member] as RepositoryShape;
@@ -828,8 +822,8 @@ export function createNotifier(options: NotifierOptions): Notifier {
   const sys = (db: any): any => db.asSystem();
   /** The UserRole table's member: the grants table's role relation's target, or the table access marks roles. */
   const rolesMemberOf = (db: any): string | undefined => {
-    const grants = repositoriesOf(db).find(([, r]) => r.def.name === 'UserRoleGrant')?.[1];
-    return grants?.def.relations?.find(r => r.field === 'role')?.target ?? repositoriesOf(db).find(([, r]) => r.def.access === 'roles')?.[0];
+    const grants = repositoryOfType<RepositoryShape>(db, 'UserRoleGrant');
+    return grants?.def.relations?.find(r => r.field === 'role')?.target ?? repositoriesOf<RepositoryShape>(db).find(([, r]) => r.def.access === 'roles')?.[0];
   };
   const definitionOf = (type: string | undefined): RepositoryShape['def'] | undefined => (type ? all.find(([, r]) => r.def.name === type)?.[1].def : undefined);
   const eventOf = (type: string | undefined, kind: string): EventDefinition | undefined => definitionOf(type)?.events?.find(e => e.kind === kind);
@@ -1126,14 +1120,13 @@ export function createNotifier(options: NotifierOptions): Notifier {
     readonly timeZone: string;
     readonly digest?: string | null;
   }
-  const preferenceOf = async (db: any, recipient: RecipientRef, kind: string, urgency: Urgency): Promise<Preference> => {
-    const fallback: Preference = { channels: options.defaultChannels ?? [INAPP], timeZone: 'UTC' };
-    if (!parts.preferences) return fallback;
-    const prefs = repo(sys(db), parts.preferences);
-    const rows = [
-      ...(await prefs.findMany({ principal: { eq: recipient.id } }, { limit: 100, count: false })).rows,
-      ...(await prefs.findMany({ principal: { isNull: true } }, { limit: 100, count: false })).rows,
-    ];
+  interface FanOut {
+    text?: string;
+    defaults?: Values[];
+  }
+
+  const fallback: Preference = { channels: options.defaultChannels ?? [INAPP], timeZone: 'UTC' };
+  const preferred = (rows: Values[], kind: string, urgency: Urgency): Preference => {
     const score = (row: Values): number => (row.principal ? 4 : 0) + (row.eventKind === kind ? 2 : row.eventKind === '*' ? 0 : -100) + (row.urgency === urgency ? 1 : row.urgency === '*' ? 0 : -100);
     const best = rows.filter(row => score(row) >= 0).sort((a, b) => score(b) - score(a))[0];
     if (!best) return fallback;
@@ -1145,6 +1138,44 @@ export function createNotifier(options: NotifierOptions): Notifier {
       digest: best.digest as string | null,
     };
   };
+
+  /** Only a route transaction shares default preferences. A delivery or
+   * retry reads the current settings again. Preserve the 100-row bound
+   * per person even when one recipient has many more settings. */
+  const preferencesFor = async (db: any, ids: string[], kind: string, urgency: Urgency, event: FanOut): Promise<Map<string, Preference>> => {
+    const selected = new Map<string, Preference>();
+    if (!parts.preferences || ids.length === 0 || urgency === 'record') return selected;
+    const prefs = repo(sys(db), parts.preferences);
+    const defaults = event.defaults ??= (await prefs.findMany({ principal: { isNull: true } }, { limit: 100, count: false })).rows;
+    const load = async (group: string[]): Promise<void> => {
+      const limit = 100 * group.length;
+      const principal = group.length === 1 ? { eq: group[0]! } : { in: group };
+      const { rows } = await prefs.findMany({ principal }, { limit, count: false });
+      if (group.length > 1 && rows.length >= limit) {
+        const mid = Math.floor(group.length / 2);
+        await load(group.slice(0, mid));
+        return load(group.slice(mid));
+      }
+      const byId = new Map<string, Values[]>();
+      for (const row of rows) {
+        const key = sameId(row.principal);
+        const list = byId.get(key) ?? [];
+        if (list.length < 100) list.push(row);
+        byId.set(key, list);
+      }
+      const standard = preferred(defaults, kind, urgency);
+      for (const id of group) {
+        const key = sameId(id);
+        const personal = byId.get(key);
+        selected.set(key, personal ? preferred([...personal, ...defaults], kind, urgency) : standard);
+      }
+    };
+    await load(ids);
+    return selected;
+  };
+
+  const preferenceOf = async (db: any, recipient: RecipientRef, kind: string, urgency: Urgency): Promise<Preference> =>
+    (await preferencesFor(db, [recipient.id], kind, urgency, {})).get(sameId(recipient.id)) ?? fallback;
 
   /** The channels a notice goes out on: its preference's, the in-app inbox left out, since every notice reaches it. */
   const outward = (list: readonly string[]): string[] => list.filter(c => c !== INAPP);
@@ -1174,17 +1205,29 @@ export function createNotifier(options: NotifierOptions): Notifier {
    * its record and holds none yet. The existing notices are read once for
    * them all, and the title once, when the first notice is written.
    */
-  const notifyAll = async (tx: any, recipients: readonly RecipientRef[], event: RaisedEvent, title: { text?: string }, urgency: Urgency, route: string | null): Promise<void> => {
-    if (recipients.length === 0) return;
+  const notifyAll = async (tx: any, recipients: readonly RecipientRef[], event: RaisedEvent, shared: FanOut, urgency: Urgency, route: string | null): Promise<void> => {
     const inbox = repo(sys(tx), parts.inbox);
-    const held = await inbox.findMany({ eventId: { eq: event.id }, recipient: { in: recipients.map(r => r.id) } }, { limit: recipients.length, count: false });
-    const noticed = new Set(held.rows.map(row => sameId(row.recipient)));
-    for (const recipient of recipients) {
-      if (noticed.has(sameId(recipient.id)) || !(await reads(tx, recipient, event))) continue;
-      title.text ??= await noticeTitle(tx, event);
-      const notice = await createNotice(tx, recipient, event, title.text, urgency, route);
-      noticed.add(sameId(recipient.id));
-      await dispatchNotice(tx, notice, recipient, urgency);
+    // Keep IN lists and the number of outstanding row lookups bounded.
+    for (let start = 0; start < recipients.length; start += 100) {
+      const group = recipients.slice(start, start + 100);
+      const held = await inbox.findMany({ eventId: { eq: event.id }, recipient: { in: group.map(r => r.id) } }, { limit: group.length, count: false });
+      const noticed = new Set(held.rows.map(row => sameId(row.recipient)));
+      const pending = group.filter(r => !noticed.has(sameId(r.id)));
+      if (!pending.length) continue;
+      const readers = event.table !== undefined && event.key !== undefined ? await notificationReaders(tx, pending, now()) : undefined;
+      const preferences = await preferencesFor(tx, pending.map(r => r.id), event.kind, urgency, shared);
+      for (const recipient of pending) {
+        const key = sameId(recipient.id);
+        if (noticed.has(key)) continue;
+        if (readers) {
+          const principal = readers.get(recipient);
+          if (!principal || !(await readsAs(tx, principal, event.table!, event.key!))) continue;
+        }
+        shared.text ??= await noticeTitle(tx, event);
+        const notice = await createNotice(tx, recipient, event, shared.text, urgency, route);
+        noticed.add(key);
+        await dispatchNotice(tx, notice, recipient, urgency, preferences.get(key) ?? fallback);
+      }
     }
   };
 
@@ -1238,9 +1281,8 @@ export function createNotifier(options: NotifierOptions): Notifier {
   };
 
   /** Sends notice to recipient as its urgency says: now, after quiet hours, in the next digest, or not at all. */
-  const dispatchNotice = async (tx: any, notice: NoticeRow, recipient: RecipientRef, urgency: Urgency): Promise<void> => {
+  const dispatchNotice = async (tx: any, notice: NoticeRow, recipient: RecipientRef, urgency: Urgency, preference: Preference): Promise<void> => {
     if (urgency === 'record') return;
-    const preference = await preferenceOf(tx, recipient, notice.eventKind, urgency);
     const list = outward(preference.channels);
     if (urgency === 'digest') {
       const at = nextDigestAt(preference);
@@ -1264,8 +1306,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
       const routes = repo(sys(tx), parts.routes);
       const candidates = (await routes.findMany({ enabled: { eq: true }, eventKind: { in: [event.kind, '*'] } }, { limit: 1000, count: false })).rows;
       const declared = eventOf(event.table, event.kind);
-      // The notices' title, read once for every route's recipients.
-      const title: { text?: string } = {};
+      const shared: FanOut = {};
       for (const row of candidates) {
         if (row.subjectTable && row.subjectTable !== event.table) continue;
         if (row.filter && event.table !== undefined && event.key !== undefined) {
@@ -1306,7 +1347,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
             ...(paths.length > 0 ? { paths } : {}),
           });
         }
-        await notifyAll(tx, recipients, event, title, urgency, String(row.id));
+        await notifyAll(tx, recipients, event, shared, urgency, String(row.id));
         const escalation = (row.escalation as EscalationStep[] | null) ?? [];
         if (urgency === 'urgent' && escalation.length > 0 && recipients.length > 0) {
           const inbox = repo(sys(tx), parts.inbox);
@@ -2357,7 +2398,7 @@ export interface PasswordResetOptions {
  */
 export function passwordReset(options: PasswordResetOptions) {
   const identitiesOf = (): RepositoryShape => {
-    const member = repositoriesOf(options.orm).find(([, r]) => r.def.notifier === 'channelIdentities')?.[0];
+    const member = repositoriesOf<RepositoryShape>(options.orm).find(([, r]) => r.def.notifier === 'channelIdentities')?.[0];
     if (!member) throw new NotifierError('passwordReset: the database declares no @channelIdentities table');
     return (options.orm.asSystem() as Record<string, RepositoryShape>)[member]!;
   };

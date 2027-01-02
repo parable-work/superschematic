@@ -1,5 +1,5 @@
 import type { OrmQueryable } from '../orm.js';
-import { withTenantTransaction, type SchemaPool, type TenantScope } from '../schema-binding.js';
+import { schemaPoolOf, withTenantTransaction, type SchemaPool, type TenantScope } from '../schema-binding.js';
 import { postgresPlaceholders } from '../sql-text.js';
 import { currentTenant, isSystemBypass } from '../tenancy.js';
 import { SqlIdentityStore, driveAsync, type SqlRow, type SqlRunner, type SqlStatement, type SqlWork } from './sqlstore.js';
@@ -38,14 +38,24 @@ async function execute(queryable: OrmQueryable, statement: SqlStatement): Promis
 
 /** The SqlRunner over a pg Pool. */
 export function postgresRunner(pool: PgPool | SchemaPool): SqlRunner {
-  return {
+  const tenant = (): TenantScope | undefined => currentTenant() ?? (isSystemBypass() ? { bypass: true } : undefined);
+  const drive = <T>(client: OrmQueryable, work: () => SqlWork<T>) => driveAsync(work(), statement => execute(client, statement));
+  const runner: SqlRunner = {
     dialect: 'postgres',
+    withAuthentication(read) {
+      const scope = tenant();
+      if (!scope && !schemaPoolOf(pool)) return read(runner);
+      return withTenantTransaction(pool, scope, client => read({
+        dialect: 'postgres',
+        run: work => drive(client, work),
+      }));
+    },
     async run<T>(work: () => SqlWork<T>, transaction: boolean): Promise<T> {
-      const scope: TenantScope | undefined = currentTenant() ?? (isSystemBypass() ? { bypass: true } : undefined);
-      const run = (client: OrmQueryable) => driveAsync(work(), statement => execute(client, statement));
-      return transaction || scope ? withTenantTransaction(pool, scope, run) : run(pool);
+      const scope = tenant();
+      return transaction || scope ? withTenantTransaction(pool, scope, client => drive(client, work)) : drive(pool, work);
     },
   };
+  return runner;
 }
 
 /** The identity store over a pg Pool whose connections find the schema's tables on their search_path. */

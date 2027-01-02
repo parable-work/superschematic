@@ -114,6 +114,8 @@ pub use events_sql::{
     MCP_EVENTS_NOTICE_CHANNEL,
 };
 pub use json::canonical_json;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) use json::field_json;
 #[cfg(feature = "server")]
 pub use mount::{reached, Mount};
 pub use mount::{

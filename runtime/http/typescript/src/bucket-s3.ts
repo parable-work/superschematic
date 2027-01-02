@@ -1,4 +1,4 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import {
   DEFAULT_PAGE_SIZE,
@@ -16,7 +16,10 @@ import {
   type SignedUrlOptions,
 } from './bucket.js';
 import { bodyBytes, CONTROL, checkSegments, failure, httpObject, xmlEntries, xmlText, type FetchLike, type StackEnvLike } from './bucket-http.js';
+import { canonicalQuery, presignV4 as presign, s3Escape, signV4, type AwsCredentials, type Target } from './sigv4.js';
 import type { BucketConnection } from './stackconfig.js';
+
+export { s3Escape, signV4, type AwsCredentials };
 
 /*
 A bucket on Amazon S3, or on a store that speaks its API, such as R2 or
@@ -38,15 +41,6 @@ delete heads the object first, since S3 deletes a missing object without a
 word. A signed URL is a V4 presigned one, with the Content-Type a PUT must
 send among its signed headers.
 */
-
-/** The keys an S3 request is signed with. */
-export interface AwsCredentials {
-  readonly accessKeyId: string;
-  readonly secretAccessKey: string;
-  readonly sessionToken?: string;
-  /** When the keys stop working; absent for keys that do not. */
-  readonly expires?: Date;
-}
 
 /** How long before keys expire they are fetched again. */
 const REFRESH_MS = 5 * 60 * 1000;
@@ -154,107 +148,9 @@ export function awsCredentials(region: string, env: StackEnvLike, fetcher: Fetch
 
 const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
-/** S3's URI encoding: every byte but A-Z, a-z, 0-9, -, ., _ and ~ as %XX, and / too unless keepSlash. */
-export function s3Escape(value: string, keepSlash = false): string {
-  let out = '';
-  for (const byte of new TextEncoder().encode(value)) {
-    const c = String.fromCharCode(byte);
-    if (/[A-Za-z0-9\-._~]/u.test(c) || (keepSlash && c === '/')) out += c;
-    else out += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
-  }
-  return out;
-}
-
-/** A query as a V4 signature covers it: each name and value S3-escaped, in order. */
-function canonicalQuery(query: readonly (readonly [string, string])[]): string {
-  return query
-    .map(([name, value]) => `${s3Escape(name)}=${s3Escape(value)}`)
-    .sort()
-    .join('&');
-}
-
-function sha256Hex(data: Uint8Array | string): string {
-  return createHash('sha256').update(data).digest('hex');
-}
-
-/** The scope and signature of canonicalRequest made at stamp in region for s3. */
-function signature(secret: string, region: string, stamp: string, canonicalRequest: string): { scope: string; signature: string } {
-  const day = stamp.slice(0, 8);
-  const scope = `${day}/${region}/s3/aws4_request`;
-  const stringToSign = ['AWS4-HMAC-SHA256', stamp, scope, sha256Hex(canonicalRequest)].join('\n');
-  let key: Buffer = Buffer.from(`AWS4${secret}`);
-  for (const part of [day, region, 's3', 'aws4_request']) key = createHmac('sha256', key).update(part).digest();
-  return { scope, signature: createHmac('sha256', key).update(stringToSign).digest('hex') };
-}
-
-/** A signature's time, 20060102T150405Z. */
-function stampOf(date: Date): string {
-  return date.toISOString().replace(/[-:]/gu, '').replace(/\.\d{3}/u, '');
-}
-
-/** What signs a request or a URL. */
-interface Target {
-  readonly method: string;
-  /** The URL, whose path is S3-escaped. */
-  readonly url: URL;
-  readonly query: readonly (readonly [string, string])[];
-}
-
-/**
- * The headers of a V4-signed request (the Authorization header): it
- * signs host, x-amz-date, x-amz-content-sha256, x-amz-security-token, and
- * content-type and if-none-match when headers hold them.
- */
-export function signV4(target: Target, headers: Record<string, string>, credentials: AwsCredentials, region: string, payloadHash: string, now: Date): Record<string, string> {
-  const stamp = stampOf(now);
-  const all: Record<string, string> = { ...headers, 'x-amz-date': stamp, 'x-amz-content-sha256': payloadHash };
-  if (credentials.sessionToken) all['x-amz-security-token'] = credentials.sessionToken;
-  const signedHeaders: [string, string][] = [['host', target.url.host]];
-  for (const [name, value] of Object.entries(all)) {
-    const lower = name.toLowerCase();
-    if (lower.startsWith('x-amz-') || lower === 'content-type' || lower === 'if-none-match') signedHeaders.push([lower, value.trim()]);
-  }
-  signedHeaders.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const signed = signedHeaders.map(([name]) => name).join(';');
-  const canonicalRequest = [
-    target.method,
-    target.url.pathname,
-    canonicalQuery(target.query),
-    signedHeaders.map(([name, value]) => `${name}:${value}\n`).join(''),
-    signed,
-    payloadHash,
-  ].join('\n');
-  const signing = signature(credentials.secretAccessKey, region, stamp, canonicalRequest);
-  return {
-    ...all,
-    authorization: `AWS4-HMAC-SHA256 Credential=${credentials.accessKeyId}/${signing.scope}, SignedHeaders=${signed}, Signature=${signing.signature}`,
-  };
-}
-
-/**
- * A V4 presigned URL (query-string authentication) for target, made at now
- * and living expiresInSeconds, with an unsigned payload: host, and
- * content-type when contentType is set, are its signed headers.
- */
+/** S3 signs the path as already escaped by the bucket's request target. */
 export function presignV4(target: Target, credentials: AwsCredentials, region: string, contentType: string | undefined, expiresInSeconds: number, now: Date): string {
-  const stamp = stampOf(now);
-  const headers: [string, string][] = [['host', target.url.host]];
-  if (contentType !== undefined) headers.unshift(['content-type', contentType.trim()]);
-  const signed = headers.map(([name]) => name).join(';');
-  const query: [string, string][] = [
-    ['X-Amz-Algorithm', 'AWS4-HMAC-SHA256'],
-    ['X-Amz-Credential', `${credentials.accessKeyId}/${stamp.slice(0, 8)}/${region}/s3/aws4_request`],
-    ['X-Amz-Date', stamp],
-    ['X-Amz-Expires', String(expiresInSeconds)],
-    ['X-Amz-SignedHeaders', signed],
-  ];
-  if (credentials.sessionToken) query.push(['X-Amz-Security-Token', credentials.sessionToken]);
-  const canonical = canonicalQuery(query);
-  const canonicalRequest = [target.method, target.url.pathname, canonical, headers.map(([name, value]) => `${name}:${value}\n`).join(''), signed, 'UNSIGNED-PAYLOAD'].join(
-    '\n'
-  );
-  const signing = signature(credentials.secretAccessKey, region, stamp, canonicalRequest);
-  return `${target.url.protocol}//${target.url.host}${target.url.pathname}?${canonical}&X-Amz-Signature=${signing.signature}`;
+  return presign(target.method, target.url, credentials, region, contentType, expiresInSeconds, now);
 }
 
 /** What openS3Bucket takes beside the connection. */
@@ -313,7 +209,7 @@ class S3Bucket implements Bucket {
 
   async #send(target: Target, headers: Record<string, string> = {}, body?: Uint8Array): Promise<Response> {
     const credentials = await this.credentials();
-    const signed = signV4(target, headers, credentials, this.region, body ? sha256Hex(body) : EMPTY_SHA256, this.now());
+    const signed = signV4(target, headers, credentials, this.region, body ? createHash('sha256').update(body).digest('hex') : EMPTY_SHA256, this.now());
     return this.fetcher(target.url.href, { method: target.method, headers: signed, ...(body ? { body: body as Uint8Array<ArrayBuffer> } : {}) });
   }
 

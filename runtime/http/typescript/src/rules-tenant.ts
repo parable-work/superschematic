@@ -84,11 +84,19 @@ export function rewriteTenantSql(
   if (upper.startsWith('INSERT INTO ')) {
     return rewriteTenantInsert(text, outValues, tables, needTenant, placeholder);
   }
-  if (upper.startsWith('UPDATE ')) {
-    return rewriteTenantUpdate(text, outValues, tables, needTenant, placeholder);
-  }
-  if (upper.startsWith('DELETE FROM ')) {
-    return rewriteTenantDelete(text, outValues, tables, needTenant, placeholder);
+  for (const prefix of ['UPDATE ', 'DELETE FROM ']) {
+    if (!upper.startsWith(prefix)) continue;
+    const ident = readTableIdent(text, text.length - trimmed.length + prefix.length);
+    if (!ident) return { text, values: outValues };
+    if (tables.has(ident.name)) {
+      const { tenantId, scoped } = needTenant(false);
+      if (scoped) {
+        const param = placeholder(outValues.push(tenantId));
+        text = scopeWhere(text, ident.end, `"tenant_id" = ${param}`).text;
+      }
+    }
+    // SET and WHERE may themselves contain SELECTs.
+    return rewriteTenantSelect(text, outValues, tables, needTenant, placeholder, ident.end);
   }
   return rewriteTenantSelect(text, outValues, tables, needTenant, placeholder, 0);
 }
@@ -129,116 +137,53 @@ function readPlainIdent(s: string, pos: number): { readonly name: string; readon
   return { name: s.slice(start, i), end: i };
 }
 
-function findOutsideQuotes(s: string, needle: string, start: number): number {
-  const upperS = s.toUpperCase();
-  const upperN = needle.toUpperCase();
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = start; i <= s.length - needle.length; i++) {
-    const c = s[i]!;
-    if (c === "'" && !inDouble) {
-      if (inSingle && i + 1 < s.length && s[i + 1] === "'") {
-        i++;
-        continue;
-      }
-      inSingle = !inSingle;
-      continue;
-    }
-    if (c === '"' && !inSingle) {
-      if (inDouble && i + 1 < s.length && s[i + 1] === '"') {
-        i++;
-        continue;
-      }
-      inDouble = !inDouble;
-      continue;
-    }
-    if (inSingle || inDouble) continue;
-    if (upperS.startsWith(upperN, i)) return i;
-  }
-  return -1;
-}
-
-/** Finds `needle` outside quotes at parenthesis depth 0 within `[start, end)`. */
-function findTopLevelOutsideQuotes(s: string, needle: string, start: number, end: number): number {
-  const upperS = s.toUpperCase();
-  const upperN = needle.toUpperCase();
-  let depth = 0;
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = start; i <= end - needle.length; i++) {
-    const c = s[i]!;
-    if (c === "'" && !inDouble) {
-      if (inSingle && i + 1 < end && s[i + 1] === "'") {
-        i++;
-        continue;
-      }
-      inSingle = !inSingle;
-      continue;
-    }
-    if (c === '"' && !inSingle) {
-      if (inDouble && i + 1 < end && s[i + 1] === '"') {
-        i++;
-        continue;
-      }
-      inDouble = !inDouble;
-      continue;
-    }
-    if (inSingle || inDouble) continue;
-    if (c === '(') {
-      depth++;
-      continue;
-    }
-    if (c === ')') {
-      if (depth === 0) break;
-      depth--;
-      continue;
-    }
-    if (depth === 0 && upperS.startsWith(upperN, i)) return i;
-  }
-  return -1;
-}
-
-function findClauseEnd(s: string, start: number): number {
-  let depth = 0;
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = start; i < s.length; i++) {
-    const c = s[i]!;
-    if (c === "'" && !inDouble) {
-      if (inSingle && i + 1 < s.length && s[i + 1] === "'") {
-        i++;
-        continue;
-      }
-      inSingle = !inSingle;
-      continue;
-    }
-    if (c === '"' && !inSingle) {
-      if (inDouble && i + 1 < s.length && s[i + 1] === '"') {
-        i++;
-        continue;
-      }
-      inDouble = !inDouble;
-      continue;
-    }
-    if (inSingle || inDouble) continue;
-    if (c === '(') depth++;
-    else if (c === ')') {
-      if (depth === 0) return i;
-      depth--;
-    }
-  }
-  return s.length;
-}
-
 const CLAUSE_TAILS = [' ORDER BY ', ' GROUP BY ', ' HAVING ', ' LIMIT ', ' FOR UPDATE', ' RETURNING ', ' UNION '] as const;
 
-function findWhereEnd(s: string, start: number, clauseEnd: number): number {
-  let pos = clauseEnd;
-  for (const kw of CLAUSE_TAILS) {
-    const idx = findTopLevelOutsideQuotes(s, kw, start, clauseEnd);
-    if (idx >= 0 && idx < pos) pos = idx;
+/** Visit unquoted SQL, honoring doubled quotes. A clause stops at its
+ * closing parenthesis and ignores any nested expressions. */
+function scanSql(text: string, start: number, clause: boolean, match: (at: number) => boolean): number {
+  let quote = '';
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote) {
+      if (c === quote) {
+        if (text[i + 1] === quote) i++;
+        else quote = '';
+      }
+    } else if (c === "'" || c === '"') {
+      quote = c;
+    } else if (clause && c === '(') {
+      depth++;
+    } else if (clause && c === ')') {
+      if (depth === 0) return i;
+      depth--;
+    } else if (!depth && match(i)) {
+      return i;
+    }
   }
-  return pos;
+  return clause ? text.length : -1;
+}
+
+function findOutsideQuotes(text: string, needle: string, start: number): number {
+  return scanSql(text, start, false, at =>
+    text[at] === needle[0] && text.slice(at, at + needle.length).toUpperCase() === needle);
+}
+
+/** Add one predicate, enclosing any existing disjunction. Resume scanning
+ * just after the new text so subqueries in the condition are scoped too. */
+function scopeWhere(text: string, start: number, predicate: string): { text: string; next: number } {
+  let body = -1;
+  const end = scanSql(text, start, true, at => {
+    if (text[at] !== ' ') return false;
+    const token = text.slice(at, at + 12).toUpperCase();
+    if (body < 0 && token.startsWith(' WHERE ')) body = at + ' WHERE '.length;
+    return CLAUSE_TAILS.some(tail => token.startsWith(tail));
+  });
+  const insertAt = body < 0 ? end : body;
+  const prefix = body < 0 ? ` WHERE ${predicate}` : `${predicate} AND (`;
+  const condition = body < 0 ? '' : text.slice(body, end) + ')';
+  return { text: text.slice(0, insertAt) + prefix + condition + text.slice(end), next: insertAt + prefix.length };
 }
 
 function rewriteTenantInsert(
@@ -248,8 +193,7 @@ function rewriteTenantInsert(
   needTenant: NeedTenant,
   placeholder: (n: number) => string
 ): RewrittenSql {
-  const prefixIdx = findOutsideQuotes(text, 'INSERT INTO ', 0);
-  if (prefixIdx < 0) return { text, values };
+  const prefixIdx = text.length - text.trimStart().length;
   const ident = readTableIdent(text, prefixIdx + 'INSERT INTO '.length);
   if (!ident || !tables.has(ident.name)) return { text, values };
 
@@ -288,74 +232,6 @@ function rewriteTenantInsert(
   return { text: out, values };
 }
 
-function rewriteTenantUpdate(
-  text: string,
-  values: unknown[],
-  tables: ReadonlySet<string>,
-  needTenant: NeedTenant,
-  placeholder: (n: number) => string
-): RewrittenSql {
-  const prefixIdx = findOutsideQuotes(text, 'UPDATE ', 0);
-  if (prefixIdx < 0) return { text, values };
-  const ident = readTableIdent(text, prefixIdx + 'UPDATE '.length);
-  if (!ident) return { text, values };
-
-  let out = text;
-  if (tables.has(ident.name)) {
-    const { tenantId, scoped } = needTenant(false);
-    if (scoped) {
-      values.push(tenantId);
-      const p = placeholder(values.length);
-      const clauseEnd = findClauseEnd(out, ident.end);
-      const whereIdx = findTopLevelOutsideQuotes(out, ' WHERE ', ident.end, clauseEnd);
-      if (whereIdx < 0) {
-        const insertAt = findWhereEnd(out, ident.end, clauseEnd);
-        out = `${out.slice(0, insertAt)} WHERE "tenant_id" = ${p}${out.slice(insertAt)}`;
-      } else {
-        const condStart = whereIdx + ' WHERE '.length;
-        const condEnd = findWhereEnd(out, condStart, clauseEnd);
-        const body = out.slice(condStart, condEnd);
-        out = `${out.slice(0, condStart)}"tenant_id" = ${p} AND (${body})${out.slice(condEnd)}`;
-      }
-    }
-  }
-  return rewriteTenantSelect(out, values, tables, needTenant, placeholder, ident.end);
-}
-
-function rewriteTenantDelete(
-  text: string,
-  values: unknown[],
-  tables: ReadonlySet<string>,
-  needTenant: NeedTenant,
-  placeholder: (n: number) => string
-): RewrittenSql {
-  const prefixIdx = findOutsideQuotes(text, 'DELETE FROM ', 0);
-  if (prefixIdx < 0) return { text, values };
-  const ident = readTableIdent(text, prefixIdx + 'DELETE FROM '.length);
-  if (!ident) return { text, values };
-
-  let out = text;
-  if (tables.has(ident.name)) {
-    const { tenantId, scoped } = needTenant(false);
-    if (scoped) {
-      values.push(tenantId);
-      const p = placeholder(values.length);
-      const clauseEnd = findClauseEnd(out, ident.end);
-      const whereIdx = findTopLevelOutsideQuotes(out, ' WHERE ', ident.end, clauseEnd);
-      if (whereIdx < 0) {
-        const insertAt = findWhereEnd(out, ident.end, clauseEnd);
-        out = `${out.slice(0, insertAt)} WHERE "tenant_id" = ${p}${out.slice(insertAt)}`;
-      } else {
-        const condStart = whereIdx + ' WHERE '.length;
-        const condEnd = findWhereEnd(out, condStart, clauseEnd);
-        const body = out.slice(condStart, condEnd);
-        out = `${out.slice(0, condStart)}"tenant_id" = ${p} AND (${body})${out.slice(condEnd)}`;
-      }
-    }
-  }
-  return rewriteTenantSelect(out, values, tables, needTenant, placeholder, ident.end);
-}
-
 function rewriteTenantSelect(
   text: string,
   values: unknown[],
@@ -366,85 +242,41 @@ function rewriteTenantSelect(
 ): RewrittenSql {
   let out = text;
 
-  // Scope JOIN "<table>" [AS <alias>] ON ...
-  let searchFrom = startAt;
-  for (;;) {
-    const idx = findOutsideQuotes(out, ' JOIN ', searchFrom);
-    if (idx < 0) break;
-    const ident = readTableIdent(out, idx + ' JOIN '.length);
-    if (!ident || !tables.has(ident.name)) {
-      searchFrom = idx + ' JOIN '.length;
-      continue;
-    }
-    let alias = '';
-    let pos = ident.end;
-    if (out.slice(pos).toUpperCase().startsWith(' AS ')) {
-      const a = readPlainIdent(out, pos + 4);
-      if (a) {
-        alias = a.name;
-        pos = a.end;
+  // Match joins before FROM to retain the order of bound parameters.
+  for (const keyword of [' JOIN ', ' FROM ']) {
+    let from = startAt;
+    for (;;) {
+      const idx = findOutsideQuotes(out, keyword, from);
+      if (idx < 0) break;
+      from = idx + keyword.length;
+      const ident = readTableIdent(out, from);
+      if (!ident || !tables.has(ident.name)) continue;
+      from = ident.end;
+      let qualifier = quote(ident.name);
+      if (out.slice(from, from + 4).toUpperCase() === ' AS ') {
+        const alias = readPlainIdent(out, from + 4);
+        if (alias) {
+          qualifier = alias.name;
+          from = alias.end;
+        }
       }
-    }
-    const onIdx = findOutsideQuotes(out, ' ON ', pos);
-    if (onIdx < 0) {
-      searchFrom = pos;
-      continue;
-    }
-    const { tenantId, scoped } = needTenant(false);
-    if (!scoped) {
-      searchFrom = onIdx + ' ON '.length;
-      continue;
-    }
-    values.push(tenantId);
-    const p = placeholder(values.length);
-    const qual = alias ? `${alias}."tenant_id"` : `${quote(ident.name)}."tenant_id"`;
-    const insertAt = onIdx + ' ON '.length;
-    const addition = `${qual} = ${p} AND `;
-    out = `${out.slice(0, insertAt)}${addition}${out.slice(insertAt)}`;
-    searchFrom = insertAt + addition.length;
-  }
-
-  // Scope FROM "<table>" [AS <alias>] ...
-  searchFrom = startAt;
-  for (;;) {
-    const idx = findOutsideQuotes(out, ' FROM ', searchFrom);
-    if (idx < 0) break;
-    const ident = readTableIdent(out, idx + ' FROM '.length);
-    if (!ident || !tables.has(ident.name)) {
-      searchFrom = idx + ' FROM '.length;
-      continue;
-    }
-    let alias = '';
-    let pos = ident.end;
-    if (out.slice(pos).toUpperCase().startsWith(' AS ')) {
-      const a = readPlainIdent(out, pos + 4);
-      if (a) {
-        alias = a.name;
-        pos = a.end;
+      if (keyword === ' JOIN ') {
+        const on = findOutsideQuotes(out, ' ON ', from);
+        if (on < 0) continue;
+        from = on + ' ON '.length;
       }
-    }
-    const { tenantId, scoped } = needTenant(false);
-    if (!scoped) {
-      searchFrom = pos;
-      continue;
-    }
-    values.push(tenantId);
-    const p = placeholder(values.length);
-    const qual = alias ? `${alias}."tenant_id"` : `${quote(ident.name)}."tenant_id"`;
-    const clauseEnd = findClauseEnd(out, pos);
-    const whereIdx = findTopLevelOutsideQuotes(out, ' WHERE ', pos, clauseEnd);
-    if (whereIdx >= 0) {
-      const condStart = whereIdx + ' WHERE '.length;
-      const condEnd = findWhereEnd(out, condStart, clauseEnd);
-      const body = out.slice(condStart, condEnd);
-      const addition = `${qual} = ${p} AND (`;
-      out = `${out.slice(0, condStart)}${addition}${body})${out.slice(condEnd)}`;
-      searchFrom = condStart + addition.length;
-    } else {
-      const insertAt = findWhereEnd(out, pos, clauseEnd);
-      const addition = ` WHERE ${qual} = ${p}`;
-      out = `${out.slice(0, insertAt)}${addition}${out.slice(insertAt)}`;
-      searchFrom = insertAt + addition.length;
+      const { tenantId, scoped } = needTenant(false);
+      if (!scoped) continue;
+      const predicate = `${qualifier}."tenant_id" = ${placeholder(values.push(tenantId))}`;
+      if (keyword === ' JOIN ') {
+        const addition = predicate + ' AND ';
+        out = out.slice(0, from) + addition + out.slice(from);
+        from += addition.length;
+      } else {
+        const scopedWhere = scopeWhere(out, from, predicate);
+        out = scopedWhere.text;
+        from = scopedWhere.next;
+      }
     }
   }
   return { text: out, values };

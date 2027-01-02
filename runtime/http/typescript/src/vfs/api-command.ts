@@ -12,6 +12,7 @@
 // Preserves RBAC, row-level @audience, Grant reach, input validation,
 // @autonomy gates, and HTTP 428 confirmation_required / approval_required
 // (exiting with code 2 and structured JSON on stdout).
+import { isObject as isPlainObject } from '../encoding.js';
 import { defineCommand, type CustomCommand } from 'just-bash/browser';
 import { apiCallRecord, createVfsToolDispatcher, type VfsApiCallRecord, type VfsToolDispatchOptions } from './tool-dispatch.js';
 import { formatToolManPage, summarizeToolParams, type ProjectedOps } from './ops-projection.js';
@@ -230,10 +231,6 @@ export function parseApiCliArgs(
   }
 
   return { ok: true, args: out };
-}
-
-function isPlainObject(val: unknown): val is Record<string, unknown> {
-  return val !== null && typeof val === 'object' && !Array.isArray(val);
 }
 
 function hasOwn(obj: Record<string, unknown>, key: string): boolean {

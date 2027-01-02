@@ -8,6 +8,7 @@
 // - Telemetry recording (`VfsCodeExecutionRecord` + `VfsApiCallRecord`)
 //
 // Zero `node:*` or `bun:*` imports — compatible with Node, Bun, and Cloudflare Workers.
+import { isObject as isPlainObject } from '../encoding.js';
 import { apiCallRecord, createVfsToolDispatcher, toolMode, type VfsApiCallRecord, type VfsToolDispatchOptions } from './tool-dispatch.js';
 import { byteLengthUtf8, isSecretTmpPath } from './spill.js';
 import {
@@ -202,10 +203,6 @@ function createSemaphore(limit: number): <T>(fn: () => Promise<T>) => Promise<T>
       if (next) next();
     }
   };
-}
-
-function isPlainObject(val: unknown): val is Record<string, unknown> {
-  return val !== null && typeof val === 'object' && !Array.isArray(val);
 }
 
 export function formatDiagnostics(diagnostics: readonly VfsTypeCheckDiagnostic[]): string {

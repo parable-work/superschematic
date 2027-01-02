@@ -782,9 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn inbound_run_request_carries_channel_and_tools_reads_it() {
-        use crate::orm::Values;
-
+    fn inbound_run_request_carries_channel() {
         let inbound_req = super::super::inbound::RunRequest {
             trigger: "inbound".to_owned(),
             party: crate::orm::parties::PartyRef {
@@ -799,6 +797,12 @@ mod tests {
         };
         let agent_req = AgentRunRequest::from(inbound_req);
         assert_eq!(agent_req.channel.as_deref(), Some("sms"));
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn tools_read_the_run_channel() {
+        use crate::orm::Values;
 
         let mut run = Values::new();
         run.insert("input".to_owned(), serde_json::json!({ "channel": "sms" }));

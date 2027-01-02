@@ -1,3 +1,4 @@
+import { base64 } from './encoding.js';
 import type { PermissionMatcher, Principal } from './auth.js';
 import { hasAnyPermission } from './auth.js';
 import { callerKeyOf } from './caller.js';
@@ -702,9 +703,7 @@ function filterOf(filter: unknown, def: McpEventDefinition | undefined): Readonl
 /** The secret a request gives, held to what the signer reads, or a new one of 32 random bytes. */
 function secretOf(given: string | null | undefined): string {
   if (given === undefined || given === null) {
-    let bytes = '';
-    for (const byte of crypto.getRandomValues(new Uint8Array(32))) bytes += String.fromCharCode(byte);
-    return SECRET_PREFIX + btoa(bytes);
+    return SECRET_PREFIX + base64(crypto.getRandomValues(new Uint8Array(32)));
   }
   if (given.length < MIN_SECRET_LENGTH) throw refused('secret', 'minLength', `must be at least ${MIN_SECRET_LENGTH} characters`);
   if (given.startsWith(SECRET_PREFIX) && !BASE64.test(given.slice(SECRET_PREFIX.length))) throw refused('secret', 'format', `${SECRET_PREFIX} must be followed by base64`);

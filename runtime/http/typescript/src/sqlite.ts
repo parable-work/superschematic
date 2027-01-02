@@ -50,6 +50,7 @@ export type { SqliteCommitObservable } from './subscribe.js';
 export function openSqlite(path: string, options: OpenSqliteOptions = {}): SqliteDatabase {
   const db = new Database(path, { create: true });
   const driver: SqliteDriver = {
+    exclusive: true,
     prepare: sql => db.prepare(sql),
     exec: sql => db.run(sql),
     close: () => db.close(),
